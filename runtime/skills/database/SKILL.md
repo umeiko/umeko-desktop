@@ -1,0 +1,33 @@
+---
+name: database
+description: Query and analyze Excel (.xlsx) and CSV (.csv) data sources across the current chat, current project, and global Database library with auditable SQL and complete CSV exports. Use whenever the user asks to look up numbers, filter, join, aggregate, reconcile, summarize, or export rows from spreadsheets or configured Database sources.
+---
+
+# Database Query Workflow
+
+When Database is enabled in this chat, you have direct access to four local Database MCP tools:
+- `list_data` — list all available data sources across three scopes: `session` (files added in this chat), `project` (persistent sources configured for the current workspace), and `global` (persistent cross-chat sources).
+- `add_data_file` — submit a newly attached local `.xlsx` or `.csv` file (by absolute path) into this chat's `session` scope.
+- `data_status` — poll indexing readiness for a source before querying.
+- `ask` — run an audited SQL-backed analytical query against a ready source, returning the answer, exact SQL, row count, and a complete exported CSV file path.
+
+## When to Prefer Database Tools Over Ad-Hoc Scripts
+- Always prefer these Database tools over writing ad-hoc Python/shell scripts when answering factual spreadsheet questions, multi-sheet joins, aggregations, rankings, reconciliations, or full-row detail exports. Database builds a structured index, executes verified read-only SQL, records every query into the chat's SQL Trace panel, and exports full results without stuffing raw rows into model context.
+- If the user asks for charts, slides, or formatted Excel workbooks after getting the data, query and export via `ask` first, then use ordinary file/office tools on the exported CSV.
+
+## Required Step-by-Step Order
+1. **Check available sources first (`list_data`)**:
+   - Before saying no data exists or asking the user to upload a file, call `list_data` to inspect `session`, `project`, and `global` sources.
+   - If the user just attached or dropped a new `.xlsx` or `.csv` file in this message, submit each new file by its exact absolute path using `add_data_file(path)`. Never pass relative paths or guess paths.
+2. **Wait for readiness (`data_status`)**:
+   - `add_data_file` only acknowledges receipt; indexing runs asynchronously. Poll `data_status(source=...)` until `state == "ready"` before calling `ask`. If `state == "failed"` or an unsupported/encrypted file error occurs, report the exact reason clearly without fabricating data.
+3. **Disambiguate cleanly**:
+   - When calling `ask`, specify `source` (prefer exact `source_id`) and `scope` (`"session"`, `"project"`, or `"global"`) whenever multiple sources exist.
+   - If `ask` returns `ambiguous_source` (or multiple plausible sources exist and the user's intent is unclear), list the matching candidates with their scope (`当前会话` / `当前项目` / `全局`) and ask the user which one to query.
+   - If `ask` returns a `clarification` prompt with a `run_id`, ask the user cleanly and resume with `ask(question=<user reply>, run_id=<run_id>)`.
+4. **Deliver audited, traceable answers**:
+   - Ground every number strictly in the returned `ask` result. Never invent or extrapolate rows.
+   - Present: (a) a concise summary of key findings, (b) the exact executed SQL (or key query logic so the user can audit it, noting it is also saved in the Database **SQL Trace** panel), and (c) when a complete CSV export is returned, deliver it via `submit_to_chatbox` with a concise descriptive title rather than pasting hundreds of raw rows into the chat.
+5. **Boundaries**:
+   - Never attempt to read or browse internal Database private storage directories (`data-private`).
+   - Do not assume automatic joins across two separate files/sources unless they are sheets within the same workbook; if cross-file comparison is needed, query each source cleanly and explain any join assumptions explicitly.

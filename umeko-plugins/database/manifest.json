@@ -1,0 +1,12 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "database",
+  "version": "1.0.0",
+  "name": "Database",
+  "description": "本地数据引擎与表格问答",
+  "author": "Umeko",
+  "icon": "database",
+  "lifecycle": "session",
+  "page": "native:database"
+}

@@ -363,15 +363,15 @@ class UmekoControl(QObject):
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
                     'agents':'global-agents.md','sessions':'sessions.md','command_rules':'command-rules.md',
-                    'local-capabilities':'local-capabilities.md'}
+                    'local-capabilities':'local-capabilities.md', 'database':'database.md'}
             topic=args.get('topic','')
-            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
+            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
             if topic and not (docs/topics[topic]).is_file():
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','generation','settings','themes','local-capabilities'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','generation','settings','themes','local-capabilities','database'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -558,6 +558,9 @@ class UmekoControl(QObject):
                         raise ValueError("Session still has active subagents")
                     target.stale = True
                 target.provider, target.model = args['provider'], args['model']
+                database = getattr(b, 'database', None)
+                if database is not None:
+                    database.reset(target)
                 b._reconcile_reasoning(target)
                 target.context_usage = {}
                 if target is b._view:

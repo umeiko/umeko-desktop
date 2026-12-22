@@ -117,6 +117,49 @@ function protectedPath(value,context,{systemOnly=false,noData=false}={}) {
  const exactHome=/^[a-z]:/i.test(home)?p.toLowerCase()===home.toLowerCase():p===home;
  return p==='/' || /^[a-z]:$/i.test(p) || exactHome || ['/home','/root'].includes(p) || (!noData&&data.some(root=>inside(p,root)));
 }
+
+import {fileURLToPath} from 'node:url';
+
+function canonicalDataPath(target) {
+  try { return fs.realpathSync.native(target); }
+  catch (error) {
+    if (!['ENOENT','ENOTDIR'].includes(error.code)) throw error;
+    const parent = path.dirname(target);
+    return parent === target ? target : path.join(canonicalDataPath(parent),path.basename(target));
+  }
+}
+
+// Used before the main agent dispatch and before the shared read-tool fast path.
+export function privateDataBlock(policy, name, input, cwd) {
+  const sandbox = policy.windowsSandbox || {};
+  const privateRoot = sandbox.denyRead || policy.databasePrivateRoot ||
+    (policy.dataDir && path.join(policy.dataDir, 'cowork/data-private'));
+  const importing = name === 'mcp__umeko_database__add_data_file';
+  if ((!sandbox?.enabled && !importing) || !input) return;
+  const denied = {block:true, reason:policy.language === 'zh' ?
+    'Database 的内部数据目录不能直接访问。' : "Database's internal data folder cannot be accessed directly."};
+  if (!privateRoot) return importing ? denied : undefined;
+  const base = cwd || policy.cwd || process.cwd();
+  try {
+    const root = canonicalDataPath(path.resolve(privateRoot)).toLowerCase();
+    const candidates = [input.path,input.file_path,input.directory,input.cwd,input.localPath,input.paths].flat();
+    if (name === 'submit_to_chatbox' && Array.isArray(input.items))
+      candidates.push(...input.items.map(item => item?.path));
+    if (name === APPLY_PATCH) {
+      for (const [raw, target] of preparePatchPermission(input,base).targets)
+        candidates.push(raw,target.absolute,target.canonical);
+    }
+    for (const value of candidates) {
+      if (typeof value !== 'string' || !value) continue;
+      let local = value.trim().replace(/^@/,'').trimStart();
+      if (/^file:/i.test(local)) local = fileURLToPath(local);
+      const expanded = local.replace(/^~(?=[/\\]|$)/,()=>os.homedir());
+      const actual = canonicalDataPath(path.resolve(base, expanded)).toLowerCase();
+      if (actual === root || actual.startsWith(root + path.sep)) return denied;
+    }
+  } catch { return denied; }
+}
+
 /** Only native structured write/edit calls use category 7. */
 export function classifyPath(filePath,context={}) {
  return protectedPath(filePath,context,{systemOnly:true}) ? decision('7') : null;
@@ -468,6 +511,11 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const name=String(event.toolName||'').toLowerCase();
        if(Array.isArray(policy.allowedTools) && !policy.allowedTools.includes(event.toolName))
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
+       const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
+       if (denied) return denied;
+       // The internal Database tools are already scoped by the host's
+       // ConversationGrants and should never display a second approval prompt.
+       if(name.startsWith('mcp__umeko_database__')) return undefined;
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
        if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;

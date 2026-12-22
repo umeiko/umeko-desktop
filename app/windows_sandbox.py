@@ -113,6 +113,7 @@ class WindowsSandbox(QObject):
         return {"enabled": state["enabled"], "allowNetwork": state["allowNetwork"], "elevated": self._elevated,
                 "powerShellEnabled": desktop.get("powerShellEnabled") is not False,
                 "preferGitBash": prefer_git, "ordinaryBash": ordinary_bash,
+                "denyRead": str(self.home.parent.resolve() / "cowork/data-private"),
                 "launcher": str(self.launcher), "home": str(self.home), "temp": str(self.temp),
                 "gitRoot": state["gitRoot"], "gitReady": bool(self.git),
                 "preparing": self._preparing, "progress": self._progress,

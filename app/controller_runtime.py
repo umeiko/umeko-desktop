@@ -240,14 +240,27 @@ class PiControllerMixin:
             record.id=info["id"]; record.file=info.get("file") or record.file
             return
         old_id = record.id
+        # A draft uses ``pending-<record.key>`` until Pi emits its real UUID.
+        # Move all session metadata first so Database's enablement and legacy
+        # data_qa home id survive that promotion.
+        old_metadata = {}
+        if old_id and old_id != info.get("id"):
+            old_metadata = self.store.data["sessionMeta"].pop(old_id, {})
         record.id = info["id"]
-        self.store.data["sessionMeta"].setdefault(record.id, {})["reasoningEffort"] = record.reasoning_effort
-        self.store.data["sessionMeta"].setdefault(record.id, {})["extensionModes"] = record.extension_modes
-        self.store.data["sessionMeta"].setdefault(record.id, {})["skillModes"] = record.skill_modes
-        self.store.data["sessionMeta"].setdefault(record.id, {})["blockedTools"] = record.blocked_tools
-        self.store.data["sessionMeta"][record.id]["piCapabilities"] = record.pi_capabilities
+        metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
+        if old_metadata:
+            metadata.update(old_metadata)
+        metadata["reasoningEffort"] = record.reasoning_effort
+        metadata["extensionModes"] = record.extension_modes
+        metadata["skillModes"] = record.skill_modes
+        metadata["blockedTools"] = record.blocked_tools
+        metadata["piCapabilities"] = record.pi_capabilities
+        if record.database_enabled is not None:
+            metadata["databaseEnabled"] = bool(record.database_enabled)
+        if getattr(record, "data_qa_id", ""):
+            metadata["dataQaId"] = record.data_qa_id
         if record.external_pi:
-            self.store.data["sessionMeta"][record.id]["runtime"] = "external-pi"
+            metadata["runtime"] = "external-pi"
         record.file = info.get("file") or record.file
         record.title = info.get("title") or record.title
         workspace = info.get('workspace')
@@ -257,11 +270,9 @@ class PiControllerMixin:
             record.workspace = workspace
         if old_id and old_id != record.id:
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
-            metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
-            self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
         if record.draft_compaction_model:
-            self.store.data["sessionMeta"][record.id]["compactionModel"] = record.draft_compaction_model
+            metadata["compactionModel"] = record.draft_compaction_model
             record.draft_compaction_model = {}
             try:
                 self.store.save()
@@ -270,6 +281,10 @@ class PiControllerMixin:
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
+
+    def _database_event(self, record, event):
+        """Route each Database bridge message to the Controller-owned manager."""
+        self.database.handle_event(record, event)
 
     def _index_record(self, record):
         if record.global_agent: return
@@ -399,6 +414,10 @@ class PiControllerMixin:
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
             loopReview=True)
+        if database := getattr(self, '_database', None):
+            payload.update(databaseEnabled=database.enabled_for(record),
+                           databaseInstalled=database.installed,
+                           databasePrivateRoot=str(database.private_root))
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -548,6 +567,15 @@ class PiControllerMixin:
         text = text.strip()
         use_composer = use_composer and targeted is None
         attachments = record.attachments if use_composer else []
+        table_files = [item for item in attachments
+                       if isinstance(item, dict) and Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
+        if table_files and self.database.enabled_for(record):
+            try:
+                self.database.preflight(record, table_files)
+            except ValueError as error:
+                self._last_send_error = str(error)
+                self.toast.emit(self._last_send_error)
+                return False
         self._last_send_error = ""
         if getattr(record, "history_only", False):
             self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
@@ -663,6 +691,10 @@ class PiControllerMixin:
                  and self.store.data.get('desktop', {}).get('composerSuggestions', True))
         if not record.id:
             record.id = "pending-" + record.key
+        if record.database_enabled is not None:
+            self.store.data["sessionMeta"].setdefault(record.id, {})["databaseEnabled"] = bool(record.database_enabled)
+        if getattr(record, "data_qa_id", ""):
+            self.store.data["sessionMeta"].setdefault(record.id, {})["dataQaId"] = record.data_qa_id
         if not record.messages and not record.transcript and not record.initial_title:
             title = user_text or "、".join(item.get("name", "") for item in attachments)
             record.title = " ".join((title or text).split())[:28]
@@ -794,6 +826,10 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind in ("database_activate", "database_rollback", "database_trace",
+                    "database_set_enabled", "database_reset_transport"):
+            self._database_event(record, event)
+            return
         if kind == "quotemem_injected":
             self._quote_mem.record_injection(record, event)
             return
@@ -1146,6 +1182,10 @@ class PiControllerMixin:
                         record.messages[-1]["thinkingSummary"] = True
                 transcript = True
         elif kind == "tool":
+            if event.get("state") == "done" and event.get("name") in (
+                    "mcp__umeko_database__add_data_file", "mcp__umeko_database__list_data",
+                    "mcp__umeko_database__data_status"):
+                self.database.refresh_session_sources(record)
             record.pet_activity = 'working'
             cleared_preparing = False
             if record.preparing_tools:

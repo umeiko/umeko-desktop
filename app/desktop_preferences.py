@@ -20,7 +20,7 @@ DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHin
             'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
-            'taskCompletionSoundFile': '', 'soundVolume': 70}
+            'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True, 'soundVolume': 70}
 
 
 def custom_completion_sound_file(value):
@@ -54,7 +54,8 @@ def normalize(value):
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
             'subagentConcurrency': limit if valid_subagent_limit(limit) else None,
-            'backgroundJobLogRetentionHours': 1 if type(retention) is int and retention == 1 else 24}
+            'backgroundJobLogRetentionHours': 1 if type(retention) is int and retention == 1 else 24,
+            'databaseDefaultEnabled': value.get('databaseDefaultEnabled') is not False}
 
 
 def validate_patch(value):
@@ -71,7 +72,7 @@ def validate_patch(value):
         raise ValueError('chatWidthHints must be boolean')
     for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
-                'taskCompletionSoundEnabled'):
+                'taskCompletionSoundEnabled', 'databaseDefaultEnabled'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):

@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+from time import monotonic
 from time import time_ns
 from uuid import uuid4
 
@@ -65,9 +66,11 @@ def _read_result(executable, request, timeout):
         return response, process.returncode
 
 
-def _read_download(executable, request, timeout, progress):
+def _read_download(executable, request, timeout, progress, cancel=None):
+    activity = Event()
+    control = ["--control"] if cancel is not None else []
     response = {}
-    with subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([str(executable), *control], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
         assign_subprocess(process)
@@ -80,6 +83,7 @@ def _read_download(executable, request, timeout, progress):
                     continue
                 if isinstance(message, dict):
                     if 'progress' in message:
+                        activity.set()
                         progress(message['progress'])
                     elif 'ok' in message:
                         response.update(message)
@@ -89,12 +93,26 @@ def _read_download(executable, request, timeout, progress):
         reader.start()
         try:
             try:
-                with process.stdin:
-                    process.stdin.write(json.dumps({**request, 'progress': True}))
+                process.stdin.write(json.dumps({**request, 'progress': True}) + '\n')
+                process.stdin.flush()
+                if cancel is None:
+                    process.stdin.close()
             except BrokenPipeError:
                 # A child that exits during startup can close stdin before it reads the request.
                 pass
-            process.wait(timeout=timeout)
+            deadline = monotonic() + timeout
+            while process.poll() is None:
+                if activity.is_set():
+                    activity.clear()
+                    deadline = monotonic() + timeout
+                if cancel is not None and cancel.is_set() and not process.stdin.closed:
+                    with suppress(OSError):
+                        process.stdin.write('cancel\n')
+                        process.stdin.close()
+                if monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(executable, timeout)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.1)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -103,7 +121,7 @@ def _read_download(executable, request, timeout, progress):
     return response, process.returncode
 
 
-def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, **arguments):
+def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, cancel=None, **arguments):
     from . import native_diagnostics
     executable = 'umeko-local-capabilities.exe' if os.name == 'nt' else 'umeko-local-capabilities'
     if binary is None:
@@ -121,13 +139,15 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         )
         raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
     request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
+    if operation == 'download' and on_progress is None:
+        on_progress = lambda _update: None
     if timeout is None:
-        timeout = 15 if operation in QUICK_OPERATIONS else 3660
+        timeout = 15 if operation in QUICK_OPERATIONS else 120 if on_progress else 3660
     try:
         if on_progress is None:
             response, returncode = _read_result(binary, request, timeout)
         else:
-            response, returncode = _read_download(binary, request, timeout, on_progress)
+            response, returncode = _read_download(binary, request, timeout, on_progress, cancel)
     except subprocess.TimeoutExpired:
         native_diagnostics.record_fallback(
             'local-capabilities',
@@ -219,12 +239,16 @@ class LocalCapabilities(QObject):
         self._waiting_speech = {}
         self._startup_enabled = False
         self._remote_attempted = None
+        self._finish_data = lambda: None
         self._startup_timer = QTimer(self, singleShot=True)
         self._startup_timer.timeout.connect(self._advance_startup_assets)
         self._download_active = ''
         self._download_queue = {}
+        self._import_files = {}
+        self._cancel_transfer = None
         self._download_progress = {}
         self._download_failed = {}
+        self._download_paused = set()
         self._migration = {}
         self._migration_cleanup = None
         self._migration_timer = QTimer(self)
@@ -263,7 +287,7 @@ class LocalCapabilities(QObject):
                 'removing': [key for key, action in self._download_queue.items() if action in REMOVALS],
                 'waiting': list(self._waiting_speech),
                 'deploying': self.activeAsset if self._pending_automatic and not self._download_active else '',
-                'progress': self._download_progress, 'failed': self._download_failed}
+                'progress': self._download_progress, 'failed': self._download_failed, 'paused': sorted(self._download_paused)}
 
     @Property('QVariantMap', notify=migrationChanged)
     def migration(self):
@@ -308,10 +332,12 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantList', notify=changed)
     def displayAssets(self):
+        required = [r for r in self.rows if r['capability'] == 'data-qa']
+        supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
         return [{**row, 'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
-                for row in self.rows if row['capability'] != 'provider-package']
+                for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
 
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
@@ -334,9 +360,11 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantMap', notify=activityChanged)
     def activity(self):
+        from .database import data_busy, data_records
         pool = self.b._pool
         return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
                 'tasks': any(pool.protected(record) for record in pool.records.values()),
+                'dataQaBusy': data_busy(data_records(pool)) or bool(getattr(getattr(self.b, 'database', None), 'building', False)),
                 'modelsBusy': self.b._models_busy()}
 
     def _interrupt(self, identifiers):
@@ -453,16 +481,22 @@ class LocalCapabilities(QObject):
                 rows = [row for row in rows if not self._deployment.optional(row)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')
+            if selector == 'data-qa' and any(row['state'] not in READY for row in rows):
+                self._request(root, 'data-qa-space')
             connection = {}
             if route is not None and any(row['state'] not in READY for row in rows):
                 options = route(next(row['source']['url'] for row in rows if row['state'] not in READY))
                 if not options.get('ok'):
                     raise ValueError('Could not resolve the download route')
-                connection = {'proxy': options.get('proxy', ''), 'caFile': options.get('caFile') or None}
+                field = 'systemProxy' if options.get('mode') == 'system' else 'proxy'
+                connection = {field: options.get('proxy', ''), 'caFile': options.get('caFile') or None}
             if report:
                 report({row['id']: {'state': 'queued', 'total': row['source']['bytes'],
                                     'bytes': row.get('partialBytes', 0)}
                         for row in rows if row['state'] not in READY})
+                if selector == 'data-qa':
+                    report({row['id']: {'state':'done','bytes':row['source']['bytes'],'total':row['source']['bytes']}
+                            for row in rows if row['state'] in READY})
             prepared = []
             preferred_routes = {}
             for row in rows:
@@ -471,7 +505,13 @@ class LocalCapabilities(QObject):
                     continue
                 identifier = row['id']
                 options = dict(connection)
-                proxy = ''
+                if report and row['capability'] == 'data-qa':
+                    if self._cancel_transfer and self._cancel_transfer.is_set():
+                        raise ValueError('已暂停，下次会从中断的位置继续下载。')
+                    options['cancel'] = self._cancel_transfer
+                proxy = options.get('systemProxy', '')
+                if 'systemProxy' in options:
+                    options['preferDirect'] = preferred_routes.get(proxy) == 'direct'
                 if route is None:
                     proxy = system_proxy(row['source']['url'])
                     options.update(systemProxy=proxy, preferDirect=preferred_routes.get(proxy) == 'direct')
@@ -500,7 +540,11 @@ class LocalCapabilities(QObject):
         self._pending = (token, selector, operation)
         self._pending_automatic = automatic
         if download:
+            self._cancel_transfer = Event()
             self._download_active = selector
+            self._download_paused.discard(selector)
+            if selector.startswith('data-qa'):
+                self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
             self._download_failed.pop(selector, None)
             self.downloadsChanged.emit()
         self._error = ''
@@ -517,7 +561,10 @@ class LocalCapabilities(QObject):
                 if value and 'snapshot' in value:
                     return value
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                value = {'state': 'error', 'message': str(exc)}
+                if download and self._cancel_transfer and self._cancel_transfer.is_set():
+                    value = {'state': 'paused'}
+                else:
+                    value = {'state': 'error', 'message': str(exc)}
             try:
                 snapshot = self._catalog_snapshot(root)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -596,8 +643,13 @@ class LocalCapabilities(QObject):
             self._startup_timer.start(1000)
 
     def _download_asset(self, identifier, *, automatic=False):
+        route = None
+        if identifier == 'data-qa' or self._rows.get(identifier, {}).get('capability') == 'data-qa':
+            network = self.b.cowork.webNetwork
+            scope = network.coding_scope
+            route = lambda url: network.route({'scope': scope, 'url': url})
         return self._start(identifier, lambda root, report: self.prepare(
-            identifier, root, publish=False, report=report), operation='download', automatic=automatic)
+            identifier, root, route=route, publish=False, report=report), operation='download', automatic=automatic)
 
     def _speech_deployment_idle(self):
         pool = self.b._pool
@@ -684,6 +736,12 @@ class LocalCapabilities(QObject):
                 return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
 
             return self._start(identifier, migrate, operation=operation)
+        if operation == 'import' and identifier == 'data-qa':
+            files = self._import_files.pop(identifier, [])
+            if not files:
+                raise ValueError('这个文件不是 Database 需要的组件压缩包，或者版本不对。')
+            return self._start(identifier, lambda root: self._request(root, 'import-batch', paths=files),
+                               operation=operation)
         if operation == 'removeLegacy':
             row = self._rows.get(identifier, {})
             paths = row.get('legacyPaths', {})
@@ -718,6 +776,7 @@ class LocalCapabilities(QObject):
             return self._download_asset(identifier)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
+            finish = self._data_retirement() if row.get('capability') == 'data-qa' else None
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
             spec = PROVIDERS.get(row['capability'])
@@ -731,12 +790,15 @@ class LocalCapabilities(QObject):
                 raise ValueError('本地能力正在使用，请等待当前调用结束')
             if identifier in STARTUP_SPEECH.get(row['capability'], ()):
                 self._cancel_startup_speech(row['capability'])
-            return self._start(identifier, lambda root: {
-                'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}, operation=operation,
+            def remove(root):
+                if finish:
+                    finish()
+                return {'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}
+            return self._start(identifier, remove, operation=operation,
                 pause=(account,) if account else ())
         arguments = {'id': identifier}
         if operation == 'import':
-            local = local_path(path)
+            local = local_path(path or self._import_files.pop(identifier, ''))
             if not local.is_file():
                 raise ValueError('请选择要加载的资产文件 / Select a local asset file')
             arguments['path'] = str(local)
@@ -785,11 +847,18 @@ class LocalCapabilities(QObject):
             self._interrupt((identifier,))
         self.changed.emit()
 
+    @Slot(str, str)
     @Slot(str, str, str)
     def perform(self, operation, identifier, url=''):
         try:
             if operation in REMOVALS and self.busy and not self._download_active:
                 raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            if self.busy and operation == 'import':
+                if identifier != 'data-qa':
+                    self._import_files[identifier] = QUrl(url).toLocalFile()
+                self._download_queue[identifier] = operation
+                self.downloadsChanged.emit()
+                return
             if self.busy and operation in (*DOWNLOAD_OPERATIONS, *REMOVALS):
                 if identifier != self._download_active and identifier not in self._download_queue:
                     self._download_queue[identifier] = operation
@@ -800,6 +869,16 @@ class LocalCapabilities(QObject):
         except (ValueError, OSError, RuntimeError) as exc:
             self._error = str(exc)
             self.changed.emit()
+
+    @Slot('QVariantList')
+    def importDataFiles(self, urls):
+        self._import_files['data-qa'] = [QUrl(url).toLocalFile() for url in urls]
+        self.perform('import', 'data-qa')
+
+    @Slot()
+    def cancelDataDownload(self):
+        if self._download_active in ('data-qa', 'data-qa-engine', 'data-qa-bge-base-zh') and self._cancel_transfer:
+            self._cancel_transfer.set()
 
     def _save_root(self, snapshot, target):
         if snapshot['root'] != str(target) or not snapshot['platform'] or not snapshot['assets']:
@@ -820,6 +899,30 @@ class LocalCapabilities(QObject):
         finally:
             staged.unlink(missing_ok=True)
 
+    def _data_retirement(self):
+        from .database import retire_idle
+        pool = getattr(self.b, '_pool', None)
+        qa = getattr(self.b, 'database', None)
+        if not pool:
+            return lambda: None
+        if qa and qa.building:
+            raise ValueError('Database 正在运行，请先停止相关对话再卸载或迁移。')
+        retire_idle(pool)
+        from threading import Event
+        exits = []
+        for process in tuple(getattr(pool, 'retiring', ())):
+            event = Event()
+            process.finished.connect(lambda *_, e=event: e.set())
+            if process.state() != process.ProcessState.NotRunning:
+                exits.append(event)
+
+        def finish():
+            if any(not event.wait(8) for event in exits):
+                raise ValueError('会话进程尚未退出，未更改组件库')
+            if qa:
+                qa.retire_daemon()
+        return finish
+
     def _check_memory_move(self):
         memory = getattr(self.b, 'quoteMem', None)
         if memory and memory.occupies('quotemem-service'):
@@ -833,7 +936,9 @@ class LocalCapabilities(QObject):
         self._migration = {}
         self.migrationChanged.emit()
 
+        finish = self._data_retirement()
         def select(_source):
+            finish()
             with self._lock:
                 snapshot = self._request(target, 'initialize')
                 self._save_root(snapshot, target)
@@ -861,6 +966,7 @@ class LocalCapabilities(QObject):
                 validate_library_target(self._root, target)
                 self._interrupt(tuple(key for key in self._managed_accounts().values()
                                       if self._activity(key) == 'running'))
+            self._finish_data = self._data_retirement()
             self._migration = {'target': str(target), 'source': self.root}
             self._migration_progress('waiting', 0)
             self._advance_migration()
@@ -905,6 +1011,7 @@ class LocalCapabilities(QObject):
         target = Path(self._migration['target'])
 
         def move(source):
+            self._finish_data()
             with self._lock:
                 return move_library(source, target, self._catalog_snapshot(source), self._request,
                                     self._save_root, self.migrationProgress.emit)
@@ -994,6 +1101,8 @@ class LocalCapabilities(QObject):
         old = self._rows
         self._platform = platform
         self._rows = rows
+        if all(rows.get(key, {}).get('state') in READY for key in ('data-qa-engine','data-qa-bge-base-zh')):
+            self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
         if selected_root:
             self._root = root
             if self._remote_attempted is not None:
@@ -1048,11 +1157,16 @@ class LocalCapabilities(QObject):
         self._pending_automatic = False
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)
+        if result['ok'] and value.get('missing'):
+            self._error = ("Still missing: %1" if self.b.language == "en" else "还缺这些文件：%1").replace('%1', ', '.join(value['missing']))
         if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
         if self._download_active:
-            if self._error:
+            if result['ok'] and value.get('state') == 'paused':
+                self._download_paused.add(self._download_active)
+                self._error = ''
+            elif self._error:
                 self._download_failed[self._download_active] = self._error
             self._download_active = ''
             self._download_progress.clear()

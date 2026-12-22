@@ -92,6 +92,9 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "session-capabilities.mjs").write_text("fixture")
         (source_io / "desktop-output.mjs").write_text("spool helper")
         (source_io / "skills.mjs").write_text("fixture")
+        (source_io / "database-mcp.mjs").write_text("fixture")
+        (source_io / "skills/database").mkdir(parents=True)
+        (source_io / "skills/database/SKILL.md").write_text("fixture")
         (source_io / "coordinator-skills.mjs").write_text("fixture")
         (source_io / "generation.mjs").write_text("fixture")
         for name in ("cowork-tools.mjs", "cowork-local.mjs", "quick-ocr.mjs", "cowork-subagents.mjs", "study-pdf.mjs", "pi-web-network.mjs"):

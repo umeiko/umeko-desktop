@@ -76,3 +76,5 @@
 已有的 Haidass 生图旧账号可在能力详情页选择「升级供应商」。能力管理器先下载并校验新版引擎、权重和供应商包，再更新原账号。账号设置和已下载的旧版权重保留。两版可独立安装，装齐后在生图设置里切换。BF16 三份权重压缩包合计约 4.66 GB，合并的主模型在同一能力目录额外占用约 3.44 GB。
 
 Provider 的安装、登录、模型选择和工具开关沿用 [多模态工具](generation-providers.md) 指南。内置 Haidass ASR 可通过 `plugins.installBundled` 传 `{"plugin":"haidass-asr"}` 安装。通过能力管理器部署的 Haidass 生图优先使用能力目录中与当前 Provider 版本配套的资产。手动安装的官方 Provider 优先使用用户填写的路径。网络服务的模型及账号通过「账号与供应商」管理。
+
+[Database](database.md) · `help(topic="database")`

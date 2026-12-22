@@ -14,6 +14,10 @@ on:
       - 'scripts/capture-documentation.py'
   workflow_dispatch:
     inputs:
+      database_offline:
+        description: Upload optional Database engine and embedding archives
+        type: boolean
+        default: false
       all_platforms:
         description: Build stable release platforms (macOS Intel only for versions ending in .0)
         type: boolean
@@ -141,6 +145,10 @@ jobs:
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
+            tests/database-settings.test.mjs \
+            tests/database-bridge.test.mjs \
+            tests/database-transport.test.mjs \
+            tests/database.test.mjs \
             tests/windows-sandbox-mcp.test.mjs \
             tests/mcp-connection-pool.test.mjs \
             runtime/test-plugin-session-permissions.mjs \
@@ -375,6 +383,11 @@ jobs:
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1
+      - name: Database offscreen UI
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: .venv/Scripts/python.exe tests/database_ui_offscreen.py
       - name: Verify long paths, native argv and running-tool layout
         shell: pwsh
         run: |
@@ -510,6 +523,7 @@ jobs:
             if [ "$RUNNER_OS" = Windows ]; then python_bin=.venv/Scripts/python.exe; fi
             # Linux discovery already exercised this host's native unit tests.
             if [ "$RUNNER_OS" != Linux ]; then "$python_bin" scripts/ci-native-tests.py; fi
+            if [ "$RUNNER_OS" = Windows ]; then "$python_bin" tests/database_ui_offscreen.py; fi
             "$python_bin" tests/input_method_ui_smoke.py
           }
           export -f verify_desktop
@@ -518,6 +532,43 @@ jobs:
           else
             verify_desktop
           fi
+
+      - name: Verify Database schemas against the published Windows engine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build/database-offline | Out-Null
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          $variant = ($assets | Where-Object id -eq 'data-qa-engine').variants.'windows-x64'
+          $zip = 'build/database-offline/data-qa-engine.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database engine SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath build/database-contract
+          $env:RUBIK_V030_EXE = (Resolve-Path "build/database-contract/$($variant.paths.engine)").Path
+          node --test --test-timeout=60000 --test-name-pattern="Database schemas" tests/database.test.mjs
+
+      - name: Download optional Database weights
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
+        shell: pwsh
+        run: |
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          $variant = ($assets | Where-Object id -eq 'data-qa-bge-base-zh').variants.all
+          $zip = 'build/database-offline/data-qa-bge-base-zh.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database weights SHA-256 mismatch'
+          }
+
+      - name: Upload optional Database offline archives
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Database-offline-windows-x64
+          path: build/database-offline/*.zip
+          retention-days: 7
+          compression-level: 0
 
       - name: Windows IME caret positions
         if: runner.os == 'Windows'

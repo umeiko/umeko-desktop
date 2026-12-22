@@ -6,6 +6,7 @@ Only explicit user-created provider URLs are contacted.
 from __future__ import annotations
 
 import hmac
+import secrets
 import http.client
 import ipaddress
 import json
@@ -44,9 +45,12 @@ from .reasoning_activity import ReasoningActivity
 from .thinking_formats import format_parameters, valid_format
 from umeko_provider_sdk.network import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    RequestCancellation,
+    RequestCancelled,
     SplitTimeoutHTTPHandler,
     SplitTimeoutHTTPSHandler,
     TracedResponse,
+    check_cancelled,
     network_scope,
     proxy_handler,
     set_response_timeout,
@@ -401,8 +405,7 @@ class Gateway:
         last_summary = ""
         any_retryable = False
         for index, (member, provider, model) in enumerate(candidates):
-            if cancelled.is_set():
-                raise InterruptedError("供应商请求已取消")
+            check_cancelled(cancelled)
             key = (provider["id"], model["alias"])
             effort = reconcile_effort(member.get("effort", "off"), reasoning_levels(model))
             # Only apply the shorter first-packet failover timeout when another backup candidate exists.
@@ -429,7 +432,8 @@ class Gateway:
                     yield event
                 return
             except RequestFailure as failure:
-                if cancelled.is_set() or not (failure.retryable or getattr(failure, "failover_eligible", False)):
+                check_cancelled(cancelled)
+                if not (failure.retryable or getattr(failure, "failover_eligible", False)):
                     raise
                 if failure.retryable:
                     any_retryable = True
@@ -446,6 +450,7 @@ class Gateway:
                 report = re.search(r" \[Umeko:[a-f0-9-]{36}\]$", text)
                 last_report = report[0] if report else ""
                 last_summary = text[:report.start()].strip() if report else text.strip()
+        check_cancelled(cancelled)
         detail = f"（最后一次失败：{last_summary}）" if last_summary else ""
         raise RequestFailure("模型组中的可用模型均请求失败" + detail + last_report, retryable=any_retryable)
 
@@ -500,7 +505,12 @@ class Gateway:
 
     @staticmethod
     def _completion(events):
-        data = collect_openai(events)
+        iterator = iter(events)
+        try:
+            data = collect_openai(iterator)
+        finally:
+            if hasattr(iterator, "close"):
+                iterator.close()
         msg, usage = data["choices"][0]["message"], data.get("usage", {})
         calls = [
             {"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"]),
@@ -510,6 +520,8 @@ class Gateway:
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
     def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+        cancelled = current_request_cancelled()
+        check_cancelled(cancelled)
         p, model = self.resolve(alias, provider_id)
         if title:
             # Title failures must never alter reasoning discovery or diagnostics.
@@ -528,19 +540,25 @@ class Gateway:
                     if first_packet_timeout is not None:
                         extra["first_packet_timeout"] = first_packet_timeout
                     transport = self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra)
-                    for event in normalize_openai_events(transport):
-                        if event.get('error'):
-                            raise ValueError(json.dumps(event, ensure_ascii=False))
-                        yield event
+                    try:
+                        for event in normalize_openai_events(transport):
+                            check_cancelled(cancelled)
+                            if event.get('error'):
+                                raise ValueError(json.dumps(event, ensure_ascii=False))
+                            yield event
+                    finally:
+                        transport.close()
                 image_session = (parameters or {}).get('_umeko_image_session')
                 if image_session:
                     yield from self.context_images.events(image_session, messages, records, open_events)
                 else:
                     yield from open_events(messages)
+            check_cancelled(cancelled)
             self.diagnostics.compatibility(p, request, records)
-        except (IntegrationRequired, PermissionError):
+        except (IntegrationRequired, PermissionError, RequestCancelled):
             raise
         except Exception as error:
+            check_cancelled(cancelled)
             effort = (parameters or {}).get("_umeko_reasoning_effort", (parameters or {}).get("reasoning_effort"))
             rejection = self._reasoning_rejection(p, model, effort, error, records)
             if rejection is not None:
@@ -574,6 +592,7 @@ class Gateway:
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
     def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+        cancelled = current_request_cancelled()
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
             raise ValueError("当前模型未启用视觉，请在模型配置中勾选“视觉”或切换支持图片的模型")
@@ -717,11 +736,13 @@ class Gateway:
         try:
             with compatible_open(opener, request, timeout=header_timeout, memory=None if title else self.compatibility,
                                  scope=(p['id'], base, model), automatic=() if title else automatic,
-                                 records=records, http_retries=http_retries) as response:
+                                 records=records, cancelled=cancelled, http_retries=http_retries) as response:
+                check_cancelled(cancelled)
                 try:
                     def checked_events():
                         switched_timeout = False
                         for event in response_events(response):
+                            check_cancelled(cancelled)
                             if event is None:
                                 continue
                             if hasattr(response, 'mark_event') and 'event-stream' not in response.headers.get('Content-Type', '').lower():
@@ -747,9 +768,11 @@ class Gateway:
                               else events if probe_override
                               else normalize_openai_events(events))
                     yield from stream
+                    check_cancelled(cancelled)
                     if hasattr(response, 'mark_completed'):
                         response.mark_completed()
                 except Exception as exc:
+                    check_cancelled(cancelled)
                     if hasattr(response, 'mark_failed'):
                         response.mark_failed(exc)
                     raise
@@ -802,11 +825,75 @@ class GatewayHttpServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+class ConversationGrants:
+    """Private, renewable 15-minute admission leases. Active requests stay cancellable."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.entries = {}
+
+    def issue(self, session, provider, model):
+        if not session or not model or (not provider and model != GROUP_MODEL):
+            raise ValueError("请先选择模型再发送，刚才的内容已保留。")
+        self.revoke(session)
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.entries[session] = (token, provider, model, time.monotonic() + 900, set())
+        return token
+
+    def resolve(self, token):
+        with self.lock:
+            for session, (key, provider, model, end, _) in self.entries.items():
+                if time.monotonic() < end and hmac.compare_digest(key.encode(), token.encode()):
+                    return session, provider, model
+        return None
+
+    def renew(self, session, token):
+        with self.lock:
+            row = self.entries.get(session)
+            now = time.monotonic()
+            if not row or row[0] != token or row[3] <= now:
+                return False
+            self.entries[session] = (*row[:3], now + 900, row[4])
+            return True
+
+    def cancel(self, session):
+        with self.lock:
+            row = self.entries.get(session)
+            active = tuple(row[4]) if row else ()
+        for request in active:
+            request.set()
+
+    def attach(self, session, token, request):
+        with self.lock:
+            row = self.entries.get(session)
+            if not row or row[0] != token or row[3] <= time.monotonic():
+                raise RequestCancelled()
+            self.entries[session] = (*row[:3], time.monotonic() + 900, row[4])
+            row[4].add(request)
+
+    def detach(self, session, request):
+        with self.lock:
+            if session in self.entries:
+                self.entries[session][4].discard(request)
+
+    def revoke(self, session):
+        with self.lock:
+            row = self.entries.pop(session, None)
+        if row:
+            for active in row[4]:
+                active.set()
+
+    def close(self):
+        for session in list(self.entries):
+            self.revoke(session)
+
+
 class LocalServer:
     def __init__(self, gateway, port, token="", private=False, protocols=None, host="127.0.0.1", authenticator=None):
         if host not in ("127.0.0.1", "0.0.0.0") or (private and host != "127.0.0.1"):
             raise ValueError("内核通道仅允许本机访问；代理服务只支持本机或局域网监听")
         self.gateway, self.token, self.private = gateway, token, private
+        self.data_grants = ConversationGrants()
         self.cowork_web_route = None
         self.cowork_web_tunnel = None
         self.study_tools_route = None
@@ -864,12 +951,31 @@ class LocalServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def bind_data_request(self, body):
+                if not self.data_scope:
+                    return
+                _, provider, model = self.data_scope
+                if not isinstance(body, dict):
+                    raise ValueError("Invalid request body")
+                for key in list(body):
+                    if key.startswith('_umeko_'):
+                        del body[key]
+                body["model"] = model
+                if model != GROUP_MODEL:
+                    body["_umeko_provider"] = provider
+
             def authorized(self):
+                self.data_scope = None
                 if owner.closed:
                     self.close_connection = True
                     return False
                 value = self.headers.get("Authorization", "")
                 supplied = value[7:] if value.startswith("Bearer ") else self.headers.get("x-api-key", "")
+                if owner.private and self.command == "POST" and self.path == "/v1/chat/completions" and value.startswith("Bearer "):
+                    self.data_scope = owner.data_grants.resolve(supplied)
+                    if self.data_scope:
+                        self.data_token = supplied
+                        return True
                 if owner.authenticator:
                     return owner.authenticator(supplied)
                 return bool(supplied) and hmac.compare_digest(supplied.encode("utf-8"), owner.token.encode("utf-8"))
@@ -916,6 +1022,7 @@ class LocalServer:
                     finally:
                         # Only bound reading the local request body; active streams follow the provider's idle timeout.
                         self.connection.settimeout(None)
+                    self.bind_data_request(body)
                     if scoped_request:
                         return self.respond(200, scoped_route[self.path](body))
                     if self.path == '/umeko/generate' and owner.private:
@@ -1016,7 +1123,8 @@ class LocalServer:
                     else:
                         if body.get("stream"):
                             return self.stream_events(owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters), alias, anth)
-                        result = owner.gateway.complete(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters)
+                        result = self.request_call(lambda: owner.gateway.complete(
+                            alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters))
                     self.respond(200, anthropic_response(result, body["model"]) if anth else openai_response(result, body["model"]))
                 except IntegrationRequired as exc:
                     self.respond(422 if owner.private else 503, {"error": {"type": "integration_required", "message": str(exc)}})
@@ -1026,7 +1134,7 @@ class LocalServer:
                     self.respond(503 if exc.retryable else 400, {"error": self.upstream_error(exc)})
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
                     self.respond(400, {"error": {"type": "invalid_request_error", "message": str(exc)[:300]}})
-                except ConnectionError:
+                except (ConnectionError, RequestCancelled):
                     pass
                 except Exception:
                     self.respond(502, {"error": {"type": "upstream_error", "message": "请求失败，请检查适配器或供应商配置"}})
@@ -1071,7 +1179,7 @@ class LocalServer:
                 return self.request_call(lambda: self._stream_events(events, model, anth))
 
             def request_call(self, function):
-                cancelled, finished = threading.Event(), threading.Event()
+                cancelled, finished = RequestCancellation(), threading.Event()
 
                 def disconnected():
                     # A provider can be quiet before its first token. Detect
@@ -1089,31 +1197,52 @@ class LocalServer:
                 watcher = threading.Thread(target=disconnected, daemon=True)
                 watcher.start()
                 try:
+                    if self.data_scope:
+                        owner.data_grants.attach(self.data_scope[0], self.data_token, cancelled)
                     with request_scope(cancelled):
-                        return function()
+                        try:
+                            result = function()
+                        except Exception:
+                            check_cancelled(cancelled)
+                            raise
+                        check_cancelled(cancelled)
+                        return result
                 finally:
+                    if self.data_scope:
+                        owner.data_grants.detach(self.data_scope[0], cancelled)
                     finished.set()
                     watcher.join(timeout=1)
+                    cancelled.close()
+                    if cancelled.is_set():
+                        self.close_connection = True
 
             def _stream_events(self, events, model, anth):
                 # Fetch the first event before committing a 200 response, so login errors
                 # retain their HTTP status. Later failures become explicit SSE errors.
                 iterator = iter(events)
-                first = next(iterator, None)
-                def source():
-                    if first is not None:
-                        yield first
-                    yield from iterator
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.end_headers()
+                cancelled = current_request_cancelled()
+                started = False
+
                 def event(data, kind=None):
+                    check_cancelled(cancelled)
                     raw = (f"event: {kind}\n" if kind else "") + "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
                     self.wfile.write(raw.encode())
                     self.wfile.flush()
                 try:
+                    first = next(iterator, None)
+                    check_cancelled(cancelled)
+
+                    def source():
+                        if first is not None:
+                            yield first
+                        yield from iterator
+
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    started = True
                     if anth:
                         for item in openai_events_to_anthropic(source(), model, "msg_" + uuid.uuid4().hex):
                             event(item, item["type"])
@@ -1131,10 +1260,15 @@ class LocalServer:
                                 event({**common, "choices": [{"index": 0, "delta": {}, "finish_reason": choice.get("finish_reason", "stop")}], "usage": item.get("usage", {})})
                             else:
                                 event({**item, **common})
+                        check_cancelled(cancelled)
                         self.wfile.write(b"data: [DONE]\n\n")
                 except ConnectionError:
+                    cancelled.set()
+                except RequestCancelled:
                     pass
                 except Exception as failure:
+                    if not started:
+                        raise
                     event({"type": "error", "error": self.upstream_error(failure)}, "error" if anth else None)
                 finally:
                     iterator.close() if hasattr(iterator, "close") else None
@@ -1148,6 +1282,7 @@ class LocalServer:
 
     def close(self):
         self.closed = True
+        self.data_grants.close()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=2)
