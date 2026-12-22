@@ -200,19 +200,18 @@ Window {
     flags: (Qt.platform.os === "osx" ? Qt.Dialog : Qt.Tool) | Qt.FramelessWindowHint
            | (config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
     title: I18n.t("桌面伴侣")
-    function bounds() {
-        const frame = effectivePetFrame
-        const area=pet.screenBounds(Math.round(frame.x+frame.width/2),Math.round(frame.y+frame.height/2))
-        return Qt.rect(area.x,area.y,area.width,area.height)
+    // Native geometry can change before the frame binding updates on a DPI transition.
+    function currentFrame() {
+        return externalActive ? effectivePetFrame : Qt.rect(x, y, width, height)
     }
+    function bounds() { return effectiveBounds(currentFrame()) }
     readonly property rect effectivePetFrame: externalActive
         ? Qt.rect(Number(externalAnchor.x || 0), Number(externalAnchor.y || 0),
                   Number(externalAnchor.width || petWidth), Number(externalAnchor.height || petHeight))
         : Qt.rect(x, y, width, height)
     readonly property real effectiveHeadTop: externalActive && externalAnchor.headTop !== undefined
         ? Number(externalAnchor.headTop) : baseHeadTop
-    function effectiveBounds() {
-        const frame = effectivePetFrame
+    function effectiveBounds(frame = effectivePetFrame) {
         const area = pet.screenBounds(Math.round(frame.x + frame.width / 2),
                                       Math.round(frame.y + frame.height / 2))
         return Qt.rect(area.x, area.y, area.width, area.height)
@@ -700,11 +699,11 @@ Window {
         readonly property real noticeBottom: notice ? notice.y + notice.height : 0
         function fit(opening = false) {
             if (!visible && !opening) return
-            const area = root.effectiveBounds()
+            const frame = root.currentFrame()
+            const area = root.effectiveBounds(frame)
             widthLimit = Math.max(1, area.width - 16)
             const w = taskComposer.width
             const h = taskComposer.height
-            const frame = root.effectivePetFrame
             const left = frame.x + (frame.width - w) / 2
             const top = (root.externalActive ? (reminderWindow.visible ? reminderWindow.y : headTop) : frame.y + headTop) - h - 8
             const minimum = area.y + 8
@@ -714,10 +713,11 @@ Window {
             const belowFits = below >= minimum && below <= maximum
             // Prefer above the notice; use below near the top edge. Only
             // hide the capsule if neither placement can leave it readable.
-            const preferred = (notice || reminderWindow.visible) && !aboveFits && belowFits ? below : top
+            const hasNotice = !!(notice || reminderWindow.visible)
+            const preferred = hasNotice && !aboveFits && belowFits ? below : top
             const tx = Math.round(Math.max(area.x + 8, Math.min(area.x + area.width - w - 8, left)))
             const ty = Math.round(Math.max(minimum, Math.min(maximum, preferred)))
-            taskComposer.notificationBlocked = !!notice && !aboveFits && !belowFits
+            taskComposer.notificationBlocked = hasNotice && !aboveFits && !belowFits
             if (x === tx && y === ty && width === w && height === h) return
             applyingGeometry = true
             setGeometry(tx, ty, w, h)
@@ -760,8 +760,16 @@ Window {
                         || taskComposer.activationPhase === "opening")
                     return
                 const cursor = root.pet.cursorPosition()
-                const pointerInside = cursor.x >= taskWindow.x && cursor.y >= taskWindow.y
-                    && cursor.x < taskWindow.x + taskWindow.width && cursor.y < taskWindow.y + taskWindow.height
+                const overPet = root.externalActive && cursor.x >= taskWindow.petFrame.x
+                    && cursor.y >= taskWindow.petFrame.y
+                    && cursor.x < taskWindow.petFrame.x + taskWindow.petFrame.width
+                    && cursor.y < taskWindow.petFrame.y + taskWindow.petFrame.height
+                const pointerInside = overPet || (cursor.x >= taskWindow.x && cursor.y >= taskWindow.y
+                    && cursor.x < taskWindow.x + taskWindow.width && cursor.y < taskWindow.y + taskWindow.height)
+                // Windows can leave foreground ownership with the external renderer.
+                if (root.externalActive && taskComposer.activationPhase === "awaiting_activation"
+                        && Qt.application.state !== Qt.ApplicationActive)
+                    return
                 if (!taskWindow.active && !root.active && !pointerInside && !taskInput.inputMethodComposing
                     && !taskComposer.pickingAttachment)
                     taskComposer.close()

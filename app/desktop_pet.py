@@ -1092,7 +1092,8 @@ class DesktopPet(QObject):
         if self.running or self.closed:
             return
         self.running = True
-        self.external_bridge.start()
+        if self.visible:
+            self.external_bridge.start()
         self.timer.start(self._config['sampleIntervalMs'])
         self.sample()
         self._reminders_changed()

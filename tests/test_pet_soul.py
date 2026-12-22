@@ -111,7 +111,7 @@ class PetSoulIntegrationTests(unittest.TestCase):
         self.bind()
         self.pet.handle('configureExternalCompanion', {'enabled': True})
         self.assertEqual(self.pet.config['soulPersona'], 'yanami')
-        self.pet.configure({'soulPersona': 'sakiko'})
+        self.pet.handle('configure', {'soulPersona': 'sakiko'})
         snap = self.pet.soulAction('snapshot', {})['result']
         self.assertTrue(any(row['id'] == 'sakiko' for row in snap['presets']))
         self.assertEqual(snap['soul_md'], pet_soul.SAKIKO_SOUL_MD)

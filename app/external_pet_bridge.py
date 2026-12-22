@@ -16,6 +16,7 @@ from .terminal_ipc import MAX_FRAME, encode, frames
 from .windows_job import DedicatedJob
 
 
+BRIDGE_ERROR = '连接异常，已回退内置形象'
 PREFERENCES = dict(width=420, outfit='adv_casual_spring_01', profile='poised',
                    timeofday='auto', autoMask=False)
 DEFAULTS = dict(enabled=False, python='', root='', soulExpressionEnabled=True, **PREFERENCES)
@@ -119,7 +120,7 @@ class ExternalPetBridge(QObject):
             self._ui_enabled = patch['enabled']
             if not self._ui_enabled:
                 self.close()
-                self.last_error = ''
+                self._clear_error()
             elif self.pet.visible:
                 self.start()
         self.refresh()
@@ -204,6 +205,7 @@ class ExternalPetBridge(QObject):
             self.pet.register_external_voice_pack(self.root)
             self.timeout.stop()
             self.phase = 'active'
+            self._clear_error()
             self.pet._set_external_active(True)
             self.refresh()
             if self.pet.event_voice_pack() and not self.pet._voice.is_busy():
@@ -252,6 +254,8 @@ class ExternalPetBridge(QObject):
 
     def _action(self, msg):
         pet, kind = self.pet, msg['kind']
+        if kind in ('configure', 'local_pref') and not isinstance(msg.get('patch'), dict):
+            return
         if kind in ('open_composer', 'drop_files'):
             if not pet.assistantStatus.get('bound'):
                 return
@@ -285,7 +289,7 @@ class ExternalPetBridge(QObject):
             self.refresh()
         elif kind == 'configure':
             patch = msg['patch']
-            if isinstance(patch, dict) and patch.keys() <= {
+            if patch.keys() <= {
                     'alwaysOnTop', 'paused', 'speechSoundEnabled', 'speechVoiceMode'}:
                 pet.configure(patch)
         elif kind == 'interact':
@@ -302,8 +306,14 @@ class ExternalPetBridge(QObject):
                 self._save(prefs)
                 self.refresh()
 
+    def _clear_error(self):
+        self.last_error = ''
+        if self.pet.last_error == BRIDGE_ERROR:
+            self.pet.last_error = ''
+
     def _fail(self, reason):
-        self.last_error = self.pet.last_error = reason
+        self.last_error = reason
+        self.pet.last_error = BRIDGE_ERROR
         self._dispose()
 
     def close(self):

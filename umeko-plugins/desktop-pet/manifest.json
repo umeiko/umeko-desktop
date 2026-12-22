@@ -127,6 +127,7 @@
               "minimum": 3000,
               "maximum": 30000
             },
+            "soulPersona": {"type": "string", "enum": ["yanami", "komari", "tiara", "sakiko", "companion", "custom"]},
             "soulEnabled": {
               "type": "boolean"
             },

@@ -74,6 +74,7 @@ def launch(tmp_path, monkeypatch):
         assert bridge.process, bridge.last_error
         return bridge, bridge.process
 
+    start.bridge = bridge
     yield start
     manager.close()
 
@@ -90,6 +91,23 @@ def wait_for(bridge, signal):
 
 def received(tmp_path):
     return [json.loads(line) for line in (tmp_path / 'received').read_text().splitlines()]
+
+
+def test_hidden_start_then_show(launch, monkeypatch):
+    bridge = launch.bridge
+    pet = bridge.pet
+    monkeypatch.setenv('CLIENT_MODE', 'normal')
+    pet.stop()
+    pet.configure({'visible': False})
+    with monkeypatch.context() as guard:
+        guard.setattr('app.external_pet_bridge.subprocess.Popen',
+                      lambda *a, **kw: pytest.fail('hidden pet launched a subprocess'))
+        pet.start()
+    assert bridge.phase == 'closed' and bridge.process is None
+    bridge._fail('prior failure')
+    pet.configure({'visible': True})
+    wait_for(bridge, pet.externalActiveChanged)
+    assert bridge.phase == 'active' and pet.last_error == ''
 
 
 def test_handshake_delta_disconnect(launch, tmp_path):
@@ -176,11 +194,22 @@ def test_ui_preferences_volume_and_preview(tmp_path, monkeypatch):
         pet.configure({'visible': False})
         pet.handle(method, {'enabled': True})
         assert bridge.phase == 'closed' and not bridge.last_error
+        reason = f"{tmp_path}/root/python/external-companion.json"
+        def fail_launcher(cfg):
+            raise OSError(reason)
+        monkeypatch.setattr(bridge, '_launcher', fail_launcher)
         pet.configure({'visible': True})
         assert bridge.phase == 'closed' and bridge.last_error and not pet.externalActive
-        assert str(tmp_path) not in json.dumps(bridge.status())
+        assert reason in bridge.last_error
+        status = pet.status()
+        assert status['state']['error'] == '连接异常，已回退内置形象'
+        for error in (status['externalCompanion']['lastError'], status['state']['error']):
+            assert all(token not in error for token in (str(tmp_path), 'root', 'python', 'external-companion.json'))
+        for kind in ('local_pref', 'configure'):
+            bridge._action(dict(kind=kind, patch=[]))
+            bridge._action(dict(kind=kind))
         pet.handle(method, {'enabled': False})
-        assert not bridge.status()['enabled']
+        assert not bridge.status()['enabled'] and not pet.last_error
         saved = []
         monkeypatch.setattr(pet.b, 'saveDesktopSettings', saved.append, raising=False)
         for pct in (True, -1, 101, 30):

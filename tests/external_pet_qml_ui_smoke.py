@@ -57,6 +57,9 @@ class StubAssistant:
         return {"enabled": False, "degraded": True, "state": {},
                 "memories": [], "thoughts": [], "diary": []}
 
+    def apply_soul_persona(self, persona, previous_persona):
+        pass
+
     def reconcile(self):
         return None
 
@@ -98,6 +101,17 @@ try:
     assert composer.property("activationPhase") in ("active", "awaiting_activation")
     assert evaluate(task_window, "transientParent === null")
     assert abs(task_window.property("x") + task_window.property("width") / 2 - 330) <= 1
+
+    # Offscreen Qt owns this focus change. Supply coordinates without moving the cursor.
+    from unittest.mock import patch
+    with patch.object(pet, "cursorPosition", return_value={"x": 330, "y": 700}):
+        main.requestActivate()
+        wait(lambda: not task_window.isActive(), "offscreen focus did not leave composer")
+        composer.setProperty("activationPhase", "awaiting_activation")
+        QTest.qWait(1500)
+        assert not task_window.isActive() and composer.property("desiredOpen")
+        task_window.requestActivate()
+        wait(lambda: composer.property("activationPhase") == "active", "activation failed")
 
     # The external drop action uses DesktopPet's normal attachment path.
     dropped = Path(profile.name) / "drop.txt"
@@ -144,6 +158,14 @@ try:
     wait(lambda: evaluate(settings, 'ext.width === 500'), "settings RPC did not update width")
     for name in ("ExternalWidthSlider", "ExternalSoulExprSwitch", "SwitchSakikoPersonaButton"):
         assert settings.findChild(QObject, "desktopPet" + name) is not None
+    pet.ui("hide", {})
+    evaluate(settings, 'call("configureExternalCompanion", {enabled: true})')
+    wait(lambda: evaluate(settings, "ext.enabled"), "external settings disabled")
+    assert pet.config["soulPersona"] != "sakiko"
+    evaluate(settings.findChild(QObject, "desktopPetSwitchSakikoPersonaButton"), "clicked()")
+    wait(lambda: settings.property("selectedSoulPersona") == "sakiko" or settings.property("error"), "switch failed")
+    assert not settings.property("error"), settings.property("error")
+    assert pet.config["soulPersona"] == "sakiko"
 finally:
     pet.ui("hide", {})
     for identifier in list(backend.desktopPlugins.workers):
