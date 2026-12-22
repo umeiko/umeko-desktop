@@ -309,11 +309,16 @@ class PiControllerMixin:
             # The next explicit command can still take the ordinary cold path.
             self._pool.retire(record)
 
-    def _pi_command_payload(self, record, action, **values):
-        return {"type": action, "model": record.model or self.store.data["selectedModel"],
-                "reasoningEffort": record.reasoning_effort, **values,
-                "systemPromptEnabled": self._desktop_plugins.system_prompt_enabled(record),
-                "widgetPrompts": self._desktop_plugins.prompt_sources(record)}
+    def _pi_command_payload(self, record, action, plugin_policy=None, **values):
+        payload = {"type": action, "model": record.model or self.store.data["selectedModel"],
+                   "reasoningEffort": record.reasoning_effort, **values}
+        if plugin_policy and plugin_policy.get('isolatedContext'):
+            payload.update(skillsEnabled=False, agent={**self.store.data['agent'], 'instructions': ''},
+                           systemPromptEnabled=False, widgetPrompts=[])
+        else:
+            payload.update(systemPromptEnabled=self._desktop_plugins.system_prompt_enabled(record),
+                           widgetPrompts=self._desktop_plugins.prompt_sources(record))
+        return payload
 
     def _start_pi(self, record, payload, plugin_policy=None):
         if record.external_pi:
@@ -417,6 +422,9 @@ class PiControllerMixin:
             if group is not None:
                 payload["models"].append(group)
         if plugin_policy:
+            if plugin_policy.get('isolatedContext'):
+                payload.update(skillsEnabled=False, agent={**agent, 'instructions': ''},
+                               systemPromptEnabled=False, widgetPrompts=[])
             payload.update(pluginSessionPolicy=plugin_policy,
                 permissionMode=plugin_policy['mode'], dangerousAllowed=False,
                 models=[model for model in payload['models'] if model['id'] == plugin_policy['model']])
@@ -503,7 +511,7 @@ class PiControllerMixin:
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
         record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
-        payload = self._pi_command_payload(record, action, **values)
+        payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
         if plugin_policy:
             payload.pop("quoteMem", None)
         try:

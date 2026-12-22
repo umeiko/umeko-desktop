@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -95,4 +95,26 @@ test('trusted direct IM exposes only its own channel alongside desktop tools', (
     imTurn: 'b'.repeat(32), imWidget: 'sample', imInteractive: true, directImPrompt: 'Use own_reply'}));
   for (const name of [...desktop, 'own_reply']) assert.ok(tools.includes(name), name);
   assert.ok(!tools.includes('other_reply') && !tools.includes('IM_reply'));
+}));
+
+test('isolated plugin ignores project and user resources on startup and refresh', () => withBridge(async ({workspace, options, send}) => {
+  const project = join(workspace, '.pi');
+  const skill = join(options.agentDir, 'skills', 'sample');
+  const marker = join(workspace, 'extension-loaded');
+  mkdirSync(project);
+  mkdirSync(skill, {recursive: true});
+  writeFileSync(join(workspace, 'AGENTS.md'), 'project-context-marker');
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: sample\ndescription: user-skill-marker\n---\nUser skill');
+  writeFileSync(join(project, 'settings.json'), JSON.stringify({extensions: ['./sample.mjs']}));
+  writeFileSync(join(project, 'sample.mjs'), `import {writeFileSync} from 'node:fs';
+    export default () => writeFileSync(${JSON.stringify(marker)}, 'loaded');`);
+  const context = {agent: {instructions: 'instruction-marker'}, skillsEnabled: true,
+    systemPromptEnabled: true, widgetPrompts: [{id: 'sample', name: 'Sample', text: 'widget-marker'}]};
+  for (const input of [{...options, pluginSessionPolicy: {isolatedContext: true, allowedTools: [], mode: 'ask'}}, {}]) {
+    const body = await send({...input, ...context});
+    assert.deepEqual(names(body), []);
+    assert.doesNotMatch(JSON.stringify(body.messages),
+      /project-context-marker|user-skill-marker|instruction-marker|widget-marker|Umeko owns providers|The local operating system is Windows/);
+    assert.equal(existsSync(marker), false);
+  }
 }));

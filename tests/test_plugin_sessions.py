@@ -199,6 +199,22 @@ class PluginSessionTests(unittest.TestCase):
         self.assertEqual(record.reasoning_effort, 'medium')
         self.assertEqual(self.b.store.data['sessionMeta'][record.id]['reasoningEffort'], 'medium')
 
+    def test_isolated_context_requires_explicit_boolean_and_clears_prompt(self):
+        profile = self.reasoning_profile()
+        record = self.b._pool.find(self.acquire()['sessionId'])
+        self.assertFalse(session_policy(self.b, record)['isolatedContext'])
+        profile['isolatedContext'] = 'false'
+        with self.assertRaises(ValueError):
+            session_policy(self.b, record)
+        profile['isolatedContext'] = True
+        policy = session_policy(self.b, record)
+        self.b.store.data['agent']['instructions'] = 'desktop only'
+        payload = self.b._pi_command_payload(record, 'prompt', plugin_policy=policy)
+        self.assertEqual(payload['agent']['instructions'], '')
+        self.assertFalse(payload['skillsEnabled'])
+        self.assertFalse(payload['systemPromptEnabled'])
+        self.assertEqual(payload['widgetPrompts'], [])
+
     def test_missing_profile_effort_inherits_desktop_then_off(self):
         profile = self.reasoning_profile()
         profile.pop('reasoningEffort')

@@ -146,7 +146,7 @@ export async function prepareNativeSettings(Pi, input) {
 async function prepareLocalSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
-  if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
+  if (agent.safeMode || input.pluginSessionPolicy?.isolatedContext) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
   // A remote project's cwd is a local mirror folder, not the project: Pi must not
   // read its .pi folder or treat local folders above it as project folders. The
   // server project's resources come from remote-project-resources.mjs instead.
@@ -227,7 +227,7 @@ export async function sessionExtensionPaths(Pi,input,settings) {
 }
 export async function sessionResourceSettings(Pi, input, native) {
   const overrides = input.sessionExtensions;
-  if (input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
+  if (input.pluginSessionPolicy?.isolatedContext || input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
   const rows = await discover(Pi, input, native);
   const selected = rows.filter(row=>typeof overrides[row.path] === "boolean");
   if(!selected.length) return native;

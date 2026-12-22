@@ -69,6 +69,9 @@ def session_policy(backend, record):
     routed, _ = backend.gateway.resolve(model)
     if resolved['id'] != routed['id']:
         raise ValueError('Use a unique desktop model alias for this profile provider')
+    isolated = profile.get('isolatedContext', False)
+    if not isinstance(isolated, bool):
+        raise ValueError('The profile isolatedContext must be a boolean')
     tools = profile.get('tools', [])
     if not isinstance(tools, list) or any(not isinstance(name, str) or not name or len(name) > 256 for name in tools):
         raise ValueError('The profile tools must be exact tool names')
@@ -82,7 +85,7 @@ def session_policy(backend, record):
         mode = 'ask'
     return {'workspace': workspace, 'model': model, 'provider': resolved['id'],
         'reasoningEffort': _profile_effort(backend, profile, model, resolved['id']),
-        'allowedTools': list(dict.fromkeys(tools)), 'mode': mode,
+        'allowedTools': list(dict.fromkeys(tools)), 'mode': mode, 'isolatedContext': isolated,
         'allowApprovals': profile.get('allowApprovals') is True}
 
 

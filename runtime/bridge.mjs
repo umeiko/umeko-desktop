@@ -1157,7 +1157,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const scoped = profile ? coworkSubagentResources(profile) : undefined;
   const storedPrompt = context?.systemPrompt?.replace(
     "完成任务后，如有需要，请使用 notify_parent 工具向主智能体简要汇报结果。", SUBAGENT_COMPLETION_HINT);
-  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,remoteProject:remoteProject && (remoteProject.resources || {})});
+  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,pluginSessionPolicy:config.pluginSessionPolicy,remoteProject:remoteProject && (remoteProject.resources || {})});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
   const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
   // New children persist their exact resolved prompt and allowlist. Older
@@ -1242,7 +1242,16 @@ async function restoreSubagentSession(child, context, customTools) {
 }
 
 let closePiWebNetwork;
+function isolatePluginContext(input) {
+  input.skillsEnabled = false;
+  input.agent = {...input.agent, instructions: ""};
+  input.systemPromptEnabled = false;
+  input.widgetPrompts = [];
+}
+
 async function init(input) {
+  const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
+  if (isolatedPlugin) isolatePluginContext(input);
   config = input;
   if (closePiWebNetwork) await closePiWebNetwork();
   const codingWeb = !sideWorker && input.webToolScope && {gateway:input.gateway, token:input.token, scope:input.webToolScope};
@@ -1324,10 +1333,10 @@ async function init(input) {
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
     // Load normal Pi settings/resources without importing auth.json or models.json.
     if (remoteProject) await remoteProject.load();
-    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, remoteProject: remoteProject && (remoteProject.resources || {}) });
+    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, pluginSessionPolicy: input.pluginSessionPolicy, remoteProject: remoteProject && (remoteProject.resources || {}) });
     const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
     const nativeSettings = settingsManager.getSettings();
-    let selectedExtensions = input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
+    let selectedExtensions = !isolatedPlugin && input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
       await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : null;
     const childHasExternal = coworkProfiles?.some(profile => Object.values(profile.toolOwners || {}).some(owner => isAbsolute(owner)));
     let ordinary = selectedExtensions;
@@ -1353,10 +1362,10 @@ async function init(input) {
       defaultTools: [...new Set([...nativeTools, ...(remoteWorkspaceEnabled ? remoteTools : []), ...(settingsManager.getDefaultTools() || [])])],
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
-    }, { projectTrusted: !input.agent?.safeMode });
+    }, { projectTrusted: !input.agent?.safeMode && !isolatedPlugin });
     if (remoteProject) settings.setProjectTrusted(false);
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
-    const desktopControlPrompt = input.imChannel ? false : restrictedCowork
+    const desktopControlPrompt = input.imChannel || input.pluginSessionPolicy ? false : restrictedCowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
       : input.globalCoordinator || toolSelection(input.piCapabilities, { name: UMEKO_TOOL, source: "builtin:umeko-control" });
     const piPrompt = desktopControlPrompt && canRunPiCommand() ? DESKTOP_PI_PROMPT + " " : "";
@@ -1369,7 +1378,8 @@ async function init(input) {
       "Known other members (names are display labels, use their IDs): " + JSON.stringify(input.sessionGroup),
     ].join(" ") : "";
     const sidePrompt = sideWorker ? SIDE_IDENTITY : "";
-    const shellPrompt = process.platform === "win32" ? [
+    const allowShellPrompt = !isolatedPlugin || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
+    const shellPrompt = allowShellPrompt && process.platform === "win32" ? [
       "The local operating system is Windows.",
       settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
       shellHints("bash"), shellHints("powershell"),
@@ -1386,14 +1396,14 @@ async function init(input) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
-    const skillOptions = coordinatorSkills ? null : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
+    const skillOptions = coordinatorSkills || isolatedPlugin ? null : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
     const services = await Pi.createAgentSessionServices({ cwd, agentDir, modelRuntime, settingsManager,
       resourceLoaderOptions: {
         extensionsOverride: promptController.extensionsOverride,
-        ...(input.agent?.safeMode || input.globalCoordinator ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        ...(isolatedPlugin || input.agent?.safeMode || input.globalCoordinator ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
           additionalExtensionPaths: builtins.map(name => "builtin:" + name) } : {}),
         ...(coordinatorSkills ? coordinatorSkills.resourceOptions : skillOptions),
-        ...(remoteProject && !coordinatorSkills ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
+        ...(remoteProject && !coordinatorSkills && !isolatedPlugin ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions} : {}),
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
@@ -2143,6 +2153,7 @@ async function execute(input) {
     else if (input.targetFile && resolve(input.targetFile) !== resolve(runtime.session.sessionManager.getSessionFile() || ".")) await runtime.switchSession(input.targetFile);
     if (run.cancelled) return;
     if (input.type === "prompt" || input.type === "mcp-command") blockedSessions.delete(runtime.session);
+    if (config.pluginSessionPolicy?.isolatedContext) isolatePluginContext(input);
     if (typeof input.systemPromptEnabled === "boolean") config.systemPromptEnabled = input.systemPromptEnabled;
     if (Array.isArray(input.widgetPrompts)) config.widgetPrompts = input.widgetPrompts;
     const promptController = promptControllers.get(runtime.session);
