@@ -80,6 +80,62 @@ class VoiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_pack(archive, self.path / 'large')
 
+    def test_external_studio_manifest_and_event_route(self):
+        root = Path(os.environ.get(
+            'SAKIKO_LIVE2D_ROOT',
+            Path(__file__).resolve().parents[2] / 'sakiko-live2d'))
+        manifest = root / 'bundled_assets' / 'voice_pack' / 'sakiko_studio' / 'manifest.json'
+        if not manifest.is_file():
+            self.skipTest('sakiko studio bundle is not available')
+        pack = self.pet.register_external_voice_pack(root)
+        self.assertEqual(len(pack.items), 88)
+        from app.pet_voice import decoder_available, decode_audio
+        self.assertTrue(decoder_available())
+        for row in pack.items.values():
+            self.assertTrue(decode_audio(row['path'].read_bytes()), row['id'])
+        self.pet.start()
+        self.pet._set_external_active(True)
+        with patch.object(self.pet._voice, 'play_clip', return_value=[0]) as play:
+            self.assertTrue(self.pet.play_event('tap'))
+            self.assertEqual(play.call_args.args[0]['category'], 'poke_mild')
+        self.pet.configure({'speechVoiceMode': 'off'})
+        self.assertFalse(self.pet.play_event('tap'))
+
+    def test_external_assistant_arbitration_and_clock(self):
+        root = Path(__file__).resolve().parents[2] / 'sakiko-live2d'
+        if not root.is_dir():
+            self.skipTest('needs sibling Sakiko checkout')
+        pet = self.pet
+        pet.start()
+        pet.register_external_voice_pack(root)
+        pet._set_external_active(True)
+        pet.configure({'speechSoundEnabled': True, 'speechEngine': 'bibibobo'})
+        messages = []
+        pet.externalCaptionSync.connect(messages.append)
+        with patch.dict(os.environ, UMEKO_PET_TEST_MUTE='1'):
+            self.assertTrue(pet.play_event('tap'))
+            self.wait(lambda: bool(messages))
+            self.assertEqual(messages[0]['source'], 'studio')
+            self.assertIn(messages[0]['itemId'], pet.event_voice_pack().items)
+            pet.setAssistantCaptionActive(True)
+            reply = 'A free-form reply'
+            with patch.object(pet.event_voice_pack(), 'select', side_effect=AssertionError):
+                pet.speakReply(reply, pet.speechBoundaries(reply))
+                start = messages[-1]
+                self.assertEqual(start['source'], 'bibibobo')
+                self.assertTrue(start['envelope'])
+                self.assertEqual(start['text'], reply)
+                pet.interact('tap')
+                pet.interact('hover')
+                pet.notifyDragReturn()
+                self.assertIs(start, messages[-1])
+                self.wait(lambda: messages[-1]['phase'] == 'sync')
+                pet.configure({'speechSoundEnabled': False})
+                self.assertEqual(messages[-1]['phase'], 'cancel')
+                self.assertEqual(messages[-1]['utteranceId'], start['utteranceId'])
+                pet._sync_external_presentation()
+                self.assertEqual(messages[-1]['phase'], 'cancel')
+
     def test_undeclared_data_and_corrupt_voice(self):
         for extra in ('README.md', 'LICENSE.txt', '.DS_Store'):
             dest = self.path / (extra + '-dest')

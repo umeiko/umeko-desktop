@@ -65,6 +65,32 @@ if sys.platform == "win32":
         return job
 
 
+class DedicatedJob:
+    """One companion tree. CreateJobObjectW(NULL, NULL) creates a private,
+    non-inheritable handle, independent of the shared managed-child job.
+    """
+
+    def __init__(self):
+        self._handle = (create_kill_on_close_job(allow_breakaway=False)
+                        if sys.platform == "win32" else None)
+
+    def assign_pid(self, pid):
+        if not self._handle or type(pid) is not int or not 0 < pid <= 0xffffffff:
+            return False
+        process = open_process(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
+        if not process:
+            return False
+        try:
+            return bool(assign_job(self._handle, process))
+        finally:
+            close_handle(process)
+
+    def close(self):
+        if self._handle:
+            close_handle(self._handle)
+            self._handle = None
+
+
 def _get_managed_job():
     """Return the non-inheritable Job owned by this host for managed children."""
     global _managed_job, _managed_job_unavailable
