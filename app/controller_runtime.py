@@ -803,6 +803,7 @@ class PiControllerMixin:
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
+            return
         if kind == "quotemem_injected":
             self._quote_mem.record_injection(record, event)
             return

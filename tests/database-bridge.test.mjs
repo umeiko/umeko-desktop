@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const bridge = join(root, 'runtime/releases/coding-1.5.2/bridge.mjs');
 const dummy = fileURLToPath(new URL('./database-dummy.mjs', import.meta.url));
 
-async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
+async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', options = {}) {
   const work = mkdtempSync(join(tmpdir(), 'database-bridge-'));
   const agentDir = join(work, 'agent');
   mkdirSync(agentDir, { recursive: true });
@@ -49,7 +49,7 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
   const init = { type: 'inspect', gateway, token: 'fixture',
     workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
     models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {}, piCapabilities: {},
-    windowsSandbox: {}, databaseInstalled: true, databaseEnabled, skillsEnabled: false };
+    windowsSandbox: {}, databaseInstalled: true, databaseEnabled, skillsEnabled: false, ...options };
   const initial = await command(init);
   const ready = initial.find(event => event.type === 'ready');
   assert.ok(ready, JSON.stringify(initial));
@@ -59,6 +59,31 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
 }
 
 function databaseTools(state) { return state.resources.tools.filter(name => name.startsWith('mcp__umeko_database__')); }
+
+for (const [label, options] of [
+  ['remote workspace', { remoteWorkspace: { environment: 'ssh', remotePath: '/srv/proj' } }],
+  ['External Pi', { externalPi: true }],
+]) {
+  test(`real bridge excludes Database and ignores enable controls for ${label}`, async t => {
+    const fixture = await launch(t, true, undefined, { ...options, databaseSkill: { enabled: true } });
+    function assertExcluded(state) {
+      assert.deepEqual(databaseTools(state), []);
+      assert.ok(!state.resources.extensions.some(ext => ext.name === 'database-mcp' || ext.path.includes('database-mcp')));
+      assert.ok(!state.resources.mcp.some(server => server.name === 'umeko_database'));
+      assert.ok(!state.resources.skills.some(skill => skill.name === 'database'));
+    }
+    assertExcluded(fixture.state);
+    fixture.send({ type: 'database_set_enabled', enabled: true, sessionId: fixture.sessionId });
+    const events = await fixture.command({ type: 'inspect' });
+    assertExcluded(events.find(event => event.type === 'state'));
+  });
+}
+
+test('real bridge treats empty remote workspace metadata as local', async t => {
+  const fixture = await launch(t, true, undefined, { remoteWorkspace: {} });
+  assert.equal(databaseTools(fixture.state).length, 4);
+  assert.ok(fixture.state.resources.skills.some(skill => skill.name === 'database'));
+});
 
 test('real bridge registers Database and injects its skill with skill-manager disabled', async t => {
   const fixture = await launch(t, true);

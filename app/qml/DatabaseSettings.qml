@@ -16,7 +16,7 @@ Item {
         projectId = projects.find(item => item.id === db?.workspaceScopeId)?.id || projects[0]?.id || ""
     }
     Component.onCompleted: selectProject()
-    onProjectsChanged: selectProject()
+    onProjectsChanged: if (!projectId || !projects.some(item => item.id === projectId)) selectProject()
     Connections { target: backend; function onWorkspaceChanged() { root.selectProject() } }
     implicitHeight: supported ? body.implicitHeight : unsupported.implicitHeight
     FileDialog {
@@ -88,7 +88,7 @@ Item {
                     model: ["data-qa-engine", "data-qa-bge-base-zh"]
                     RowLayout {
                         required property string modelData
-                        readonly property var asset: root.capabilities.displayAssets.find(a => a.id === modelData)
+                        readonly property var asset: (root.capabilities?.displayAssets || []).find(a => a.id === modelData)
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true

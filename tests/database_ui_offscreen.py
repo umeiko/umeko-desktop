@@ -179,6 +179,9 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertEqual(window.property("settingsTab"), 15)
         self.assertEqual(self._find("workspacePageTitle").property("text"), "Database")
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
+        window.settings(0)
+        self._find("settingsPage").openDatabaseSettings()
+        self.assertEqual(window.property("settingsTab"), 15)
         for term in ("Database", "Excel"):
             window.settings(0)
             QTest.qWait(150)
@@ -237,20 +240,69 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             self.assertEqual(settings.property("projectId"), b.database.projects[0]["id"])
             self.assertEqual(self._find("databaseProjectSelector").property("currentIndex"), 0)
         b.database.changed.emit()
+        b.workspaceChanged.emit()
+        active, second = b.database.projects
+        self.assertEqual(active["id"], b.database.workspaceScopeId)
+        picker = self._find("databaseProjectSelector")
+        picker.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key_Down)
+        self.assertEqual(settings.property("projectId"), second["id"])
+        b.database.changed.emit()
+        self.assertEqual(settings.property("projectId"), second["id"])
+        self.assertEqual(picker.property("currentIndex"), 1)
+        b.workspaceChanged.emit()
+        self.assertEqual(settings.property("projectId"), active["id"])
         toggle = self._find("databaseDefaultSwitch")
         QTest.qWait(450)
         self.assertTrue(toggle.property("checked"))
         self._click(toggle)
         self.assertFalse(b.database.defaultEnabled)
         self._click(toggle)
-        popup = settings.findChild(QObject, "databaseDeleteDialog")
-        popup.openFor({"source_id": "fixture", "name": "fixture"})
+        home = b.database.daemon.home
+        home.mkdir(parents=True, exist_ok=True)
+        scopes = {
+            "global": [{"source_id": "sales", "name": "sales.xlsx", "state": "ready",
+                        "tables": [{"name": "Sales", "row_count": 120, "columns": [{"name": "total", "type": "REAL"}]}]}],
+            active["id"]: [{"source_id": "orders", "name": "orders.csv", "state": "learning", "progress": 0.45}],
+        }
+        (home / "bridge.json").write_text(json.dumps({"scopes": scopes}), encoding="utf-8")
+        b.database.sourcesChanged.emit()
+
+        def source_cards(container):
+            def find_card(name):
+                stack = [container]
+                while stack:
+                    item = stack.pop()
+                    if item.objectName() == name:
+                        return item
+                    stack.extend(item.childItems())
+                self.fail(name)
+
+            QTest.qWait(350)
+            ready = find_card("databaseSource_global_sales")
+            learning = find_card("databaseSource_project_orders")
+            self.assertTrue(ready.isVisible() and learning.isVisible())
+            self.assertTrue({"sales.xlsx", "已就绪"}.issubset(self._all_text(ready)))
+            self.assertTrue({"orders.csv", "学习中 45%"}.issubset(self._all_text(learning)))
+            progress = learning.findChild(QObject, "databaseSourceProgress")
+            self.assertTrue(progress.isVisible() and progress.width() > 0)
+            self.assertAlmostEqual(progress.property("value"), 0.45)
+            return ready
+
+        card = source_cards(settings)
+        preview("database-zh-installed-sources")
+        with patch.object(b.database, "rebuildSource") as rebuild:
+            self._click(card.findChild(QObject, "databaseRowRebuild"))
+            rebuild.assert_called_once_with("sales", "global", "global")
+        self._click(card.findChild(QObject, "databaseRowDelete"))
+        popup = next(p for p in settings.findChildren(QObject, "databaseDeleteDialog") if p.property("visible"))
         self._wait(lambda: popup.property("opened") and not popup.property("animating"), "popup")
-        self.assertAlmostEqual(popup.property("x") + popup.property("width") * popup.property("scale") / 2, window.width() / 2, delta=1)
-        self.assertAlmostEqual(popup.property("y") + popup.property("height") * popup.property("scale") / 2, window.height() / 2, delta=1)
+        self.assertAlmostEqual(popup.property("x") + popup.property("width") / 2, window.width() / 2, delta=1)
+        self.assertAlmostEqual(popup.property("y") + popup.property("height") / 2, window.height() / 2, delta=1)
+        preview("database-zh-delete-popup")
         with patch.object(b.database, "deleteSource") as delete:
             self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
-            delete.assert_called_once()
+            delete.assert_called_once_with("sales", "global", "global")
         QTest.qWait(400)
         window.setProperty("page", "chat")
         QTest.qWait(450)
@@ -272,6 +324,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self._click(self._find("databasePaneSessionSwitch"))
         self.assertTrue(b.database.sessionEnabled)
         pane = self._find("databasePane")
+        source_cards(pane)
         self.assertTrue({"当前会话", "当前项目", "全局", "SQL 回溯"}.issubset(self._all_text(pane)))
         self._click(self._find("databaseTab_1"))
         for status, token in (("failed", "danger"), ("success", "accent")):

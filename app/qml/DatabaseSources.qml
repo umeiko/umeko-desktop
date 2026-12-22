@@ -31,6 +31,7 @@ Item {
             model: root.rows
             delegate: Frame {
                 id: sourceCard
+                objectName: "databaseSource_" + root.scope + "_" + modelData.source_id
                 required property var modelData
                 width: content.width
                 padding: 14
@@ -49,6 +50,7 @@ Item {
                     }
                     ProgressBar {
                         id: progressBar
+                        objectName: "databaseSourceProgress"
                         Layout.fillWidth: true; visible: root.progress(sourceCard.modelData) > 0 && root.progress(sourceCard.modelData) < 1; value: root.progress(sourceCard.modelData)
                         padding: 0
                         background: Rectangle { implicitHeight: 5; radius: 3; color: Theme.accentBg }
@@ -66,8 +68,8 @@ Item {
                     RowLayout { Layout.fillWidth: true; spacing: 6
                         ActionButton { text: sourceCard.expanded ? I18n.t("收起表结构") : I18n.t("查看表结构"); quiet: true; glyph: root.width < 540 ? "" : sourceCard.expanded ? "chevron-up" : "chevron-down"; onClicked: sourceCard.expanded = !sourceCard.expanded }
                         Item { Layout.fillWidth: true }
-                        ActionButton { visible: root.canEdit; text: I18n.t("刷新重建"); quiet: true; glyph: root.width < 540 ? "" : "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
-                        ActionButton { visible: root.canEdit; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: root.width < 540 ? "" : "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
+                        ActionButton { objectName: "databaseRowRebuild"; visible: root.canEdit; text: I18n.t("刷新重建"); quiet: true; glyph: root.width < 540 ? "" : "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
+                        ActionButton { objectName: "databaseRowDelete"; visible: root.canEdit; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: root.width < 540 ? "" : "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
                     }
                     ColumnLayout { visible: sourceCard.expanded; Layout.fillWidth: true; spacing: 5
                         Repeater { model: sourceCard.modelData.tables || []
@@ -86,6 +88,19 @@ Item {
             }
         }
         Text { visible: root.rows.length === 0; width: parent.width; text: root.emptyText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; topPadding: 12; bottomPadding: 12 }
+    }
+    function progress(source) {
+        const value = Number(source.pending_rebuild?.progress ?? source.progress ?? 0)
+        return value > 1 ? value / 100 : Math.max(0, value)
+    }
+    function statusText(source) {
+        const p = Math.round(progress(source) * 100)
+        const state = source.pending_rebuild ? "rebuilding" : source.state || ""
+        const labels = {received: I18n.t("等待学习"), reading: I18n.t("读取中 %1%").arg(p), learning: I18n.t("学习中 %1%").arg(p), rebuilding: I18n.t("重建中 %1%").arg(p), paused: I18n.t("已暂停"), ready: I18n.t("已就绪"), failed: I18n.t("失败")}
+        return labels[state] || state || I18n.t("等待学习")
+    }
+    function rebuild(source) {
+        if (manager && typeof manager.rebuildSource === "function") manager.rebuildSource(source.source_id, root.scope, root.scopeId)
     }
     PidPopup {
         id: confirmDelete
@@ -127,7 +142,8 @@ Item {
                     destructive: true
                     text: I18n.t("删除数据源")
                     onClicked: {
-                        root.manager.deleteSource(confirmDelete.source.source_id, root.scope, root.scopeId)
+                        if (root.manager && typeof root.manager.deleteSource === "function" && confirmDelete.source?.source_id)
+                            root.manager.deleteSource(confirmDelete.source.source_id, root.scope, root.scopeId)
                         confirmDelete.close()
                     }
                 }

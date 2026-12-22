@@ -38,8 +38,8 @@ Item {
         Qt.callLater(() => {
             multimodalSettings.kind = kind || ""
         })
-    function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
     }
+    function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
     function openTranscriptionSettings() {
         openMultimodalCategory("transcription")
     }

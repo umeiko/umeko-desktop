@@ -48,7 +48,6 @@ var strings = {
   "学习中 %1%": "Indexing %1%",
   "重建中 %1%": "Rebuilding %1%",
   "已暂停": "Paused",
-  "失败": "Failed",
   "查看表结构": "Tables & columns",
   "收起表结构": "Hide schema",
   "%1 张表": "%1 tables",

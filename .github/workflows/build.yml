@@ -140,6 +140,7 @@ jobs:
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
+            tests/database-settings.test.mjs \
             tests/database-bridge.test.mjs \
             tests/database-transport.test.mjs \
             tests/database.test.mjs \
