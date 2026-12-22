@@ -4,12 +4,36 @@ import re
 import unittest
 from pathlib import Path
 
-from app.umeko_control import redacted
+from types import SimpleNamespace
+
+from app.umeko_control import UmekoControl, redacted
+from app.im_widget_channel import ImWidgetChannel
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class UmekoControlTests(unittest.TestCase):
+    def test_external_im_rejects_desktop_operations_and_finishes_jobs(self):
+        control = UmekoControl.__new__(UmekoControl)
+        control.jobs = {}
+        bus = SimpleNamespace(im_channel=ImWidgetChannel(None))
+        control.b = SimpleNamespace(desktopPlugins=SimpleNamespace(global_agents=bus))
+        caller = SimpleNamespace(im_channel='external')
+        for operation in ('help', 'models.list', 'batch', 'sessions.list', 'system.get', 'reminders.manage'):
+            with self.subTest(operation=operation):
+                request = {'operation': operation}
+                self.assertIn('外部 IM', control._dispatch(request, caller)['error'])
+                key = control._new_job(operation, 'running')
+                job = control.jobs[key]
+                job['arguments'] = {}
+                job['pending'].add('token')
+                result = control.execute(request, caller, _job_id=key)
+                self.assertEqual(result['jobId'], key)
+                self.assertIn('外部 IM', result['error'])
+                self.assertEqual(job['status'], 'failed')
+                self.assertNotIn('arguments', job)
+                self.assertFalse(job['pending'])
+
     def test_redaction_preserves_settings_and_metadata(self):
         values = {'maxTokens': 32768, 'hasKey': True, 'secret': True, 'key': 'fixture-key',
                   'credentials': {'custom': 'private'}, 'headers': {'Authorization': 'Bearer fixture'},

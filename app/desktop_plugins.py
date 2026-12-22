@@ -558,6 +558,8 @@ class DesktopPlugins(QObject):
         if identifier == 'change-review' and value:
             self._cards_refresh.start(0)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
+        if was_enabled != value:
+            self._refresh_trusted_widget(identifier)
         if was_enabled != value and self.has_session_tools(identifier):
             self.widget_tools.session_tools_changed(include_global=self.has_global_tools(identifier))
         self.changed.emit()
@@ -1326,6 +1328,19 @@ class DesktopPlugins(QObject):
             return False
         return True
 
+    def _refresh_trusted_widget(self, identifier, *, uninstall=False):
+        store = getattr(self.b, 'store', None)
+        trusted = getattr(store, 'data', {}).get('trustedDirectImWidgets', [])
+        if not isinstance(trusted, list) or identifier not in trusted:
+            return
+        if uninstall:
+            trusted.remove(identifier)
+            if callable(getattr(store, 'save', None)):
+                store.save()
+        # A replacement may remove the last channel tool or permission.
+        for record in self.global_agents.records.values():
+            record.stale = True
+
     def _apply_import_result(self, result, disable=False):
         if not result.get('ok'):return
         value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
@@ -1336,6 +1351,7 @@ class DesktopPlugins(QObject):
         self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
         if disable or self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
         if not self.save():self.entries=old;self.settings=options;return False
+        self._refresh_trusted_widget(identifier)
         if old_path and old_path!=self.path(identifier):shutil.rmtree(old_path,ignore_errors=True)
         if old_tools or self.has_session_tools(identifier):self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
         self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
@@ -1380,6 +1396,7 @@ class DesktopPlugins(QObject):
         self.settings.get('enabled',{}).pop(identifier,None)
         for key,ids in self.settings.get('sessions',{}).items():self.settings['sessions'][key]=[item for item in ids if item!=identifier]
         if not self.save():self.entries=old;self.settings=options;return False
+        self._refresh_trusted_widget(identifier, uninstall=True)
         if old_tools:
             self.widget_tools.session_tools_changed(include_global=old_global)
         import shutil;shutil.rmtree(self.root/'packages'/identifier,ignore_errors=True);self.changed.emit();return True

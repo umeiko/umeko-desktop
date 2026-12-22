@@ -292,6 +292,9 @@ class UmekoControl(QObject):
             args = request.get('arguments', {})
             if not isinstance(operation, str) or not isinstance(args, dict): raise ValueError('Invalid desktop request')
             if len(json.dumps(args)) > 2 * 1024 * 1024: raise ValueError('Desktop arguments exceed 2 MiB')
+            im_channel = getattr(getattr(getattr(self.b, 'desktopPlugins', None), 'global_agents', None), 'im_channel', None)
+            if im_channel and getattr(im_channel, 'is_external', None) and im_channel.is_external(caller):
+                raise ValueError('外部 IM 回合不可调用桌面管理能力。')
             if operation == 'group_chat.reply' and reply is not None:
                 result = self.b.desktopPlugins.global_agents.execute(
                     operation, args, caller, reply=lambda value: reply({'operation': operation, **value}))

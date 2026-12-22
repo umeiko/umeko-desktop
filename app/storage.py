@@ -7,6 +7,7 @@ from .compaction_policy import DEFAULTS as COMPACTION_DEFAULTS
 import ctypes
 import json
 import logging
+import re
 import math
 import os
 import shutil
@@ -105,7 +106,16 @@ def _assign(container, key, value):
         container[key] = value
 
 
+def trusted_direct_widgets(value):
+    if not isinstance(value, list):
+        LOG.warning('Ignoring non-list trustedDirectImWidgets')
+        return []
+    return list(dict.fromkeys(item for item in value if isinstance(item, str)
+                              and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', item)))
+
+
 DEFAULTS = {
+    "trustedDirectImWidgets": [],
     "projects": [], "activeProject": "", "removedProjects": [], "sessionMeta": {},
     "fontFamily": "",
     "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "character": "yanami", "previousCharacter": "yanami",
@@ -171,6 +181,7 @@ class Store:
                 saved = {}
         if saved:
             self.data.update(copy.deepcopy(saved))
+            self.data['trustedDirectImWidgets'] = trusted_direct_widgets(self.data['trustedDirectImWidgets'])
             # Preserve explicit legacy light/dark choices; new profiles use white.
             self.data["theme"] = saved.get("theme", ("dark" if saved["dark"] else "light") if "dark" in saved else DEFAULTS["theme"])
             saved_server = saved.get("server")
@@ -360,6 +371,8 @@ class Store:
         except ValueError:
             base = {}
         merged = merge_external(base, saved, theirs)
+        if 'trustedDirectImWidgets' in merged:
+            merged['trustedDirectImWidgets'] = trusted_direct_widgets(merged['trustedDirectImWidgets'])
         migrate_generation_providers(merged)
         changed = []
         for key in sorted(set(merged) | set(saved)):

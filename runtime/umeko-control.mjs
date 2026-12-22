@@ -306,7 +306,10 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
 export function coordinatorToolGate(event, {petAssistant = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
-  nativeTools = [], getChannelTurn = () => ''} = {}) {
+  nativeTools = [], isExternalIm = () => false, getChannelTurn = () => ''} = {}) {
+  if (isExternalIm() && ([SUPER_AGENT, UMEKO_TOOL, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER].includes(event.toolName) ||
+      boundWidgetTools.some(tool => tool.name === event.toolName && tool.scope === 'private')))
+    return {block: true, reason: 'Desktop tools are unavailable in external IM turns.'};
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.

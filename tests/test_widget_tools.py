@@ -24,6 +24,21 @@ class WidgetToolTests(unittest.TestCase):
             }}
         self.manager.workers[widget] = {'ready': True}
 
+    def test_direct_reply_without_builtin_worker(self):
+        self.install('sample', 'widget_send', 'channel')
+        channel = self.manager.global_agents.im_channel
+        channel.is_trusted_direct_widget = lambda widget: widget == 'sample'
+        channel.is_direct = lambda record: True
+        channel.active[self.record.key] = SimpleNamespace(record=self.record, widget='sample',
+                                                         interactive=True, uses_direct_reply=True)
+        self.manager.workers.clear()
+        self.assertEqual(self.tools.active(self.record), [])
+        self.assertCountEqual([t['name'] for t in self.tools.runtime_tools(self.record)], ['widget_send', 'IM_reply'])
+        self.manager.workers['sample'] = {'ready': True}
+        self.assertCountEqual([t['name'] for t in self.tools.active(self.record)], ['widget_send', 'IM_reply'])
+        channel.is_direct = lambda record: False
+        self.assertNotIn('IM_reply', [tool['name'] for tool in self.tools.active(self.record)])
+
     def install_shared_tools(self, count):
         self.install('lookup', 'widget_1', 'global')
         tools = self.manager.entries['lookup']['agent']['tools']

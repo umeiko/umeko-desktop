@@ -28,6 +28,9 @@ def timestamp(value):
 _SOURCES = {f'【IMBot · {name}私聊】': 'IM_' + key for key, name in DIRECT_CHANNELS.items()}
 
 
+_SOURCES['【IM 私聊】'] = 'IM_custom'
+
+
 def display_rows(messages, workspace, *, legacy=False, cleared=0):
     """Hide transport metadata in the UI. This projection grants no permissions."""
     rows = []
@@ -44,7 +47,7 @@ def display_rows(messages, workspace, *, legacy=False, cleared=0):
             if source:
                 body, marker, files = text.partition(ATTACHMENT_HEADER)
                 try:
-                    data = json.loads(body.partition('\n')[2])
+                    data = json.loads(body.rpartition('\n')[2])
                 except ValueError:
                     data = None
                 if isinstance(data, dict) and isinstance(data.get('message'), str):

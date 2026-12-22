@@ -61,6 +61,58 @@ class ImWidgetChannelTests(unittest.TestCase):
     def start(self, digit, agent):
         return self.request('start', id=digit * 32, agent=agent, text='Question', sender='Member', group=agent)
 
+    def test_external_start_invalidates_main_tools_on_finish(self):
+        from app.desktop_reminders import DesktopReminders
+        record = self.service.records['release']
+        manager = SimpleNamespace(global_agents=self.service, enabled=lambda _: True, closed=False)
+        reminders = SimpleNamespace(manager=manager, closed=False, binding='desktop')
+        self.assertEqual(DesktopReminders.binding_for(reminders, record), 'desktop')
+        self.start('a', 'release')
+        self.assertEqual(DesktopReminders.binding_for(reminders, record), '')
+        self.assertFalse(record.stale)
+        self.channel.observe(record, {'type': 'done'})
+        self.assertTrue(record.stale)
+        record.im_channel = 'external'
+        self.assertEqual(DesktopReminders.binding_for(reminders, record), '')
+
+    def test_media_widget_validation_and_custom_timeline(self):
+        from app.im_media import receive_attachments
+        from app.im_timeline import display_rows
+        for widget in ('../sample', 'a/b', 'bad id', ''):
+            with self.assertRaisesRegex(ValueError, 'Invalid IM widget'):
+                receive_attachments(None, None, 'a'*32, [{}], '', widget)
+        text = '【IM 私聊】\nhint\n{"message":"hello"}'
+        row, = display_rows([{'role': 'user', 'text': text}], '')
+        self.assertEqual((row['imSource'], row['text']), ('IM_custom', 'hello'))
+
+    def test_direct_trust_and_channel_routing(self):
+        service = self.service
+        service.m.entries = {'sample': {'lifecycle': 'application', 'permissions': ['sessions.manage']}}
+        service.b.store = SimpleNamespace(data={'trustedDirectImWidgets': 'sample-extra'})
+        args = dict(id='a'*32, agent='release', text='hello', sender='owner', group='inbox',
+                    binding='b'*32, timestamp='123', prompt='hint', replyMode='channel')
+        with self.assertRaises(ValueError):
+            self.channel.request('im.startDirect', args, 'sample')
+        service.b.store.data['trustedDirectImWidgets'] = ['sample']
+        with self.assertRaises(ValueError):
+            self.channel.request('im.startDirect', args, 'sample')
+        service.m.widget_tools = SimpleNamespace(declarations=lambda _: [{'scope': 'channel'}])
+        self.channel.request('im.startDirect', args, 'sample')
+        record, text = service.started[-1]
+        self.assertTrue(text.startswith('【IM 私聊】\nhint\n'))
+        self.assertTrue(self.channel.is_direct(record))
+        self.assertNotIn('IM_reply', self.channel.system_prompt(record))
+        self.assertFalse(self.channel.active[record.key].uses_direct_reply)
+        run = self.channel.active[record.key]
+        run.waiting = True
+        self.assertEqual(self.channel.steer(run, {'inputId': 'c'*32, 'text': 'more', 'timestamp': 'now'}), {'state': 'busy'})
+        self.service.b._pool.write.assert_not_called()
+        service.b.store.data.clear()
+        self.assertTrue(self.channel.is_external(record))
+        self.assertFalse(record.stale)
+        self.channel.finish(run, 'completed')
+        self.assertFalse(record.stale)
+
     def test_ids_follow_the_original_turn_and_return_only_the_final_reply(self):
         self.assertEqual(self.start('a', 'release')['state'], 'running')
         self.assertEqual(self.start('b', 'release')['state'], 'busy')
@@ -90,6 +142,30 @@ class ImWidgetChannelTests(unittest.TestCase):
         result = self.request('status', id='b' * 32)
         self.assertEqual((result['state'], result['reply']), ('cancelled', ''))
         self.assertFalse(self.channel.active)
+
+    def test_cancelled_delegation_closes_steering(self):
+        self.check_delegated_steering('cancelled')
+
+    def test_failed_delegation_closes_steering(self):
+        self.check_delegated_steering('failed')
+
+    def check_delegated_steering(self, state):
+        identifier = 'a' * 32
+        self.request('startInteractive', id=identifier, agent='release', sender='Member',
+                     group='Group', text='Question', timestamp='now')
+        record = self.service.records['release']
+        run = self.channel.active[record.key]
+        args = dict(id=identifier, inputId='c' * 32, sender='Member', text='Update', timestamp='now')
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'pending'})
+        run.delegations.add('task')
+        self.channel.observe(record, {'type': 'done'})
+        self.assertTrue(run.waiting)
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'pending'})
+        args['inputId'] = 'd' * 32
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'busy'})
+        self.channel.finish(run, state)
+        self.assertFalse(run.waiting)
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'closed'})
 
     def test_interactive_turn_steers_without_forwarding_model_text(self):
         identifier = 'a' * 32

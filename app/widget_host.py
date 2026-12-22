@@ -277,11 +277,17 @@ class WidgetHost(QObject):
         if request['operation'] in IM_OPERATIONS:
             registry = getattr(self.m, 'widget_tools', None)
             channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
-            direct = identifier == DIRECT_WIDGET_ID and self.m.entries[identifier].get('builtin')
+            direct = identifier == DIRECT_WIDGET_ID and self.m.entries[identifier].get('builtin') is True
+            service = getattr(getattr(self.m, 'global_agents', None), 'im_channel', None)
+            trusted = getattr(service, 'is_trusted_direct_widget', lambda _: False)(identifier)
             if direct:
                 authorized = request['operation'] in ('im.agents', 'im.link', 'im.startDirect', 'im.status', 'im.cancel', 'im.sent')
+            elif request['operation'] == 'im.link':
+                authorized = False
+            elif request['operation'] == 'im.startDirect':
+                authorized = trusted
             else:
-                authorized = request['operation'] not in ('im.startDirect', 'im.link') and (identifier == IM_WIDGET_ID or channel)
+                authorized = identifier == IM_WIDGET_ID or channel or trusted
             if not authorized or request['page'] or not self.m.application(identifier):
                 raise ValueError('IM host operations require the authorized application Widget worker')
             return identifier

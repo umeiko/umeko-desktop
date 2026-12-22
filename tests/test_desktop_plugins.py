@@ -727,6 +727,28 @@ def create_plugin(context):return Fixture(context)
         restored=json.loads(self.manager.registry.read_text())
         self.assertIn('skill-manager',restored['sessions'][current.id])
 
+    def test_trusted_channel_changes_invalidate_warm_agents(self):
+        manager = self.manager
+        record = SimpleNamespace(stale=False)
+        trusted = self.host.store.data['trustedDirectImWidgets'] = ['sample']
+        manifest = dict(id='sample', name='Sample', version='1.0.0', lifecycle='application',
+                        permissions=['sessions.manage'], agent={
+                            'methods': {'send': {'description': 'Send', 'parameters': {'type': 'object'}}},
+                            'tools': {'widget_send': {'method': 'send', 'scope': 'channel'}}})
+        with patch.dict(manager.global_agents.records, {'agent': record}):
+            manager._apply_import_result({'ok': True, 'result': {'manifest': manifest, 'config': {}}})
+            self.assertTrue(record.stale)
+            self.assertEqual(manager.widget_tools.declarations('sample')[0]['scope'], 'channel')
+            record.stale = False
+            with patch.object(manager, 'start'):
+                manager.setEnabled('sample', True)
+            self.assertTrue(record.stale)
+            self.assertEqual(trusted, ['sample'])
+            record.stale = False
+            self.assertTrue(manager.uninstall('sample'))
+            self.assertTrue(record.stale)
+            self.assertEqual(trusted, [])
+
     def test_enable_scope_config_and_uninstall_persist(self):
         archive,_=self.fixture();self.manager.importZip(QUrl.fromLocalFile(str(archive)).toString());self.wait(lambda:not self.manager.busy)
         self.manager.setSessionEnabled('session-demo',True);self.manager.setEnabled('session-demo',False)

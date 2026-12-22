@@ -2,10 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {coordinatorToolGate,coordinatorExtension} from '../runtime/umeko-control.mjs';
-import {createCoordinatorSkills,coordinatorSkillCatalog,coordinatorSkillPaths} from '../runtime/coordinator-skills.mjs';
+import {manageCoordinator,createCoordinatorSkills,coordinatorSkillCatalog,coordinatorSkillPaths} from '../runtime/coordinator-skills.mjs';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
+
+test('external IM blocks desktop tool calls and coordinator maintenance', async () => {
+  const boundWidgetTools = ['channel', 'private', 'binding', 'global'].map(scope => ({name: scope, scope}));
+  const options = {boundWidgetTools, getChannelTurn: () => 'turn', isExternalIm: () => true,
+    desktopReminders: true, petAssistant: true, petSoulEnabled: true};
+  const handlers = {};
+  coordinatorExtension({on: (name, handler) => { handlers[name] = handler; }}, options);
+  for (const toolName of ['super_agent', 'umeko_desktop', 'reply_to_groupchat', 'send_to_user',
+    'soul_note', 'reminder', 'private']) {
+    const event = {toolName, input: {action: 'list', operation: 'help'}};
+    assert.equal(coordinatorToolGate(event, {...options, isExternalIm: () => false}), undefined);
+    assert.equal(handlers.tool_call(event)?.block, true, toolName);
+  }
+  for (const toolName of ['channel', 'binding', 'global'])
+    assert.equal(handlers.tool_call({toolName}), undefined);
+  for (const action of ['compact', 'reload'])
+    await assert.rejects(manageCoordinator({isExternalIm: true, input: {globalCoordinator: true},
+      run: {}, args: {action}}), /External IM/);
+});
 
 test('global Skills default to none, load only explicit choices, and survive native reload',async()=>{
  const Pi=await import('../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js');

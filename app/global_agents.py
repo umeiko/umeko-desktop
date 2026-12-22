@@ -204,6 +204,8 @@ class GlobalAgents(QObject):
         config = self.skill_config(caller)
         tools, skills = config['coordinatorTools'], config['coordinatorSkills']
         roots = config['coordinatorSkillRoots']
+        if self.im_channel.is_external(caller):
+            raise ValueError('外部 IM 回合不可调用全局智能体协作工具。')
         if operation == 'self_status':
             return {'tools': tools, 'skills': skills}
         # Only the main session can change its configuration, including a
@@ -862,13 +864,11 @@ class GlobalAgents(QObject):
             user['timestamp'] = int(time.time() * 1000)
         record.messages.extend([user, {'role': 'assistant', 'text': ''}])
         record.optimistic_user = True
-        args = {'imTurn': im_turn} if im_turn else {}
+        args = self.im_channel.turn_metadata(self.im_channel.active[record.key]) if im_turn else {}
         if images:
             args['images'] = images
-        if im_turn and self.im_channel.is_direct(record):
-            args['directImPrompt'] = self.im_channel.system_prompt(record)
-            if im_images:
-                args['imImages'] = im_images
+        if im_images and args.get('directImPrompt'):
+            args['imImages'] = im_images
         pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
         if pet_helper and pet_helper.soul_enabled and pet_helper.owns(record):
             args['petSoulPrompt'] = pet_helper.soul_prompt_for(record)
@@ -920,6 +920,8 @@ class GlobalAgents(QObject):
         if not self.active: raise ValueError('全局智能体服务未启用')
         if not caller or (caller.global_agent and caller.global_agent not in self.agents):
             raise ValueError('需要有效的会话身份')
+        if self.im_channel.is_external(caller):
+            raise ValueError('外部 IM 回合不可调用全局智能体协作工具。')
         if operation == 'group_chat.reply':
             return self.group_chat.reply(args, caller, reply)
         if not caller.global_agent and not self.ordinary_session(caller.id, caller):
@@ -986,8 +988,10 @@ class GlobalAgents(QObject):
                          'Use status="progress" for interim updates only. Respect user approvals.', True)
             result = {'status':'accepted','requestId':identifier}
             if self.im_channel.track_dispatch(caller, identifier):
+                run = self.im_channel.active[caller.key]
+                progress = 'IM_reply(progress=true)' if run.uses_direct_reply else 'private channel'
                 result['next'] = ('The result will resume this IM turn automatically. Send an optional '
-                                  'IM_reply(progress=true) update and yield. Do not poll or dispatch again.')
+                                  f'{progress} update and yield. Do not poll or dispatch again.')
             self.changed()
             return result
         if operation=='reply':

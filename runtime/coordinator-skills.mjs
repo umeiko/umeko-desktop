@@ -117,7 +117,8 @@ if (import.meta.main) {
 
 // Only the coordinator's native super_agent tool can call this. Host changes
 // are durable, while reload and compaction belong to this exact Pi session.
-export async function manageCoordinator({Pi, input, session, run, request, args, signal}) {
+export async function manageCoordinator({Pi, input, session, run, request, args, signal, isExternalIm}) {
+  if (isExternalIm || input.imChannel || run?.imExternal) throw new Error('External IM cannot manage the coordinator');
   const {action} = args;
   if (!input.globalCoordinator || !run || run.cancelled || signal?.aborted)
     throw new Error('全局智能体回合已结束');
