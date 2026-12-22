@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -82,6 +82,17 @@ struct Installed {
     #[serde(default)]
     revision: String,
     files: BTreeMap<String, FileInfo>,
+}
+
+fn read_installed_record(input: impl Read) -> Result<Installed> {
+    // serde_json::from_reader(File) issues one OS read per byte. A single
+    // QuoteMem manifest can contain several MB of per-file checksums.
+    let mut bytes = Vec::new();
+    input.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_METADATA {
+        bail!("Installed asset metadata exceeds the size limit");
+    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[derive(Deserialize)]
@@ -365,7 +376,7 @@ impl Store<'_> {
     ) -> Result<Installed> {
         let metadata = self.folder(asset, platform).join("asset.json");
         checked_path(self.root, &metadata)?;
-        let saved: Installed = serde_json::from_reader(File::open(metadata)?.take(MAX_METADATA))?;
+        let saved = read_installed_record(File::open(metadata)?)?;
         if saved.schema != 1
             || saved.id != asset.id
             || saved.version != asset.version
@@ -381,30 +392,39 @@ impl Store<'_> {
 
     fn installed(&self, asset: &Asset, platform: &str, source: &Source) -> Result<Installed> {
         let saved = self.installed_record(asset, platform, source)?;
-        let folder = self.folder(asset, platform);
+        self.installed_paths(&self.folder(asset, platform), source, &saved)?;
+        Ok(saved)
+    }
+
+    fn installed_paths(
+        &self,
+        folder: &Path,
+        source: &Source,
+        saved: &Installed,
+    ) -> Result<BTreeMap<String, PathBuf>> {
         if folder.join("asset.invalid").exists() {
             bail!("Installed asset needs repair");
         }
-        for (key, path) in path_map(&folder, &source.paths)? {
-            if source.optional_paths.contains(&key) && !path.exists() {
-                continue;
-            }
-            if path.is_dir() && !source.executable.contains(&key) {
+        let mut paths = path_map(folder, &source.paths)?;
+        paths.retain(|key, path| !source.optional_paths.contains(key) || path.exists());
+        for (key, path) in &paths {
+            let info = path.metadata()?;
+            if info.is_dir() && !source.executable.contains(key) {
                 continue;
             }
             let relative = path
-                .strip_prefix(&folder)?
+                .strip_prefix(folder)?
                 .to_string_lossy()
                 .replace('\\', "/");
             let expected = saved
                 .files
                 .get(&relative)
                 .context("Required asset file is missing")?;
-            if !path.is_file() || path.metadata()?.len() != expected.bytes {
+            if !info.is_file() || info.len() != expected.bytes {
                 bail!("Required asset file is missing or incomplete");
             }
         }
-        Ok(saved)
+        Ok(paths)
     }
 
     fn row(&self, asset: &Asset) -> Result<Value> {
@@ -420,8 +440,11 @@ impl Store<'_> {
             row["paths"] = json!(values);
         } else if let Some((platform, source)) = self.variant(asset) {
             let folder = self.folder(asset, platform);
-            let installed = self.installed(asset, platform, source).is_ok();
-            row["state"] = json!(if installed {
+            let saved = self.installed_record(asset, platform, source).ok();
+            let paths = saved
+                .as_ref()
+                .and_then(|record| self.installed_paths(&folder, source, record).ok());
+            row["state"] = json!(if paths.is_some() {
                 "installed"
             } else if folder.exists() {
                 "incomplete"
@@ -430,11 +453,13 @@ impl Store<'_> {
             });
             row["source"] = json!({"platform":platform, "filename":source.filename(), "url":source.url,
                 "sha256":source.sha256, "bytes":source.bytes});
-            if installed || self.installed_record(asset, platform, source).is_ok() {
+            if saved.is_some() {
                 row["directory"] = json!(folder);
                 row["removable"] = json!(true);
             }
-            if !installed {
+            if let Some(paths) = paths {
+                row["paths"] = json!(paths);
+            } else {
                 let partial = self.partial_path(asset, platform, source);
                 if checked_path(self.root, &partial).is_ok()
                     && let Ok(bytes) = download::partial_bytes(&partial, source.bytes)
@@ -442,11 +467,6 @@ impl Store<'_> {
                 {
                     row["partialBytes"] = json!(bytes);
                 }
-            }
-            if installed {
-                let mut paths = path_map(&folder, &source.paths)?;
-                paths.retain(|key, path| !source.optional_paths.contains(key) || path.exists());
-                row["paths"] = json!(paths);
             }
         }
         Ok(row)
@@ -591,8 +611,10 @@ impl Store<'_> {
             .create_new(true)
             .write(true)
             .open(payload.join("asset.json"))?;
-        serde_json::to_writer_pretty(&output, &record)?;
-        output.sync_all()?;
+        let mut output = BufWriter::new(output);
+        serde_json::to_writer_pretty(&mut output, &record)?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
         drop(output);
         let backup = if target.exists() {
             let placeholder = Builder::new().prefix(".previous-").tempdir_in(parent)?;
@@ -1044,6 +1066,39 @@ fn main() {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn large_manifests_use_bounded_bulk_reads() -> Result<()> {
+        struct Counted<'a> {
+            data: &'a [u8],
+            calls: usize,
+        }
+
+        impl Read for Counted<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                self.data.read(buf)
+            }
+        }
+
+        let mut data = serde_json::to_vec(&json!({
+            "schema": 1, "id": "service", "version": "1", "platform": "all",
+            "url": "", "sha256": "", "bytes": 1, "files": {}
+        }))?;
+        data.resize(2 * 1024 * 1024, b' ');
+        let mut input = Counted {
+            data: &data,
+            calls: 0,
+        };
+        assert_eq!(read_installed_record(&mut input)?.id, "service");
+        assert!(input.calls < 1024, "read calls: {}", input.calls);
+
+        data.resize(MAX_METADATA as usize + 2, b' ');
+        let mut excess = data.as_slice();
+        assert!(read_installed_record(&mut excess).is_err());
+        assert_eq!(excess.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn catalog_pins_versioned_release_assets() -> Result<()> {

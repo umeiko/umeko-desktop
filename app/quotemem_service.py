@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import stat
 import subprocess
 import threading
 import time
@@ -254,13 +255,52 @@ def close_process(process):
         process.stdout.close()
 
 
-def launch(stack, args, env, pipe=False):
+def launch(stack, args, env, pipe=False, *, stderr=subprocess.DEVNULL):
     process = subprocess.Popen(args, env=env, stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE if pipe else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE if pipe else subprocess.DEVNULL, stderr=stderr,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     stack.callback(close_process, process)
     assign_subprocess(process)
     return process
+
+
+def _service_errors(stream, errors):
+    # Drain throughout the service lifetime. Never log or forward arbitrary
+    # stderr, which can contain credentials, provider responses or user data.
+    with stream:
+        while line := stream.readline(8192):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and event.get('code') in ('workspace_unsafe', 'workspace_locked'):
+                errors.add(event['code'])
+
+
+def _launch_service(stack, args, env):
+    process = launch(stack, args, env, stderr=subprocess.PIPE)
+    errors = set()
+    reader = threading.Thread(target=_service_errors, args=(process.stderr, errors), daemon=True)
+    reader.start()
+    return process, reader, errors
+
+
+def _remove_empty_store(root, data):
+    # The previous Windows launcher created the leaf with CPython's 0700
+    # ACL. QuoteMem only accepts its own user-only ACL. Never change an
+    # existing database's permissions, follow junctions or remove contents.
+    if data.parent != root:
+        return False
+    try:
+        for folder in (root, data):
+            info = folder.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return False
+        data.rmdir()  # Atomically refuses a nonempty directory.
+    except OSError:
+        return False
+    return True
 
 
 def start_embedding(stack, paths, stop):
@@ -293,7 +333,8 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
     """One worker owns both children and the temporary scoped listener."""
     with ExitStack() as stack:
         data = root / store_name(config)
-        data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # QuoteMem creates the store itself with platform-specific private permissions.
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
         chat_model = (config['chatProviderId'], config['chatModelId']) if config['chatSource'] == 'provider' else None
         engine = embed = None
         if config['embedSource'] == 'umeko':
@@ -311,9 +352,10 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
             return
         env = environment(config, credentials, data, base, token)
         dims = selection['dimensions'] if selection else (1024 if embed else config['dimensions'])
-        process = launch(stack, [paths[SERVICE]['engine'], '-I', '-B', '-X', 'utf8', '-m', 'quotemem',
-                                 'serve', '--port', '0', '--embedding-dimensions', str(dims),
-                                 '--privacy-data', 'off'], env)
+        args = [paths[SERVICE]['engine'], '-I', '-B', '-X', 'utf8', '-m', 'quotemem',
+                'serve', '--port', '0', '--embedding-dimensions', str(dims), '--privacy-data', 'off']
+        can_repair = os.name == 'nt' and data.is_dir()
+        process, reader, errors = _launch_service(stack, args, env)
         deadline = time.monotonic() + 300
         ready = False
         while not stop.wait(1 if ready else .3):
@@ -322,6 +364,15 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
             if engine and engine.poll() is not None:
                 raise ValueError('Haidass 向量引擎已退出，请重新启动')
             if process.poll() is not None:
+                reader.join(timeout=1)
+                if 'workspace_unsafe' in errors:
+                    if can_repair and not ready and not stop.is_set() and _remove_empty_store(root, data):
+                        can_repair = False
+                        process, reader, errors = _launch_service(stack, args, env)
+                        continue
+                    raise ValueError('QuoteMem 无法验证记忆目录的所有者或访问权限。请检查目录权限，保留已有数据。')
+                if 'workspace_locked' in errors:
+                    raise ValueError('记忆库正被其他 QuoteMem 进程占用，请关闭占用后重新启动。')
                 raise ValueError('QuoteMem 已退出，请校验服务包、模型 ID 和 API 配置')
             if ready:
                 continue

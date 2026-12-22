@@ -1,7 +1,9 @@
 """Offline checks for the optional desktop memory service."""
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -10,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QObject, Signal
 
+from app import quotemem_service
 from app.gateway import Gateway, LocalServer
 from app.integration import Completion
 from app.quotemem import QuoteMem
@@ -262,6 +265,69 @@ class MemorySettingsTests(unittest.TestCase):
             self.assertIsNone(settings.client(SimpleNamespace(workspace='remote')))
             for flag in ('global_agent', 'agent_task_id', 'cowork', 'terminal_owned', 'external_pi', 'im_channel'):
                 self.assertIsNone(settings.client(SimpleNamespace(workspace='local', **{flag: True})))
+
+
+class MemoryWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / 'quotemem'
+        self.config = dict(DEFAULTS, enabled=True, chatSource='custom', embedSource='custom',
+                           chatUrl='http://127.0.0.1:1234', embedUrl='http://127.0.0.1:1234')
+        self.data = self.root / store_name(self.config)
+
+    def supervise_failure(self, code, windows=True):
+        # Simulate the bundled service's structured stderr, including unrelated
+        # output that must never be forwarded to the UI.
+        seen = []
+
+        def launch(*_args, **_kwargs):
+            self.assertTrue(self.root.is_dir())
+            seen.append(self.data.exists())
+            diagnostic = json.dumps(dict(code=code, message='secret detail')).encode()
+            stderr = io.BytesIO(b'unstructured output\n' + diagnostic + b'\n')
+            return SimpleNamespace(stderr=stderr, poll=lambda: 1)
+
+        stop = Mock()
+        stop.wait.return_value = stop.is_set.return_value = False
+        platform = SimpleNamespace(name='nt' if windows else 'posix', environ={})
+        with patch.object(quotemem_service, 'launch', side_effect=launch), \
+                patch.object(quotemem_service, 'os', platform), \
+                self.assertRaises(ValueError) as caught:
+            quotemem_service.supervise(None, self.root, self.config, {},
+                                       {'quotemem-service': {'engine': 'fixture'}}, stop, self.fail)
+        self.assertNotIn('secret detail', str(caught.exception))
+        return seen, str(caught.exception)
+
+    def test_service_creates_its_own_private_store(self):
+        seen, _ = self.supervise_failure('workspace_unsafe')
+        self.assertEqual(seen, [False])
+
+    def test_retries_once_only_for_rejected_empty_windows_store(self):
+        self.data.mkdir(mode=0o700, parents=True)
+        seen, message = self.supervise_failure('workspace_locked')
+        self.assertEqual(seen, [True])
+        self.assertIn('占用', message)
+        self.assertEqual(self.supervise_failure('workspace_unsafe', windows=False)[0], [True])
+        seen, message = self.supervise_failure('workspace_unsafe')
+        self.assertEqual(seen, [True, False])
+        self.assertIn('权限', message)
+
+    def test_nonempty_store_is_never_removed(self):
+        self.data.mkdir(parents=True)
+        marker = self.data / 'memory.db'
+        marker.write_bytes(b'keep')
+        seen, message = self.supervise_failure('workspace_unsafe')
+        self.assertEqual(seen, [True])
+        self.assertIn('权限', message)
+        self.assertEqual(marker.read_bytes(), b'keep')
+
+    def test_recovery_rejects_redirected_paths(self):
+        self.data.mkdir(parents=True)
+        junction = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(Path, 'lstat', side_effect=[self.root.lstat(), junction]):
+            self.assertFalse(quotemem_service._remove_empty_store(self.root, self.data))
+        self.assertTrue(self.data.is_dir())
 
 
 class MemoryGatewayTests(unittest.TestCase):

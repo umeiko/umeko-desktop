@@ -63,6 +63,8 @@ var strings = {
   "无法启动长期记忆，请检查本地能力、凭据存储和数据目录": "Check local capabilities, credentials and the data folder, then try again.",
   "请先在设置中关闭长期记忆，再更换或删除此组件": "Turn off long-term memory before replacing or removing this component.",
   "QuoteMem 已退出，请校验服务包、模型 ID 和 API 配置": "QuoteMem exited. Check the service, model IDs and API settings.",
+  "QuoteMem 无法验证记忆目录的所有者或访问权限。请检查目录权限，保留已有数据。": "QuoteMem could not verify the memory folder’s owner or permissions. Check its permissions and keep any existing data.",
+  "记忆库正被其他 QuoteMem 进程占用，请关闭占用后重新启动。": "Another QuoteMem process is using this memory store. Close that process and restart the service.",
   "QuoteMem 就绪超时，请检查记忆提炼模型和嵌入模型是否可用": "QuoteMem timed out. Check the memory extraction and embedding models.",
   "Haidass 向量引擎启动失败，请校验引擎与权重": "Haidass could not start. Verify the engine and weights.",
   "添加机器": "Add machine",
