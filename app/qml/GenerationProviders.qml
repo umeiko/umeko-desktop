@@ -21,7 +21,7 @@ SectionCard {
 
     function editProvider(account) {
         if (account.reusedFromChat) {
-            backend.toast.emit(I18n.t("该账号复用对话供应商的 API Key，请在「模型与供应商」中管理。"))
+            backend.toast(I18n.t("该账号复用对话供应商的 API Key，请在「模型与供应商」中管理。"))
             return
         }
         if (account.api === "plugin") pluginEditor.begin(account.id)

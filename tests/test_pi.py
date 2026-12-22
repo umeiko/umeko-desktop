@@ -581,6 +581,77 @@ class PiTests(unittest.TestCase):
         self.command({"type":"prompt", "text":"changed off fixture"})
         self.assertNotIn("reasoning_effort", captured[-1])
 
+    def test_gemini_parallel_call_signature_and_summary_survive_resume(self):
+        from app.chat_model import ChatModel
+        requests = []
+        signed = {'google': {'thought_signature': 'opaque-per-call+/=='}}
+        summary = {'content': 'Summary only', 'extra_content': {'google': {'thought': True}}}
+
+        class Gemini(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                if len(requests) == 1:
+                    calls = [dict(index=i, id=f'call-{i}', type='function',
+                                  function=dict(name='read', arguments=json.dumps({'path': f'{i}.txt'})))
+                             for i in range(2)]
+                    # A later fragment belongs to the first of two parallel calls.
+                    chunks = [{'tool_calls': calls}, {'tool_calls': [{'index': 0, 'extra_content': signed}]}]
+                    finish = 'tool_calls'
+                else:
+                    chunks = [summary, {'content': 'Result only'}]
+                    finish = 'stop'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                for part in [*chunks, {}]:
+                    choice = dict(index=0, delta=part, finish_reason=None if part else finish)
+                    self.wfile.write(('data: ' + json.dumps({'choices': [choice]}) + '\n\n').encode())
+                self.wfile.write(b'data: [DONE]\n\n')
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Gemini)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for i in range(2):
+                (self.path / f'{i}.txt').write_text(f'data {i}', encoding='utf-8')
+            provider = self.store.data['providers'][0]
+            provider.update(api='openai', presetId='gemini', baseUrl=f'http://127.0.0.1:{server.server_port}/v1')
+            provider['models'][0]['upstream'] = 'gemini-4-neon'
+            self.payload.update(models=self.gateway.models(), reasoningEffort='high')
+            events = self.command({**self.payload, 'type': 'prompt', 'text': 'Read both files.'})
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0]['extra_body']['google']['thinking_config'],
+                             {'thinking_level': 'high', 'include_thoughts': True})
+            self.assertNotIn('reasoning_effort', requests[0])
+            self.assertTrue(next(e for e in events if e['type'] == 'thinking_delta')['thinkingSummary'])
+            state = next(e for e in events if e['type'] == 'state')
+            session = Path(state['session']['file'])
+            history = preview(session)[0]
+            self.assertEqual(history, state['messages'])
+            self.assertEqual(history[-1]['text'], 'Result only')
+            self.assertEqual(history[-1]['thinking'], 'Summary only')
+            self.assertTrue(history[-1]['thinkingSummary'])
+            self.assertNotIn('opaque-per-call', json.dumps(history))
+            steps = ChatModel.project(history)[-1]['activity']
+            self.assertTrue(next(s for s in steps if s['kind'] == 'thinking')['summary'])
+            self.stop()
+            self.start()
+            self.command({**self.payload, 'sessionFile': str(session)})
+            self.command({'type': 'prompt', 'text': 'Continue.'})
+            self.assertEqual(len(requests), 3)
+            for request in requests[1:]:
+                turn = next(m for m in request['messages'] if m.get('tool_calls'))
+                first, second = turn['tool_calls']
+                self.assertEqual(first['extra_content'], signed)
+                self.assertNotIn('extra_content', second)
+                self.assertNotIn('Summary only', json.dumps(request['messages']))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_auxiliary_image_tool_continues_on_strict_chat_provider(self):
         requests = []
         class StrictProvider(BaseHTTPRequestHandler):

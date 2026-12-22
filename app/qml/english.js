@@ -1995,6 +1995,7 @@ var strings = {
   "当前版本": "Current version",
   "当前项目": "Current project",
   "思考过程": "Thinking",
+  "思考摘要": "Thought summary",
   "恢复 Pi 出厂内核": "Restore bundled Pi",
   "恢复出厂内核": "Restore bundled engine",
   "恢复按原始模型名自动匹配": "Restore automatic matching by upstream model name",

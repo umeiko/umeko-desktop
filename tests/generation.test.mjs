@@ -302,6 +302,29 @@ test('unsafe filenames and conflicting extensions fail before the gateway reques
   assert.deepEqual(await readdir(f.cwd),[]);
 });
 
+test('image export keeps the native file when conversion was not possible, with no retry or overwrite',async t=>{
+  const jpeg={...image,mimeType:'image/jpeg',extension:'jpg'};
+  const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[jpeg]}))});
+  await writeFile(join(f.cwd,'portrait.jpg'),'keep');
+  const result=await f.run('image_gen',{prompt:'portrait',size:'3:4',output_filename:'portrait.png'});
+  const saved=join(f.cwd,'portrait-2.jpg');
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].body.format,'png');
+  assert.deepEqual(JSON.parse(result.content[0].text).paths,[saved]);
+  assert.equal(chatboxItems('image_gen',result)[0].path,saved);
+  assert.equal(await readFile(saved,'utf8'),'fixture image');
+  assert.equal(await readFile(join(f.cwd,'portrait.jpg'),'utf8'),'keep');
+  const alias=await f.run('image_gen',{prompt:'portrait',output_filename:'portrait.jpeg'});
+  assert.deepEqual(JSON.parse(alias.content[0].text).paths,[join(f.cwd,'portrait.jpeg')]);
+});
+
+test('mismatched gateway metadata and mismatched audio still fail closed',async t=>{
+  const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[{...image,extension:'jpg'}]}))});
+  await assert.rejects(f.run('image_gen',{prompt:'poster',output_filename:'plum.png'}),/unsupported media/);
+  const voice=await fixture(t);
+  await assert.rejects(voice.run('voice_gen',{text:'hello',output_filename:'hello.wav'}),/does not match/);
+});
+
 test('batch output uses exclusive suffixes and vision models still receive paths only',async t=>{
   const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[image,image],provider:'Image',model:'batch'}))});
   const result=await f.run('image_gen',{prompt:'pair',count:2,output_filename:'pair.png'},{context:{...f.ctx,model:{input:['text','image']}}});

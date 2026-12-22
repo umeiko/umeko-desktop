@@ -136,6 +136,42 @@ def patch_retry_diagnostics(release: Path):
         path.write_text(text.replace(original, replacement), encoding="utf-8")
 
 
+def patch_gemini_completions(release: Path):
+    """Preserve Google's per-call signature in Pi's existing session field."""
+    path = release / "node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js"
+    if not path.is_file():
+        return  # The compatibility check below reports a missing SDK.
+    text = path.read_text(encoding="utf-8")
+    # Pi resolves streamed calls by index/ID and strips thoughtSignature across
+    # model changes. Never copy the first signature to unsigned parallel calls.
+    # A summary is display-only, not a reasoning_content field to replay.
+    replacements = {
+        "const { block, state } = ensureToolCallBlock(toolCall);":
+            """const { block, state } = ensureToolCallBlock(toolCall);
+                            const googleSignature = toolCall.extra_content?.google?.thought_signature;
+                            if (typeof googleSignature === "string" && googleSignature)
+                                block.thoughtSignature = googleSignature;""",
+        'type: "function",\n                        function: {\n                            name: tc.name,':
+            """type: "function",
+                        ...(tc.thoughtSignature && !parseLegacyEncryptedReasoningDetail(tc.thoughtSignature)
+                            ? { extra_content: { google: { thought_signature: tc.thoughtSignature } } } : {}),
+                        function: {
+                            name: tc.name,""",
+        "const block = ensureThinkingBlock(thinkingSignature);":
+            """const block = ensureThinkingBlock(deltaFields.extra_content?.google?.thought === true
+                                ? "google.thought" : thinkingSignature);""",
+    }
+    updated = text
+    for original, replacement in replacements.items():
+        if replacement in updated:
+            continue
+        if updated.count(original) != 1:
+            raise RuntimeError("Pi OpenAI completions changed; update the Gemini adapter")
+        updated = updated.replace(original, replacement)
+    if updated != text:
+        path.write_text(updated, encoding="utf-8")
+
+
 def patch_bash_job(release: Path):
     # Keep the built-in tool's source, policy, output handling, and shell
     # settings. The hook also covers Pi's direct Bash execution API.
@@ -555,6 +591,7 @@ def verify_runtime(release: Path, bridge_source: Path):
     if manifest.get("package") != PACKAGE or manifest.get("projection") != 2:
         raise RuntimeError("旧 Agent Core 内核不能用于完整 Pi Coding Agent")
     patch_retry_diagnostics(release)
+    patch_gemini_completions(release)
     patch_bash_job(release)
     patch_shell_environment(release, bridge_source)
     patch_command_sessions(release, bridge_source)

@@ -13,7 +13,7 @@ import uuid
 from PySide6.QtCore import Slot
 
 from .multimodal_settings import (
-    DEFAULTS, GEMINI_DECISION_MODEL_IDS, GEMINI_EMBEDDING_MODEL_IDS, MULTIMODAL_APIS,
+    DEFAULTS, GEMINI_DECISION_MODEL_IDS, GEMINI_EMBEDDING_MODEL_IDS, GEMINI_IMAGE_CATALOG, MULTIMODAL_APIS,
     OPENAI_EMBEDDING_MODEL_IDS, OPENAI_IMAGE_MODEL_IDS, image_prompt_instructions,
     is_gemini_chat_provider, is_openai_chat_provider, model_ids, provider_models,
     repair_edited_voice, speech_output_limits, speech_voices, update_speech_voices, validate_image_prompt_instructions,
@@ -53,11 +53,22 @@ QWEN_MODELS = [
         ('qwen-image-2.1-pro', 'Qwen Image 2.1 Pro'), ('qwen-image-2.1-turbo', 'Qwen Image 2.1 Turbo'),
     )
 ]
+GEMINI_IMAGE_PRESET = {
+    'id': 'gemini-image', 'name': 'Gemini', 'label': 'Gemini · Nano Banana', 'icon': 'gemini.svg',
+    'baseUrl': 'https://generativelanguage.googleapis.com/v1beta', 'protocol': 'gemini',
+    'keyUrl': 'https://aistudio.google.com/api-keys', 'models': list(GEMINI_IMAGE_CATALOG),
+    'modelDetails': [
+        # Native generateContent chooses the encoding. Umeko can export locally.
+        {'id': model, 'name': name, 'sizeTiers': list(sizes), 'maxCount': 1, 'formats': ['png', 'jpeg', 'webp']}
+        for model, (name, sizes) in GEMINI_IMAGE_CATALOG.items()
+    ],
+}
 PRESETS = (
     {'id': 'openai-official-image', 'name': 'OpenAI', 'label': 'OpenAI', 'icon': 'codex.png',
      'baseUrl': 'https://api.openai.com/v1', 'protocol': 'openai',
      'keyUrl': 'https://platform.openai.com/api-keys',
      'models': [m['id'] for m in OPENAI_IMAGE_MODELS], 'modelDetails': OPENAI_IMAGE_MODELS},
+    GEMINI_IMAGE_PRESET,
     {'id': 'volcengine-image', 'name': '火山方舟', 'label': '火山方舟', 'icon': 'volcengine.svg',
      'baseUrl': 'https://ark.cn-beijing.volces.com/api/v3', 'protocol': 'ark',
      'keyUrl': 'https://ark.volcengine.com/region:cn-beijing/apiKey',
@@ -130,19 +141,22 @@ def _text(value, limit, label):
 
 
 def profile(provider, model=None):
-    if provider.get('api') != 'image':
+    if is_gemini_chat_provider(provider):
+        preset = GEMINI_IMAGE_PRESET
+    elif provider.get('api') != 'image':
         if is_openai_chat_provider(provider):
             if model is not None:
                 _text(model, 200, '模型 ID')
             return CUSTOM_PRESET
         return None
-    if provider.get('presetId') == CUSTOM_PRESET['id'] and provider.get('imageProtocol') == 'openai':
+    elif provider.get('presetId') == CUSTOM_PRESET['id'] and provider.get('imageProtocol') == 'openai':
         if model is not None:
             _text(model, 200, '模型 ID')
         return CUSTOM_PRESET
-    preset = next((row for row in PRESETS if row['id'] == provider.get('presetId')), None)
-    if not preset or provider.get('imageProtocol') != preset['protocol']:
-        raise ValueError('图片供应商协议无效 / Invalid image provider protocol')
+    else:
+        preset = next((row for row in PRESETS if row['id'] == provider.get('presetId')), None)
+        if not preset or provider.get('imageProtocol') != preset['protocol']:
+            raise ValueError('图片供应商协议无效 / Invalid image provider protocol')
     if model is not None and preset['protocol'] != 'openai' and model not in preset['models']:
         raise ValueError('请选择该供应商支持的生图模型 / Select a supported image model')
     if model is None:
@@ -168,6 +182,25 @@ def parameters(provider, model, options):
     if not isinstance(size, str):
         raise ValueError('图片尺寸无效 / Invalid image size')
     size = size.strip()
+    if preset['protocol'] == 'gemini':
+        image = {}
+        ratios = {'1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'}
+        if model in ('gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image'):
+            ratios.update(('1:4', '1:8', '4:1', '8:1'))
+        tokens = size.upper().split() if size.lower() != 'auto' else []
+        if len(tokens) == 1 and (square := re.fullmatch(r'(512|1024|2048|4096|8192)[X*]\1', tokens[0])):
+            side = int(square[1])
+            tokens = ['1:1']
+            if side != 1024 or preset['sizeTiers']:
+                tokens.append('512' if side == 512 else f'{side // 1024}K')
+        for token in tokens:
+            if token in ratios and 'aspectRatio' not in image:
+                image['aspectRatio'] = token
+            elif token in preset['sizeTiers'] and 'imageSize' not in image:
+                image['imageSize'] = token
+            else:
+                raise ValueError('请填写支持的图片比例或分辨率 / Use a supported aspect ratio or resolution')
+        return {'count': count, 'format': format, 'imageConfig': image}
     if size in ('', 'auto'):
         size = ''
     elif size in preset['sizeTiers']:
@@ -187,6 +220,14 @@ def parameters(provider, model, options):
 
 def request(provider, model, prompt, options):
     values = parameters(provider, model, options)
+    if 'imageConfig' in values:
+        config = {'responseModalities': ['IMAGE']}
+        if values['imageConfig']:
+            config['imageConfig'] = values['imageConfig']
+        if 'seed' in options:
+            config['seed'] = options['seed']
+        return f'/models/{model}:generateContent', {
+            'contents': [{'role': 'user', 'parts': [{'text': prompt}]}], 'generationConfig': config}
     if provider['imageProtocol'] == 'openai':
         payload = {'model': model, 'prompt': prompt, 'n': values['count']}
         payload.update({k: options[k] for k in ('size', 'quality', 'seed') if k in options})
@@ -215,6 +256,21 @@ def request(provider, model, prompt, options):
 
 
 def response(provider, result):
+    if is_gemini_chat_provider(provider) or provider.get('imageProtocol') == 'gemini':
+        values = []
+        for candidate in result.get('candidates') or []:
+            for part in (candidate.get('content') or {}).get('parts') or []:
+                if part.get('thought'):
+                    continue
+                inline = part.get('inlineData') or part.get('inline_data') or {}
+                if inline.get('data'):
+                    values.append({'b64_json': inline['data']})
+        if not values:
+            reason = (result.get('promptFeedback') or {}).get('blockReason')
+            if not reason:
+                reason = next((c['finishReason'] for c in result.get('candidates') or [] if c.get('finishReason')), '')
+            raise ValueError(f'Gemini 未返回图片 / No image returned by Gemini ({reason or "empty"})')
+        return values
     if provider.get('api') == 'image' and isinstance(result, dict) and result.get('code') not in (None, '', 200, '200'):
         raise ValueError(f"{result['code']}: {result.get('message', '图片生成失败 / Image generation failed')}")
     if provider.get('api') != 'image' or provider.get('imageProtocol') != 'dashscope':
@@ -262,6 +318,7 @@ class ImageProvidersMixin:
                          'pluginId': provider.get('pluginId', ''),
                          'name': provider['name'], 'accountLabel': provider.get('accountLabel', ''),
                          'reusedFromChat': reused_from_chat,
+                         **({'imagePresetId': GEMINI_IMAGE_PRESET['id']} if is_gemini_chat_provider(provider) else {}),
                          'hasKey': bool(provider.get('key')), 'baseUrl': provider.get('baseUrl', ''),
                          'kinds': kinds, 'models': models, 'model': (models[kinds[0]] or [''])[0],
                          'speechVoices': speech_voices(provider) if 'speech' in kinds else {},

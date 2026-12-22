@@ -71,6 +71,57 @@ class OpenAIResponseCompatibility(unittest.TestCase):
             self.assertEqual(result['choices'][0]['message'], results[0]['choices'][0]['message'])
         return results[0]
 
+    def test_gemini_summary_and_signed_call_collection(self):
+        from app.gateway import Gateway, openai_response
+        extra = {'google': {'thought_signature': 'opaque-signature'}}
+        events = [delta({'content': 'Summary', 'extra_content': {'google': {'thought': True}}}),
+                  delta({'content': 'Answer'}),
+                  delta({'tool_calls': [{'index': 0, 'id': 'a', 'function': {'name': 'read', 'arguments': '{}'}}]}),
+                  delta({'tool_calls': [{'index': 0, 'extra_content': extra}]}, 'tool_calls')]
+        message = self.collect(events)['choices'][0]['message']
+        self.assertEqual(message['reasoning_content'], 'Summary')
+        self.assertEqual(message['content'], 'Answer')
+        self.assertEqual(message['tool_calls'][0]['extra_content'], extra)
+        self.assertNotIn('thought_signature', message['reasoning_content'])
+        result = openai_response(Gateway._completion(events), 'gemini')
+        self.assertEqual(result['choices'][0]['message']['tool_calls'][0]['extra_content'], extra)
+
+    def test_gemini_thought_wrapper_split_across_chunks(self):
+        def marked(text):
+            return delta({'content': text, 'extra_content': {'google': {'thought': True}}})
+        events = [marked('<thou'), marked('ght>Summary'), delta({'content': '</th'}),
+                  delta({'content': 'ought>Answer'}), delta(finish='stop')]
+        message = self.collect(events)['choices'][0]['message']
+        self.assertEqual((message['reasoning_content'], message['content']), ('Summary', 'Answer'))
+        literal = self.collect([delta({'content': '</thought> example'}, 'stop')])
+        self.assertEqual(literal['choices'][0]['message']['content'], '</thought> example')
+
+    def test_gemini_summary_request_respects_effort_and_provider(self):
+        from app.gateway import Gateway
+        from app.storage import Store
+        seen = []
+        with fake_response([delta({'content': 'ok'}, 'stop')], requests=seen) as upstream, tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            provider = dict(id='test', name='test', api='openai', key='fixture', presetId='gemini',
+                            baseUrl=upstream.url + '/v1', proxy=dict(mode='direct'),
+                            models=[dict(alias='custom', upstream='gemini-2.5-flash')])
+            store.data['providers'] = [provider]
+            gateway = Gateway(store, None)
+            def request(**parameters):
+                list(gateway.events('custom', [{'role': 'user', 'content': 'test'}], parameters=parameters))
+                return seen[-1]
+            high = request(_umeko_reasoning_effort='high')
+            self.assertEqual(high['extra_body']['google']['thinking_config'],
+                             {'thinking_budget': 24576, 'include_thoughts': True})
+            self.assertNotIn('reasoning_effort', high)
+            self.assertNotIn('extra_body', request(_umeko_reasoning_effort='off'))
+            self.assertNotIn('extra_body', request(reasoning_effort='high'))
+            self.assertNotIn('extra_body', request(_umeko_reasoning_effort='high', _umeko_reasoning_format='openai'))
+            provider.pop('presetId')
+            other = request(_umeko_reasoning_effort='high')
+            self.assertNotIn('extra_body', other)
+            self.assertEqual(other['reasoning_effort'], 'high')
+
     def test_reasoning_aliases(self):
         for field in ('reasoning_content', 'reasoning', 'reasoning_text'):
             with self.subTest(field=field):

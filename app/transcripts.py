@@ -369,6 +369,9 @@ def present(entries, cwd, active_compactions=()):
                     row["errorMessage"] = error_text
             if thinking:
                 row["thinking"] = thinking
+                if any(isinstance(block, dict) and block.get("type") == "thinking"
+                       and block.get("thinkingSignature") == "google.thought" for block in content):
+                    row["thinkingSummary"] = True
             if calls:
                 row["tools"] = []
                 for call in calls:

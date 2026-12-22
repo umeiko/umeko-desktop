@@ -250,6 +250,7 @@ Column {
             id: thinking
             ThinkingHistory {
                 text: step.entry.text || ""
+                summary: step.entry.summary === true
                 expansionState: step.fold
                 onFoldChanged: root.updateLayoutState()
                 selectionController: root.selectionController; messageIndex: root.messageIndex; blockOffset: step.entry.blockOffset

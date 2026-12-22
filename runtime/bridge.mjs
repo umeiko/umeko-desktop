@@ -407,6 +407,8 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
+const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
+const summaryFields = content => Array.isArray(content) && content.some(isThinkingSummary) ? {thinkingSummary:true} : {};
 const compactionText = data => `已压缩：${data.before} → ${data.after} tokens`;
 let titleKey;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
@@ -693,7 +695,7 @@ async function bindSession(session) {
   const publishMessage = message => {
     const error = message.stopReason === "aborted" ? "" : message.errorMessage || "";
     emit({ type: "message", role: message.role, text: textOf(message.content),
-      thinking: thinkingOf(message.content), stopReason: message.stopReason || "",
+      thinking: thinkingOf(message.content), ...summaryFields(message.content), stopReason: message.stopReason || "",
       quotaExhausted: error.includes(QUOTA_MARKER),
       error: error.replace(QUOTA_MARKER, "").replace(GATEWAY_TIMEOUT_MARKER, "").trim(),
       model: message.model, timestamp: message.timestamp });
@@ -882,7 +884,10 @@ async function bindSession(session) {
       retryAssistant = false;
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") emit({ type: "delta", text: event.assistantMessageEvent.delta });
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") emit({ type: "thinking_delta", text: event.assistantMessageEvent.delta });
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") {
+      const {partial, contentIndex, delta} = event.assistantMessageEvent;
+      emit({type:"thinking_delta", text:delta, ...(isThinkingSummary(partial?.content?.[contentIndex]) && {thinkingSummary:true})});
+    }
     if (event.type.startsWith("tool_execution_") && event.toolName !== "subagent" &&
         !(event.type === "tool_execution_start" && blockedSessions.has(session))) emit({ type: "tool", name: event.toolName, id: event.toolCallId,
       args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args, result: event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined,
@@ -1613,7 +1618,7 @@ async function state() {
     if (row.error) row.errorMessage = message.errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
-    if (thinking) row.thinking = thinking;
+    if (thinking) Object.assign(row, {thinking}, summaryFields(message.content));
     const calls = Array.isArray(message.content) ? message.content.filter(c => c.type === "toolCall") : [];
     if (calls.length) row.tools = calls.flatMap(call => {
       const result = results.get(call.id), details = result?.details;
