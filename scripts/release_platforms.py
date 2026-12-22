@@ -12,7 +12,9 @@ def select_platforms(mode, version):
         return ALL_PLATFORMS - {'macos-x64'}
     if mode == 'windows':
         return frozenset(('windows-x64',))
-    raise ValueError('Choose all or windows release platforms')
+    if mode == 'windows-macos-arm64':
+        return frozenset(('windows-x64', 'macos-arm64'))
+    raise ValueError('Choose all, windows or windows-macos-arm64 release platforms')
 
 
 def asset_count(platforms):

@@ -5,6 +5,8 @@ import Umeko.Text 1.0
 Column {
     id: root
     property string text: ""
+    property bool summary: false
+    readonly property string label: summary ? I18n.t("思考摘要") : I18n.t("思考过程")
     property var expansionState: ({expanded:false})
     signal foldChanged()
     property bool expanded: expansionState.expanded
@@ -18,7 +20,7 @@ Column {
         Row {
             id: heading; height: parent.height; spacing: 7
             Glyph { name: "bulb"; width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter }
-            Text { font.family: Theme.fontFamily; text: I18n.t("思考过程"); color: hover.interactionHovered ? Theme.ink : Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
+            Text { font.family: Theme.fontFamily; text: root.label; color: hover.interactionHovered ? Theme.ink : Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
             Glyph { name: root.expanded ? "chevron-down" : "chevron-right"; width: Theme.icon(12); height: Theme.icon(12); anchors.verticalCenter: parent.verticalCenter }
         }
         ChatHitArea {
@@ -26,7 +28,7 @@ Column {
             anchors.fill: parent; selectionController: root.selectionController
             onClicked: { root.expanded = !root.expanded; root.expansionState.expanded = root.expanded; root.foldChanged() }
         }
-        Accessible.role: Accessible.Button; Accessible.name: I18n.t("思考过程"); Accessible.description: root.expanded ? I18n.t("已展开") : I18n.t("已折叠")
+        Accessible.role: Accessible.Button; Accessible.name: root.label; Accessible.description: root.expanded ? I18n.t("已展开") : I18n.t("已折叠")
     }
     Item {
         visible: root.expanded; width: parent.width; height: thinkingText.implicitHeight

@@ -181,7 +181,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                 oai = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'codex')
                 gem = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'gemini')
                 self.assertEqual(oai['name'], 'OpenAI')
-                # Reused OpenAI account powers image & embedding; Gemini powers decision & embedding.
+                # Reusing either account does not add image endpoints to the chat picker.
                 mm_rows = {row['id']: row for row in controller.multimodalProviders}
                 self.assertIn('image', mm_rows[oai['id']]['kinds'])
                 self.assertIn('embedding', mm_rows[oai['id']]['kinds'])
@@ -189,6 +189,16 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertIn('decision', mm_rows[gem['id']]['kinds'])
                 self.assertIn('embedding', mm_rows[gem['id']]['kinds'])
                 self.assertTrue(mm_rows[gem['id']]['reusedFromChat'])
+                self.assertEqual(mm_rows[gem['id']]['imagePresetId'], 'gemini-image')
+                images = mm_rows[gem['id']]['models']['image']
+                self.assertEqual(set(images), {'gemini-nano-banana-3', 'gemini-nano-banana-2.1',
+                    'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'})
+                self.assertFalse(set(images).intersection(m['upstream'] for m in gem['models']))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    'image': {'providerId': gem['id'], 'model': images[0], 'size': '8K'}})))
+                self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'count': 2}})))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'model': images[-1]}})))
+                self.assertEqual(controller.store.data['multimodal']['image']['size'], '')
 
                 # Select reused OpenAI for image + embedding, Gemini for decision, and omni models for audio/video.
                 self.assertTrue(controller.saveMultimodalSettings(json.dumps({

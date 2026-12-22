@@ -110,6 +110,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
     modelSelectionChanged = Signal()
+    compactionModelChanged = Signal()
     externalPiChanged = Signal()
 
     @Property('QVariantList', constant=True)
@@ -485,6 +486,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
         self.changed.connect(self.workspaceChanged)
         self.changed.connect(self.modelSelectionChanged)
+        self.viewChanged.connect(self.compactionModelChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -991,8 +993,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _models_busy(self, provider_id=None):
         generation_accounts = {row.get('providerId') for row in self.store.data.get('multimodal', {}).values()}
         group_providers = {member.get("provider") for member in self.store.data.get("modelGroup", {}).get("members", ())}
-        return any((record.busy or (record.provider == GROUP_PROVIDER and record.subagents_active)) and
+        return any((record.busy or record.async_compaction_running or (record.provider == GROUP_PROVIDER and record.subagents_active)) and
                    (provider_id is None or record.provider == provider_id or
+                    self._compaction_model(record).get("provider") == provider_id or
                     (record.provider == GROUP_PROVIDER and provider_id in group_providers) or
                     (record.pending_selection and record.pending_selection[0] == provider_id) or provider_id in generation_accounts)
                    for record in self._pool.records.values())
@@ -2520,6 +2523,53 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         for record in self._pool.records.values():
             if record.process is not None:
                 self._pool.write(record, payload)
+
+    @Property("QVariantMap", notify=compactionModelChanged)
+    def compactionModel(self):
+        record = self._view
+        meta = self.store.data["sessionMeta"].get(record.id, {})
+        supported = not (record.history_only or record.external_pi or record.global_agent or meta.get("pluginSession"))
+        return {"supported": supported, "provider": "", "alias": "", **self._compaction_model(record)}
+
+    @Slot(str, str, result=bool)
+    def setCompactionModel(self, provider, alias):
+        """Pin only this session's summaries. Two empty strings restore inheritance."""
+        record = self._view
+        if not self.compactionModel["supported"]:
+            return False
+        selection = {}
+        if provider or alias:
+            if not any(m["id"] == alias and m["providerID"] == provider for m in self.gateway.models()):
+                self.toast.emit("请选择已配置的模型")
+                return False
+            if self.gateway.resolve(alias)[0]["id"] != provider:
+                self.toast.emit("该模型别名在多个供应商中重复，请使用唯一的模型别名")
+                return False
+            selection = {"provider": provider, "alias": alias}
+        previous = self._compaction_model(record)
+        if selection == previous:
+            return True
+        if not record.id or record.id.startswith("pending-"):
+            record.draft_compaction_model = selection
+        else:
+            meta = self.store.data["sessionMeta"].setdefault(record.id, {})
+            if selection:
+                meta["compactionModel"] = selection
+            else:
+                meta.pop("compactionModel", None)
+            try:
+                self.store.save()
+            except (OSError, RuntimeError) as exc:
+                if previous:
+                    meta["compactionModel"] = previous
+                else:
+                    meta.pop("compactionModel", None)
+                self.toast.emit("压缩模型设置保存失败：" + str(exc))
+                return False
+        if record.process is not None:
+            self._pool.write(record, {"type": "compaction_model", "selection": selection or None})
+        self.compactionModelChanged.emit()
+        return True
 
     @Slot(bool, result=bool)
     def setAsyncAutoCompaction(self, enabled):

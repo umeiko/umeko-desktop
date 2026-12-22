@@ -413,6 +413,15 @@ test('hard capacity takes priority with Pi or the usage fallback',async()=>{
   }
 });
 
+test('changing the summary model discards only speculative checkpoints',async()=>{
+  for (const tokens of [2300,2700]) {
+    const {control}=await pendingDesktop(tokens);
+    control.discardStaged();
+    assert.equal(control.active,tokens===2700);
+    control.dispose();
+  }
+});
+
 test('a model change discards a warm staged result below onset',async()=>{
   const {session,control,count}=await pendingDesktop(2300);
   session.model={...session.model,id:'second'};

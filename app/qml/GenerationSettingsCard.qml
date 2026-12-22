@@ -39,13 +39,14 @@ SectionCard {
     readonly property string savedImagePromptInstructions: account?.imagePromptInstructions || ""
     readonly property string imagePromptSource: JSON.stringify([providerId, savedImagePromptInstructions])
     readonly property bool toolReady: !!account && !!modelId && (kind !== "speech" || account.api === "plugin" || !!voiceValue)
-    readonly property var imagePreset: account && account.api === "image" ? imagePresets.find(p => p.id === account.presetId && !p.custom) || null : null
+    readonly property var imagePreset: kind === "image" && account ? imagePresets.find(p => p.id === (account.imagePresetId || account.presetId) && !p.custom) || null : null
     readonly property var imageLimits: imagePreset ? imagePreset.modelDetails.find(m => m.id === modelId) || null : null
     readonly property var choices: defaultChoices(accounts, kind, allPresets)
     function defaultChoices(providers, type, presets) {
         const rows = [{providerId: "", model: "", label: I18n.t("未配置")}]
         for (const provider of providers) {
-            const preset = presets.find(p => p.id === provider.presetId && !p.custom)
+            const presetId = type === "image" && provider.imagePresetId || provider.presetId
+            const preset = presets.find(p => p.id === presetId && !p.custom)
             const name = (preset ? I18n.t(provider.name) : provider.name) +
                 (provider.accountLabel ? " (" + provider.accountLabel + ")" : "")
             for (const model of provider.models[type] || []) {
@@ -318,7 +319,13 @@ SectionCard {
             ColumnLayout {
                 Layout.fillWidth: true; Layout.preferredWidth: 240; Layout.minimumWidth: 80; spacing: 6
                 Text { text: I18n.t("尺寸"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: size; objectName: root.kind === "image" ? "imageGenerationSize" : ""; Layout.fillWidth: true; placeholderText: root.imageLimits && root.imageLimits.sizeTiers.length ? root.imageLimits.sizeTiers.join(" / ") : I18n.t("供应商默认"); Accessible.name: I18n.t("尺寸"); onEditingFinished: root.saveField("size", size, false) }
+                InputField {
+                    id: size; objectName: root.kind === "image" ? "imageGenerationSize" : ""; Layout.fillWidth: true
+                    placeholderText: root.imagePreset?.protocol === "gemini"
+                        ? (root.imageLimits?.sizeTiers.length ? "16:9  ·  " + root.imageLimits.sizeTiers.join(" / ") : "1:1 / 16:9 / 9:16")
+                        : root.imageLimits && root.imageLimits.sizeTiers.length ? root.imageLimits.sizeTiers.join(" / ") : I18n.t("供应商默认")
+                    Accessible.name: I18n.t("尺寸"); onEditingFinished: root.saveField("size", size, false)
+                }
             }
             ColumnLayout {
                 visible: !root.imagePreset

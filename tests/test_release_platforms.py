@@ -43,6 +43,16 @@ class ReleasePlatformsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_platforms.select_platforms(invalid, '0.8.0')
 
+    def test_windows_and_apple_silicon_require_both_native_jobs(self):
+        platforms = release_platforms.select_platforms('windows-macos-arm64', '0.9.12')
+        self.assertEqual(platforms, {'windows-x64', 'macos-arm64'})
+        self.assertEqual(release_platforms.asset_count(platforms), 11)
+        jobs = [dict(name=name, conclusion='success') for name in ('checks', 'Windows x64', 'macOS Apple Silicon')]
+        release_platforms.require_verified_jobs(jobs, platforms)
+        for missing in jobs:
+            with self.assertRaises(ValueError):
+                release_platforms.require_verified_jobs([job for job in jobs if job != missing], platforms)
+
     def test_retry_checks_latest_attempt_per_selected_job(self):
         jobs = [
             dict(name=name, conclusion='success', run_attempt=1) for name in

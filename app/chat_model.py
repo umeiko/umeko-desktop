@@ -841,6 +841,8 @@ class ChatModel(QAbstractListModel):
                 steps = []
                 if current.get("thinking"):
                     steps.append({"kind": "thinking", "text": current["thinking"]})
+                    if current.get("thinkingSummary"):
+                        steps[-1]["summary"] = True
                 if body:
                     steps.append({"kind": "text", "text": body, "error": False})
                 if current.get("tools"):
@@ -905,9 +907,12 @@ class ChatModel(QAbstractListModel):
                     while steps and steps[0]['kind'] in ('thinking', 'text'):
                         head.append(steps.pop(0))
                     for kind in ('thinking', 'text'):
-                        text = ''.join(step['text'] for step in tail + head if step['kind'] == kind)
+                        parts = [step for step in tail + head if step['kind'] == kind]
+                        text = ''.join(step['text'] for step in parts)
                         if text:
                             group['activity'].append({'kind':kind, 'text':text, **({'error':False} if kind == 'text' else {})})
+                            if kind == 'thinking' and all(step.get('summary') for step in parts):
+                                group['activity'][-1]['summary'] = True
                 # Adjacent operations with no intervening prose share a batch.
                 if (group["activity"] and steps and group["activity"][-1]["kind"] == steps[0]["kind"]
                         and steps[0]["kind"] in ("tools", "subagents")

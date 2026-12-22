@@ -1,10 +1,11 @@
 .pragma library
 
 // Formulas: $$..$$, \[..\], \(..\) and $..$. A delimiter may only touch space,
-// punctuation or CJK text, "$" followed by a digit is money, code spans are
+// punctuation or CJK text. Numeric formulas need a paired closing $, code spans are
 // skipped and backslash escapes are respected. Compiled once.
 const MATH_EDGE = /[\s!-\/:-@\[-`{-~ -⁯⺀-鿿　-〿豈-﫿︰-﹏＀-￯]/
 const MATH_DIGIT = /[0-9]/
+const NUMERIC_MATH = /^\d+(?:\.\d+)?(?:$|\s*(?:[-=+!^_*/<>\\(]|[A-Za-z](?![A-Za-z])))/
 const MATH_SPACE = /\s/
 const MATH_TOKEN = /\\\\|\\\$|\\\[|\\\(|`+|\$\$|\$/g
 const MATH_ESCAPE = /[!-\/:-@\[-`{-~]/g
@@ -34,11 +35,11 @@ function mathSpans(text) {
         else if (token === "\\(") { closer = "\\)"; display = false }
         else {
             const next = text[from], prev = at > 0 ? text[at - 1] : ""
-            if (next === undefined || MATH_SPACE.test(next) || MATH_DIGIT.test(next) || !mathEdge(prev)) continue
+            if (next === undefined || MATH_SPACE.test(next) || !mathEdge(prev)) continue
             let close = -1
             for (let i = from + 1; i < text.length; i++) {
                 const ch = text[i]
-                if (ch === "\n") break
+                if (ch === "\n" || ch === "`") break
                 if (ch === "\\") { i++; continue }
                 if (ch !== "$") continue
                 if (MATH_SPACE.test(text[i - 1]) || text[i + 1] === "$") break
@@ -48,7 +49,11 @@ function mathSpans(text) {
                 break
             }
             if (close < 0) continue
-            spans.push({start: at, end: close + 1, tex: text.slice(from, close), display: false, closed: true})
+            const tex = text.slice(from, close)
+            // Do not pair a currency amount with the start of a later formula
+            // such as "cost $15, then evaluate $\frac{1}{2}$".
+            if (MATH_DIGIT.test(next) && !NUMERIC_MATH.test(tex)) continue
+            spans.push({start: at, end: close + 1, tex, display: false, closed: true})
             MATH_TOKEN.lastIndex = close + 1
             continue
         }

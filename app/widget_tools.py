@@ -28,7 +28,7 @@ class WidgetTools:
         bound = entry.get('lifecycle') == 'application' and 'sessions.manage' in entry.get('permissions', [])
         methods = agent.get('methods', {})
         declared = agent.get('tools', {})
-        if not isinstance(methods, dict) or not isinstance(declared, dict) or len(declared) > 16:
+        if not isinstance(methods, dict) or not isinstance(declared, dict):
             return []
         tools = []
         for name, declaration in declared.items():

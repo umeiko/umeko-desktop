@@ -75,6 +75,7 @@ class SessionState:
     # Legacy per-session home id. DatabaseManager migrates this value while
     # preserving old private data during the transition from data_qa.
     data_qa_id: str = ""
+    draft_compaction_model: dict = field(default_factory=dict)
     pending_reasoning_effort: str | None = None
     title: str = "新会话"
     initial_title: str = ""

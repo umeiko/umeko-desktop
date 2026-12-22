@@ -55,6 +55,10 @@ class ModelSelectionTests(unittest.TestCase):
         seed.save()
         self.controller = Controller(ROOT)
         self.addCleanup(self.controller.close)
+        # Isolate the startup asset scan scheduled by QTimer from the offline job assertion.
+        scan = patch.object(self.controller.localCapabilities, "_start", return_value=False)
+        scan.start()
+        self.addCleanup(scan.stop)
         self.requests = []
         self.writes = []
         for target, options in (
@@ -100,6 +104,29 @@ class ModelSelectionTests(unittest.TestCase):
     def assert_next_send(self, name):
         self.assertTrue(self.controller.send("Send immediately after completion"))
         self.assertEqual(self.requests[-1][1:3], ("selection-fixture", name))
+
+    def test_pin_current_chat_model_is_distinct_from_following(self):
+        c = self.controller
+        self.assertFalse(c.compactionModel["alias"])
+        self.assertTrue(c.setCompactionModel("selection-fixture", "choice-a"))
+        self.select("choice-b")
+        self.assertEqual(c.compactionModel["alias"], "choice-a")
+        self.assertEqual(c.modelSelection["model"], "choice-b")
+        self.assertFalse(c.setCompactionModel("other-provider", "choice-a"))
+        self.assertEqual(c.compactionModel["alias"], "choice-a")
+        self.assertTrue(c.setCompactionModel("", ""))
+        self.assertFalse(c.compactionModel["alias"])
+        self.assertEqual(c.modelSelection["model"], "choice-b")
+
+    def test_failed_save_keeps_existing_session_pin_and_live_route(self):
+        c = self.controller
+        record = c._view
+        record.id = "test-compaction-model"
+        self.assertTrue(c.setCompactionModel("selection-fixture", "choice-c"))
+        with patch.object(c.store, "save", side_effect=OSError("full")), patch.object(record, "process", object()):
+            self.assertFalse(c.setCompactionModel("", ""))
+        self.assertEqual(c.compactionModel["alias"], "choice-c")
+        self.assertFalse(self.writes)
 
     def test_busy_selection_survives_stop_and_completion(self):
         record = self.start()
@@ -197,6 +224,8 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_switch_during_reply_commits_at_turn_end_without_full_refresh(self):
         """The turn end must not move the stall: no full refresh, no extra synchronous write."""
+        # On Windows/macOS the first send also sets up a project. Measure model changes separately.
+        self.assertTrue(self.controller.setWorkspace(self.directory.as_uri()))
         counts = self.count_refreshes()
         record = self.start()
         self.complete(record)

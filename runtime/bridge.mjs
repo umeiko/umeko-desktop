@@ -420,6 +420,8 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
+const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
+const summaryFields = content => Array.isArray(content) && content.some(isThinkingSummary) ? {thinkingSummary:true} : {};
 const compactionText = data => `已压缩：${data.before} → ${data.after} tokens`;
 let titleKey;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
@@ -711,7 +713,7 @@ async function bindSession(session) {
   const publishMessage = message => {
     const error = message.stopReason === "aborted" ? "" : message.errorMessage || "";
     emit({ type: "message", role: message.role, text: textOf(message.content),
-      thinking: thinkingOf(message.content), stopReason: message.stopReason || "",
+      thinking: thinkingOf(message.content), ...summaryFields(message.content), stopReason: message.stopReason || "",
       quotaExhausted: error.includes(QUOTA_MARKER),
       error: error.replace(QUOTA_MARKER, "").replace(GATEWAY_TIMEOUT_MARKER, "").trim(),
       model: message.model, timestamp: message.timestamp });
@@ -769,6 +771,17 @@ async function bindSession(session) {
   session.agent.onPayload = configurePayload;
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    summaryModel: () => {
+      const pin = config.compactionModel;
+      if (!pin || sideWorker || config.pluginSessionPolicy || config.globalCoordinator) return session.model;
+      // The local gateway routes by alias. Do not silently send history to a
+      // different provider if the pinned alias was deleted or reassigned.
+      const route = config.models.find(m => m.id === pin.alias);
+      const model = modelRuntime.getModel("umeko", pin.alias);
+      if (!model || route?.providerID !== pin.provider)
+        throw new Error("压缩模型不可用，请重新选择压缩模型或跟随主会话");
+      return model;
+    },
     interactive:!sideWorker && !config.globalCoordinator && !config.pluginSessionPolicy,
     jobs:()=>[
       ...[...activeBackgroundJobs.keys()].map(id=>({kind:"background",id})),
@@ -900,7 +913,10 @@ async function bindSession(session) {
       retryAssistant = false;
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") emit({ type: "delta", text: event.assistantMessageEvent.delta });
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") emit({ type: "thinking_delta", text: event.assistantMessageEvent.delta });
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") {
+      const {partial, contentIndex, delta} = event.assistantMessageEvent;
+      emit({type:"thinking_delta", text:delta, ...(isThinkingSummary(partial?.content?.[contentIndex]) && {thinkingSummary:true})});
+    }
     // Database traces use the raw MCP structured result.  Pi's content text is
     // intentionally limited to 8 KiB for the chat transcript and can never be
     // used as the SQL/CSV trace source.
@@ -1681,7 +1697,7 @@ async function state() {
     if (row.error) row.errorMessage = message.errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
-    if (thinking) row.thinking = thinking;
+    if (thinking) Object.assign(row, {thinking}, summaryFields(message.content));
     const calls = Array.isArray(message.content) ? message.content.filter(c => c.type === "toolCall") : [];
     if (calls.length) row.tools = calls.flatMap(call => {
       const result = results.get(call.id), details = result?.details;
@@ -2035,6 +2051,12 @@ async function execute(input) {
     return;
   }
   if (input.type === "subagent-admission-reply") { subagentAdmission.reply(input); return; }
+  if (input.type === "compaction_model") {
+    if (config) config.compactionModel = input.selection;
+    // Let visible work finish, but don't reuse a speculative checkpoint from the old model.
+    activeAsyncCompaction?.discardStaged();
+    return;
+  }
   if (input.type === "compaction_settings") {
     if (config?.agent) config.agent.compaction=input.settings;
     policyFor(runtime?.session)?.resetSettings();

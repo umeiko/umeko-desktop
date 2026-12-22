@@ -73,7 +73,7 @@ Popup {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: root.selected ? I18n.t(root.selected.name) : root.headings[root.kind]
+                    text: root.selected ? I18n.t(root.selected.label) : root.headings[root.kind]
                     color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; elide: Text.ElideRight
                 }
                 ActionButton { objectName: "closeImageProviderDialog"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
@@ -98,7 +98,7 @@ Popup {
                                 Image { objectName: "imageProviderLogo_" + vendorButton.modelData.id; anchors.centerIn: parent; width: Theme.icon(25); height: width; source: vendorButton.modelData.icon ? "../icons/providers/" + vendorButton.modelData.icon : ""; fillMode: Image.PreserveAspectFit }
                                 Glyph { visible: !vendorButton.modelData.icon; anchors.centerIn: parent; name: "settings"; width: Theme.icon(20); height: width; color: Theme.accent }
                             }
-                            Text { objectName: "imageProviderName_" + vendorButton.modelData.id; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.name); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); elide: Text.ElideRight }
+                            Text { objectName: "imageProviderName_" + vendorButton.modelData.id; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.label); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); elide: Text.ElideRight }
                             Glyph { name: "chevron-right"; width: Theme.icon(16); height: width; color: Theme.muted }
                         }
                         onClicked: root.choose(modelData)

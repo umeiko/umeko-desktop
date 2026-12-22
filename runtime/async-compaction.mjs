@@ -514,6 +514,9 @@ export function createAsyncCompactionController({
     maybeTrigger,
     commitPending,
     cancel,
+    discardStaged() {
+      if (inFlight?.staged || pendingCommit?.staged) cancel();
+    },
     setEnabled,
     dispose,
     get active() {

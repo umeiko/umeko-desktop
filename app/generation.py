@@ -9,6 +9,7 @@ import base64
 import binascii
 import errno
 import http.client
+import io
 import json
 import select
 import socket
@@ -51,7 +52,7 @@ def capabilities(provider):
     if is_openai_chat_provider(provider):
         return ['image', 'embedding']
     if is_gemini_chat_provider(provider):
-        return ['decision', 'embedding']
+        return ['decision', 'embedding', 'image']
     return []
 
 
@@ -71,7 +72,7 @@ def selection(data, kind):
     if provider.get('api') in MULTIMODAL_APIS or reused_chat:
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))
-    if kind == 'image' and (provider.get('api') == 'image' or is_openai_chat_provider(provider)):
+    if kind == 'image' and (provider.get('api') == 'image' or reused_chat):
         from .image_providers import profile
         profile(provider, model)
     if kind == 'speech' and provider.get('api') != 'plugin' and not settings.get('voice', '').strip():
@@ -93,10 +94,12 @@ def generation_config(data):
             result[kind] = {'provider': provider.get('name', ''), 'model': model}
             if kind == 'image' and (instructions := image_prompt_instructions(provider)):
                 result[kind].update(providerId=provider['id'], promptInstructions=instructions)
-            if kind == 'image' and (provider.get('api') == 'image' or is_openai_chat_provider(provider)):
+            if kind == 'image' and provider.get('api') != 'plugin':
                 from .image_providers import profile
                 preset = profile(provider, model)
                 result[kind].update(maxCount=preset['maxCount'], formats=list(preset['formats']))
+                if preset['protocol'] == 'gemini':
+                    result[kind]['sizeTiers'] = preset['sizeTiers']
         except (ValueError, TypeError, KeyError):
             result[kind] = None
     return result
@@ -334,6 +337,31 @@ class _Transport:
         return b''.join(chunks)[:limit]
 
 
+def _convert_image(data, target):
+    """Best-effort local export. Keep the original if conversion exceeds our limits."""
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(io.BytesIO(data), formats=('PNG', 'JPEG', 'WEBP')) as image:
+            # Bound decoded memory separately from the compressed provider response.
+            if image.width * image.height > 24_000_000 or getattr(image, 'is_animated', False):
+                return None
+            ImageOps.exif_transpose(image, in_place=True)
+            if target == 'jpeg' and image.has_transparency_data:
+                rgba = image.convert('RGBA')
+                image = Image.new('RGB', rgba.size, 'white')
+                image.paste(rgba, mask=rgba.getchannel('A'))
+            elif target == 'jpeg' and image.mode != 'RGB':
+                image = image.convert('RGB')
+            output = io.BytesIO()
+            image.save(output, target, **({'quality': 95} if target != 'png' else {}))
+            if 0 < output.tell() <= MAX_MEDIA:
+                return output.getvalue()
+    except (OSError, ValueError, KeyError, Image.DecompressionBombError):
+        return None
+    return None
+
+
 def _media(data, kind, format='', content_type=''):
     if not isinstance(data, bytes) or not data or len(data) > MAX_MEDIA:
         raise ValueError('供应商返回空白、无效或过大的媒体结果')
@@ -348,6 +376,10 @@ def _media(data, kind, format='', content_type=''):
             mime, extension = 'image/gif', 'gif'
         else:
             raise ValueError('供应商返回的图片格式不受支持')
+        if format in ('png', 'jpeg', 'webp') and mime != 'image/' + format and mime != 'image/gif':
+            converted = _convert_image(data, format)
+            if converted:
+                return _media(converted, kind)
     elif kind == 'video':
         if data[4:8] != b'ftyp' or (content_type and content_type not in ('video/mp4', 'application/octet-stream')):
             raise ValueError('供应商返回的响应不是 MP4 视频')
@@ -508,8 +540,10 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                 base = validate_base_url(provider['baseUrl'])
                 payload = {'model': model}
                 image_path = '/images/generations'
+                gemini_image = kind == 'image' and (
+                    is_gemini_chat_provider(provider) or provider.get('imageProtocol') == 'gemini')
                 if kind == 'image':
-                    if provider.get('api') == 'image':
+                    if provider.get('api') == 'image' or gemini_image:
                         from .image_providers import request as image_request
                         image_path, payload = image_request(provider, model, text, options)
                     else:
@@ -525,7 +559,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                 automatic = set()
                 # Only implicit defaults may be dropped on a parameter-specific rejection.
                 if kind == 'image' and 'seed' in options and body.get('automaticSeed') is True:
-                    automatic.add('parameters.seed' if provider.get('imageProtocol') == 'dashscope' else 'seed')
+                    automatic.add('generationConfig.seed' if gemini_image else
+                                  'parameters.seed' if provider.get('imageProtocol') == 'dashscope' else 'seed')
                 if kind == 'image' and 'count' not in body and 'count' not in saved:
                     automatic.add('n')
                 elif kind == 'speech':
@@ -533,7 +568,12 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                         if setting not in body and setting not in saved:
                             automatic.add(parameter)
                 from .request_headers import build
-                request_headers, omitted = build(gateway.store.data.get('requestHeaders'), provider)
+                if gemini_image:
+                    from .multimodal_understanding import _gemini_headers, _gemini_native_base
+                    base = _gemini_native_base(base)
+                    request_headers, omitted = _gemini_headers(provider)
+                else:
+                    request_headers, omitted = build(gateway.store.data.get('requestHeaders'), provider)
                 with _Transport(provider.get('proxy'), cancelled, omitted=omitted,
                                 memory=getattr(gateway, 'compatibility', None),
                                 scope=(provider['id'], provider['baseUrl'], model)) as transport:
@@ -548,7 +588,7 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                     elif kind == 'image':
                         if 'seed' in options:
                             sent = records[-1]['request']['body']
-                            seed_omitted = 'seed' not in sent.get('parameters', sent)
+                            seed_omitted = 'seed' not in sent.get('generationConfig', sent.get('parameters', sent))
                         result = json.loads(raw)
                         from .image_providers import response as image_response
                         values = image_response(provider, result)
@@ -570,7 +610,7 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                                     raise ValueError('供应商返回的图片 URL 无效')
                                 data, _ = transport.request(url, {'User-Agent': 'Umeko-Desktop'}, records)
                             transport.check()
-                            items.append(_media(data, kind))
+                            items.append(_media(data, kind, options.get('format', '')))
                             if sum(len(item['data']) for item in items) > MAX_RESPONSE * 4 // 3:
                                 raise ValueError('生成结果总大小超过限制')
             if sum(len(item['data']) for item in items) > MAX_RESPONSE * 4 // 3:

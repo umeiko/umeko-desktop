@@ -22,6 +22,10 @@ on:
         description: Build stable release platforms (macOS Intel only for versions ending in .0)
         type: boolean
         default: false
+      macos_arm64:
+        description: Add macOS Apple Silicon to Windows x64 (already included in all_platforms)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
           # main may advance after the event; compare this tested merge's base.
           PR_BASE: HEAD^1
           CI_ALL_PLATFORMS: ${{ inputs.all_platforms }}
+          CI_MACOS_ARM64: ${{ inputs.macos_arm64 }}
         run: python3 scripts/ci-package-changes.py
 
   checks-runtime:

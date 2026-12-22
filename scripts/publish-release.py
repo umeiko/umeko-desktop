@@ -148,7 +148,7 @@ from release_retention import prune_releases
 if platforms == select_platforms('all', version):
     prune_releases(REPO, TAG, api, gh, verified_assets={row['name']: row['digest'] for row in actual['assets']})
 else:
-    print('Retaining older platform releases while publishing Windows first',flush=True)
+    print('Retaining older releases for platforms outside this build',flush=True)
 print('Published:',published['html_url'],flush=True)
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
     out.write('Published ['+TAG+']('+published['html_url']+') from verified build ['+RUN+'](https://github.com/'+REPO+'/actions/runs/'+RUN+f'). All {len(files)} server-side asset digests verified.\n')

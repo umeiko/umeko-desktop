@@ -11,6 +11,7 @@ Item {
     signal chooseCapability()
     signal setupVoiceInput()
     readonly property Item modelAnchor: modelButton
+    readonly property alias contextMenu: contextIndicator
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
     // Local files attached in a remote project are uploaded first; send waits.
@@ -224,7 +225,11 @@ Item {
                     ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
                     ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
                     Rectangle { id: utilityDivider; visible: !root.launchMode; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
-                    ContextUsage { id: contextIndicator; visible: !root.launchMode }
+                    ContextUsage {
+                        id: contextIndicator; visible: !root.launchMode
+                        compactionModel: backend.compactionModel
+                        onConfigureProvider: root.configureProvider()
+                    }
                     BackgroundJobs { id: backgroundJobs; available: !root.launchMode }
                 }
                 ActionButton {
