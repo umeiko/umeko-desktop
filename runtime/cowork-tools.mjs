@@ -699,6 +699,44 @@ export async function searchCoworkWeb({query, context = "", scope = "auto"}, opt
     ...(!results.length && {hint: "Try a more specific query or use scope=papers for academic work."})};
 }
 
+// Observe only completed parent turns. A subagent call batched with the
+// probes must wait until the parent has actually received their results.
+function briefingNetworkCheck(pi, agents, loadPreferences) {
+  let searched = false, fetched = false;
+  function reset() { searched = fetched = false; }
+  pi.on("agent_start", reset);
+  pi.on("message_start", ({message}) => { if (message.role === "user") reset(); });
+  pi.on("turn_end", ({toolResults}) => {
+    for (const {toolName, isError, content} of toolResults) {
+      if (!["web_search", "web_fetch", "web_tools_config"].includes(toolName)) continue;
+      let result;
+      try { if (!isError) result = JSON.parse(content[0].text); } catch { /* no usable evidence */ }
+      if (toolName === "web_tools_config") {
+        if (!result || result.persisted || result.diagnostic?.ok === false) {
+          reset();
+          return;
+        }
+      } else if (toolName === "web_search") {
+        searched = Array.isArray(result?.results) && result.results.some(row => row?.url && row.title);
+      } else {
+        fetched = !!result?.text?.trim();
+      }
+    }
+  });
+  pi.on("tool_call", async ({toolName, input}) => {
+    if (toolName !== "subagent" || !agents.includes(input?.subagent_type)) return;
+    if (searched && fetched) {
+      // A settings edit in the desktop or another session invalidates both checks.
+      try { await loadPreferences(); } catch { reset(); }
+    }
+    if (!searched || !fetched) return {
+      block:true,
+      reason:"Before delegating briefing research, run web_search and web_fetch yourself and review relevant results and readable article text. Diagnose failures with web_tools_config, then retry both checks. If unavailable, report gaps without delegating.",
+    };
+  });
+  return reset;
+}
+
 export function coworkTools(pi, allowedTools, options = {}) {
   const desktopRoute = desktopWebRoute(options);
   let preferences = {proxyDns:"desktop", search:"auto"};
@@ -711,7 +749,9 @@ export function coworkTools(pi, allowedTools, options = {}) {
     return response;
   };
   const savePreferences = async (changes, signal, revision) => {
-    preferences = await webToolPreferences(options, changes, signal, revision);
+    const next = await webToolPreferences(options, changes, signal, revision);
+    if (next.revision !== preferences.revision) resetBriefingChecks?.();
+    preferences = next;
   };
   const loadPreferences = async () => {
     if (options.scope && !preferenceLoad) {
@@ -722,6 +762,8 @@ export function coworkTools(pi, allowedTools, options = {}) {
     await preferenceLoad;
     return preferences;
   };
+  const resetBriefingChecks = options.briefingWebAgents?.length
+    ? briefingNetworkCheck(pi, options.briefingWebAgents, loadPreferences) : undefined;
   const routeFor = (dnsMode, probeSettings, revision) => async (url, signal, pdf) => {
     const route = await desktopRoute(url, signal, probeSettings ? {probeSettings, revision} : pdf);
     return webDnsRoute(route, dnsMode, url);

@@ -10,6 +10,16 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 BRIEFING_SKILL = 'morning-briefing'
+BRIEFING_NETWORK_CHECK = (
+    'Before delegating online research for each edition, including scheduled runs, the parent must personally '
+    'run web_search on the selected topic, then web_fetch a relevant article. Inspect both results for fresh, '
+    'on-topic evidence and readable original text. Only delegate in a later turn after both checks pass. '
+    'An HTTP 200, an access notice, a script or a connectivity test alone cannot qualify. '
+    'For network failures pause delegation, diagnose the failing URL with web_tools_config and repeat both checks '
+    'after any settings change. If still blocked, use only verified material and report gaps. '
+    'If nothing is verifiable, explain the failure and stop. Never delegate a connectivity test.'
+)
+
 BRIEFING_ACTIONS = {
     'daily_broadsheet': ('综合晨报', 'Daily broadsheet'),
     'deep_briefing': ('专题深挖', 'Deep-dive briefing'),
@@ -404,14 +414,17 @@ def build_scheduled_wake_message(workspace: Path, app_root: Path, kind: str, ui_
     if lang == 'en':
         return (
             f'[Scheduled Umeko DAILY · {kind_en}] Read {skill_md} and generate today’s illustrated “Umeko DAILY” ({clean_kind}) in English. '
-            f'Run `{fetch_py} --config "{sources_path}" fetch --hours 48 --limit 10 --out "{raw_feed}"` in parallel with 1–2 `researcher` subagents for enabled one-sentence prompt sources in `{sources_path}`. '
+            f'{BRIEFING_NETWORK_CHECK} '
+            f'After verification, run `{fetch_py} --config "{sources_path}" fetch --hours 48 --limit 10 --out "{raw_feed}"` in parallel with 1–2 `researcher` subagents for enabled one-sentence prompt sources in `{sources_path}`. '
             f'Write a rich multi-edition `{edition_json}` (with full in-page prose, clickable tldr, metrics/charts, and concise recent-only Umeko features), '
             f'run `enrich-images` into `{media_dir}`, render `{render_py}` into `{output_dir}/Umeko-DAILY-YYYY-MM-DD.html` (using today’s date), '
             f'and deliver the HTML via submit_to_chatbox with a brief summary.'
         )
     return (
         f'【定时出刊 · Umeko DAILY（{kind_zh}）】请按 {skill_md} 规范制作今天的图文早报（模式：{clean_kind}，语言：zh）。'
-        f'请并发启动：`{fetch_py} --config "{sources_path}" fetch --hours 48 --limit 10 --out "{raw_feed}"` 抓取结构化订阅源，'
+        '本次唤醒由主智能体先用 web_search 搜索已选主题，再用 web_fetch 读取相关原文，核实结果时效与正文后才能在后续轮次委派。'
+        '遇到代理、通告页等异常先用 web_tools_config 排查，修改配置后重新验证两项工具。仍有故障时停止联网委派，只用已核实材料并注明缺失。无可靠材料时报告原因并停止出刊。'
+        f'验证通过后运行 `{fetch_py} --config "{sources_path}" fetch --hours 48 --limit 10 --out "{raw_feed}"` 抓取结构化订阅源，'
         f'同时派出 1–2 个 researcher 子智能体按 `{sources_path}` 中已启用的一句话智能源检索近 48 小时热点。'
         f'汇总后编写完整的 `{edition_json}`（3–4 个专版 + 完整页内正文 + 可点速览 + 图表指标 + 克制的 Umeko 近期新功能），'
         f'运行 `enrich-images` 缓存配图至 `{media_dir}`，用 `{render_py}` 渲染到 `{output_dir}/Umeko-DAILY-YYYY-MM-DD.html`（按当日日期命名），'
@@ -473,7 +486,7 @@ def briefing_task_prompt(
         ),
         'deep_briefing': (
             f'Mode: Deep-Dive Research Briefing (depth={settings.get("depth", "standard")}, scope={settings.get("scope", "web")}). '
-            'Combine morning-briefing with the enabled study-buddy-research and evidence-citations skills (and researcher subagents when helpful). '
+            'Combine morning-briefing with the enabled study-buddy-research and evidence-citations skills. '
             'Center the edition around the user topic/goal, include a full cited "deep_research" spread (thesis, numbered findings with citations, comparison table, open questions, and primary-source references) '
             'alongside curated front-page & themed stories.'
         ),
@@ -510,17 +523,11 @@ def briefing_task_prompt(
         'outputPath': str(output_path),
     }
 
-    subagent_guidance = (
-        'Parallel Subagent Orchestration (for speed & thoroughness, max 3 concurrent `researcher` subagents per wave):\n'
-        '- Wave 1 (run concurrently): Run `fetch_briefing.py fetch` via bash/powershell for structuredSources, AND simultaneously dispatch 1–2 `researcher` subagents via `subagent` to gather verified, fresh items (with exact URLs, dates, key facts & numbers) for all `promptSources` (one-sentence natural-language sources) and any user topic focus.\n'
-        '- Wave 2 (after `raw_feed.json` is ready): Pick the top candidate stories and, if multiple articles need deep reading via `web_fetch`, fan out up to 2–3 `researcher` subagents in parallel (split by section/topic, e.g. Models & Agents vs. Open Source & Tooling; plus 1 dedicated researcher for `deep_research` when mode is `deep_briefing`). Collect results via `get_subagent_result` before synthesizing.\n'
-    )
-
     if video_script is not None:
         target_min, target_max = BRIEFING_VIDEO_LENGTHS[settings['length']]
         details['videoScriptPath'] = str(video_script)
         delivery = (
-            f'2. Read `{raw_feed}`, collect the subagent findings, and verify the selected stories against their sources.\n'
+            f'2. Read `{raw_feed}`, collect any delegated findings, and verify the selected stories against their sources.\n'
             f'3. Write a UTF-8 JSON video script to {json.dumps(str(video_script), ensure_ascii=False)}. '
             'Use {"segments":[{"headline":"Short on-screen title","caption":"One complete spoken sentence"}]}. '
             f'Write the captions and headlines in language `{lang_code}` using only verified facts. '
@@ -535,7 +542,7 @@ def briefing_task_prompt(
     else:
         details['editionJsonPath'] = edition_json
         delivery = (
-            f'2. Read `{raw_feed}`, collect subagent findings (`get_subagent_result`), optionally fan out 2 parallel `researcher` subagents to deep-read the top selected URLs, and compose a complete curated `{edition_json}` in language `{lang_code}` '
+            f'2. Read `{raw_feed}`, collect any delegated findings and compose a complete curated `{edition_json}` in language `{lang_code}` '
             f'(title="Umeko DAILY", 1 lead story + 3–4 themed sections + concise recent-only umeko_spotlight, clickable tldr with story_id, rich multi-paragraph body, key_points, why_it_matters, and metrics/chart visuals).\n'
             f'3. Run `{fetch_script} enrich-images --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(edition_json, ensure_ascii=False)} --assets-dir {json.dumps(media_dir, ensure_ascii=False)}` so stories get real inline cover visuals.\n'
             f'4. Run `{render_script} --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(str(output_path), ensure_ascii=False)} --lang {lang_code}`.\n'
@@ -545,9 +552,13 @@ def briefing_task_prompt(
     return (
         f'First read the morning-briefing Skill at {json.dumps(skill_path, ensure_ascii=False)}.\n'
         f'{mode_instructions}\n\n'
-        f'{subagent_guidance}\n'
-        f'Workflow:\n'
-        f'1. Launch Wave 1 in parallel: run `{fetch_script} --config {json.dumps(str(sources_path), ensure_ascii=False)} fetch --hours {hours} --limit 10 --out {json.dumps(raw_feed, ensure_ascii=False)}` for structured feeds, while delegating enabled `promptSources` (one-sentence natural-language sources) to parallel `researcher` subagents using `web_search` + `web_fetch`.\n'
+        f'{BRIEFING_NETWORK_CHECK}\n'
+        'Reuse the verified article. For local-only work, use the provided references without web tools or online delegation.\n\n'
+        'Parallel Subagent Orchestration after verification (at most 3 researchers at once)\n'
+        f'1. For structured feeds run `{fetch_script} --config {json.dumps(str(sources_path), ensure_ascii=False)} fetch --hours {hours} --limit 10 --out {json.dumps(raw_feed, ensure_ascii=False)}` via bash or powershell. '
+        'Only after the parent checks pass, use `subagent` to assign enabled promptSources and topic research to 1–2 available researchers in parallel. '
+        'Request original URLs, dates, key facts and numbers. Use `get_subagent_result` to collect findings. '
+        'If needed, split deeper reading by section among available researchers. Pause new assignments on shared network failures.\n'
         f'{delivery}'
         f'Never fabricate facts, URLs, or release features; report any unavailable sources honestly.\n\n'
         f'Working directory: {json.dumps(work_dir, ensure_ascii=False)}\n'

@@ -346,6 +346,56 @@ test("the authenticated desktop route helper passes settings without returning s
   assert.equal(JSON.stringify(configured).includes("fixture-password"), false);
 });
 
+test("briefing waits for the parent's search and article before delegating web work", async t => {
+  let revision = "a";
+  const port = await listen(t, http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    res.end(JSON.stringify({ok:true, toolPreferences:{proxyDns:"desktop", search:"auto", revision}}));
+  }));
+  const callbacks = new Map(), tools = new Map();
+  const pi = {
+    registerTool(tool) { tools.set(tool.name, tool); },
+    on(name, handler) { callbacks.set(name, [...(callbacks.get(name) || []), handler]); },
+  };
+  coworkTools(pi, ["subagent", "get_subagent_result", "web_search", "web_fetch", "web_tools_config"],
+    {scope:"fixture", token:"fixture", gateway:`http://127.0.0.1:${port}/`, briefingWebAgents:["researcher"]});
+  async function emit(name, event) {
+    for (const handler of callbacks.get(name) || []) {
+      const result = await handler(event);
+      if (result?.block) return result;
+    }
+  }
+  const delegate = (role = "researcher") => emit("tool_call", {toolName:"subagent", input:{subagent_type:role}});
+  const outcome = (toolName, value, isError = false) =>
+    ({toolName, content:[{type:"text", text:JSON.stringify(value)}], isError});
+  const finish = (...toolResults) => emit("turn_end", {toolResults});
+  const search = outcome("web_search", {results:[{title:"Robotics news", url:"https://wiki.cowork.test/news"}]});
+  const article = outcome("web_fetch", {text:"A new robot was released today."});
+  await emit("agent_start");
+  assert.equal((await delegate()).block, true);
+  assert.equal(await delegate("reviewer"), undefined);
+  assert.equal(await emit("tool_call", {toolName:"get_subagent_result"}), undefined);
+  await tools.get("web_tools_config").execute("inspect", {});
+  await finish(outcome("web_tools_config", {diagnostic:{ok:true}}), outcome("web_search", {results:[]}), article);
+  assert.equal((await delegate()).block, true);
+  await finish(search, outcome("web_fetch", {text:"HTTP 407"}, true));
+  assert.equal((await delegate()).block, true);
+  await finish(outcome("web_fetch", {text:"  "}));
+  assert.equal((await delegate()).block, true);
+  await finish(article);
+  assert.equal(await delegate(), undefined);
+  assert.equal(await delegate(), undefined, "parallel researchers share the completed checks");
+  revision = "b";
+  assert.equal((await delegate()).block, true, "a desktop edit invalidates the previous result");
+  await finish(search, article);
+  assert.equal(await delegate(), undefined);
+  await finish(outcome("web_tools_config", {persisted:true}));
+  assert.equal((await delegate()).block, true);
+  await finish(search, article);
+  await emit("agent_start");
+  assert.equal((await delegate()).block, true, "a new edition must verify the network again");
+});
+
 test("technical searches rank the original paper and reject unrelated acronym matches", async () => {
   const query = "TIGER（生成式检索推荐经典算法）";
   const paper = "Recommender Systems with Generative Retrieval";

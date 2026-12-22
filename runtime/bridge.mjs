@@ -1399,7 +1399,7 @@ async function init(input) {
           ...(input.cowork ? [
             {name:"cowork-tools",hidden:true,replaceable:false,factory:pi => coworkTools(
               pi, sideWorker ? [...coworkToolNames(input), SPEC_MAIN_CHAT] : coworkToolNames(input),
-              {...webNetwork, keepOtherTools: !restrictedCowork && !sideWorker})},
+              {...webNetwork, briefingWebAgents:input.cowork.briefingWebAgents, keepOtherTools: !restrictedCowork && !sideWorker})},
             {name:"cowork-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
           ...(codingWeb && toolSelection(input.piCapabilities, {name:"web_tools_config", source:"builtin:umeko-control"}) ? [

@@ -49,22 +49,26 @@ python3 "<skill_dir>/scripts/fetch_briefing.py" --config sources.json list-sourc
 - 移除源：`remove-source --id my-feed`
 - 设置关键词权重与屏蔽词：`set-keywords --boost "agent,MCP,推理" --exclude "招聘,广告" --goal "关注本地 AI Agent 生态"`
 
-### 2. 并行子智能体编排抓取与深度核实（大幅提速）
+### 2. 主智能体先验证联网，再委派采集
 
-使用 **双波次并行编排**（每波最多同时派出 **2–3 个 `researcher` 子智能体**，严禁串行逐条慢抓）：
-1. **Wave 1（并发启动）**：
-   - 主智能体用 `bash` 跑 `fetch_briefing.py --config sources.json fetch --hours 48 --limit 10 --out raw_feed.json`（几秒抓完所有结构化 RSS / GitHub / HN / arXiv / Umeko 源）；
-   - **同时**通过 `subagent` 派出 1–2 个 `researcher` 子智能体，专门按 `prompt_sources`（所有已启用的一句话智能源）用 `web_search` + `web_fetch` 并行搜集近 48 小时的真实高热动态（要求返回准确标题、原始 URL、时间、核心事实与关键数字）。
-2. **Wave 2（按需并行深读）**：
-   - 主智能体读取 `raw_feed.json` 并用 `get_subagent_result` 汇总 Wave 1 结果，选出 **1 条头版头条 + 12–16 条核心报道（按 4 个清晰专版归类，如「模型与研究」「Agent 与评测」「工具链与治理」「开源与工程」）+ 2–3 条 Umeko 近期新功能**；
-   - 对需要深挖正文的重点条目，按专版拆分给 **2 个并行 `researcher` 子智能体** 同步做 `web_fetch` 事实提取，再用 `get_subagent_result` 回收后统一写成口吻一致的精编稿；
-   - 每篇报道尽量配齐真实封面图（`enrich-images`）或 `metrics` 关键指标卡 / `chart` 对比条形图，保证真正图文并茂；
-   - 遇到网络异常时按 Cowork 网络指引使用 `web_tools_config` 排查。
+每次出刊都重新检查，包括图文、专题、视频和定时唤醒。只管理订阅、修改定时任务或处理本地材料时无需联网。
+
+1. 主智能体亲自用 `web_search` 搜索本期已启用的主题，检查至少一条结果与主题和时间范围相符。空结果或无关内容先换用更具体的查询。
+2. 主智能体用 `web_fetch` 读取一篇相关原文，确认正文包含可核实的事实。登录页、访问通告、空白页和只有标题的页面都不能算通过。可以换另一个已选来源复核。脚本抓取成功、HTTP 200 或连接测试通过，都无法单独证明两项工具可用。
+3. **读完两项结果并确认可用后，才能在后续轮次调用 `subagent`。** 不要把委派和检查放在同一批调用里。把首篇已核实的报道纳入候选，避免子智能体重复抓取。
+
+若遇到 407、通告页、DNS、TLS 或超时，暂停联网委派，由主智能体用 `web_tools_config` 的 `testUrl` 排查失败地址。遵循用户的代理和审批设置，配置变更后重做搜索和正文验证。不要让子智能体试错或在聊天中索取密码。定时任务遇到需要用户确认的步骤时记录原因并停止重试。仍不可用时只采用本期已核实的材料，列出缺失来源和影响。没有可靠内容时报告原因，停止出刊。
+
+**验证通过后按需并行，每批最多 3 个资料研究员。**
+
+- 主智能体用 `bash` 或 `powershell` 跑 `fetch_briefing.py --config sources.json fetch --hours 48 --limit 10 --out raw_feed.json` 抓取结构化订阅源，时间范围以本期设置为准。启用了一句话智能源时，可同时派出 1–2 个 `researcher` 搜集标题、原始 URL、时间、关键事实与数字。
+- 读取 `raw_feed.json`，用 `get_subagent_result` 汇总已委派的任务。需要深读时再按专版拆分重点报道。资料研究员反馈共性网络故障时，暂停新增委派并重新验证。
+- 综合晨报可选 1 条头版头条、12–16 条核心报道和 2–3 条 Umeko 近期新功能。按可核实材料调整数量，优先搭配真实封面图或指标图表。
 
 ### 3. 目标驱动深度研究（可选）
 
 当用户提出明确研究目标（例如“结合我做桌面 Agent 的目标，深挖本周趋势”）：
-- 联动本角色已启用的 `study-buddy-research` 技能和 `researcher` 子智能体，遵循 `evidence-citations` 收集多源证据；
+- 联动已启用的 `study-buddy-research`，按 `evidence-citations` 收集多源证据。需要委派时先完成第 2 节的联网验证。
 - 将研究结果写入 `edition.json` 的 `deep_research` 字段（`title`、`subtitle`、`thesis`、`findings`、`comparisons`、`open_questions`、`citations`），在报纸特刊版面精排呈现。
 
 ### 4. 编撰图文并茂的 `edition.json` 并渲染 `Umeko DAILY`
@@ -158,6 +162,6 @@ python3 "<skill_dir>/scripts/render_html.py" --input edition.json --output "<out
      - 每天早 8 点：`{"frequency": "daily", "local_time": "08:00"}`
      - 工作日早 8 点半：`{"frequency": "weekly", "weekdays": ["mon", "tue", "wed", "thu", "fri"], "local_time": "08:30"}`
      - 每周一早 9 点：`{"frequency": "weekly", "weekdays": ["mon"], "local_time": "09:00"}`
-   - `message`：写一段自包含的唤醒指令（说明按 `morning-briefing` Skill 读取当前工作目录 `sources.json`、抓取近 48h 动态、配图并渲染最新一期 `Umeko DAILY` 单文件 HTML 后通过 `submit_to_chatbox` 交付）。
+   - `message`：写明每次唤醒都要读取当前 `morning-briefing` Skill 和 `sources.json`，主智能体先用 `web_search` 和 `web_fetch` 验证相关结果与可读正文，通过后才能委派采集近 48 小时动态，配图、渲染并用 `submit_to_chatbox` 交付。验证失败时按第 2 节处理。
 2. **确认反馈**：根据返回结果中的 `next_label` 向用户确认下次执行时间，并提示可点击右上角「定时任务」按钮随时查看、启停或删除。
-3. **查看与管理**：使用 `scheduled_task` 的 `list` / `enable` / `disable` / `delete` / `history` 响应用户的查询或修改需求；定时唤醒触发时直接按 `message` 执行出刊并交付。
+3. **查看与管理**：使用 `scheduled_task` 的 `list` / `enable` / `disable` / `delete` / `history` 响应用户的查询或修改需求。旧任务即使要求立即并行采集，也要先完成第 2 节的验证。
