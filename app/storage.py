@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import copy
+from .compaction_policy import DEFAULTS as COMPACTION_DEFAULTS
 import ctypes
 import json
 import logging
@@ -114,7 +115,7 @@ DEFAULTS = {
     "multimodal": MULTIMODAL_DEFAULTS,
     "auxiliaryVision": VISION_DEFAULTS,
     "desktop": DESKTOP_DEFAULTS,
-    "agent": {"maxTokens": 32768, "maxContextImages": 3, "outputLimitDefaultVersion": 1, "instructions": "", "autoCompaction": True,
+    "agent": {"compaction": dict(COMPACTION_DEFAULTS), "maxTokens": 32768, "maxContextImages": 3, "outputLimitDefaultVersion": 1, "instructions": "", "autoCompaction": True,
               "asyncAutoCompaction": False,
               "agentDir": "", "skillPaths": [], "extensionPaths": [], "safeMode": False, "toolPermissionMode": "auto",
               "automaticWorktrees": False,
@@ -273,6 +274,12 @@ class Store:
         }
         for provider in self.data['providers']:
             self._remember_secret('provider:' + provider['id'], provider.get('key', ''), saved_keys.get(provider['id'], ''))
+        from .compaction_policy import validate
+        try:
+            options = validate(self.data['agent'].get('compaction', {}))
+        except ValueError:
+            options = {}
+        self.data['agent']['compaction'] = {**COMPACTION_DEFAULTS, **options}
         image_limit = self.data['agent'].get('maxContextImages', 3)
         self.data['agent']['maxContextImages'] = max(1, image_limit) if type(image_limit) is int else 3
         self.data['desktop'] = desktop_settings(self.data.get('desktop'))

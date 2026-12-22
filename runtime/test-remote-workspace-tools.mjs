@@ -333,10 +333,18 @@ test("RemoteConnection reconnects with growing intervals and reports plain-langu
   conn._bootstrap = async () => {
     throw Object.assign(new Error("Connection refused"), { transport: true, sshError: "Connection refused" });
   };
-  await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
-  const reconnecting = observed.filter(e => e.state === "reconnecting" && e.retryAfterMs !== undefined);
-  assert.ok(reconnecting.length >= 2);
-  assert.equal(reconnecting[0].retryAfterMs, 5);
-  assert.equal(reconnecting[1].retryAfterMs, 10);
-  conn.close();
+  // Close in finally: a failed assertion must not leave the retry loop
+  // running, or the test process never exits.
+  try {
+    await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
+    const retries = observed.filter(e => e.retryAfterMs !== undefined);
+    assert.ok(retries.length >= 2);
+    assert.equal(retries[0].retryAfterMs, 5);
+    assert.equal(retries[1].retryAfterMs, 10);
+    // This connection never had a session, so its retries are still
+    // connecting; reconnecting is reserved for a link that was up.
+    assert.ok(retries.every(e => e.state === "connecting"), JSON.stringify(retries.map(e => e.state)));
+  } finally {
+    conn.close();
+  }
 });

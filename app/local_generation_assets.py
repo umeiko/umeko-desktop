@@ -5,6 +5,8 @@ from pathlib import Path
 from threading import Lock
 
 from umeko_provider_sdk import ProviderError
+from .multimodal_settings import QWEN_TTS
+from .voice_models import speech_view
 
 ASR = 'haidass-asr'
 IMAGE = 'haidass-image-q8'
@@ -47,6 +49,8 @@ class ManagedProviderSecrets:
                 return self.assets.paths('asr-weights').get('models', saved)
         if self.plugin == TTS and key == 'local_tts_paths' and _tts_paths.get():
             return {**(saved or {}), **_tts_paths.get()}
+        if self.plugin == QWEN_TTS and key in (_tts_paths.get() or {}):
+            return _tts_paths.get()[key]
         return saved
 
     def set(self, key, value):
@@ -118,7 +122,16 @@ class ManagedGeneration:
         self._image_lock = Lock()
 
     @contextmanager
-    def use(self, plugin, version, client, credentials, parameters, *, managed=False):
+    def use(self, plugin, version, client, credentials, parameters, *, managed=False, account_id=''):
+        voice = str(parameters.get('voice') or '')
+        if managed and (plugin == QWEN_TTS or (plugin == TTS and voice.startswith('clone_'))):
+            with speech_view(self.assets, plugin, account_id, voice) as paths:
+                token = _tts_paths.set(paths)
+                try:
+                    yield
+                finally:
+                    _tts_paths.reset(token)
+            return
         if plugin == TTS:
             selected = {}
             engine = self.assets.paths('tts-engine').get('engine')

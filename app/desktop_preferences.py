@@ -13,13 +13,14 @@ COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 # What Enter does while a task runs: after the current tool round, now, or after the task.
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
-            'coworkEnabled': True, 'remoteWorkspaceEnabled': False,
+            'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
+            'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
             'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
-            'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True}
+            'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True, 'soundVolume': 70}
 
 
 def custom_completion_sound_file(value):
@@ -33,6 +34,7 @@ def normalize(value):
     limit = value.get('subagentConcurrency')
     retention = value.get('backgroundJobLogRetentionHours')
     sound = value.get('taskCompletionSound')
+    volume = value.get('soundVolume')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
@@ -43,8 +45,11 @@ def normalize(value):
             'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
             'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
+            'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
             'coworkEnabled': value.get('coworkEnabled') is not False,
-            'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
+            'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is not False,
+            'externalPiEnabled': value.get('externalPiEnabled') is True,
+            'externalPiPath': value['externalPiPath'].strip() if isinstance(value.get('externalPiPath'), str) else '',
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
@@ -54,13 +59,18 @@ def normalize(value):
 
 
 def validate_patch(value):
-    if not isinstance(value, dict) or set(value) - DEFAULTS.keys() or 'taskCompletionSoundFile' in value:
+    if isinstance(value, dict) and 'agent' in value:
+        from .compaction_policy import validate
+        if not isinstance(value['agent'], dict) or set(value['agent']) != {'compaction'}:
+            raise ValueError('Expected agent.compaction')
+        validate(value['agent']['compaction'])
+    if not isinstance(value, dict) or set(value) - DEFAULTS.keys() - {'agent'} or 'taskCompletionSoundFile' in value:
         raise ValueError('Unknown Umeko Desktop setting')
     if 'autoOpenSubmissions' in value and type(value['autoOpenSubmissions']) is not bool:
         raise ValueError('autoOpenSubmissions must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'powerShellEnabled',
+    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled', 'databaseDefaultEnabled'):
         if key in value and type(value[key]) is not bool:
@@ -71,8 +81,14 @@ def validate_patch(value):
         raise ValueError('runningInputDelivery must be afterTools, sendNow or afterTask')
     if 'taskCompletionSound' in value and value['taskCompletionSound'] not in COMPLETION_SOUND_CHOICES:
         raise ValueError('Unknown task completion sound')
+    if 'soundVolume' in value:
+        volume = value['soundVolume']
+        if type(volume) is not int or not 0 <= volume <= 100:
+            raise ValueError('soundVolume must be an integer between 0 and 100')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
+    if 'externalPiPath' in value and (not isinstance(value['externalPiPath'], str) or '\0' in value['externalPiPath']):
+        raise ValueError('Invalid External Pi path')
     if 'subagentConcurrency' in value and not valid_subagent_limit(value['subagentConcurrency']):
         raise ValueError('子智能体并发上限须为可精确表示的正整数，或设为不限 / Subagent concurrency must be a positive safe integer or unlimited')
     if 'backgroundJobLogRetentionHours' in value:

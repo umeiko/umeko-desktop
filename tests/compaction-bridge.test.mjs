@@ -165,3 +165,34 @@ for(const failure of ["cancel","error"]){
     assert.equal(events.find(e=>e.type==="state").messages.find(m=>m.compaction?.eventId===result.eventId).compaction.state,"failure");
   });
 }
+
+test("desktop public hook replays the exact healed OpenAI prefix and output limit", async t=>{
+  const f=await fixture(t);
+  Object.assign(f.init.models[0],{providerApi:"openai",wireApi:"openai",prefixCacheMode:"automatic"});
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"latest ".repeat(80)});
+  const prior=f.calls.at(-1);
+  const output=await f.command({type:"compact",customInstructions:"KEEP_HANDOFF"});
+  lifecycle(output,"manual","success");
+  const summary=f.calls.at(-1);
+  assert.ok(summary.tools?.length, "expected cached summary with tools");
+  assert.deepEqual(summary.messages.slice(0,-1),prior.messages);
+  assert.deepEqual(summary.tools,prior.tools);
+  assert.equal(summary.max_tokens,prior.max_tokens);
+  assert.match(JSON.stringify(summary.messages.at(-1)),/KEEP_HANDOFF/);
+});
+
+test("a wide session starts a real checkpoint at settlement with async disabled", async t=>{
+  const f=await fixture(t,{autoCompaction:true});
+  Object.assign(f.init.models[1],{contextWindow:1048576,providerApi:"openai",prefixCacheMode:"automatic"});
+  f.init.agent.compaction={targetWindow:80000};
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"earlier context ".repeat(1000)});
+  const events=await f.command({type:"prompt",text:"next question ".repeat(80),model:"small"});
+  const start=events.findIndex(e=>e.type==="async_compaction" && e.state==="running");
+  const answer=events.findIndex(e=>e.type==="message" && e.role==="assistant");
+  assert.ok(answer>=0 && start>answer,JSON.stringify(events.map(e=>[e.type,e.state,e.role])));
+  assert.equal(events[start].threshold,47000);
+  assert.equal(events[start].contextWindow,1048576);
+});

@@ -84,6 +84,16 @@ class ProviderPluginTests(unittest.TestCase):
             time.sleep(.005)
         self.app.processEvents()
         self.assertNotIn(provider_id, self.manager.busy)
+        # Login and refresh can finish before discovery releases the account.
+        # Model edits and further refreshes are rejected while it is in use.
+        def probing():
+            return any(key[1] == provider_id for key in self.controller._reasoning_discovery.jobs)
+
+        deadline = time.monotonic() + 10
+        while probing() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertFalse(probing(), "Fixture model discovery did not finish")
 
     def login(self, provider_id, username="fixture-user", password="fixture-password"):
         self.manager.login(provider_id, json.dumps({"username": username, "password": password}))
@@ -226,7 +236,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(provider_id)
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0].update(alias="custom-alias", contextWindow=65536, contextWindowAuto=False, vision=True, visionAuto=False)
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.manager.refreshModels(provider_id)
         self.wait(provider_id)
         row = self.manager.rows[0]["models"][0]

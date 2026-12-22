@@ -11,10 +11,14 @@ Item {
     property string appearanceId: ""
     required property string action
     required property bool paused
+    property string performanceMode: "balanced"
+    readonly property int targetFps: performanceMode === "high" ? 60 : performanceMode === "low" ? 15 : 30
+    readonly property int cursorPollMs: performanceMode === "high" ? 33 : performanceMode === "low" ? 120 : 66
     required property bool dragging
     required property string selectedFace
     required property string reply
     required property string spokenText
+    property bool hasLiveAudio: false
     required property bool failedReply
     // Optional hooks from DesktopPetWindow for global gentle gaze & acoustic lip-sync
     property var cursorSampler: null
@@ -49,8 +53,9 @@ Item {
         : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[0] + layerInfo("sclera_r").rect[2] * 0.48 : 693)
     readonly property real tearRimRY: (rig && rig.pivots && rig.pivots.tearR) ? rig.pivots.tearR[1]
         : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[1] + layerInfo("sclera_r").rect[3] * 0.86 : 648)
-    readonly property bool useAtlasOpenMouth: (rig && rig.useAtlasOpenMouth === true)
-        || (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
+    readonly property bool useAtlasOpenMouth: (rig && rig.useAtlasOpenMouth !== undefined)
+        ? (rig.useAtlasOpenMouth === true)
+        : (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
     readonly property bool ready: rig !== null && atlasImg.status === Image.Ready
     property var rig: null
     property var byId: ({})
@@ -984,9 +989,9 @@ Item {
         onTriggered: puppet.variation++
     }
 
-    // Gentle 30Hz global cursor gaze sampling (zero cost when paused or hidden)
+    // Gentle global cursor gaze sampling scaled by performanceMode (zero cost when paused or hidden)
     Timer {
-        interval: 33
+        interval: puppet.cursorPollMs
         running: puppet.ready && !puppet.paused && puppet.visible && !puppet.dragging
         repeat: true
         onTriggered: {
@@ -1004,21 +1009,34 @@ Item {
         }
     }
 
-    // Smooth 60 FPS GPU animation loop (no 33fps idle stutter!)
-    FrameAnimation {
+    property double lastStepMs: 0
+    function stepRig(dtSeconds) {
+        const dt = Math.min(0.08, Math.max(0.004, dtSeconds))
+        const amp = puppet.amplitudeSampler ? puppet.amplitudeSampler() : 0
+        puppet.pose = Live.step(puppet.rigState, dt, {
+            face: puppet.face,
+            action: puppet.action,
+            dragging: puppet.dragging,
+            reply: puppet.reply,
+            speaking: amp > 0.01 || (!puppet.hasLiveAudio && !!puppet.reply && !!puppet.spokenText),
+            speechAmp: amp,
+            hasLiveAudio: puppet.hasLiveAudio,
+            energyScale: Live.soulEnergyScale(puppet.soulState)
+        })
+    }
+
+    // Use a paced timer so 100Hz/120Hz displays do not spin the shared GUI thread
+    // faster than the selected performance mode (60 / 30 / 15 FPS).
+    Timer {
+        interval: Math.max(16, Math.round(1000 / Math.max(1, puppet.targetFps)))
+        repeat: true
         running: puppet.ready && !puppet.paused && puppet.visible
+        onRunningChanged: puppet.lastStepMs = running ? Date.now() : 0
         onTriggered: {
-            const dt = Math.min(0.05, Math.max(0.004, frameTime))
-            const amp = (puppet.amplitudeSampler && puppet.reply) ? puppet.amplitudeSampler() : 0
-            puppet.pose = Live.step(puppet.rigState, dt, {
-                face: puppet.face,
-                action: puppet.action,
-                dragging: puppet.dragging,
-                reply: puppet.reply,
-                speaking: !!puppet.reply && (amp > 0.01 || !!puppet.spokenText),
-                speechAmp: amp,
-                energyScale: Live.soulEnergyScale(puppet.soulState)
-            })
+            const now = Date.now()
+            const dt = puppet.lastStepMs > 0 ? (now - puppet.lastStepMs) / 1000.0 : (interval / 1000.0)
+            puppet.lastStepMs = now
+            puppet.stepRig(dt)
         }
     }
 }

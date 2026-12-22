@@ -91,6 +91,8 @@ export function computeAsyncCompactionPolicy(contextWindow, settings = {}) {
 export function createAsyncCompactionController({
   session,
   compactionApi,
+  getPolicy = () => undefined,
+  hasInput = () => false,
   isEnabled,
   isCurrentSession = () => true,
   emit,
@@ -127,7 +129,7 @@ export function createAsyncCompactionController({
   }
 
   function estimateCurrentTokens(branch) {
-    const usage = session.getContextUsage?.();
+    const usage = getPolicy()?.usage(session.getContextUsage?.()) ?? session.getContextUsage?.();
     if (usage && typeof usage.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0) {
       return usage.tokens;
     }
@@ -159,6 +161,15 @@ export function createAsyncCompactionController({
     const queued = pendingCommit;
     inFlight = null;
     pendingCommit = null;
+    const interrupted=running || queued;
+    if (interrupted && !interrupted.staged && getPolicy() && session.sessionManager.appendCustomEntry &&
+        session.sessionManager.getSessionId()===interrupted.sessionId) {
+      const data={version:2,eventId:interrupted.eventId,state:"failure",mode:"auto",async:true,
+        before:interrupted.tokensBefore ?? interrupted.result?.tokensBefore ?? null,after:null,
+        afterEstimated:true,summary:"",error:"Compaction interrupted"};
+      const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",data);
+      if (isCurrentSession()) emit({type:"compaction_event",entryId,...data});
+    }
     if (running) {
       running.abortController.abort();
       clearLiveNotice(running.eventId, reason);
@@ -178,12 +189,28 @@ export function createAsyncCompactionController({
     return false;
   }
 
+  function needsHardLimitCommit() {
+    const model = resolveLimitsModel();
+    if (!model) return false;
+    const manager = session.sessionManager;
+    if (typeof session._exceedsCompactionThreshold === "function") {
+      return session._exceedsCompactionThreshold(model, manager.buildSessionProjection());
+    }
+    const reserve = session.settingsManager?.getCompactionSettings?.(model)?.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
+    return estimateCurrentTokens(manager.getBranch()) >= Math.max(1, model.contextWindow - reserve);
+  }
+
+  function shouldCommitBeforeNextRequest() {
+    return !getPolicy() || isSessionIdleForCommit() || needsHardLimitCommit();
+  }
+
   function commitPending() {
     if (!pendingCommit || disposed || !isCurrentSession()) return false;
     const item = pendingCommit;
+    if (item.staged && item.model === session.model?.id && estimateCurrentTokens(session.sessionManager.getBranch())<item.threshold) return false;
     pendingCommit = null;
 
-    if (!isEnabled() || session.autoCompactionEnabled === false) {
+    if ((!item.boundary && !isEnabled()) || session.autoCompactionEnabled === false || (item.model && item.model !== session.model?.id)) {
       clearLiveNotice(item.eventId, "cancelled");
       return false;
     }
@@ -195,6 +222,13 @@ export function createAsyncCompactionController({
     }
 
     const branch = manager.getBranch();
+    if (item.staged && typeof estimateMessagesTokens==="function") {
+      const added=branch.slice(branch.findIndex(e=>e.id===item.snapshotLeafId)+1).filter(e=>e.type==="message");
+      if (estimateMessagesTokens(added.map(e=>e.message))>item.threshold*.4) {
+        clearLiveNotice(item.eventId,"cancelled");
+        return false;
+      }
+    }
     const firstKeptPresent = branch.some(entry => entry.id === item.result.firstKeptEntryId);
     if (!firstKeptPresent || hasNewerCompaction(branch, item.snapshotLeafId)) {
       // Branch changed (e.g. tree navigation) or a manual/overflow compaction
@@ -211,6 +245,7 @@ export function createAsyncCompactionController({
       session.agent.replaceMessages(manager.buildSessionContext().messages);
     }
 
+    getPolicy()?.committed();
     const projection = manager.buildSessionProjection();
     const estimatedTokensAfter = typeof estimateMessagesTokens === "function"
       ? estimateMessagesTokens(projection.messages)
@@ -219,6 +254,7 @@ export function createAsyncCompactionController({
     const receiptData = {
       version: 2,
       eventId: item.eventId,
+      ...getPolicy()?.details(),
       state: "success",
       mode: "auto",
       async: true,
@@ -245,7 +281,9 @@ export function createAsyncCompactionController({
   async function runSummarization(job, preparation, model) {
     try {
       let result;
-      if (typeof session._getSummarizationRequestAuth === "function") {
+      if (getPolicy()) {
+        result=await getPolicy().run({preparation,signal:job.abortController.signal,reason:"threshold"});
+      } else if (typeof session._getSummarizationRequestAuth === "function") {
         const request = await session._getSummarizationRequestAuth(model, job.abortController.signal);
         result = await compact(
           preparation,
@@ -282,9 +320,11 @@ export function createAsyncCompactionController({
         eventId: job.eventId,
         sessionId: job.sessionId,
         snapshotLeafId: job.snapshotLeafId,
+        model:model.id, boundary:job.boundary, staged:job.staged, threshold:job.threshold,
         result,
       };
 
+      if (job.staged) clearLiveNotice(job.eventId,"cancelled");
       if (isSessionIdleForCommit()) {
         commitPending();
       }
@@ -294,14 +334,25 @@ export function createAsyncCompactionController({
       const aborted = job.abortController.signal.aborted === true;
       if (!aborted) {
         lastFailedAt = now();
+        getPolicy()?.stageFailed();
       }
       const message = error instanceof Error ? error.message : String(error || "Async compaction failed");
       clearLiveNotice(job.eventId, aborted ? "cancelled" : "failure", aborted ? "" : message);
+      if (!aborted && getPolicy() && isCurrentSession()) {
+        getPolicy().failed?.(error);
+        const failure={version:2,eventId:job.eventId,state:"failure",mode:"auto",async:true,
+          before:job.tokensBefore,after:null,afterEstimated:true,error:message,summary:"",...getPolicy().details()};
+        const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",failure);
+        emit({type:"compaction_event",entryId,...failure});
+      }
     }
   }
 
-  function maybeTrigger() {
-    if (disposed || !isCurrentSession() || !isEnabled()) return false;
+  function maybeTrigger(boundary = "") {
+    const desktop=getPolicy();
+    if (disposed || !isCurrentSession() || (!isEnabled() && !boundary) || desktop?.external()) return false;
+    if (boundary && (!isSessionIdleForCommit() || hasInput() || session.pendingMessageCount>0)) return false;
+    if (desktop && !desktop.canStage()) return false;
     if (session.autoCompactionEnabled === false) return false;
     if (inFlight || pendingCommit || session.isCompacting === true) return false;
     if (lastFailedAt && now() - lastFailedAt < FAILURE_COOLDOWN_MS) return false;
@@ -321,14 +372,18 @@ export function createAsyncCompactionController({
     if (!policy) return false;
 
     const currentTokens = estimateCurrentTokens(branch);
-    if (currentTokens < policy.triggerTokens) return false;
+    const early = desktop?.early(model);
+    if (!isEnabled() && !early && boundary!=="idle") return false;
+    const threshold = early ? desktop.threshold(model,settings.reserveTokens) : policy.triggerTokens;
+    const staged = boundary!=="idle" && currentTokens < threshold;
+    if (staged && (!isEnabled() || !desktop?.warm() || currentTokens<threshold-Math.min(60000,threshold/2))) return false;
 
     const effectiveSettings = {
       ...settings,
       keepRecentTokens: policy.keepRecentTokens,
     };
     const preparation = prepareCompaction(branch, effectiveSettings);
-    if (!preparation || !preparation.firstKeptEntryId || !preparation.messagesToSummarize?.length) {
+    if (!preparation || !preparation.firstKeptEntryId || !(preparation.messagesToSummarize?.length || preparation.turnPrefixMessages?.length)) {
       lastSkippedLeafId = leafId;
       return false;
     }
@@ -336,7 +391,7 @@ export function createAsyncCompactionController({
     const eventId = crypto.randomUUID();
     const abortController = new AbortController();
     const job = {
-      eventId,
+      eventId, boundary, staged, threshold,
       sessionId: manager.getSessionId(),
       snapshotLeafId: leafId,
       firstKeptEntryId: preparation.firstKeptEntryId,
@@ -351,7 +406,7 @@ export function createAsyncCompactionController({
       eventId,
       state: "running",
       before: job.tokensBefore,
-      threshold: policy.triggerTokens,
+      threshold,
       contextWindow: policy.contextWindow,
       anchorEntryId: leafId,
       timestamp: new Date().toISOString(),
@@ -369,7 +424,7 @@ export function createAsyncCompactionController({
     : null;
   if (originalCompactBeforeNext) {
     session._compactBeforeNextAssistantResponse = async (context) => {
-      if (pendingCommit) {
+      if (pendingCommit && shouldCommitBeforeNextRequest()) {
         commitPending();
       }
       return await originalCompactBeforeNext(context);
@@ -384,7 +439,8 @@ export function createAsyncCompactionController({
       // Pi ignores responses older than the latest compaction. Let it inspect
       // failed or truncated responses before appending a new boundary.
       const stopReason = assistantMessage.stopReason;
-      if (pendingCommit && stopReason !== "error" && stopReason !== "length") {
+      if (pendingCommit && stopReason !== "error" && stopReason !== "length" &&
+          (!getPolicy() || stopReason !== "toolUse" || needsHardLimitCommit())) {
         commitPending();
       }
       return await originalCheckCompaction(assistantMessage, skipAbortedCheck, toolResults);
@@ -393,6 +449,9 @@ export function createAsyncCompactionController({
 
   function observeEvent(event) {
     if (disposed || !isCurrentSession()) return;
+    getPolicy()?.observe(event);
+    if (event.type==="agent_start" && inFlight?.boundary && !inFlight.staged) cancel();
+    if (event.type==="agent_settled" && event.aborted) {cancel();return;}
     if (event.type === "compaction_start") {
       // Manual or synchronous overflow compaction supersedes any in-flight async compaction.
       cancel("cancelled");
@@ -402,7 +461,7 @@ export function createAsyncCompactionController({
       lastCommittedLeafId = session.sessionManager.getLeafId();
       return;
     }
-    if (event.type === "turn_end") {
+    if (event.type === "turn_end" && !["error","length","aborted"].includes(event.message?.stopReason)) {
       queueMicrotask(() => {
         if (disposed || !isCurrentSession()) return;
         if (!pendingCommit) {
@@ -416,15 +475,16 @@ export function createAsyncCompactionController({
         if (disposed || !isCurrentSession()) return;
         if (pendingCommit) {
           commitPending();
-        } else {
-          maybeTrigger();
+        } else if (!event.aborted) {
+          getPolicy()?.idle(()=>maybeTrigger("idle"));
+          maybeTrigger("settled");
         }
       });
     }
   }
 
   function beforePrepareRequest() {
-    if (pendingCommit) {
+    if (pendingCommit && shouldCommitBeforeNextRequest()) {
       commitPending();
     }
   }

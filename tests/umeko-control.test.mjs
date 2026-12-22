@@ -94,7 +94,7 @@ test('separate conversation tool and directory-only desktop help keep management
   assert.ok(existsSync(help.entry)); assert.ok(existsSync(help.docsRoot));
   assert.equal(Object.hasOwn(help, 'commands'), false);
   assert.match(UMEKO_PROMPT, /Pi provider configuration does not apply/);
-  assert.match(UMEKO_PROMPT, /umeko-desk.*临时文件.*\.\/\.umeko/);
+  assert.doesNotMatch(UMEKO_PROMPT, /umeko-desk|临时文件/);
   for (const text of [UMEKO_PROMPT, tools.find(t=>t.name==='umeko_desktop').description]) {
     assert.doesNotMatch(text, /agent_bus|global.subagent|coordinator|requestKey/i);
     assert.match(text, /widgets\.docs/);

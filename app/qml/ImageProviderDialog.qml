@@ -19,13 +19,16 @@ Popup {
     readonly property bool custom: !!selected && !!selected.custom
     readonly property var headings: ({
         image: I18n.t("图片供应商"), speech: I18n.t("语音供应商"), video: I18n.t("视频供应商"),
-        transcription: I18n.t("语音转写供应商")
+        transcription: I18n.t("语音转写供应商"), decision: I18n.t("决策供应商"), embedding: I18n.t("嵌入供应商")
     })
     readonly property var nameExamples: ({
         image: I18n.t("例如：我的生图服务"), speech: I18n.t("例如：我的语音合成服务"),
-        video: I18n.t("例如：我的视频生成服务"), transcription: I18n.t("例如：我的语音转写服务")
+        video: I18n.t("例如：我的视频生成服务"), transcription: I18n.t("例如：我的语音转写服务"),
+        decision: I18n.t("例如：我的决策服务"), embedding: I18n.t("例如：我的向量嵌入服务")
     })
     readonly property var presets: kind === "image" ? backend.imageProviderPresets
+        : kind === "decision" ? backend.decisionProviderPresets
+        : kind === "embedding" ? backend.embeddingProviderPresets
         : [{id: "openai-" + kind, name: "自定义（OpenAI 兼容）", label: "自定义（OpenAI 兼容）", protocol: "openai", icon: "", keyUrl: "", custom: true}]
     readonly property var kindAccounts: backend.multimodalProviders.filter(p => p.api === root.kind)
     readonly property var account: editingId ? kindAccounts.find(p => p.id === editingId) || null : null
@@ -129,7 +132,7 @@ Popup {
                 }
                 Flow {
                     Layout.fillWidth: true; spacing: 8
-                    Text { width: Math.min(implicitWidth, parent.width); text: root.custom ? "API Key" : I18n.t("北京地域 API Key"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap }
+                    Text { width: Math.min(implicitWidth, parent.width); text: root.selected && (root.selected.id === "volcengine-image" || root.selected.id === "qwen-image") ? I18n.t("北京地域 API Key") : "API Key"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap }
                     Button {
                         id: keyLink
                         objectName: "imageProviderKeyLink"

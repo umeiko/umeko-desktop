@@ -72,6 +72,7 @@ Flickable {
                 id: chip
                 required property var modelData
                 readonly property bool terminal: modelData.kind === "terminal"
+                readonly property bool uploading: !!chip.modelData.uploading
                 readonly property string folder: terminal ? modelData.initialFolder || "" : ""
                 readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
                 readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
@@ -83,6 +84,7 @@ Flickable {
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
                 border.color: terminal ? Theme.line : "transparent"
+                opacity: uploading ? 0.65 : 1
                 HoverHandler { id: attachmentHover }
                 HoverTip {
                     active: chip.terminal && attachmentHover.hovered && !removeButton.hovered
@@ -101,7 +103,7 @@ Flickable {
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(chip.nameWidth, chip.showFolder ? Math.max(chip.available - chip.folderWidth, chip.available * 0.46) : chip.available)
-                    text: chip.modelData.name
+                    text: chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: Theme.ink

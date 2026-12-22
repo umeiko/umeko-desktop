@@ -526,6 +526,9 @@ class Subagents(QObject):
                     self.controller.toast.emit("无法读取附件")
         except (ValueError, TypeError):
             self.controller.toast.emit("无法读取附件")
+        if accepted:
+            from .remote_attachments import service as remote_attachments
+            remote_attachments(self.controller).stage(self.owner, lambda: self._attachments.get(key, []), self.contextChanged.emit)
         self.contextChanged.emit()
         return accepted
 
@@ -558,6 +561,9 @@ class Subagents(QObject):
         key = (self.owner.key, self.selected_id) if self.owner else None
         attachments = self._attachments.get(key, [])
         if not self.owner or self.loading or (not text and not attachments) or self.context["pending"]:
+            return False
+        if any(item.get("uploading") for item in attachments):
+            self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         prompt = attachment_prompt(text, attachments)
         if len(prompt) > 65536:

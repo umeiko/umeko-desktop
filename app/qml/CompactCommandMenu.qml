@@ -7,6 +7,8 @@ Rectangle {
     id: root
     objectName: "compactCommandMenu"
     property var entries: []
+    // True while the Skill list is still being read; an empty list is then not "no matches".
+    property bool loading: false
     property string query: ""
     property int selectedIndex: 0
     property real maximumHeight: 360
@@ -214,8 +216,9 @@ Rectangle {
     }
     Text {
         anchors.centerIn: parent
+        objectName: "compactCommandMenuEmpty"
         visible: root.matches.length === 0
-        text: I18n.t(root.skillScope ? (root.needle ? "没有匹配的技能" : "没有可用的技能或 Skills Widget") : "没有匹配项")
+        text: I18n.t(root.loading ? "正在读取技能…" : root.skillScope ? (root.needle ? "没有匹配的技能" : "没有可用的技能或 Skills Widget") : "没有匹配项")
         color: Theme.muted
         font.pixelSize: Theme.font(12)
     }

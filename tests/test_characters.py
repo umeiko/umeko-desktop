@@ -160,8 +160,8 @@ class CharacterTests(unittest.TestCase):
 
     def test_all_builtin_characters_are_complete_and_protected(self):
         b=self.backend
-        self.assertEqual({row['id'] for row in b.characterPacks if row['builtin']},{'yanami','komari','kaju','tiara','whale-girl','doubao','system'})
-        for identifier in ('yanami','komari','kaju','tiara','whale-girl','doubao','system'):
+        self.assertEqual({row['id'] for row in b.characterPacks if row['builtin']},{'yanami','komari','kaju','tiara','whale-girl','system'})
+        for identifier in ('yanami','komari','kaju','tiara','whale-girl','system'):
             self.assertFalse(b.removeCharacter(identifier))
             self.manifest['id']=identifier;self.write()
             self.assertFalse(b.importCharacter(str(self.make_zip(self.zip_entries()))))
@@ -178,7 +178,7 @@ class CharacterTests(unittest.TestCase):
     def test_system_character_preserves_and_restores_personal_configuration(self):
         b = self.backend
         self.assertTrue(b.importCharacter(str(self.file)))
-        self.assertTrue(b.selectSubagentCharacter(0, 'doubao'))
+        self.assertTrue(b.selectSubagentCharacter(0, 'tiara'))
         self.assertTrue(b.configureCharacter(json.dumps({**b._character_options,
             'scenes': {'welcome': {'greetings': ['Personal greeting']}}})))
         original = b.characterStyle
@@ -220,31 +220,16 @@ class CharacterTests(unittest.TestCase):
         self.assertTrue(b.setCharacterEnabled(True))
         self.assertEqual(b.characterStyle['id'], 'yanami')
 
-    def test_doubao_art_dialogue_subagent_and_selection_persist(self):
+    def test_removed_doubao_character_falls_back_to_yanami(self):
         b = self.backend
-        pack = read_character(ROOT/'app/icons/characters/doubao/manifest.json', check_images=True)
-        self.assertEqual(len(pack['assets']), 11)
-        self.assertTrue(b.selectCharacter('doubao'))
-        self.assertEqual(b.characterStyle['name'], '豆包')
-        row = next(row for row in b.characterPacks if row['id'] == 'doubao')
-        self.assertTrue(row['portrait'].endswith('/doubao/picker.png'))
-        self.assertTrue(row['replyPortrait'].endswith('/doubao/reply.png'))
-        self.assertTrue(b.characterStyle['easterEgg']['source'].endswith('/rare-scenes/doubao.png'))
-        self.assertEqual(b.characterStyle['easterEgg']['title'], '稳稳接住你')
-        self.assertEqual(len(b.characterStyle['dialogue']['loading']['tips']), 8)
-        self.assertTrue(b.selectSubagentCharacter(1, 'doubao'))
-        role = b.characterStyle['subagents'][1]
-        self.assertEqual(role['name'], '豆包')
-        self.assertEqual(role['tap'], b.characterStyle['dialogue']['reply']['tap'])
-        for slot in ('avatar', 'catch'):
-            self.assertTrue(Path(QUrl(role[slot]).toLocalFile()).is_file())
-        self.assertTrue(b.selectCharacter('komari'))
-        self.assertEqual(b.characterNames[1], '豆包')
+        self.assertNotIn('doubao', {row['id'] for row in b.characterPacks})
+        self.assertFalse(b.selectCharacter('doubao'))
+        self.assertFalse(b.selectSubagentCharacter(1, 'doubao'))
+        b.store.data['character'] = 'doubao'
+        b.store.save()
         b.close()
         self.backend = Controller(ROOT)
-        self.assertEqual(self.backend.characterStyle['id'], 'komari')
-        self.assertEqual(self.backend.characterNames[1], '豆包')
-        self.assertTrue(self.backend.selectCharacter('doubao'))
+        self.assertEqual(self.backend.characterStyle['id'], 'yanami')
 
     def test_optional_picker_is_only_used_for_the_main_character_cover(self):
         image = QImage(16,16,QImage.Format.Format_ARGB32)

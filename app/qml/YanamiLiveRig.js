@@ -491,7 +491,7 @@ function step(st, dt, inputs) {
     let rawMouth = 0
     if (speaking) {
         const amp = clamp(inputs.speechAmp || 0, 0, 1)
-        rawMouth = amp > 0.02 ? amp : st.textPulse
+        rawMouth = inputs.hasLiveAudio ? amp : (amp > 0.02 ? amp : st.textPulse)
         if (rawMouth > 0.05) {
             // Subtle speaking head-nod liveliness!
             st.angleY = clamp(st.angleY + rawMouth * 0.05, -1, 1)
@@ -594,12 +594,12 @@ function step(st, dt, inputs) {
     const legLAng = held * (-7.5 + dragSwing * 1.15)
     const legRAng = held * ( 6.5 + dragSwing * 1.15)
 
-    // Arms: lively soft breath + reaction lift + cute drag balance + tiny natural shoulder tuck on sniffle (always inside sleeve!)
-    const happyLift = (expr.star > 0.7) ? 6.5 : 0.0
-    const tapArm = tapPulse * 11.0
-    const shyTuck = sniffleWave * 5.5 + hidePerk * 6.0
-    const armLAng = -(2.5 * bWave + happyLift + tapArm + held * (14 - dragSwing * 0.9) + sway1 * 2.2 * ground - shyTuck)
-    const armRAng =  (2.5 * bWave + happyLift + tapArm + held * (14 + dragSwing * 0.9) - sway1 * 2.2 * ground - shyTuck)
+    // Arms: lively soft breath + smooth reaction lift + cute drag balance + tiny natural shoulder tuck on sniffle (always inside sleeve!)
+    const happyLift = st.star * 6.5 * ground
+    const tapArm = tapPulse * 11.0 * ground
+    const shyTuck = (sniffleWave * 5.5 + hidePerk * 6.0) * ground
+    const armLAng = -(2.5 * bWave * ground + happyLift + tapArm + held * (14 - dragSwing * 0.9) + sway1 * 2.2 * ground - shyTuck)
+    const armRAng =  (2.5 * bWave * ground + happyLift + tapArm + held * (14 + dragSwing * 0.9) - sway1 * 2.2 * ground - shyTuck)
 
     return {
         // Global body hierarchy (Y-down pixels in 1254x1254 space)

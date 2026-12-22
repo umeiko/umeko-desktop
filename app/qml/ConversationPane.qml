@@ -27,6 +27,11 @@ Item {
     property string toolStatus: ""
     readonly property var reviewCards: controller === backend && viewKey === backend.conversationToken && !officeMode
         ? backend.desktopPlugins.reviewCards : ({})
+    readonly property var memoryKeys: controller === backend && !messagePrefix && !officeMode
+        && viewKey === backend.conversationToken ? backend.quoteMem.injectionKeys : null
+    readonly property string memorySession: memoryKeys ? backend.activeSession : ""
+    property string expandedMemory: ""
+    onMemoryKeysChanged: if (expandedMemory && !memoryKeys?.[expandedMemory]) expandedMemory = ""
     property var turnStatus: ({})
     property var turnStatusOverride: null
     property alias view: conversation
@@ -1154,7 +1159,7 @@ Item {
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
-            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
+            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData?._estimatedHeight || pane.messageModel.estimatedHeight(index))
             Loader {
                 id: bodyLoader
                 width: parent.width
@@ -1206,7 +1211,18 @@ Item {
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded
+                    readonly property string memoryKey: {
+                        if (!pane.memoryKeys || modelData?.role !== "user" || !modelData.timestamp || modelData.segmentLast === false)
+                            return "";
+                        const key = pane.memorySession + "/" + modelData.timestamp;
+                        return pane.memoryKeys[key] ? key : "";
+                    }
+                    function toggleMemory() {
+                        conversation.resetScrollDemand();
+                        conversation.beginBrowsing();
+                        pane.expandedMemory = memoryDetails.active ? "" : memoryKey;
+                    }
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || memoryDetails.active
                         || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
                         || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
@@ -1257,15 +1273,15 @@ Item {
                         visible: !modelData._loading && !messageRow.statusNotice
                         readonly property bool userMessage: modelData.role === "user"
                         readonly property real userBodyWidth: userBody.item ? userBody.item.implicitWidth : 0
-                        width: userMessage ? (modelData.text.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
+                        width: userMessage ? (modelData?.text?.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
                         x: userMessage ? parent.width - width : 33
-                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData.error ? 28 : 4)
+                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData?.error ? 28 : 4)
                         radius: userMessage ? 13 : 8
-                        color: userMessage ? Theme.userBubble : modelData.error ? Theme.accentBg : "transparent"
+                        color: userMessage ? Theme.userBubble : modelData?.error ? Theme.accentBg : "transparent"
                         Column {
                             id: replyColumn
-                            x: parent.userMessage || modelData.error ? 14 : 0
-                            y: parent.userMessage ? 11 : modelData.error ? 14 : 0
+                            x: parent.userMessage || modelData?.error ? 14 : 0
+                            y: parent.userMessage ? 11 : modelData?.error ? 14 : 0
                             width: parent.width - x * 2
                             spacing: 10
                             ActivityHistory {
@@ -1496,13 +1512,26 @@ Item {
                                     width: parent.width - x
                                     text: {
                                         const detail = compactionEvent.record, lines = [];
+                                        const explanations = {
+                                            trimmed: "部分较长的内容已缩短，以便放进上下文。",
+                                            cleared: "较早的工具结果已从发给模型的内容中移除。",
+                                            fallback: "这次的摘要按标准方式生成，没有复用缓存。",
+                                            partial: "压缩后只恢复了部分最近的文件和状态。",
+                                            failed: "这次没有生成可用的摘要。",
+                                            exhausted: "多次压缩后上下文仍然过长，已暂停自动压缩。可以开始新会话，或点上下文圆圈手动压缩。",
+                                            estimated: "用量为估算值。"
+                                        };
+                                        for (const note of (detail.desktopNotes || [])) {
+                                            if (typeof explanations[note] === "string")
+                                                lines.push(I18n.t(explanations[note]));
+                                        }
                                         if (typeof detail.before === "number")
                                             lines.push(I18n.t("压缩前：") + detail.before + " tokens");
                                         if (typeof detail.after === "number")
                                             lines.push(I18n.t("压缩后：") + detail.after + " tokens");
                                         if (detail.summary)
                                             lines.push("\n" + I18n.t("压缩摘要") + "\n" + detail.summary);
-                                        if (detail.error)
+                                        if (detail.error && detail.error !== "compaction-exhausted")
                                             lines.push("\n" + I18n.t(detail.error));
                                         return lines.join("\n");
                                     }
@@ -1608,16 +1637,20 @@ Item {
                         }
                     }
                     Item {
+                        id: messageActions
                         objectName: "messageActions_" + messageRow.index
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
                         width: parent.width
                         height: 18
-                        opacity: messageRow.hovered || actionHover.hovered ? 1 : 0
+                        readonly property bool showActions: messageRow.hovered || actionHover.hovered || memoryDetails.active
+                        opacity: showActions || memoryButton.active ? 1 : 0
                         HoverHandler {
                             id: actionHover
                         }
                         Row {
-                            x: modelData.role === "user" ? parent.width - width : 33
+                            x: modelData?.role === "user" ? parent.width - width : 33
+                            rightPadding: memoryButton.active ? memoryButton.width + spacing : 0
+                            visible: !memoryButton.active || messageActions.showActions
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1674,6 +1707,36 @@ Item {
                                 onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
                         }
+                        Loader {
+                            id: memoryButton
+                            anchors.right: parent.right
+                            active: !!messageRow.memoryKey
+                            sourceComponent: ActionButton {
+                                objectName: "quoteMemInjection_" + messageRow.index
+                                selectionController: chatSelection
+                                glyph: "memory-thought"
+                                glyphColor: memoryDetails.active || interactionHovered ? Theme.accent : Theme.muted
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                hint: memoryDetails.active ? I18n.t("收起本轮记忆") : I18n.t("查看本轮注入的记忆")
+                                Accessible.name: hint
+                                onClicked: messageRow.toggleMemory()
+                            }
+                        }
+                    }
+                    Loader {
+                        id: memoryDetails
+                        width: Math.min(parent.width, Theme.control(600))
+                        x: parent.width - width
+                        active: !!messageRow.memoryKey && pane.expandedMemory === messageRow.memoryKey
+                        visible: active
+                        sourceComponent: QuoteMemInjection {
+                            memoryKey: messageRow.memoryKey
+                            messageIndex: messageRow.index
+                            selectionController: chatSelection
+                            onToggling: messageRow.toggleMemory()
+                        }
                     }
                     Loader {
                         id: closingMascot
@@ -1681,7 +1744,7 @@ Item {
                         readonly property bool eligible: !pane.officeMode && (pane.controller !== backend || !backend.historyOnly) && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
                         property bool created: false
                         objectName: active ? "" : mascotName
-                        width: Character.id === "doubao" ? Theme.icon(72) : 56
+                        width: 56
                         active: eligible || created
                         visible: eligible
                         x: 33

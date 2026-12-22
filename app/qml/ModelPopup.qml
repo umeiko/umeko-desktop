@@ -13,6 +13,7 @@ AnchoredPidPopup {
     signal modelRequested(string provider, string alias)
     signal effortRequested(string effort)
     signal groupRequested()
+    readonly property bool externalPiMode: !root.sideChat && root.scopedModel === null && backend.activeExternalPi === true
     readonly property var selection: sideChat ? sideChat.state.model : scopedModel
     readonly property string selectedProvider: selection ? selection.provider : backend.modelSelection.provider
     readonly property string selectedModel: selection ? selection.alias : backend.modelSelection.model
@@ -107,10 +108,12 @@ AnchoredPidPopup {
         InputField { id: modelSearch; objectName: "modelSearch"; Layout.fillWidth: true; placeholderText: I18n.t("搜索供应商或模型…"); height: 39 }
         ListView {
             id: modelList; objectName: "modelOptionsList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
-            model: backend.config.providers.filter(p =>
-                !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
-                .map(p => ({id: p.id, name: p.name, models: p.models.filter(m => m.hidden !== true)}))
-                .filter(p => p.models.length > 0)
+            model: root.externalPiMode
+                ? backend.activeExternalPiModels
+                : backend.config.providers.filter(p =>
+                    !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
+                    .map(p => ({id: p.id, name: p.name, models: p.models.filter(m => m.hidden !== true)}))
+                    .filter(p => p.models.length > 0)
             ScrollBar.vertical: ScrollBar {}
             delegate: Column {
                 required property var modelData
@@ -140,9 +143,9 @@ AnchoredPidPopup {
                 objectName: "modelGroupOption"
                 width: modelList.width
                 title: I18n.t(root.sideChat ? "使用主会话模型" : "模型组")
-                matches: root.sideChat ? !!root.selection.overridden : root.allowModelGroup
+                matches: !root.externalPiMode && (root.sideChat ? !!root.selection.overridden : root.allowModelGroup
                     && backend.modelGroupReady === true
-                    && (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
+                    && (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase()))
                 selected: !root.sideChat && root.groupSelected
                 onChosen: {
                     root.close()
@@ -250,8 +253,25 @@ AnchoredPidPopup {
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
             }
         }
+        RowLayout {
+            visible: root.externalPiMode
+            Layout.fillWidth: true; spacing: 6
+            ActionButton {
+                objectName: "refreshExternalPiModelsButton"
+                Layout.fillWidth: true
+                text: I18n.t("刷新外部模型")
+                onClicked: backend.refreshActiveExternalPiModels()
+            }
+            ActionButton {
+                objectName: "popupExternalPiLoginButton"
+                Layout.fillWidth: true
+                text: I18n.t("终端登录 /login")
+                onClicked: { root.close(); backend.openExternalPiLogin() }
+            }
+        }
         ActionButton {
             id: manageProviders; objectName: "manageProvidersButton"
+            visible: !root.externalPiMode
             text: I18n.t("管理供应商与模型"); quiet: true; Layout.fillWidth: true
             contentItem: Item {
                 Row {

@@ -174,7 +174,8 @@ def encode_animation(source, edge):
 def optimize_pet(folder):
     manifest = folder / 'pet.json'
     spec = json.loads(manifest.read_text(encoding='utf-8'))
-    names = set(spec['states'].values())
+    states = spec.get('states') if isinstance(spec.get('states'), dict) else {}
+    names = set(states.values())
     if spec.get('rareIdle', {}).get('image'):
         names.add(spec['rareIdle']['image'])
     changes = []
@@ -185,7 +186,8 @@ def optimize_pet(folder):
         if not row:
             continue
         target = Path(row['target']).name
-        spec['states'] = {state: target if value == name else value for state, value in spec['states'].items()}
+        spec['states'] = {state: target if value == name else value for state, value in states.items()}
+        states = spec['states']
         if spec.get('rareIdle', {}).get('image') == name:
             spec['rareIdle']['image'] = target
         if name in spec.get('images', {}):

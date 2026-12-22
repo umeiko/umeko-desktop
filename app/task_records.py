@@ -64,7 +64,34 @@ def file_version(path):
     return "available", hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
+# Files of a remote project live on the server. Their rows carry the server path
+# and a version naming the remote project; the check runs on the worker thread of
+# tasks.detail / tasks.verify through the checker the desktop registers.
+REMOTE_VERSION = "remote:"
+_remote_checker = None
+
+
+def set_remote_checker(checker):
+    global _remote_checker
+    _remote_checker = checker
+
+
+def remote_file_state(row):
+    try:
+        remote = json.loads(row["version"][len(REMOTE_VERSION):])
+    except ValueError:
+        return "unavailable"
+    if _remote_checker is None:
+        return "unavailable"
+    try:
+        return _remote_checker(remote, row["path"])
+    except Exception:  # an unreachable server leaves the record unverified, not missing
+        return "unavailable"
+
+
 def current_file_state(row):
+    if row["version"].startswith(REMOTE_VERSION):
+        return remote_file_state(row)
     state, version = file_version(row["path"])
     if state == "available":
         if not row["version"]:
@@ -92,9 +119,29 @@ def current_session_state(session_id, session_file):
         return "unavailable"
 
 
-def versions_of(items):
-    paths = dict.fromkeys(item.get("path") for item in items if isinstance(item, dict)
-                          and item.get("kind") != "web" and isinstance(item.get("path"), str)
+def versions_of(items, remote=None, mirror_dir=""):
+    """Recorded versions of attached or delivered files.
+
+    In a remote session (``remote`` = ``_remote_project_for_workspace``) a file
+    path is the server's unless its entry says it is a local file; the server is
+    not contacted here because this runs on the UI thread.
+    """
+    rows = [item for item in items if isinstance(item, dict) and item.get("kind") != "web"
+            and isinstance(item.get("serverPath") or item.get("path"), str)]
+    if remote:
+        from . import remote_paths
+        version = REMOTE_VERSION + json.dumps({key: remote.get(key) for key in ("environment", "host", "platform", "remotePath")})
+        local, server = [], {}
+        for item in rows:
+            if item.get("source") == "local":
+                local.append(item)
+                continue
+            try:
+                server[remote_paths.server_path_for(remote, item.get("serverPath") or item["path"], mirror_dir=mirror_dir)] = None
+            except ValueError:
+                continue
+        return versions_of(local) + [(path, "unverified", version) for path in server]
+    paths = dict.fromkeys(item["path"] for item in rows if isinstance(item.get("path"), str)
                           and Path(item["path"]).is_absolute())
     return [(path, *file_version(path)) for path in paths]
 

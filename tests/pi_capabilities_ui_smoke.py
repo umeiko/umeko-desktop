@@ -101,8 +101,8 @@ try:
                 and remote_tools.intersection(listed) == expected
                 and all((find('piToolSwitch_'+name) is not None) == enabled for name in remote_tools))
 
-    assert remote_tools_match(False), 'Remote tools were present with the default setting'
-    for enabled in (True, False):
+    assert remote_tools_match(True), 'Remote tools were absent with the default setting'
+    for enabled in (False, True, False):
         assert backend.saveDesktopSettings(json.dumps({'remoteWorkspaceEnabled': enabled}))
         wait(lambda:remote_tools_match(enabled), f'Remote tools did not follow the workspace switch ({enabled})')
     click('piExtension_'+control['id'])

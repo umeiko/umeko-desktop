@@ -93,4 +93,4 @@ python scripts/pack_pet.py build-live my-pet-layers/ my-pet-pack/ \
 
 ## 安全与约束提醒
 - 桌面伴侣包是**纯数据包**，不要在 ZIP 中放 `.qsb` 着色器、`.qml`、`.js`、`.py` 或网页；2.0 桌宠的 GPU 着色器统一由 Umeko 宿主安全提供，导入时会自动丢弃所有未声明的非数据文件。
-- `id` 使用 1–48 位小写字母、数字或短横线（以字母开头），不能与受保护内置形象（`yanami`、`komari`、`tiara`、`whale-girl`、`doubao`）或已安装形象重复。
+- `id` 使用 1–48 位小写字母、数字或短横线（以字母开头），不能与受保护内置形象（`yanami`、`komari`、`tiara`、`whale-girl`）或已安装形象重复。

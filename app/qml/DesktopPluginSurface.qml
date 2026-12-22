@@ -36,6 +36,9 @@ FocusScope {
         function requestHost(operation,args) { return root.manager.requestHost(operation,JSON.stringify(args || {})) }
         function saveConfig(value) { return root.manager.saveConfig(root.page.id,JSON.stringify(value)) }
         function copyText(text) { backend.copy(text) }
+        function downloadAction(action, path) {
+            return root.live ? root.manager.downloadAction(action, path) : "请重新打开插件"
+        }
         function groupChatAttachments(urls) {
             return root.live ? root.manager.groupChatAttachments(urls ? JSON.stringify(urls) : "") : []
         }

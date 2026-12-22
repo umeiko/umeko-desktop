@@ -4,8 +4,16 @@ import json
 from pathlib import Path
 from stat import S_ISREG
 
-from .haidass_assets import installed_directory as asr_imported
+from .haidass_assets import assets_directory as asr_assets_directory, installed_directory as asr_imported
 from .local_generation_assets import ASR, IMAGE, IMAGE_ASSET_VERSIONS, TTS
+
+TTS_SHARED_FILES = (
+    'voices/base-v2proplus.gsvpack', 'base/bert-zh-int8.gsvpack', 'base/symbols_v2.json',
+    'langs/lang-zh.gsvpack', 'langs/lang-en.gsvpack', 'langs/lang-ja.gsvpack',
+)
+ASR_WINDOWS_RUNTIMES = (
+    'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
+)
 
 
 def _local(value):
@@ -95,10 +103,7 @@ def _tts(sources, state, secrets, target, ids):
     engine = _local(paths.get('engine_path')) or directory / name
     if _file(engine):
         sources.setdefault('tts-engine', {'engine': str(engine)})
-    if all(_file(directory / name) for name in (
-        'voices/base-v2proplus.gsvpack', 'base/bert-zh-int8.gsvpack', 'base/symbols_v2.json',
-        'langs/lang-zh.gsvpack', 'langs/lang-en.gsvpack', 'langs/lang-ja.gsvpack',
-    )):
+    if all(_file(directory / name) for name in TTS_SHARED_FILES):
         sources.setdefault('tts-shared', {'models': str(directory)})
     for identifier in ids - {'tts-shared', 'tts-engine'}:
         name = identifier.removeprefix('tts-').replace('-', '_')
@@ -164,3 +169,85 @@ def scan_generation_assets(profile, plugins, accounts, snapshot):
                     if row.get('state') != 'installed' and (not version or versions and versions[version_index] == version):
                         sources.setdefault(asset_id, paths)
     return sources
+
+
+def _unlink_regular(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _prune_empty_dirs(start: Path, stop: Path | None = None):
+    current = start
+    while True:
+        try:
+            if current.is_symlink() or not current.is_dir():
+                break
+            current.rmdir()
+        except OSError:
+            break
+        if stop is not None and current == stop:
+            break
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+
+
+def remove_legacy_asset(asset_id: str, legacy_paths: dict, *, profile: Path | None = None) -> int:
+    """Remove only the files owned by a discovered legacy asset; never touch unrelated files."""
+    if not isinstance(legacy_paths, dict) or not legacy_paths:
+        raise ValueError('没有可删除的旧版文件')
+    anchor, raw = next(iter(legacy_paths.items()))
+    target = _local(raw)
+    if target is None or target.is_symlink() or not target.exists():
+        raise ValueError('找不到旧版文件，请刷新后重试')
+    removed = 0
+    stop_dir = profile.resolve() if profile is not None else None
+    asr_dir = asr_assets_directory(profile).resolve() if profile is not None else None
+
+    if asset_id == 'tts-shared' and anchor == 'models' and target.is_dir():
+        for rel in TTS_SHARED_FILES:
+            if _unlink_regular(target / rel):
+                removed += 1
+        for sub in ('base', 'langs', 'voices'):
+            _prune_empty_dirs(target / sub, target)
+        _prune_empty_dirs(target, target)
+    elif asset_id == 'asr-weights' and anchor == 'models' and target.is_dir():
+        for child in list(target.iterdir()):
+            if _unlink_regular(child):
+                removed += 1
+        _prune_empty_dirs(target, stop_dir or target)
+        if asr_dir is not None:
+            pointer = asr_dir / 'weights.txt'
+            if pointer.is_file():
+                with suppress(OSError):
+                    sha = pointer.read_text(encoding='ascii').strip()
+                    if (asr_dir / 'weights' / sha) == target.resolve() and not target.exists():
+                        pointer.unlink(missing_ok=True)
+    else:
+        if _unlink_regular(target):
+            removed += 1
+        if asset_id == 'asr-engine' and anchor == 'engine':
+            for runtime in ASR_WINDOWS_RUNTIMES:
+                if _unlink_regular(target.parent / runtime):
+                    removed += 1
+            if asr_dir is not None:
+                pointer = asr_dir / 'engine.txt'
+                if pointer.is_file():
+                    with suppress(OSError):
+                        sha = pointer.read_text(encoding='ascii').strip()
+                        if (asr_dir / 'engine' / sha) == target.parent.resolve():
+                            pointer.unlink(missing_ok=True)
+        parent = target.parent
+        if stop_dir is not None:
+            with suppress(OSError, ValueError):
+                if parent.resolve().is_relative_to(stop_dir):
+                    _prune_empty_dirs(parent, stop_dir)
+    if not removed:
+        raise ValueError('旧版文件删除失败，请检查文件是否被占用')
+    return removed

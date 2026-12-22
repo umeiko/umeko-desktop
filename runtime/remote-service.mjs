@@ -3,6 +3,7 @@
 // WorkspaceExecutor even when no Pi bridge session is active.
 import { createInterface } from "node:readline";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
+import { connectionFs, readRemoteProjectResources } from "./remote-project-resources.mjs";
 
 const emit = payload => process.stdout.write(JSON.stringify(payload) + "\n");
 
@@ -39,6 +40,12 @@ async function handle(message) {
   if (params.remoteTestSshCommand !== undefined) {
     serviceConfig = { ...serviceConfig, remoteTestSshCommand: params.remoteTestSshCommand };
   }
+  if (params.remoteExecAssets && typeof params.remoteExecAssets === "object") {
+    serviceConfig = { ...serviceConfig, remoteExecAssets: params.remoteExecAssets };
+  }
+  if (typeof params.localCapabilitiesRoot === "string") {
+    serviceConfig = { ...serviceConfig, localCapabilitiesRoot: params.localCapabilitiesRoot };
+  }
   if (params.remoteNetwork && typeof params.remoteNetwork === "object") {
     const { enabled, proxy } = params.remoteNetwork;
     const previous = serviceConfig.remoteNetwork;
@@ -62,7 +69,13 @@ async function handle(message) {
     } else if (method === "sshHosts") {
       result = remote.sshHosts(params.file ? { file: params.file } : {});
     } else if (method === "detectPlatform") {
-      result = await remote.detectPlatform(params.host, controller.signal);
+      result = await remote.detectPlatform(params.host, {
+        acceptNewHostKey: params.acceptNewHostKey === true,
+        identityFile: typeof params.identityFile === "string" ? params.identityFile : "",
+        auth: params.auth && typeof params.auth === "object" ? params.auth : null,
+        keyStoreDir: typeof params.keyStoreDir === "string" ? params.keyStoreDir : "",
+        signal: controller.signal,
+      });
     } else if (method === "test") {
       result = await remote.test({ name: params.name }, controller.signal);
     } else if (method === "home") {
@@ -73,6 +86,18 @@ async function handle(message) {
       result = await remote.mkdir({ name: params.name, path: params.path }, controller.signal);
     } else if (method === "workspaceOp") {
       result = await remote.workspaceOp(params, controller.signal);
+    } else if (method === "projectResources") {
+      // Project instruction files, Skills, prompt templates, settings and MCP
+      // configuration of a remote project, read from the server.
+      if (typeof params.name !== "string" || !params.name || typeof params.remotePath !== "string" || !params.remotePath) {
+        result = { ok: false, error: "Provide name and remotePath." };
+      } else {
+        const entry = await remote.getEntry(params.name, controller.signal);
+        await entry.connection.waitForReady(controller.signal);
+        const platform = entry.platform || params.platform || "linux";
+        result = { ok: true, ...await readRemoteProjectResources({
+          fs: connectionFs(entry, platform, controller.signal), remotePath: params.remotePath, platform }) };
+      }
     } else if (method === "close") {
       remote.close(params.name);
       result = { ok: true };

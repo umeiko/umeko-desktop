@@ -5,10 +5,10 @@
 // SSH owns authentication and host identity; Umeko never handles private keys.
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { pipeline } from "node:stream/promises";
@@ -16,7 +16,7 @@ import { deflateRawSync } from "node:zlib";
 import WebSocket from "ws";
 import { updateRequest } from "./update-engine.mjs";
 import { selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
-import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
+import { releaseLeaseScript, refreshLeaseScript, uploadLeaseScript, withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { networkProbeUrl, networkTestScript, outboundLabels, remoteForwardStatus, remoteOutbound, serverNetwork } from "./remote-network.mjs";
 import { prepareRemoteShellProcess } from "./remote-network-command.mjs";
 import { windowsSessionScript } from "./remote-windows-session.mjs";
@@ -30,6 +30,17 @@ const quotePs = value => `'${String(value).replaceAll("'", "''")}'`;
 const exists = async path => access(path).then(() => true, () => false);
 const abortError = () => Object.assign(new Error("Remote request cancelled"), { name: "AbortError" });
 const connectionError = () => Object.assign(new Error("Remote connection interrupted"), { transport: true });
+// ws rejects a frame over maxPayload with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH and
+// closes the socket; a peer that finds our message too big closes with 1009.
+// Replaying such a request would close the connection again, forever.
+const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const payloadLost = (side, alone) => Object.assign(new Error("Remote connection interrupted"), { transport: true, payloadTooLarge: side, alone });
+function payloadTooLarge(method, side, limitBytes) {
+  const message = side === "reply"
+    ? `Remote ${method} reply is larger than the ${limitBytes / (1024 * 1024)} MiB message limit; the request was not retried`
+    : `Remote ${method} was closed by the server as a message too big (1009); the request was not retried`;
+  return Object.assign(new Error(message), { code: "REMOTE_PAYLOAD_TOO_LARGE" });
+}
 const fatalSsh = /permission denied|authentication failed|host key verification failed|remote host identification has changed|no matching host key|too many authentication failures|bad configuration|could not resolve hostname|unprotected private key|bad permissions|sign_and_send_pubkey: signing failed|posix_spawnp: no such file/i;
 const disconnectedSsh = /connection (?:reset|timed out|closed)|connection to .+ closed by remote host|broken pipe|send\(\) failed,\s*10054|lost connection/i;
 const rejectedSsh = /host key verification failed|remote host identification has changed|permission denied \(|no matching host key type found/i;
@@ -46,15 +57,26 @@ function sshFailure(message, stderr, transport, fatal = false) {
     transport, fatal: fatal || fatalSsh.test(sshError), ...(sshError ? { sshError } : {}),
   });
 }
+// Upload lease (remote-bootstrap-lock.mjs uploadLeaseScript): the uploader
+// refreshes it every 20 s; one not refreshed for 90 s is taken over. A waiting
+// connection asks again every 5 s.
+const UPLOAD_LEASE_REFRESH_MS = 20_000;
+const UPLOAD_LEASE_STALE_MS = 90_000;
+const UPLOAD_LEASE_POLL_MS = 5_000;
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(abortError());
   const abort = () => { clearTimeout(timer); reject(abortError()); };
   const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, ms);
   signal?.addEventListener("abort", abort, { once: true });
 });
-export function sshArguments(host) {
+export function sshArguments(host, options = {}) {
   if (typeof host !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.@:\-]*$/.test(host)) throw new Error("Enter an OpenSSH host alias or hostname");
-  return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  const strictMode = options?.acceptNewHostKey ? "accept-new" : "yes";
+  const args = ["-T", "-o", "BatchMode=yes", "-o", `StrictHostKeyChecking=${strictMode}`, "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  if (typeof options?.identityFile === "string" && options.identityFile.trim()) {
+    args.push("-i", options.identityFile.trim(), "-o", "IdentitiesOnly=yes");
+  }
+  return args;
 }
 
 function remoteCommand(platform, script) {
@@ -92,16 +114,18 @@ $acl.SetAccessRuleProtection($true,$false)
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
 $acl.AddAccessRule($rule);Set-Acl -LiteralPath $root -AclObject $acl
-$staged=${uploadId ? `(Test-Path -LiteralPath (Join-Path $root ${quotePs(`upload-${uploadId}`)}) -PathType Leaf)` : "$false"}
-@{arch=$arch;root=$root;binary=$binary;present=(Test-Path -LiteralPath $binary -PathType Leaf);staged=$staged} | ConvertTo-Json -Compress
+$stagedSize=-1
+${uploadId ? `$stagedPath=Join-Path $root ${quotePs(`upload-${uploadId}`)}
+if(Test-Path -LiteralPath $stagedPath -PathType Leaf){$stagedSize=(Get-Item -LiteralPath $stagedPath).Length}
+` : ""}@{arch=$arch;root=$root;binary=$binary;present=(Test-Path -LiteralPath $binary -PathType Leaf);staged=($stagedSize -ge 0);stagedSize=$stagedSize} | ConvertTo-Json -Compress
 `;
   return `set -eu
 case "$(uname -m)" in x86_64|amd64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo 'Unsupported remote architecture' >&2; exit 1;; esac
 root="$HOME/.local/share/umeko/remote-exec/${manifest.version}/$arch"
 umask 077; mkdir -p "$root"; chmod 700 "$root"
 present=false; [ ! -f "$root/codex-exec-server" ] || present=true
-staged=false${uploadId ? `; [ ! -f "$root/"${quoteSh(`upload-${uploadId}`)} ] || staged=true` : ""}
-printf '%s\\n' "$arch" "$root" "$root/codex-exec-server" "$present" "$staged"
+staged=false; staged_size=-1${uploadId ? `; if [ -f "$root/"${quoteSh(`upload-${uploadId}`)} ]; then staged=true; staged_size=$(wc -c < "$root/"${quoteSh(`upload-${uploadId}`)} | tr -d ' '); fi` : ""}
+printf '%s\\n' "$arch" "$root" "$root/codex-exec-server" "$present" "$staged" "$staged_size"
 `;
 }
 
@@ -202,36 +226,198 @@ printf '%s\\n' "$port" "$(cat "$root/listener.token")"
 `;
 }
 
-async function download(url, target) {
+export async function downloadReleaseAsset(url, target, { signal, onData, onStart, request = updateRequest } = {}) {
   // Reuse Umeko's maintained proxy/TLS routing; never touch proxy services.
-  const response = await updateRequest(url);
+  const response = await request(url, { signal });
   if (response.statusCode !== 200) { response.resume(); throw new Error(`Release download failed (${response.statusCode})`); }
+  onStart?.(Number(response.headers?.["content-length"]) || 0);
   const digest = createHash("sha256"), chunks = [];
-  for await (const chunk of response) { digest.update(chunk); chunks.push(chunk); }
+  for await (const chunk of response) { digest.update(chunk); chunks.push(chunk); onData?.(chunk.length); }
   // Authorized product hash; only download admission checks bytes once.
   if (digest.digest("hex") !== target.sha256) throw Object.assign(new Error("Official exec-server release digest mismatch"), { fatal: true });
   await writeFile(target.temporary, Buffer.concat(chunks), { mode: 0o600 });
 }
 
+// A missing executor download is retried once after the first reconnect
+// delay. The whole step (every attempt and the wait between them) ends once
+// no byte of the asset has arrived for ASSET_STALL_TIMEOUT_MS, the updater's
+// own idle limit (update-engine.mjs requestOnRoute, req.setTimeout(60000)).
+// Each received chunk restarts that limit, so a slow download that keeps
+// receiving data finishes, while an unreachable release server ends in a
+// clear error instead of repeated per-hop timeouts.
+export const ASSET_DOWNLOAD_RETRY_DELAYS_MS = retryDelays.slice(0, 1);
+export const ASSET_STALL_TIMEOUT_MS = 60_000;
+// Progress reaches the connection state at most once per interval, the same
+// cadence as the updater's download progress (update-engine.mjs).
+export const ASSET_PROGRESS_INTERVAL_MS = 1_000;
 const assetDownloads = new Map();
-async function assetFile(platform, arch, options) {
-  const asset = manifest.assets[`${platform}-${arch}`];
+
+// fs.access(W_OK) does not read Windows ACLs (Node.js fs.access docs), so a
+// folder whose ACL denies writing passes it. Creating and removing a file is
+// the check that matches the final write of the downloaded asset.
+async function ensureWritableFolder(folder) {
+  await mkdir(folder, { recursive: true });
+  const probe = join(folder, `.write-check-${randomBytes(6).toString("hex")}`);
+  await writeFile(probe, "", { flag: "wx" });
+  await unlink(probe).catch(() => {});
+}
+
+async function fileSha256(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function remoteExecAsset(platform, arch, options = {}) {
+  const key = `${platform}-${arch}`;
+  const asset = manifest.assets[key];
   if (!asset) throw new Error("Unsupported remote architecture");
+  const sha256 = options.assetSha256 ?? asset.sha256;
+  const managedMap = options.managedAssets || (typeof options.getManagedAssetPaths === "function" ? options.getManagedAssetPaths() : null);
+  const managedPath = managedMap && typeof managedMap[key] === "string" ? managedMap[key] : "";
+  if (managedPath && await exists(managedPath) && await fileSha256(managedPath).catch(() => "") === sha256) {
+    return managedPath;
+  }
+  const capRoot = options.localCapabilitiesRoot ?? (typeof options.getLocalCapabilitiesRoot === "function" ? options.getLocalCapabilitiesRoot() : "") ?? process.env.UMEKO_LOCAL_CAPABILITIES_ROOT ?? "";
+  if (capRoot) {
+    const catalogVersion = manifest.catalogVersion || String(manifest.version || "").replace(/^rust-v/, "");
+    const libraryAsset = join(capRoot, "engines", `remote-engine-${key}`, catalogVersion, "all", asset.name);
+    if (await exists(libraryAsset) && await fileSha256(libraryAsset).catch(() => "") === sha256) {
+      return libraryAsset;
+    }
+  }
   const packaged = join(options.assetsDir || join(here, "remote-exec-assets"), asset.name);
   if (await exists(packaged)) return packaged;
   const cache = options.cacheDir || join(process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "Umeko", "remote-exec", manifest.version);
   const target = join(cache, asset.name);
-  if (await exists(target)) return target;
-  if (!assetDownloads.has(target)) assetDownloads.set(target, (async () => {
-    await mkdir(cache, { recursive: true });
-    const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
+  // A cached file may have been placed by hand (the failure text asks for
+  // that) or left incomplete; only a file with the release digest is used.
+  // Any other file is removed and downloaded again, and the user is told.
+  let discarded = false;
+  if (await exists(target)) {
+    if (await fileSha256(target).catch(() => "") === sha256) return target;
+    await unlink(target).catch(() => {});
+    discarded = true;
+  }
+  const requireManaged = options.requireManagedAsset === true
+    || (typeof options.shouldRequireManagedAsset === "function" && options.shouldRequireManagedAsset());
+  if (requireManaged) {
+    const archLabel = `${platform === "windows" ? "Windows" : "Linux"} ${arch === "arm64" ? "ARM64" : "x64"}`;
+    const sizeText = asset.bytes ? `（约 ${Math.max(1, Math.round(asset.bytes / 1048576))} MB）` : "";
+    throw Object.assign(
+      new Error(`检测到远程服务器架构为 ${archLabel}，需先下载对应的远程工作区引擎${sizeText}后再连接。`),
+      {
+        code: "REMOTE_ENGINE_REQUIRED",
+        transport: false,
+        missingEngine: {
+          assetId: `remote-engine-${key}`,
+          targetPlatform: key,
+          label: archLabel,
+          asset: asset.name,
+          bytes: asset.bytes || 0,
+        },
+      },
+    );
+  }
+  // Every caller waiting on the same file sees its progress; the download
+  // itself runs once.
+  const joined = assetDownloads.get(target);
+  if (joined) {
+    if (options.onProgress) joined.listeners.add(options.onProgress);
+    try { return await joined.promise; }
+    finally { joined.listeners.delete(options.onProgress); }
+  }
+  const listeners = new Set(options.onProgress ? [options.onProgress] : []);
+  const promise = (async () => {
+    // Check before a download that can take many minutes on a slow link,
+    // not when its result is written at the end.
+    try { await ensureWritableFolder(cache); }
+    catch (error) {
+      throw Object.assign(new Error(`本机缓存目录 ${cache} 无法写入（${error.code || error.message}），无法下载远程组件 ${asset.name}。请检查该目录的写入权限后重新连接。`), {
+        code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, unwritable: true,
+      });
+    }
+    const downloadBase = (manifest.downloadBaseUrl || `https://github.com/umeiko/umeko-desktop/releases/download/${manifest.releaseTag || "remote-engine"}`).replace(/\/+$/, "");
+    const url = `${downloadBase}/${asset.name}`;
+    const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
+    const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
+    const stallMs = options.assetStallTimeoutMs ?? ASSET_STALL_TIMEOUT_MS;
+    const step = new AbortController();
+    let stalled = false, timer;
+    const restart = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { stalled = true; step.abort(abortError()); }, stallMs);
+    };
+    const cancel = () => step.abort(abortError());
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    const failure = error => {
+      const reason = stalled ? `${Math.round(stallMs / 1000)} 秒内没有收到数据` : error.message || String(error);
+      return Object.assign(new Error(`下载远程组件 ${asset.name} 失败：${reason}。可将该文件放到本机缓存目录 ${cache} 后重新连接。`), {
+        code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, stalled,
+      });
+    };
+    const progressMs = options.assetProgressIntervalMs ?? ASSET_PROGRESS_INTERVAL_MS;
+    let received = 0, total = 0, reportedAt = 0;
+    const report = force => {
+      const now = Date.now();
+      if (!force && now - reportedAt < progressMs) return;
+      reportedAt = now;
+      const progress = { asset: asset.name, cacheDir: cache, received, total, ...(discarded ? { discarded: true } : {}) };
+      for (const listener of listeners) { try { listener(progress); } catch {} }
+    };
+    const onStart = size => { received = 0; total = size; report(true); };
+    const onData = size => { received += size; restart(); report(false); };
+    // The failure text tells the user to place the file in the cache folder.
+    // A file placed there while a slow download is still running is used at
+    // once instead of after the download ends.
+    // It is used only once its size has stayed the same for one interval and
+    // its digest matches, so a copy still in progress is not taken.
+    let placed = false, checking = false, seen = "", rejected = "";
+    const watch = setInterval(async () => {
+      if (placed || checking) return;
+      checking = true;
+      try {
+        const info = await stat(target).catch(() => null);
+        const key = info ? `${info.size}:${info.mtimeMs}` : "";
+        if (!info || key !== seen) { seen = key; return; }
+        if (key === rejected) return;
+        if (await fileSha256(target) === sha256) { placed = true; step.abort(abortError()); }
+        else rejected = key;
+      } catch {} finally { checking = false; }
+    }, progressMs);
+    restart();
+    if (discarded) report(true);
     try {
-      try { await download(`https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`, { ...asset, temporary }); }
-      catch (error) { if (!error.fatal) error.transport = true; throw error; }
-      await rename(temporary, target); return target;
-    } finally { await unlink(temporary).catch(() => {}); }
-  })().finally(() => assetDownloads.delete(target)));
-  return assetDownloads.get(target);
+      for (let attempt = 0; ; attempt++) {
+        const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
+        try {
+          await fetchAsset(url, { ...asset, sha256, temporary }, { signal: step.signal, onData, onStart });
+          await rename(temporary, target);
+          return target;
+        } catch (error) {
+          // Never wait on cleanup before reporting: fs calls share libuv's
+          // thread pool with DNS lookups that may still be pending.
+          unlink(temporary).catch(() => {});
+          if (placed) return target;
+          if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
+          if (error.fatal || error.name === "AbortError" || options.signal?.aborted) throw error;
+          if (attempt >= delays.length) throw Object.assign(failure(error), { attempts: attempt + 1 });
+        }
+        try { await (options.reconnectSleep ?? sleep)(delays[attempt], step.signal); }
+        catch (error) {
+          if (placed) return target;
+          if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
+          throw error;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      clearInterval(watch);
+      options.signal?.removeEventListener("abort", cancel);
+    }
+  })().finally(() => assetDownloads.delete(target));
+  assetDownloads.set(target, { promise, listeners });
+  return promise;
 }
 
 export class RemoteRpcError extends Error {
@@ -381,6 +567,15 @@ export class RemoteConnection {
       ...(state === "connected" && this.networkStatus ? { networkStatus: this.networkStatus } : {}) });
   }
 
+  _progress(phase, percent, extra = {}) {
+    const details = this.outageStartedAt === undefined ? {} : this._outageDetails();
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    this._state(this.state === "reconnecting" ? "reconnecting" : "connecting", {
+      ...details,
+      progress: { phase, percent: clamped, ...extra },
+    });
+  }
+
   commandProxyPort() {
     return this.networkStatus?.port;
   }
@@ -446,7 +641,7 @@ export class RemoteConnection {
   }
 
   _spawn(args, binaryStdout = false) {
-    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host), ...args], this.sshEnv, binaryStdout);
+    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host, { identityFile: this.config.identityFile }), ...args], this.sshEnv, binaryStdout);
   }
 
   _spawnClient(executable, args, env, binaryStdout = false) {
@@ -458,15 +653,15 @@ export class RemoteConnection {
     return child;
   }
 
-  async _ssh(script, { inputFile, timeout = 30_000 } = {}) {
+  async _ssh(script, { inputFile, timeout = 30_000, onBytes } = {}) {
     if (this.closed) throw abortError();
     const streamScript = !inputFile && process.platform !== "win32" && this.config.platform === "linux";
     const child = this._spawn([...(inputFile || streamScript ? [] : ["-n"]), this.config.host,
       streamScript ? "sh -s" : remoteCommand(this.config.platform, script)]);
-    return this._readChild(child, { inputFile, inputText: streamScript ? `${script}\n` : undefined, timeout, label: "SSH command" });
+    return this._readChild(child, { inputFile, inputText: streamScript ? `${script}\n` : undefined, timeout, label: "SSH command", onBytes });
   }
 
-  async _readChild(child, { inputFile, inputText, timeout, label, sftp = false }) {
+  async _readChild(child, { inputFile, inputText, timeout, label, sftp = false, onBytes }) {
     let output = "", diagnostics = "";
     const result = new Promise((resolve, reject) => {
       const cleanup = () => { clearTimeout(timer); this.controller.signal.removeEventListener("abort", abort); };
@@ -497,7 +692,19 @@ export class RemoteConnection {
     // while streaming so a remote exit cannot become an unhandled rejection.
     result.catch(() => {});
     if (inputFile) {
-      try { await pipeline(createReadStream(inputFile), child.stdin); }
+      try {
+        const stream = createReadStream(inputFile);
+        if (typeof onBytes === "function") {
+          let sent = 0, lastAt = 0;
+          stream.on("data", chunk => {
+            sent += chunk.length;
+            const now = Date.now();
+            if (now - lastAt >= 200) { lastAt = now; onBytes(sent); }
+          });
+          stream.on("end", () => { onBytes(sent); });
+        }
+        await pipeline(stream, child.stdin);
+      }
       catch { child.kill(); const error = await result.then(() => null, failure => failure); throw error || new Error("Unable to upload the official remote executor"); }
     } else child.stdin.end(inputText);
     return result;
@@ -512,7 +719,7 @@ export class RemoteConnection {
     try {
       const put = resume ? "put -a" : "put";
       await writeFile(batch, `${put} ${sftpPath(inputFile, windowsClient)} ${sftpPath(destination, this.config.platform === "windows", true)}\n`, { mode: 0o600 });
-      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host).slice(1), this.config.host], this.sshEnv);
+      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host, { identityFile: this.config.identityFile }).slice(1), this.config.host], this.sshEnv);
       await this._readChild(child, { timeout, label: "OpenSSH SFTP upload", sftp: true });
     } finally {
       await unlink(batch).catch(() => {});
@@ -520,29 +727,122 @@ export class RemoteConnection {
     }
   }
 
+  // A retry after a failed install step finds this connection's staging file
+  // already complete. OpenSSH sftp refuses to resume onto a destination that is
+  // the same size or larger (sftp-client.c do_upload: "destination file same
+  // size or larger"), so resuming is only for a shorter file; a complete one is
+  // used when its digest matches, anything else is uploaded again from the start.
+  async _stagedUpload(asset, temporary, info) {
+    if (info.staged !== true) return "fresh";
+    if (typeof info.stagedSize !== "number") return "resume";
+    const size = (await stat(asset)).size;
+    if (info.stagedSize < size) return "resume";
+    if (info.stagedSize === size) {
+      const command = this.config.platform === "windows"
+        ? `$ErrorActionPreference='Stop';(Get-FileHash -Algorithm SHA256 -LiteralPath ${quotePs(temporary)}).Hash.ToLowerInvariant()`
+        : `sha256sum ${quoteSh(temporary)} | cut -d ' ' -f 1`;
+      let remote = "";
+      try { remote = (await this._ssh(command)).trim().toLowerCase(); }
+      catch (error) { if (error.transport || error.name === "AbortError") throw error; }
+      if (remote && remote === await fileSha256(asset)) return "complete";
+    }
+    return "fresh";
+  }
+
   async _bootstrap() {
     const sftp = process.platform === "win32" || this.config.platform === "windows";
     // A connection owns its staging name across retries. Other sessions use
     // different names, so their partial uploads cannot be mistaken for ours.
     const uploadId = sftp ? (this.sftpUploadId ||= randomBytes(6).toString("hex")) : undefined;
-    const infoText = await this._ssh(discoveryScript(this.config.platform, uploadId));
-    let info;
-    if (this.config.platform === "windows") info = JSON.parse(infoText);
-    else {
-      const [arch, root, binary, present, staged] = infoText.split(/\r?\n/);
-      info = { arch, root, binary, present: present === "true", staged: staged === "true" };
-    }
+    const discover = async () => {
+      const infoText = await this._ssh(discoveryScript(this.config.platform, uploadId));
+      if (this.config.platform === "windows") return JSON.parse(infoText);
+      const [arch, root, binary, present, staged, stagedSize] = infoText.split(/\r?\n/);
+      return { arch, root, binary, present: present === "true", staged: staged === "true",
+        ...(stagedSize !== undefined && /^-?\d+$/.test(stagedSize) ? { stagedSize: Number(stagedSize) } : {}) };
+    };
+    const info = await discover();
+    // The desktop service and each Pi session connect from their own process
+    // with their own connection. Only the holder of the server's upload lease
+    // uploads; the others wait until the executor is installed.
     if (!info.present) {
-      const asset = await assetFile(this.config.platform, info.arch, this.options);
-      const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
-      // First deployment can take minutes over a jump host. This is a single
-      // scoped transfer, not a background retry or a server-wide operation.
-      const timeout = 30 * 60_000;
-      if (sftp) await this._sftpUpload(asset, temporary, { timeout, resume: info.staged === true });
-      else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
-      const install = this.config.platform === "windows"
-        ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} }`
-        : `set -eu
+      const owner = uploadId || randomBytes(6).toString("hex");
+      if (await this._acquireUploadLease(info, owner) === "acquired") {
+        const refresh = setInterval(() => {
+          this._ssh(refreshLeaseScript(this.config.platform, info.root, owner), { timeout: 30_000 }).catch(() => {});
+        }, this.options.uploadLeaseRefreshMs ?? UPLOAD_LEASE_REFRESH_MS);
+        refresh.unref?.();
+        let installed = false;
+        try { await this._install(info, uploadId, sftp, owner); installed = true; }
+        finally {
+          clearInterval(refresh);
+          // A failed upload frees the lease for the next attempt at once; if
+          // this command fails too, the lease goes stale.
+          if (!installed) await this._ssh(releaseLeaseScript(this.config.platform, info.root, owner), { timeout: 30_000 }).catch(() => {});
+        }
+      }
+    }
+    this.sftpUploadId = undefined;
+    this._progress("start", 84);
+    const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
+      listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
+    let result;
+    if (this.config.platform === "windows") result = JSON.parse(listener);
+    else { const [port, token] = listener.split(/\r?\n/); result = { port: Number(port), token }; }
+    if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535 || !/^[A-Za-z0-9+/=_-]{32,128}$/.test(result.token)) throw Object.assign(new Error("Invalid private executor listener"), { fatal: true });
+    this._progress("tunnel", 92);
+    return result;
+  }
+
+  // Takes the upload lease under the server bootstrap lock, or waits while
+  // another connection holds a fresh one. Returns "present" once the executor
+  // is installed, "acquired" when this connection uploads.
+  async _acquireUploadLease(info, owner) {
+    const stale = Math.round((this.options.uploadLeaseStaleMs ?? UPLOAD_LEASE_STALE_MS) / 1000);
+    for (;;) {
+      const outcome = (await this._ssh(withBootstrapLock(this.config.platform, info.root,
+        uploadLeaseScript(this.config.platform, info.root, info.binary, owner, stale)), { timeout: 90_000 })).trim().split(/\r?\n/).pop();
+      if (outcome === "present" || outcome === "acquired") return outcome;
+      if (outcome !== "wait") throw new Error(`Unexpected upload lease reply: ${outcome}`);
+      await sleep(this.options.uploadLeasePollMs ?? UPLOAD_LEASE_POLL_MS, this.controller.signal);
+    }
+  }
+
+  async _install(info, uploadId, sftp, owner) {
+    const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
+    let downloading = false;
+    const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
+      onProgress: download => { downloading = true; this._state(this.state, { ...details(), download }); } });
+    // The asset is ready (downloaded or placed by hand): the status goes back
+    // to connecting and preparing while it is uploaded and started.
+    if (downloading) this._state(this.state, details());
+    const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
+    // First deployment can take minutes over a jump host. This is a single
+    // scoped transfer, not a background retry or a server-wide operation.
+    const timeout = 30 * 60_000;
+    const totalBytes = await stat(asset).then(infoStat => infoStat.size, () => 0);
+    if (sftp) {
+      const upload = await this._stagedUpload(asset, temporary, info);
+      if (upload !== "complete") {
+        this._progress("upload", 35, { sent: 0, total: totalBytes });
+        await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
+        this._progress("upload", 72, { sent: totalBytes, total: totalBytes });
+      }
+    } else {
+      this._progress("upload", 20, { sent: 0, total: totalBytes });
+      await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, {
+        inputFile: asset,
+        timeout,
+        onBytes: sent => {
+          const ratio = totalBytes > 0 ? Math.min(1, sent / totalBytes) : 0.5;
+          this._progress("upload", 20 + Math.round(52 * ratio), { sent, total: totalBytes });
+        },
+      });
+    }
+    this._progress("install", 76);
+    const install = this.config.platform === "windows"
+      ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} };${releaseLeaseScript("windows", info.root, owner)}`
+      : `set -eu
 if [ ! -x ${quoteSh(info.binary)} ]; then
   unpack=${quoteSh(temporary + ".unpack")}
   mkdir -p "$unpack"
@@ -553,17 +853,9 @@ if [ ! -x ${quoteSh(info.binary)} ]; then
   chmod 700 "$found"
   mv "$found" ${quoteSh(info.binary)}
 fi
-rm -f ${quoteSh(temporary)}`;
-      await this._ssh(withBootstrapLock(this.config.platform, info.root, install), { timeout: 90_000 });
-    }
-    this.sftpUploadId = undefined;
-    const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
-      listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
-    let result;
-    if (this.config.platform === "windows") result = JSON.parse(listener);
-    else { const [port, token] = listener.split(/\r?\n/); result = { port: Number(port), token }; }
-    if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535 || !/^[A-Za-z0-9+/=_-]{32,128}$/.test(result.token)) throw Object.assign(new Error("Invalid private executor listener"), { fatal: true });
-    return result;
+rm -f ${quoteSh(temporary)}
+${releaseLeaseScript("linux", info.root, owner)}`;
+    await this._ssh(withBootstrapLock(this.config.platform, info.root, install), { timeout: 90_000 });
   }
 
   async _forward(remotePort, route) {
@@ -643,7 +935,7 @@ rm -f ${quoteSh(temporary)}`;
   }
 
   async _openSocket(port, token) {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: handshakeTimeoutMs, maxPayload: 32 * 1024 * 1024 });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: handshakeTimeoutMs, maxPayload: this.options.maxPayloadBytes ?? MAX_PAYLOAD_BYTES });
     this.socket = ws;
     ws.on("message", bytes => {
       let message; try { message = JSON.parse(bytes.toString()); } catch { return; }
@@ -652,8 +944,10 @@ rm -f ${quoteSh(temporary)}`;
         if (pending) { this.pending.delete(message.id); pending.cleanup(); message.error ? pending.reject(new RemoteRpcError(message.error)) : pending.resolve(message.result); }
       } else if (typeof message.method === "string") this.options.onNotification?.(message.method, message.params);
     });
-    ws.on("close", () => { if (this.socket === ws) { this.socket = null; this._lost(); } });
-    ws.on("error", () => {}); // Handshake failure is sanitized below.
+    let oversize;
+    ws.on("close", code => { if (this.socket === ws) { this.socket = null; this._lost(oversize ?? (code === 1009 ? "request" : undefined)); } });
+    // Handshake failure is sanitized below.
+    ws.on("error", error => { if (error?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") oversize = "reply"; });
     await new Promise((resolve, reject) => {
       ws.once("open", resolve);
       ws.once("unexpected-response", (_request, response) => {
@@ -681,8 +975,11 @@ rm -f ${quoteSh(temporary)}`;
     });
   }
 
-  _lost() {
-    for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(connectionError()); }
+  _lost(payload) {
+    // With one request in flight it is the one that was too big. With several,
+    // each may replay once; a second oversize close while it waits ends it.
+    const alone = this.pending.size === 1;
+    for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(payload ? payloadLost(payload, alone) : connectionError()); }
     this.pending.clear();
     if (this.closed || this.connecting) return;
     this._beginOutage();
@@ -707,6 +1004,13 @@ rm -f ${quoteSh(temporary)}`;
     };
   }
 
+  // A retry before the first successful connection is still part of
+  // connecting (uploading and starting the remote executor); only a
+  // connection that had a session can be reconnecting.
+  _retryState() {
+    return this.sessionId ? "reconnecting" : "connecting";
+  }
+
   _clearOutage() {
     this.outageStartedAt = this.nextRetryAt = this.reconnectSshError = undefined;
   }
@@ -719,13 +1023,13 @@ rm -f ${quoteSh(temporary)}`;
       if (attempt) {
         const retryAfterMs = delays[Math.min(attempt - 1, delays.length - 1)];
         this.nextRetryAt = Date.now() + retryAfterMs;
-        this._state("reconnecting", { ...this._outageDetails(), retryAfterMs });
+        this._state(this._retryState(), { ...this._outageDetails(), retryAfterMs });
         await (this.options.reconnectSleep ?? sleep)(retryAfterMs, this.controller.signal);
         if (this.closed) throw abortError();
       }
       this.nextRetryAt = undefined;
-      if (this.outageStartedAt === undefined) this._state("connecting");
-      else this._state("reconnecting", this._outageDetails());
+      if (this.outageStartedAt === undefined) this._state("connecting", { progress: { phase: "discover", percent: 12 } });
+      else this._state(this._retryState(), this._outageDetails());
       try {
         this._drop();
         this.tunnelDiagnostics = "";
@@ -785,7 +1089,11 @@ rm -f ${quoteSh(temporary)}`;
         error.sshClient = this.sshClient;
         if (error.fatal || !error.transport) {
           this._clearOutage();
-          this._state("error", { message: error.message, sshError: error.sshError });
+          this._state("error", {
+            message: error.message,
+            sshError: error.sshError,
+            ...(error.missingEngine ? { missingEngine: error.missingEngine } : {}),
+          });
           throw error;
         }
         if (error.sshError) this.reconnectSshError = error.sshError;
@@ -851,6 +1159,7 @@ rm -f ${quoteSh(temporary)}`;
     if (signal?.aborted) throw abortError();
     const optedInWrite = retry === true && (method === "fs/writeFile" || method === "fs/writeBlock" || method === "fs/createDirectory" && params?.recursive === true);
     const canReplay = wait && retry !== false && (retryable.has(method) || optedInWrite);
+    let payloadStrikes = 0;
     for (;;) {
       if (wait) await this.waitForReady(signal);
       else if (this.state !== "connected" || this.socket?.readyState !== WebSocket.OPEN) throw connectionError();
@@ -869,6 +1178,9 @@ rm -f ${quoteSh(temporary)}`;
         if (this.socket === socket) {
           this._drop();
           this._lost();
+        }
+        if (error.payloadTooLarge && (error.alone || !canReplay || payloadStrikes++ > 0)) {
+          throw payloadTooLarge(method, error.payloadTooLarge, this.options.maxPayloadBytes ?? MAX_PAYLOAD_BYTES);
         }
         if (!canReplay) throw error;
       }
@@ -912,27 +1224,153 @@ function runOneShotSsh(command, args, env, signal, timeoutMs = 15_000) {
   });
 }
 
-/** Detect whether an OpenSSH alias runs Linux or Windows without reading keys. */
-export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper, sshCommand, signal } = {}) {
-  sshArguments(host);
-  const env = await getSshEnvironment?.() ?? process.env;
-  let command;
-  let sshClient;
-  let sshEnv = env;
-  if (sshCommand !== undefined) {
-    command = checkedSshCommand(sshCommand);
-    sshClient = command[0];
-  } else {
-    const wrapper = sshWrapper === undefined ? null : checkedSshCommand(sshWrapper);
-    sshClient = await selectSshClient(host, { env });
-    command = wrapper || [sshClient];
-    sshEnv = wrapper ? { ...env, UMEKO_REAL_SSH: sshClient, UMEKO_SSH_TEST_CONTROL: process.env.UMEKO_SSH_TEST_CONTROL } : env;
+const authRequiredSsh = /permission denied|authentication failed|too many authentication failures|sign_and_send_pubkey|no more authentication methods|agent refused operation|enter passphrase/i;
+const hostKeyChangedSsh = /remote host identification has changed|offending .* key/i;
+const passphraseRequiredSsh = /passphrase|incorrect passphrase|load key .* invalid format|sign_and_send_pubkey|permission denied/i;
+
+function parseSshAuthMethods(stderr) {
+  const match = String(stderr || "").match(/permission denied\s*\(([^)]+)\)/i);
+  if (!match) return ["password", "publickey"];
+  const methods = match[1].split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+  return methods.length ? methods : ["password", "publickey"];
+}
+
+async function withEphemeralAskpass(secret, baseEnv, fn) {
+  const dir = await mkdtemp(join(tmpdir(), "umeko-askpass-"));
+  const isWin = process.platform === "win32";
+  const scriptPath = join(dir, isWin ? "askpass.cmd" : "askpass.sh");
+  try {
+    if (isWin) {
+      const nodeBin = process.execPath.replaceAll('"', '""');
+      await writeFile(scriptPath, `@echo off\r\n"${nodeBin}" -e "process.stdout.write((process.env.UMEKO_SSH_SECRET||'')+'\\n')"\r\n`, "utf8");
+    } else {
+      await chmod(dir, 0o700).catch(() => {});
+      await writeFile(scriptPath, "#!/bin/sh\nprintf '%s\\n' \"$UMEKO_SSH_SECRET\"\n", { mode: 0o700 });
+      await chmod(scriptPath, 0o700).catch(() => {});
+    }
+    const askEnv = {
+      ...baseEnv,
+      SSH_ASKPASS: scriptPath,
+      SSH_ASKPASS_REQUIRE: "force",
+      DISPLAY: baseEnv?.DISPLAY || "umeko:0",
+      UMEKO_SSH_SECRET: String(secret ?? ""),
+    };
+    return await fn(askEnv);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
-  const baseArgs = [...sshArguments(host), "-n", host];
-  const first = await runOneShotSsh(command, [...baseArgs, "uname -s"], sshEnv, signal);
+}
+
+async function ensureLocalSshKeypair(sshClient, env, signal) {
+  const sshDir = join(homedir(), ".ssh");
+  for (const name of ["id_ed25519", "id_rsa", "id_ed25519_umeko"]) {
+    const priv = join(sshDir, name);
+    const pub = `${priv}.pub`;
+    if (await exists(priv) && await exists(pub)) {
+      const publicKey = (await readFile(pub, "utf8")).trim();
+      if (publicKey) return { privateKeyPath: priv, publicKey };
+    }
+  }
+  await mkdir(sshDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(sshDir, 0o700).catch(() => {});
+  const target = join(sshDir, "id_ed25519_umeko");
+  const keygenBin = join(dirname(sshClient || "ssh"), process.platform === "win32" ? "ssh-keygen.exe" : "ssh-keygen");
+  const executable = await exists(keygenBin) ? keygenBin : "ssh-keygen";
+  const gen = await runOneShotSsh([executable], ["-t", "ed25519", "-N", "", "-C", "umeko-desktop", "-f", target], env, signal, 15_000);
+  if (gen.code !== 0) {
+    throw new Error(`无法生成本机 SSH 密钥对：${sshDiagnostic(gen.stderr) || gen.stdout || "ssh-keygen failed"}`);
+  }
+  if (process.platform !== "win32") await chmod(target, 0o600).catch(() => {});
+  const publicKey = (await readFile(`${target}.pub`, "utf8")).trim();
+  if (!publicKey) throw new Error("生成的 SSH 公钥为空");
+  return { privateKeyPath: target, publicKey };
+}
+
+function normalizeLocalFilePath(rawPath) {
+  const text = String(rawPath || "").trim();
+  if (!text) return "";
+  if (text.startsWith("file://")) {
+    try { return fileURLToPath(text); } catch { /* fall through */ }
+  }
+  return text.startsWith("~/") ? join(homedir(), text.slice(2)) : text;
+}
+
+async function stagePrivateKeyFile(rawPath, keyStoreDir) {
+  const source = normalizeLocalFilePath(rawPath);
+  if (!source) throw Object.assign(new Error("请选择或拖入 SSH 私钥文件"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  if (/\.pub$/i.test(source)) {
+    throw Object.assign(new Error("您选择的是公钥文件（.pub），请拖入或选择对应的私钥文件。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  let info;
+  try { info = await stat(source); } catch {
+    throw Object.assign(new Error(`找不到私钥文件：${source}`), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  if (!info.isFile()) {
+    throw Object.assign(new Error("请拖入单个 SSH 私钥文件，而非文件夹。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  if (info.size === 0 || info.size > 256 * 1024) {
+    throw Object.assign(new Error("私钥文件大小异常，请确认拖入的是有效的 SSH 私钥。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  const resolvedSource = resolve(source);
+  const sshDir = resolve(join(homedir(), ".ssh"));
+  const inSshDir = resolvedSource.startsWith(sshDir + "/") || resolvedSource.startsWith(sshDir + "\\");
+  if (inSshDir && (process.platform === "win32" || (info.mode & 0o077) === 0)) {
+    return resolvedSource;
+  }
+  if (!keyStoreDir) return resolvedSource;
+  await mkdir(keyStoreDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(keyStoreDir, 0o700).catch(() => {});
+  const rawBytes = await readFile(resolvedSource);
+  const hash = createHash("sha256").update(rawBytes).digest("hex").slice(0, 10);
+  const safeBase = basename(resolvedSource).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 48) || "id_key";
+  const dest = join(keyStoreDir, `${hash}-${safeBase}`);
+  await writeFile(dest, rawBytes, { mode: 0o600 });
+  if (process.platform !== "win32") await chmod(dest, 0o600).catch(() => {});
+  return dest;
+}
+
+function posixInstallKeyAndDetectCommand(publicKey) {
+  const b64 = Buffer.from(String(publicKey).trim(), "utf8").toString("base64");
+  return `sh -c 'set -e; pub=$(printf %s "$1" | base64 -d 2>/dev/null || printf %s "$1" | base64 -D); [ -n "$pub" ]; umask 077; mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; touch "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"; grep -qxF "$pub" "$HOME/.ssh/authorized_keys" 2>/dev/null || printf "%s\\n" "$pub" >> "$HOME/.ssh/authorized_keys"; uname -s' -- ${quoteSh(b64)}`;
+}
+
+function windowsInstallKeyAndDetectCommand(publicKey) {
+  const pubPs = quotePs(publicKey);
+  const script = `$ErrorActionPreference='Stop';` +
+    `$pub=${pubPs};` +
+    `$sshDir=Join-Path $HOME '.ssh'; New-Item -ItemType Directory -Force -Path $sshDir | Out-Null;` +
+    `$ak=Join-Path $sshDir 'authorized_keys';` +
+    `if(!(Test-Path -LiteralPath $ak) -or -not ((Get-Content -LiteralPath $ak -ErrorAction SilentlyContinue) -contains $pub)){Add-Content -LiteralPath $ak -Value $pub -Encoding utf8};` +
+    `$isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);` +
+    `if($isAdmin){$adminAk=Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'; New-Item -ItemType Directory -Force -Path (Split-Path $adminAk) | Out-Null; if(!(Test-Path -LiteralPath $adminAk) -or -not ((Get-Content -LiteralPath $adminAk -ErrorAction SilentlyContinue) -contains $pub)){Add-Content -LiteralPath $adminAk -Value $pub -Encoding utf8}};` +
+    `Write-Output 'Windows_NT'`;
+  return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`;
+}
+
+async function resolveSshClientCommand(host, { getSshEnvironment, sshWrapper, sshCommand } = {}) {
+  const env = await getSshEnvironment?.() ?? process.env;
+  if (sshCommand !== undefined) {
+    const command = checkedSshCommand(sshCommand);
+    return { command, sshClient: command[0], sshEnv: env };
+  }
+  const wrapper = sshWrapper === undefined ? null : checkedSshCommand(sshWrapper);
+  const sshClient = await selectSshClient(host, { env });
+  const command = wrapper || [sshClient];
+  const sshEnv = wrapper ? { ...env, UMEKO_REAL_SSH: sshClient, UMEKO_SSH_TEST_CONTROL: process.env.UMEKO_SSH_TEST_CONTROL } : env;
+  return { command, sshClient, sshEnv };
+}
+
+async function probePlatformWithArgs(command, baseArgs, host, sshEnv, sshClient, signal) {
+  const first = await runOneShotSsh(command, [...baseArgs, "-n", host, "uname -s"], sshEnv, signal);
   if (first.code === 255) {
     const error = sshFailure(`Unable to connect to ${host}`, first.stderr, true, false);
     error.sshClient = sshClient;
+    if (hostKeyChangedSsh.test(first.stderr)) {
+      error.code = "REMOTE_HOST_KEY_CHANGED";
+    } else if (authRequiredSsh.test(first.stderr)) {
+      error.code = "REMOTE_AUTH_REQUIRED";
+      error.authMethods = parseSshAuthMethods(first.stderr);
+    }
     throw error;
   }
   if (first.code === 0) {
@@ -940,9 +1378,117 @@ export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper
     if (/mingw|msys|cygwin|windows/i.test(first.stdout)) return { platform: "windows", sshClient };
     throw Object.assign(new Error(`Unsupported remote system: ${first.stdout || "unknown"}`), { sshClient, fatal: true });
   }
-  const second = await runOneShotSsh(command, [...baseArgs, "cmd /c echo %OS%"], sshEnv, signal);
+  const second = await runOneShotSsh(command, [...baseArgs, "-n", host, "cmd /c echo %OS%"], sshEnv, signal);
   if (second.code === 0 && /windows_nt/i.test(second.stdout)) return { platform: "windows", sshClient };
   const error = sshFailure(`Unable to detect operating system on ${host}`, second.stderr || first.stderr, second.code === 255, second.code !== 255);
   error.sshClient = sshClient;
   throw error;
+}
+
+/** Detect whether an OpenSSH alias runs Linux or Windows; optionally authenticate via password or dragged SSH private key. */
+export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper, sshCommand, signal, acceptNewHostKey = false, identityFile = "", auth = null, keyStoreDir = "" } = {}) {
+  sshArguments(host);
+  const { command, sshClient, sshEnv } = await resolveSshClientCommand(host, { getSshEnvironment, sshWrapper, sshCommand });
+
+  if (auth && typeof auth === "object" && auth.mode === "password") {
+    const password = String(auth.password ?? "");
+    if (!password) {
+      throw Object.assign(new Error("请输入 SSH 登录密码"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true, sshClient });
+    }
+    const { privateKeyPath, publicKey } = await ensureLocalSshKeypair(sshClient, sshEnv, signal);
+    const pwArgs = [
+      "-T", "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new",
+      "-o", "PreferredAuthentications=password,keyboard-interactive",
+      "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1",
+      "-o", "ConnectTimeout=15", host,
+    ];
+    let detectedPlatform = "";
+    await withEphemeralAskpass(password, sshEnv, async askEnv => {
+      const first = await runOneShotSsh(command, [...pwArgs, posixInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+      if (first.code === 255) {
+        const error = sshFailure(`Unable to connect to ${host}`, first.stderr, true, false);
+        error.sshClient = sshClient;
+        if (hostKeyChangedSsh.test(first.stderr)) {
+          error.code = "REMOTE_HOST_KEY_CHANGED";
+        } else {
+          error.code = "REMOTE_AUTH_REQUIRED";
+          error.authFailed = true;
+          error.authMethods = parseSshAuthMethods(first.stderr);
+        }
+        throw error;
+      }
+      if (first.code === 0 && /linux/i.test(first.stdout)) {
+        detectedPlatform = "linux";
+        return;
+      }
+      if (first.code === 0 && /mingw|msys|cygwin|windows/i.test(first.stdout)) {
+        detectedPlatform = "windows";
+        return;
+      }
+      const second = await runOneShotSsh(command, [...pwArgs, windowsInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+      if (second.code === 0 && /windows_nt/i.test(second.stdout)) {
+        detectedPlatform = "windows";
+        return;
+      }
+      const error = sshFailure(`Unable to configure SSH key on ${host}`, second.stderr || first.stderr, second.code === 255, second.code !== 255);
+      error.sshClient = sshClient;
+      if (authRequiredSsh.test(second.stderr || first.stderr)) {
+        error.code = "REMOTE_AUTH_REQUIRED";
+        error.authFailed = true;
+      }
+      throw error;
+    });
+    // Verify the installed key works cleanly under BatchMode=yes.
+    const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: privateKeyPath }), host, sshEnv, sshClient, signal);
+    return { platform: verified.platform || detectedPlatform, identityFile: privateKeyPath, keyInstalled: true, sshClient };
+  }
+
+  if (auth && typeof auth === "object" && auth.mode === "key") {
+    const stagedKey = await stagePrivateKeyFile(auth.keyPath, keyStoreDir);
+    const passphrase = String(auth.passphrase ?? "");
+    if (passphrase) {
+      // Load encrypted key into ssh-agent when available so future BatchMode=yes calls work.
+      const addBin = join(dirname(sshClient || "ssh"), process.platform === "win32" ? "ssh-add.exe" : "ssh-add");
+      const addExec = await exists(addBin) ? addBin : "ssh-add";
+      await withEphemeralAskpass(passphrase, sshEnv, async askEnv => {
+        await runOneShotSsh([addExec], [stagedKey], askEnv, signal, 10_000).catch(() => {});
+      });
+    }
+    try {
+      const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: stagedKey }), host, sshEnv, sshClient, signal);
+      return { ...verified, identityFile: stagedKey };
+    } catch (error) {
+      if (passphrase && error.code === "REMOTE_AUTH_REQUIRED") {
+        // Fallback when ssh-agent is unavailable: authenticate once with passphrase and authorize a local passwordless key.
+        const { privateKeyPath, publicKey } = await ensureLocalSshKeypair(sshClient, sshEnv, signal);
+        const keyArgs = [
+          "-T", "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new",
+          "-i", stagedKey, "-o", "IdentitiesOnly=yes", "-o", "PasswordAuthentication=no",
+          "-o", "ConnectTimeout=15", host,
+        ];
+        await withEphemeralAskpass(passphrase, sshEnv, async askEnv => {
+          const first = await runOneShotSsh(command, [...keyArgs, posixInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+          if (first.code === 0) return;
+          if (first.code !== 255) {
+            const second = await runOneShotSsh(command, [...keyArgs, windowsInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+            if (second.code === 0) return;
+          }
+          error.authFailed = true;
+          error.passphraseRequired = passphraseRequiredSsh.test(first.stderr || error.message);
+          throw error;
+        });
+        const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: privateKeyPath }), host, sshEnv, sshClient, signal);
+        return { ...verified, identityFile: privateKeyPath, keyInstalled: true };
+      }
+      if (error.code === "REMOTE_AUTH_REQUIRED") {
+        error.authFailed = true;
+        error.passphraseRequired = !passphrase && passphraseRequiredSsh.test(error.sshError || error.message);
+      }
+      throw error;
+    }
+  }
+
+  const baseArgs = sshArguments(host, { acceptNewHostKey, identityFile });
+  const result = await probePlatformWithArgs(command, baseArgs, host, sshEnv, sshClient, signal);
+  return identityFile ? { ...result, identityFile } : result;
 }

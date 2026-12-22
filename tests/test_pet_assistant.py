@@ -205,13 +205,26 @@ class PetAssistantTests(unittest.TestCase):
         data['persona'] = ['invalid'];(folder/'pet.json').write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError,'persona'): read_pack(folder)
 
-    def test_speech_has_no_frequency_quota_and_still_enforces_identity(self):
+    def test_speech_queue_preserves_order_and_enforces_identity(self):
         record = self.bind()
-        self.assertTrue(self.speak(record)['ok'])
-        self.assertTrue(self.speak(record, '第二条')['ok'])
-        for _ in range(100): self.assertTrue(self.speak(record)['ok'])
-        self.assertEqual(len(self.spoken_text()),102)
+        def batch(more):
+            return self.helper.send(record, {'binding':self.helper.binding, 'text':'第一条', 'followups':more})
+        for invalid in ('bad', [''], ['字'*81], [1], ['句']*5):
+            self.assertEqual(batch(invalid)['status'], 'invalid_text')
+        self.assertFalse(self.spoken_text())
+        self.assertEqual(batch(['第二条','第三条']), {'ok':True, 'status':'queued', 'count':3})
+        self.assertEqual(self.spoken_text(), ['第一条'])
+        self.assertTrue(self.pet._speech_advance_timer.isActive())
+        for _ in range(9): self.assertTrue(self.speak(record)['ok'])
+        self.assertEqual(batch(['超出'])['status'], 'queue_full')
+        for _ in range(2): self.pet.notifyCaptionFinished()
+        self.assertEqual(self.spoken_text(), ['第一条','第二条','第三条'])
+        record.cancelled = True
+        self.helper.completed(record, {'state':'stopped'})
+        self.assertFalse(self.pet.hasQueuedSpeech())
+        record.cancelled = False
         self.pet.configure({'appearance':'komari'})
+        self.assertFalse(self.pet.hasQueuedSpeech())
         self.assertTrue(self.speak(record, '第三条')['ok'])
         other = SessionState(global_agent=record.global_agent)
         self.assertEqual(self.speak(other)['status'], 'unavailable')
@@ -230,9 +243,12 @@ class PetAssistantTests(unittest.TestCase):
         record=self.bind()
         for text,duration in [('Done.',1800),('One two three.',2454),('字'*30,5200),('字'*80,12200),('👩‍💻'*80,12200)]:
             self.assertEqual(self.pet.speechDuration(text),duration,text)
-            self.assertEqual(self.speak(record,text)['reading_ms'],duration)
+            self.assertTrue(self.speak(record,text)['ok'])
+            self.assertEqual(self.pet._speech_advance_timer.interval(),duration)
+            self.pet.notifyCaptionFinished()
         self.pet.configure({'speechIntervalMs': 140})
-        self.assertEqual(self.speak(record, 'a'*80)['reading_ms'], 13380)
+        self.assertTrue(self.speak(record, 'a'*80)['ok'])
+        self.assertEqual(self.pet._speech_advance_timer.interval(),13380)
 
     def test_pet_timer_capture_and_delivery_are_bound_to_itself_after_restart(self):
         record = self.bind()
@@ -331,7 +347,7 @@ class PetAssistantTests(unittest.TestCase):
         self.assertEqual(too_long['status'], 'invalid_text')
         self.assertIn('分多次调用 send_to_user', too_long['error'])
         self.assertIn('边 ReAct 边回复进展', self.helper.prompt(record))
-        self.assertIn('分气泡', self.helper.prompt(record))
+        self.assertIn('followups', self.helper.prompt(record))
         self.assertEqual(self.speak(record, '<'*2000)['status'], 'invalid_text')
         self.assertEqual(self.speak(record, ' \n\t')['status'], 'invalid_text')
         self.pet._reminder_card = [{'id':'reminder'}]

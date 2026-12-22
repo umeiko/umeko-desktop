@@ -14,6 +14,10 @@ if __name__ == '__main__':
         from app.terminal_client import main as terminal_main
         sys.exit(terminal_main(sys.argv[2:] if cli_flag else sys.argv[1:]))
 
+if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-pet-voice']:
+    from app.pet_voice_worker import main as voice_main
+    sys.exit(voice_main())
+
 if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-bash-job']:
     from app.bash_job_windows import main as bash_job_main
     os._exit(bash_job_main())
@@ -283,7 +287,7 @@ if __name__ == "__main__":
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
         if instance_lock is not None and '--cli-host' not in sys.argv:
-            controller.localCapabilities.start_automatic_speech()
+            controller.localCapabilities.start_automatic_assets()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

@@ -140,9 +140,23 @@ Windows notifications use WinToast 1.3.2 (MIT), pinned to commit 693efb90376809d
 
 Linux builds compile fcitx5-qt 5.1.13 from https://github.com/fcitx/fcitx5-qt (archive SHA-256 74b2c43ca865ec9ede257bcd3bdadafc20f571900cb2440a4488335e4d4e91cc) against the bundled Qt. DBusAddons is linked into the plugin. BSD-3-Clause and LGPL-2.1-or-later texts are included under licenses/fcitx5-qt. The pinned unmodified source can be downloaded using native/input-method/fetch.py; the build configuration is included in this repository.
 
+## Windows proxy authentication
+
+Windows builds use [sspilib 0.6.0](https://github.com/jborean93/sspilib) to access Windows SSPI. The MIT license is included in `licenses/sspilib-MIT.txt`.
+
 ## dbus-next
 
 Python Linux builds use dbus-next 0.2.3 (https://github.com/altdesktop/python-dbus-next), Copyright (c) 2019 Tony Crisci, under the MIT license; see licenses/dbus-next.txt.
+
+## Desktop pet voice decoding
+
+The bundled umeko_pet_speech native library statically links these Rust crates.
+
+- [ogg 0.9.2](https://github.com/RustAudio/ogg) (BSD-3-Clause). Copyright (c) 2016-2017 est31 and contributors. Copyright (c) 2002-2015 Xiph.org Foundation. See `licenses/ogg-BSD-3-Clause.txt`.
+- [hound 3.5.1](https://github.com/ruuda/hound) (Apache-2.0). Copyright (C) 2015 Ruud van Asseldonk. See `licenses/Apache-2.0.txt`.
+- [opus-decoder 0.1.1](https://github.com/TadeuszWolfGang/Rusopus) (MIT OR Apache-2.0). Distributed under Apache-2.0, see `licenses/Apache-2.0.txt`. The crate supplies no separate copyright notice.
+- [byteorder 1.5.1](https://github.com/BurntSushi/byteorder) (Unlicense OR MIT). Copyright (c) 2015 Andrew Gallant. Distributed under MIT, see `licenses/byteorder-MIT.txt`.
+- [thiserror 2.0.21](https://github.com/dtolnay/thiserror) (MIT OR Apache-2.0), by David Tolnay. Distributed under MIT, see `licenses/thiserror-MIT.txt`.
 
 ## Whale-girl desktop pet artwork
 

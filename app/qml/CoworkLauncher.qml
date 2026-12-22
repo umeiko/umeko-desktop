@@ -25,7 +25,8 @@ Popup {
     function makeRows() {
         const query = field.text.trim().toLowerCase()
         const out = []
-        const alias = row => row.id === "data" ? "表格 spreadsheet excel" : ""
+        const alias = row => row.id === "data" ? "表格 spreadsheet excel"
+            : row.id === "briefing" ? "早报 新闻 资讯 morning news trendradar" : ""
         const score = row => matches(query, row.name + " " + alias(row)) ? 0 : 1
         const abilities = service.catalog.filter(row => matches(query, row.name + " " + row.description + " " + alias(row)))
             .sort((left, right) => score(left) - score(right)).slice(0, query ? 8 : 4)

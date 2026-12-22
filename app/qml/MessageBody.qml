@@ -102,7 +102,12 @@ Column {
                         document: proseText.textDocument
                         active: root.markdown && proseText.visible
                         paused: !!(proseText.Window.window && proseText.Window.window.paneResizing)
-                        layoutWidth: proseText.width
+                        layoutWidth: 0
+                        Binding on layoutWidth {
+                            value: proseText.width
+                            when: !proseText.Window.window || !proseText.Window.window.paneResizing
+                            restoreMode: Binding.RestoreNone
+                        }
                         dark: Theme.dark
                         inkColor: Theme.ink
                         pillColor: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.11 : 0.068)

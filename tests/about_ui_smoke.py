@@ -109,7 +109,10 @@ try:
     backend.chatChanged.emit()
     assert "v0.3.0" in find("appUpdateStatus").property("text")
     assert find("openAppReleasesButton").property("text") == "查看发布页"
-    assert "<b>" in find("appReleaseNotes").property("text")
+    # Qt serializes MarkdownText back to Markdown, normalizing inline HTML.
+    notes = find("appReleaseNotes")
+    assert "Plain text only" in notes.getText(0, notes.property("length"))
+    assert "<b>Plain text only</b>" in backend.appAbout.release["notes"]
     with patch("app.app_about.QDesktopServices.openUrl", return_value=True) as opened:
         click("openAppReleasesButton")
         assert opened.call_args.args[0].toString() == release_url

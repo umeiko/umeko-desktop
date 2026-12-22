@@ -100,10 +100,10 @@ test('only a host-bound pet assistant receives send_to_user and its hidden bindi
  const ordinary=[],tools=[],events=[];let binding='host-binding';
  createUmekoControl({emit(){}}).extension({registerCommand(){},registerTool:tool=>ordinary.push(tool)});
  assert.equal(ordinary.some(tool=>tool.name===SEND_TO_USER),false);
- const control=createUmekoControl({emit:event=>events.push(event),getPetAssistantBinding:()=>binding,waitForSpeech:async()=>{}});
+ const control=createUmekoControl({emit:event=>events.push(event),getPetAssistantBinding:()=>binding});
  control.extension({registerCommand(){},registerTool:tool=>tools.push(tool)});
  const speech=tools.find(tool=>tool.name===SEND_TO_USER);
- assert.ok(speech);assert.deepEqual(Object.keys(speech.parameters.properties),['text']);
+ assert.ok(speech);assert.deepEqual(Object.keys(speech.parameters.properties),['text','followups']);
  assert.equal(coordinatorToolGate({toolName:SEND_TO_USER}).block,true);
  assert.equal(coordinatorToolGate({toolName:SEND_TO_USER},{petAssistant:true}),undefined);
  assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation:'desktop_pet.send_to_user'}},{petAssistant:true}).block,true);
@@ -123,36 +123,37 @@ test('only a host-bound pet assistant receives send_to_user and its hidden bindi
  assert.equal(events.length,2,'The tool must not automatically retry rejected speech');
 });
 
-test('pet speech waits for reading, serializes parallel segments and cancels queued speech',async()=>{
+test('pet speech only waits for host acknowledgement, serializes calls and cancels unsent segments',async()=>{
  const {createUmekoControl}=await import('../runtime/umeko-control.mjs');
- const events=[],tools=[],waits=[],durations=[];
- const control=createUmekoControl({emit:event=>events.push(event),getPetAssistantBinding:()=> 'bound',
-  waitForSpeech:async ms=>{durations.push(ms);await new Promise(resolve=>waits.push(resolve));}});
+ const events=[],tools=[];
+ const control=createUmekoControl({emit:event=>events.push(event),getPetAssistantBinding:()=> 'bound'});
  control.extension({registerCommand(){},registerTool:tool=>tools.push(tool)});
  const speech=tools.find(tool=>tool.name==='send_to_user'),abort=new AbortController();
  let returned=false;
  const first=speech.execute('first',{text:'第一段'}).then(result=>{returned=true;return result;});
- const second=speech.execute('second',{text:'第二段'});
+ const second=speech.execute('second',{text:'第二段',followups:['第三段','第四段']});
  const cancelled=speech.execute('cancelled',{text:'不应该显示'},abort.signal);
  await nextTurn();assert.equal(events.length,1);
- control.response({id:events[0].id,result:{ok:true,status:'shown',reading_ms:5200}});
- await nextTurn();assert.deepEqual(durations,[5200]);assert.equal(returned,false);assert.equal(events.length,1);
  abort.abort();await assert.rejects(cancelled,{name:'AbortError'});
- waits.shift()();await first;await nextTurn();assert.equal(events.length,2);assert.equal(events[1].arguments.text,'第二段');
- control.response({id:events[1].id,result:{ok:true,status:'shown',reading_ms:1800}});
- await nextTurn();assert.deepEqual(durations,[5200,1800]);waits.shift()();await second;await nextTurn();
+ control.response({id:events[0].id,result:{ok:true,status:'shown',reading_ms:5200}});
+ await nextTurn();assert.equal(returned,true);await first;
+ assert.equal(events.length,2);assert.deepEqual(events[1].arguments,{binding:'bound',text:'第二段',followups:['第三段','第四段']});
+ control.response({id:events[1].id,result:{ok:true,status:'queued'}});
+ assert.equal((await second).terminate,false);
+ assert.equal((await speech.execute('invalid',{text:'不发送',followups:['字'.repeat(81)]})).isError,true);
+ assert.equal((await speech.execute('over',{text:'第五段',followups:['第六段']})).terminate,true);
  assert.equal(events.length,2);control.clear();
 });
 
-test('closing the bridge interrupts a real reading pause and allows a fresh connection',async()=>{
+test('closing the bridge cancels unsent speech and allows a fresh connection',async()=>{
  const {createUmekoControl}=await import('../runtime/umeko-control.mjs');
  const events=[],tools=[];
  const control=createUmekoControl({emit:event=>events.push(event),getPetAssistantBinding:()=> 'bound'});
  control.extension({registerCommand(){},registerTool:tool=>tools.push(tool)});
  const speech=tools.find(tool=>tool.name==='send_to_user');
- const first=speech.execute('first',{text:'等待读完'});await nextTurn();
- control.response({id:events[0].id,result:{ok:true,status:'shown',reading_ms:12200}});
- await nextTurn();control.clear();await assert.rejects(first,{name:'AbortError'});
+ const first=speech.execute('first',{text:'等待确认'});await nextTurn();
+ const unsent=speech.execute('queued',{text:'尚未发送'});
+ control.clear();await assert.rejects(first,{name:'AbortError'});await assert.rejects(unsent,{name:'AbortError'});
  const second=speech.execute('new',{text:'新的连接'});await nextTurn();assert.equal(events.length,2);
  control.response({id:events[1].id,result:{ok:false,status:'unavailable'}});assert.equal((await second).isError,true);
  control.clear();

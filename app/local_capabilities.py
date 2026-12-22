@@ -14,9 +14,10 @@ from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
-from .legacy_local_assets import scan_generation_assets
+from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
+from .voice_models import QWEN_DEFAULT_ASSET
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
@@ -24,8 +25,9 @@ from .windows_job import assign_subprocess, run_managed
 OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
 DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
-REMOVALS = ('remove', 'uninstallProvider')
+REMOVALS = ('remove', 'removeLegacy', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
+REMOTE_ENGINE_PREFIX = 'remote-engine-'
 DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
 
 
@@ -198,7 +200,8 @@ def _library_settings(profile):
         selected = settings.get('root')
         disabled = settings.get('disabledStartup', [])
         return (local_path(selected) if selected else profile.resolve() / 'local-capabilities',
-                {key for key in STARTUP_SPEECH if isinstance(disabled, list) and key in disabled})
+                {key for key in (disabled if isinstance(disabled, list) else ())
+                 if isinstance(key, str) and (key in STARTUP_SPEECH or key.startswith(REMOTE_ENGINE_PREFIX))})
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.resolve() / 'local-capabilities', set()
 
@@ -234,9 +237,11 @@ class LocalCapabilities(QObject):
         self._pending_automatic = False
         self._startup_speech = []
         self._waiting_speech = {}
-        self._startup_speech_timer = QTimer(self)
-        self._startup_speech_timer.setSingleShot(True)
-        self._startup_speech_timer.timeout.connect(self._advance_startup_speech)
+        self._startup_enabled = False
+        self._remote_attempted = None
+        self._finish_data = lambda: None
+        self._startup_timer = QTimer(self, singleShot=True)
+        self._startup_timer.timeout.connect(self._advance_startup_assets)
         self._download_active = ''
         self._download_queue = {}
         self._import_files = {}
@@ -300,6 +305,10 @@ class LocalCapabilities(QObject):
             self.downloadsChanged.emit()
 
     @Property(str, notify=changed)
+    def platform(self):
+        return self._platform
+
+    @Property(str, notify=changed)
     def activeAsset(self):
         return self._pending[1] if self._pending else ''
 
@@ -325,8 +334,8 @@ class LocalCapabilities(QObject):
     def displayAssets(self):
         required = [r for r in self.rows if r['capability'] == 'data-qa']
         supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
-        return [{**row, 'optional': self._deployment.is_voice(row) and row['id'] != DEFAULT_VOICE,
-                 'defaultVoice': row['id'] == DEFAULT_VOICE,
+        return [{**row, 'optional': self._deployment.optional(row),
+                 'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
 
@@ -368,6 +377,15 @@ class LocalCapabilities(QObject):
         if version is not None and version != row.get('version'):
             return row.get('previousPaths', {}).get(version, {})
         return row.get('paths', {}) if row.get('state') in READY else {}
+
+    def remote_engine_paths(self):
+        result = {}
+        for identifier, row in self._rows.items():
+            if identifier.startswith(REMOTE_ENGINE_PREFIX) and row.get('state') in READY:
+                asset = row.get('paths', {}).get('asset')
+                if asset:
+                    result[identifier.removeprefix(REMOTE_ENGINE_PREFIX)] = asset
+        return result
 
     def tts_directory(self, voice):
         return self._request(self._root, 'tts-view', id=voice)['models']
@@ -459,6 +477,8 @@ class LocalCapabilities(QObject):
                 raise ValueError('Unknown local capability or asset')
             if selector == 'speech-output':
                 rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
+            elif selector == 'speech-qwen3':
+                rows = [row for row in rows if not self._deployment.optional(row)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')
             if selector == 'data-qa' and any(row['state'] not in READY for row in rows):
@@ -560,15 +580,37 @@ class LocalCapabilities(QObject):
             return False
         return True
 
-    def start_automatic_speech(self):
+    def start_automatic_assets(self):
+        """Only the primary desktop instance starts background downloads."""
+        if self._startup_enabled:
+            return
+        self._startup_enabled = True
         self._startup_speech = [key for key in STARTUP_SPEECH if key not in self._disabled_startup]
-        self._startup_speech_timer.start(1500)
+        if self.b.store.data.get('desktop', {}).get('remoteWorkspaceEnabled', True):
+            self._remote_attempted = set()
+        self._startup_timer.start(1500)
 
-    def _advance_startup_speech(self):
+    def remote_workspace_changed(self, enabled):
+        if not self._startup_enabled or enabled == (self._remote_attempted is not None):
+            return
+        self._remote_attempted = set() if enabled else None
+        if enabled:
+            self._startup_timer.start(0)
+
+    def _next_remote_engine(self):
+        if self._remote_attempted is None:
+            return ''
+        # Catalog order is for target servers, independent of the desktop OS.
+        return next((key for key, row in self._rows.items()
+                     if row.get('capability') == 'remote-engine' and key.startswith(REMOTE_ENGINE_PREFIX)
+                     and row.get('state') in ('missing', 'incomplete')
+                     and key not in self._disabled_startup and key not in self._remote_attempted), '')
+
+    def _advance_startup_assets(self):
         if self.b._closing:
             return
         if self.busy or self._migration.get('state') == 'waiting':
-            self._startup_speech_timer.start(1000)
+            self._startup_timer.start(1000)
             return
         if self._waiting_speech and self._speech_deployment_idle():
             capability = min(self._waiting_speech, key=lambda key: not self._waiting_speech[key][2])
@@ -576,8 +618,8 @@ class LocalCapabilities(QObject):
             self.downloadsChanged.emit()
             if root == self._root and self._deployment.startup_assets_ready(capability, deployment):
                 self._apply_startup_speech(capability, deployment, identifier)
-            elif self._startup_speech or self._waiting_speech:
-                self._startup_speech_timer.start(0)
+            else:
+                self._startup_timer.start(0)
             return
         while self._startup_speech:
             capability = self._startup_speech.pop(0)
@@ -592,8 +634,22 @@ class LocalCapabilities(QObject):
             self._start(capability, lambda root, report: self._deployment.prepare(
                 capability, root, bundled=bundled, report=report), operation='installProvider', automatic=True)
             return
-        if self._waiting_speech:
-            self._startup_speech_timer.start(1000)
+        if identifier := self._next_remote_engine():
+            # Yield to explicit operations between assets. A failed download can be
+            # retried manually without repeatedly blocking the queue this launch.
+            self._remote_attempted.add(identifier)
+            self._download_asset(identifier, automatic=True)
+        elif self._waiting_speech:
+            self._startup_timer.start(1000)
+
+    def _download_asset(self, identifier, *, automatic=False):
+        route = None
+        if identifier == 'data-qa' or self._rows.get(identifier, {}).get('capability') == 'data-qa':
+            network = self.b.cowork.webNetwork
+            scope = network.coding_scope
+            route = lambda url: network.route({'scope': scope, 'url': url})
+        return self._start(identifier, lambda root, report: self.prepare(
+            identifier, root, route=route, publish=False, report=report), operation='download', automatic=automatic)
 
     def _speech_deployment_idle(self):
         pool = self.b._pool
@@ -686,16 +742,38 @@ class LocalCapabilities(QObject):
                 raise ValueError('这个文件不是 Database 需要的组件压缩包，或者版本不对。')
             return self._start(identifier, lambda root: self._request(root, 'import-batch', paths=files),
                                operation=operation)
+        if operation == 'removeLegacy':
+            row = self._rows.get(identifier, {})
+            paths = row.get('legacyPaths', {})
+            if not paths:
+                raise ValueError('没有可删除的旧版文件')
+            spec = PROVIDERS.get(row.get('capability', ''))
+            if self.b._models_busy() or (spec and any(
+                account.get('pluginId') == spec.plugin and self.b.providerPlugins._account_in_use(account['id'])
+                for account in self.b.store.data['providers']
+            )):
+                raise ValueError('请等待当前任务结束后删除旧版组件')
+            managed = self._managed_accounts().get(row.get('capability', ''))
+            legacy = (self._deployment.legacy_account(row['capability'], None)
+                      if row.get('capability') in PROVIDERS else None)
+            pause = tuple(dict.fromkeys(
+                acc for acc in (managed, legacy['id'] if legacy else '') if acc
+            ))
+            if any(self._activity(acc) == 'running' for acc in pause):
+                raise ValueError('本地能力正在使用，请等待当前调用结束')
+
+            def remove_legacy(_root):
+                remove_legacy_asset(identifier, paths, profile=self.b.store.directory)
+                return {'removedLegacy': identifier}
+
+            return self._start(identifier, remove_legacy, operation=operation, pause=pause)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
+        memory = getattr(self.b, 'quoteMem', None)
+        if operation in ('import', 'remove') and memory and memory.occupies(identifier):
+            raise ValueError('请先在设置中关闭长期记忆，再更换或删除此组件')
         if operation == 'download':
-            route = None
-            if identifier == 'data-qa' or self._rows.get(identifier, {}).get('capability') == 'data-qa':
-                network = self.b.cowork.webNetwork
-                scope = network.coding_scope
-                route = lambda url: network.route({'scope': scope, 'url': url})
-            return self._start(identifier, lambda root, report: self.prepare(
-                identifier, root, route=route, publish=False, report=report), operation=operation)
+            return self._download_asset(identifier)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
             finish = self._data_retirement() if row.get('capability') == 'data-qa' else None
@@ -733,8 +811,10 @@ class LocalCapabilities(QObject):
         if capability in self._startup_speech:
             self._startup_speech.remove(capability)
 
-    def _set_startup_speech(self, capability, enabled):
-        if capability not in STARTUP_SPEECH or enabled == (capability not in self._disabled_startup):
+    def _set_startup_asset(self, capability, enabled):
+        if capability not in STARTUP_SPEECH and not capability.startswith(REMOTE_ENGINE_PREFIX):
+            return
+        if enabled == (capability not in self._disabled_startup):
             return
         disabled = self._disabled_startup - {capability} if enabled else self._disabled_startup | {capability}
         self._write_settings(self._root, disabled)
@@ -843,7 +923,13 @@ class LocalCapabilities(QObject):
                 qa.retire_daemon()
         return finish
 
+    def _check_memory_move(self):
+        memory = getattr(self.b, 'quoteMem', None)
+        if memory and memory.occupies('quotemem-service'):
+            raise ValueError('请先在设置中关闭长期记忆，再迁移本地能力目录')
+
     def change_root(self, path):
+        self._check_memory_move()
         if self.busy or self._migration.get('state') == 'waiting':
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         target = local_path(path) if path else self.default_root
@@ -871,6 +957,7 @@ class LocalCapabilities(QObject):
     @Slot(str, bool)
     def moveRoot(self, path, interrupt=False):
         try:
+            self._check_memory_move()
             if self._migration.get('state') == 'waiting' or (self.busy and not self._download_active):
                 raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
             target = local_path(path)
@@ -979,12 +1066,20 @@ class LocalCapabilities(QObject):
                     return
                 if capability := value.get('uninstall'):
                     result['value'] = self._deployment.uninstall(capability)
-                    self._set_startup_speech(capability, False)
+                    self._set_startup_asset(capability, False)
                 if identifier := value.get('removed'):
                     row = self._rows[identifier]
                     if identifier in STARTUP_SPEECH.get(row['capability'], ()):
-                        self._set_startup_speech(row['capability'], False)
+                        self._set_startup_asset(row['capability'], False)
+                    if row['capability'] == 'remote-engine':
+                        self._set_startup_asset(identifier, False)
                     self._deployment.unregister_removed_voice(row)
+                if not self._pending_automatic and self.activeOperation in ('download', 'import'):
+                    for key in tuple(self._disabled_startup):
+                        row = self._rows.get(key, {})
+                        if (row.get('capability') == 'remote-engine' and row.get('state') in READY
+                                and self.activeAsset in (key, 'remote-engine')):
+                            self._set_startup_asset(key, True)
         except Exception as exc:
             result = self._completion_error(exc)
         self._finish_operation(name, result)
@@ -1010,6 +1105,8 @@ class LocalCapabilities(QObject):
             self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
         if selected_root:
             self._root = root
+            if self._remote_attempted is not None:
+                self._remote_attempted.clear()
             for capability in self._waiting_speech:
                 if capability not in self._startup_speech:
                     self._startup_speech.append(capability)
@@ -1042,7 +1139,7 @@ class LocalCapabilities(QObject):
                 self._defer_startup_speech(name, deployment, identifier)
                 return
             result = {'ok': True, 'value': self._deployment.finish(identifier, deployment)}
-            self._set_startup_speech(deployment['capability'], True)
+            self._set_startup_asset(deployment['capability'], True)
         except Exception as error:
             result = self._completion_error(error)
         self._finish_operation(name, result)
@@ -1083,8 +1180,9 @@ class LocalCapabilities(QObject):
         self.changed.emit()
         self.operationFinished.emit(name, result)
         QTimer.singleShot(0, self._start_next_download)
-        if self._startup_speech or self._waiting_speech:
-            self._startup_speech_timer.start(0)
+        if not self._startup_timer.isActive() and (
+                self._startup_speech or self._waiting_speech or self._next_remote_engine()):
+            self._startup_timer.start(0)
 
     @Slot()
     def _start_next_download(self):

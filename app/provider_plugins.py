@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
+from . import qwen_bangdream as bangdream
+from .multimodal_settings import QWEN_BASE, QWEN_TTS, default_speech_voice
+from .voice_models import QWEN_DEFAULT_VOICE, qwen_engine
 
 import copy
 import hashlib
@@ -528,7 +531,9 @@ class ProviderPlugins(QObject):
                 implementation = importlib.import_module(namespace + "." + entry[:-3].replace("/", "."))
                 downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
                 secrets = self._secrets(provider_id)
-                if manifest['id'] in (ASR, TTS) and self._managed_generation is not None:
+                if manifest['id'] in (ASR, TTS, QWEN_TTS) and self._managed_generation is not None:
+                    if manifest['id'] == QWEN_TTS and record.get('localCapability') == 'speech-qwen3':
+                        qwen_engine(path, self._managed_generation.assets.platform)
                     secrets = ManagedProviderSecrets(secrets, self._managed_generation.assets, manifest['id'])
                 client = getattr(implementation, factory)(ProviderContext(
                     config, state_dir, secrets, profile_dir=self.c.store.directory.resolve(),
@@ -599,13 +604,19 @@ class ProviderPlugins(QObject):
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
             plugin = manifest['id']
-            capability = IMAGE_CAPABILITIES.get(plugin)
-            if self._managed_generation is None or (not capability and plugin != TTS):
+            capability = {TTS:'speech-output', QWEN_TTS:'speech-qwen3'}.get(plugin, IMAGE_CAPABILITIES.get(plugin))
+            if self._managed_generation is None or not capability:
                 return method(model, text, parameters)
+            if plugin == QWEN_TTS and record.get('localCapability') == capability:
+                # The upstream default speaker (Vivian) belongs to CustomVoice.
+                if model == bangdream.MODEL:
+                    parameters = {**parameters, 'voice': bangdream.voice_id(parameters.get('voice'))}
+                elif model == QWEN_BASE and not parameters.get('voice'):
+                    parameters = {**parameters, 'voice': default_speech_voice(record, QWEN_BASE) or QWEN_DEFAULT_VOICE}
             credentials = self._secrets(provider_id).get('credentials', {})
             try:
                 with self._managed_generation.use(plugin, manifest['version'], client, credentials, parameters,
-                                                  managed=bool(capability and record.get('localCapability') == capability)):
+                                                  managed=record.get('localCapability') == capability, account_id=provider_id):
                     return method(model, text, parameters)
             except ProviderError as error:
                 voice = parameters.get('voice', '') if plugin == TTS else ''
@@ -898,6 +909,15 @@ class ProviderPlugins(QObject):
             row["cardFields"] = self._card_fields(identifier)
             row["cardActions"] = self._card_actions(identifier)
             client = self.clients.get(identifier)
+            if record.get("localCapability") == "speech-qwen3" and self._managed_generation:
+                assets = self._managed_generation.assets
+                installed = [name for key, name in (('qwen3-tts-base', 'Base'), ('qwen3-tts-custom', 'CustomVoice'),
+                                                    (bangdream.ASSET, 'BanG Dream!')) if assets.paths(key)]
+                if assets.paths("qwen3-tts-tokenizer") and installed:
+                    row["cardStatus"] = "Qwen3-TTS · " + " + ".join(installed)
+                else:
+                    row["cardStatus"] = "请在本地能力管理中准备 Qwen3-TTS 权重"
+                return row
             if client:
                 row["cardStatus"] = self._public_message(identifier, client.card_status())
             values = self._secrets(identifier).get("credentials", {})

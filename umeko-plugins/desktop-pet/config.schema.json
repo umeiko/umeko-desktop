@@ -1,9 +1,12 @@
 {
   "type": "object",
   "properties": {
+    "speechLanguage": {"type": "string", "enum": ["", "auto", "chinese", "english", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"], "default": ""},
+    "speechInstruct": {"type": "string", "maxLength": 200, "default": ""},
     "reminderNotificationsEnabled": {
       "type": "boolean"
     },
+    "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"], "default": "follow_pack"},
     "visible": {
       "type": "boolean"
     },
@@ -12,6 +15,14 @@
     },
     "paused": {
       "type": "boolean"
+    },
+    "performanceMode": {
+      "type": "string",
+      "enum": [
+        "high",
+        "balanced",
+        "low"
+      ]
     },
     "appearance": {
       "type": "string",
@@ -41,6 +52,7 @@
         "yanami",
         "komari",
         "tiara",
+        "sakiko",
         "companion",
         "custom"
       ]

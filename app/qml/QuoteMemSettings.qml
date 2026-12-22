@@ -1,0 +1,461 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Column {
+    id: root
+    objectName: "quoteMemSettings"
+    spacing: 16
+    signal openEmbeddingSettings()
+    readonly property var memory: backend.quoteMem
+    readonly property var hub: status.defaultEmbedding || ({})
+    readonly property bool validHub: !!hub.model && [1024, 2048].includes(hub.dimensions)
+    readonly property bool useHaidass: embedding.sourceId === "umeko"
+    readonly property var status: memory.state
+    readonly property var saved: memory.settings
+    readonly property var assets: backend.localCapabilities
+    readonly property bool supported: ["windows-x64", "macos-arm64"].includes(assets.platform)
+    readonly property bool missing: !status.service || (useHaidass && !status.embedding)
+    readonly property var requiredAssets: assets.rows.filter(row => row.capability === "quotemem"
+            || (useHaidass && row.capability === "quotemem-embedding"))
+    readonly property int missingBytes: requiredAssets.reduce((sum, row) =>
+            sum + (["installed", "bundled"].includes(row.state) ? 0 : row.source?.bytes || 0), 0)
+    readonly property bool downloading: requiredAssets.some(row =>
+            [row.capability, row.id].some(id => assets.downloads.active === id || assets.downloads.queued.includes(id)))
+    readonly property bool failed: requiredAssets.some(row =>
+            !!assets.downloads.failed[row.capability] || !!assets.downloads.failed[row.id])
+    readonly property string phase: ({
+        embedding: I18n.t("请检查默认嵌入模型"),
+        unavailable: I18n.t("已选模型不可用，请重新选择供应商和模型 ID"),
+        off: I18n.t("未开启"), missing: I18n.t("等待下载组件"), starting: I18n.t("正在启动并校验模型…"),
+        stopping: I18n.t("正在停止…"), ready: I18n.t("已就绪"), failed: I18n.t("启动失败")
+    })[status.phase] || ""
+
+    function save(enabled) {
+        const values = {enabled: enabled, dimensions: dims.currentIndex === 1 ? 2048 : 1024,
+                        sendDimensions: sendDims.checked}
+        chat.collect(values)
+        embedding.collect(values)
+        if (memory.save(values)) {
+            chat.resetKey()
+            embedding.resetKey()
+            return true
+        }
+        return false
+    }
+
+    component Caption: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.font(12)
+        color: Theme.muted
+    }
+    component Title: Caption {
+        color: Theme.ink
+        font.pixelSize: Theme.font(14)
+        font.weight: Font.DemiBold
+    }
+    component DownloadRow: RowLayout {
+        required property string title
+        required property string capability
+        required property bool installed
+        Layout.fillWidth: true
+        spacing: 12
+        Caption { text: parent.title; color: Theme.ink; font.pixelSize: Theme.font(13) }
+        Text {
+            text: !root.assets.platform ? I18n.t("正在检查…") : parent.installed ? I18n.t("已安装") : I18n.t("未安装")
+            color: parent.installed ? Theme.accent : Theme.muted
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+        }
+        ActionButton {
+            objectName: "manage-" + parent.capability
+            enabled: root.supported
+            text: parent.installed ? I18n.t("管理") : I18n.t("去下载")
+            onClicked: root.Window.window.openLocalCapabilities(parent.capability)
+        }
+    }
+    component ModelRoute: ColumnLayout {
+        id: route
+        required property string roleName
+        required property string title
+        readonly property bool isEmbedding: roleName === "embed"
+        property string sourceId: root.saved[roleName + "Source"]
+        property string providerId: root.saved[roleName + "ProviderId"]
+        property string selected: root.saved[roleName + "ModelId"]
+        readonly property bool custom: sourceId === "custom"
+        readonly property bool fixedModel: sourceId === "provider"
+        property var accounts: root.memory.providers(roleName)
+        readonly property var choices: {
+            const options = []
+            if (isEmbedding) options.push({source: "default", label: I18n.t("跟随 Umeko 默认嵌入模型")})
+            for (const p of accounts)
+                options.push({source: "provider", id: p.id, label: p.label})
+            if (isEmbedding) options.push({source: "umeko", label: I18n.t("Haidass 本地向量")})
+            options.push({source: "custom", label: I18n.t("第三方 API（OpenAI 兼容）")})
+            return options
+        }
+        function chooseProvider(index) {
+            const row = choices[index]
+            if (!row || (row.source === sourceId && (row.id || "") === providerId)) return
+            providerId = row.id || ""
+            sourceId = row.source
+            selected = ""
+        }
+        readonly property bool keySaved: !!root.saved[roleName + "KeySet"] && !clearKey
+                                         && address.text.trim().replace(/\/+$/, "") === root.saved[roleName + "Url"]
+        property bool clearKey: false
+        spacing: 9
+        Layout.fillWidth: true
+        function collect(values) {
+            values[roleName + "Source"] = sourceId
+            values[roleName + "ProviderId"] = fixedModel ? providerId : ""
+            values[roleName + "ModelId"] = fixedModel ? selected : ""
+            values[roleName + "Url"] = address.text
+            values[roleName + "Model"] = modelId.text
+            values[roleName + "Key"] = secret.text
+            values[roleName + "Clear"] = clearKey
+        }
+        function resetKey() { secret.clear(); clearKey = false }
+        Title { text: route.title }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.preferredWidth: root.width * .36
+                Layout.fillWidth: true
+                spacing: 5
+                Caption { text: I18n.t("供应商") }
+                Picker {
+                    id: source
+                    objectName: "quoteMem-" + route.roleName + "-source"
+                    Accessible.name: route.title + " " + I18n.t("供应商")
+                    Layout.fillWidth: true
+                    plainText: true
+                    model: route.choices
+                    textRole: "label"
+                    currentIndex: route.choices.findIndex(p => p.source === route.sourceId
+                        && (!route.fixedModel || p.id === route.providerId))
+                    displayText: currentIndex >= 0 ? currentText
+                               : route.providerId ? I18n.t("供应商已变更，请重新选择") : I18n.t("选择供应商")
+                    onActivated: index => route.chooseProvider(index)
+                    Connections {
+                        target: source.popup
+                        function onAboutToShow() { route.accounts = root.memory.providers(route.roleName) }
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.preferredWidth: root.width * .54
+                Layout.fillWidth: true
+                spacing: 5
+                Caption { text: I18n.t("模型 ID") }
+                InputField {
+                    id: modelId
+                    visible: route.custom
+                    objectName: "quoteMem-" + route.roleName + "-model"
+                    Layout.fillWidth: true
+                    placeholderText: I18n.t("输入模型 ID")
+                    Accessible.name: route.title + " " + I18n.t("模型 ID")
+                    Component.onCompleted: text = root.saved[route.roleName + "Model"]
+                }
+                Picker {
+                    id: ids
+                    visible: !route.custom
+                    enabled: route.fixedModel && !!route.providerId && source.currentIndex >= 0
+                    objectName: "quoteMem-" + route.roleName + "-modelId"
+                    Accessible.name: route.title + " " + I18n.t("模型 ID")
+                    Layout.fillWidth: true
+                    plainText: true
+                    model: enabled ? root.memory.modelIds(route.roleName, route.providerId) : []
+                    currentIndex: route.selected ? model.indexOf(route.selected) : -1
+                    displayText: route.fixedModel ? route.selected || I18n.t("选择模型 ID")
+                               : root.useHaidass ? "Qwen3-Embedding-0.6B" : root.hub.model || I18n.t("未选择模型")
+                    indicator.visible: enabled
+                    onActivated: index => { if (index >= 0) route.selected = model[index] }
+                    function choose(value) {
+                        if (!value) return
+                        route.selected = value
+                        popup.close()
+                    }
+                    popup: Popup {
+                        id: menu
+                        padding: 7
+                        focus: true
+                        width: ids.width
+                        margins: 8
+                        height: 64 + Math.min(5, Math.max(1, list.count)) * Theme.control(36)
+                        y: ids.height + 5
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.line }
+                        onOpened: {
+                            search.forceActiveFocus()
+                            if (list.count) {
+                                list.currentIndex = Math.max(0, ids.currentIndex)
+                                list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+                            }
+                        }
+                        onClosed: search.clear()
+                        contentItem: ColumnLayout {
+                            spacing: 6
+                            InputField {
+                                id: search
+                                objectName: "quoteMem-" + route.roleName + "-search"
+                                Layout.fillWidth: true
+                                placeholderText: I18n.t("搜索模型 ID…")
+                                onTextChanged: {
+                                    list.currentIndex = list.count ? 0 : -1
+                                    list.positionViewAtBeginning()
+                                }
+                                Keys.onPressed: event => {
+                                    if (inputMethodComposing) return
+                                    if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                                        list.currentIndex = Math.min(list.count - 1, Math.max(0,
+                                            list.currentIndex + (event.key === Qt.Key_Down ? 1 : -1)))
+                                        event.accepted = true
+                                    }
+                                }
+                                onAccepted: ids.choose(list.model[list.currentIndex])
+                            }
+                            Caption {
+                                visible: !list.count
+                                text: ids.count ? I18n.t("没有匹配的模型") : I18n.t("此供应商暂无可用模型")
+                            }
+                            ListView {
+                                id: list
+                                objectName: "quoteMem-" + route.roleName + "-results"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                highlightMoveDuration: 0
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                model: {
+                                    if (!menu.visible) return []
+                                    const q = search.text.trim().toLowerCase()
+                                    return q ? ids.model.filter(id => id.toLowerCase().includes(q)) : ids.model
+                                }
+                                delegate: ItemDelegate {
+                                    id: option
+                                    required property string modelData
+                                    width: ListView.view.width
+                                    height: Theme.control(36)
+                                    text: modelData
+                                    Accessible.name: modelData
+                                    onClicked: ids.choose(modelData)
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: option.hovered || option.ListView.isCurrentItem ? Theme.accentBg : "transparent"
+                                    }
+                                    contentItem: Text {
+                                        text: option.modelData
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12)
+                                        color: option.modelData === route.selected ? Theme.accent : Theme.ink
+                                        elide: Text.ElideMiddle
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ColumnLayout {
+            visible: route.custom
+            Layout.fillWidth: true
+            spacing: 8
+            InputField {
+                id: address
+                objectName: "quoteMem-" + route.roleName + "-url"
+                Layout.fillWidth: true
+                placeholderText: "Base URL   https://api.example.com/v1"
+                Accessible.name: "Base URL"
+                Component.onCompleted: text = root.saved[route.roleName + "Url"]
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                InputField {
+                    id: secret
+                    objectName: "quoteMem-" + route.roleName + "-key"
+                    Layout.fillWidth: true
+                    echoMode: TextInput.Password
+                    placeholderText: route.keySaved ? I18n.t("已保存 API Key，留空保留") : "API Key"
+                    Accessible.name: "API Key"
+                }
+                ActionButton {
+                    visible: route.keySaved || route.clearKey
+                    text: route.clearKey ? I18n.t("撤销清除") : I18n.t("清除密钥")
+                    onClicked: { secret.clear(); route.clearKey = !route.clearKey }
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        width: parent.width
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                Title { text: I18n.t("启用长期记忆") }
+                Text {
+                    text: root.phase
+                    color: root.status.phase === "ready" ? Theme.accent : Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+                Toggle {
+                    id: enabledToggle
+                    objectName: "quoteMemEnabled"
+                    Accessible.name: I18n.t("启用长期记忆")
+                    checked: root.saved.enabled
+                    enabled: root.supported || root.saved.enabled
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.saved.enabled)
+                        if (value) root.save(true)
+                        else root.memory.save({enabled: false})
+                    }
+                }
+            }
+            Caption {
+                text: I18n.t("在普通桌面对话中自动记录和召回。不同项目共用记忆。关闭功能或删除聊天不会删除已保存的记忆。")
+            }
+            Caption {
+                text: I18n.t("首次建库会多次调用嵌入模型。对话文本会发送至所选模型，使用付费 API 可能产生费用。")
+            }
+            Caption {
+                visible: !!root.status.error
+                color: Theme.danger
+                text: I18n.t(root.status.error || "")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ActionButton {
+                    objectName: "quoteMemServiceAction"
+                    text: I18n.t("打开 QuoteMem 管理页")
+                    glyph: "external-link"
+                    enabled: root.status.phase === "ready"
+                    onClicked: root.memory.openConsole()
+                }
+                Caption {
+                    visible: root.status.phase !== "failed"
+                    text: root.status.phase === "ready" ? I18n.t("在浏览器中查看和管理记忆")
+                          : root.saved.enabled ? root.phase : I18n.t("启用长期记忆后可打开")
+                }
+                ActionButton {
+                    visible: root.status.phase === "failed"
+                    objectName: "quoteMemRestart"
+                    text: I18n.t("重新启动")
+                    onClicked: root.memory.restart()
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                Title { text: I18n.t("本地能力管理") }
+                ActionButton {
+                    objectName: "quoteMemDownload"
+                    visible: root.supported && root.missing
+                    enabled: !root.downloading && root.missingBytes > 0
+                    text: root.downloading ? I18n.t("下载中") : I18n.t("下载所需组件") + " · " + Math.ceil(root.missingBytes / 1048576) + " MiB"
+                    onClicked: {
+                        if (!root.status.service) root.assets.perform("download", "quotemem", "")
+                        if (root.useHaidass && !root.status.embedding) root.assets.perform("download", "quotemem-embedding", "")
+                    }
+                }
+            }
+            DownloadRow {
+                title: "QuoteMem 0.6.2"
+                capability: "quotemem"
+                installed: root.status.service
+            }
+            DownloadRow {
+                visible: root.useHaidass
+                title: "Haidass · Qwen3-Embedding-0.6B INT8"
+                capability: "quotemem-embedding"
+                installed: root.status.embedding
+            }
+            Caption {
+                visible: root.failed && !root.downloading && root.missing
+                text: I18n.t("下载中断，请在本地能力管理中查看详情或重试。")
+                color: Theme.danger
+            }
+            Caption {
+                visible: !root.supported || root.missing
+                text: !root.assets.platform ? (root.assets.error || I18n.t("正在检查本地组件…")) : !root.supported
+                      ? I18n.t("当前仅提供 Windows x64 和 Apple 芯片 Mac 的服务包。")
+                      : I18n.t("从本地能力管理下载所需组件。启用后，组件就绪时会自动启动。")
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        contentItem: ColumnLayout {
+            spacing: 15
+            ModelRoute {
+                id: chat
+                roleName: "chat"
+                title: I18n.t("记忆提炼与审核")
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+            ModelRoute {
+                id: embedding
+                roleName: "embed"
+                title: I18n.t("向量检索")
+            }
+            RowLayout {
+                visible: embedding.sourceId === "default"
+                Layout.fillWidth: true
+                Caption {
+                    color: root.hub.model && !root.validHub ? Theme.danger : Theme.muted
+                    text: !root.hub.model
+                          ? I18n.t("还没有可用的默认嵌入模型。可在多模态能力中添加 API，也可选择 Haidass 本地向量。")
+                          : !root.validHub
+                          ? I18n.t("QuoteMem 仅支持 1024 或 2048 维，请调整默认维度或换用其他模型。")
+                          : root.hub.providerName + " · " + root.hub.dimensions + "  " + I18n.t("复用默认供应商与密钥，无需下载向量权重。维度留空时请求 1024 维。")
+                }
+                ActionButton {
+                    objectName: "quoteMemEmbeddingSettings"
+                    text: I18n.t("设置默认嵌入模型")
+                    onClicked: root.openEmbeddingSettings()
+                }
+            }
+            RowLayout {
+                visible: embedding.custom || embedding.fixedModel
+                Layout.fillWidth: true
+                Caption { text: I18n.t("向量维度") }
+                Picker {
+                    id: dims
+                    model: ["1024", "2048"]
+                    Component.onCompleted: currentIndex = root.saved.dimensions === 2048 ? 1 : 0
+                }
+                Caption { visible: embedding.custom; text: I18n.t("发送 dimensions 参数"); horizontalAlignment: Text.AlignRight }
+                Toggle { id: sendDims; visible: embedding.custom; Component.onCompleted: checked = root.saved.sendDimensions }
+            }
+            Caption {
+                text: I18n.t("更换向量服务、模型或维度会使用独立记忆库，切回后可继续使用原库。")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Caption { text: I18n.t("Umeko 模型网关仅在本机开放，自动映射专用 ID。"); visible: !chat.custom || !embedding.custom }
+                Item { Layout.fillWidth: true; visible: chat.custom && embedding.custom }
+                ActionButton {
+                    objectName: "quoteMemSave"
+                    primary: true
+                    text: I18n.t("保存配置")
+                    onClicked: if (root.save(root.saved.enabled)) backend.toast(I18n.t("长期记忆配置已保存"))
+                }
+            }
+        }
+    }
+}

@@ -20,7 +20,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
 | `coworkEnabled` | `true` | 在侧栏显示 Cowork，按角色管理不同目录的任务。已有的关闭设置会保留。 |
-| `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
+| `remoteWorkspaceEnabled` | `true` | 显示远程工作区设置、启用远程工具，并在桌面端启动后后台下载远程引擎。保留用户已关闭的设置。连接和网络配置见 [远程环境](remote-environments.md)。 |
 | `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
 | `chatWidthHints` | `true` | 显示聊天区域两侧的展开和收起提示。 |
@@ -75,7 +75,10 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 
 | 字段 | 默认值 | 可用值 |
 | --- | --- | --- |
-| `speechSoundEnabled` | `false` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechSoundEnabled` | `true` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechEngine` | `"bibibobo"` | 叽叽喳喳、`umeko`（跟随当前已启用的本地合成引擎和音色），或已信任的语音插件 ID。用 `status.speechEngines` 查询插件。导入 ZIP 需在桌面伴侣设置中完成。 |
+| `speechLanguage` | `""` | 仅桌宠使用 Haidass Qwen3-TTS 时生效。空值沿用供应商语言，`auto` 自动检测，中文用 `chinese`，其他可选值见桌宠 configure 枚举。 |
+| `speechInstruct` | `""` | 桌宠 Qwen3-TTS 的语气提示，最多 200 字，留空不传。八奈见等 0.6B 音色不保证遵循提示。 |
 | `speechVoice` | `"fish"` | `fish` 轻快、`lumo` 正常。 |
 | `speechPitch` | `0` | 音高，整数 −12 到 +12，单位为半音。 |
 | `speechIntervalMs` | `95` | 说话间隔，整数 50 到 140 毫秒。数值越大越慢。 |

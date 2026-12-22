@@ -106,7 +106,7 @@ Item {
                             ColumnLayout { width: parent.width; spacing: 7
                                 RowLayout { Layout.fillWidth: true
                                     Text { text: modelData.question || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); Layout.fillWidth: true; elide: Text.ElideRight }
-                                    Label { text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                    Label { objectName: "databaseBadge_" + modelData.status; text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: ["failed", "error"].includes(modelData.status) ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
                                 Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString(Qt.locale(I18n.language === "en" ? "en_US" : "zh_CN"), Locale.ShortFormat) : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
                                 Text { text: [modelData.source_name || modelData.source, ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || "")].filter(Boolean).join(" · "); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }

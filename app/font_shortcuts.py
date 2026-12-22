@@ -1,4 +1,5 @@
-"""Handle the two font-size commands before the main window dispatches to its focus item."""
+"""Handle window-wide font-size shortcuts before dispatch to the focused item."""
+import sys
 from PySide6.QtCore import QEvent, QObject, Qt
 
 
@@ -13,15 +14,26 @@ class WindowFontShortcuts(QObject):
         if kind not in (QEvent.ShortcutOverride, QEvent.KeyPress):
             return False
         modifiers = event.modifiers() & ~Qt.KeypadModifier
-        if modifiers not in (Qt.ControlModifier, Qt.ControlModifier | Qt.ShiftModifier):
+        # On macOS Qt maps Command to ControlModifier and physical Control to MetaModifier.
+        # Accept both so both Cmd+/- and physical Ctrl+/- work naturally on macOS.
+        primaries = (Qt.ControlModifier, Qt.MetaModifier) if sys.platform == "darwin" else (Qt.ControlModifier,)
+        matched_primary = None
+        for primary in primaries:
+            if modifiers in (primary, primary | Qt.ShiftModifier):
+                matched_primary = primary
+                break
+        if matched_primary is None:
             return False
-        if event.key() in (Qt.Key_Equal, Qt.Key_Plus):
-            step = .25
-        elif event.key() == Qt.Key_Minus and modifiers == Qt.ControlModifier:
-            step = -.25
+        key = event.key()
+        if key in (Qt.Key_Equal, Qt.Key_Plus):
+            target = self.controller.fontScale + .25
+        elif key == Qt.Key_Minus and modifiers == matched_primary:
+            target = self.controller.fontScale - .25
+        elif key == Qt.Key_0 and modifiers == matched_primary:
+            target = 1.0
         else:
             return False
         event.accept()
         if kind == QEvent.KeyPress:
-            self.controller.setFontScale(self.controller.fontScale + step)
+            self.controller.setFontScale(target)
         return True

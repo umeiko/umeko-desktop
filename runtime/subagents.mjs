@@ -231,7 +231,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const model = session?.model?.id || context?.model || "";
     const selection = modelSelections.get(id) || {model, effort:session?.thinkingLevel || context?.thinkingLevel || "off"};
     emit({type:"subagent_usage",id,busy,selection,compactAvailable:!busy && (!!session || !!restoreSession && !!row?.outputFile),
-      usage:{tokens:null,contextWindow:null,percent:null,...session?.getContextUsage?.(),model}});
+      usage:{tokens:null,contextWindow:null,percent:null,...(globalThis[Symbol.for("umeko:compaction")]?.usage(session) ?? session?.getContextUsage?.()),model}});
   }
   function publishContext(id) {
     const observed = sessions.get(id), session = observed?.session;
@@ -318,6 +318,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     };
     if (resolveModel) session.agent.prepareRequest = prepareRequest;
     if (resolveModel || recovery) session.agent.onPayload = configurePayload;
+    const {policy,controller} = globalThis[Symbol.for("umeko:compaction")]?.bind(session,
+      ()=>publishUsage(identify()),event=>project(event)) ?? {};
+    const detachPolicy = controller ? session.subscribe(event=>controller.observeEvent(event)) : undefined;
     const queue=createInputQueue({getSession:()=>session,isRunning:()=>prompting || !session.isIdle,
       onQueue:(_steering,_followUp,items)=>{if (identify()) emit({type:"subagent_queue",id,items});},
       onEdited:item=>{if (identify()) emit({type:"subagent_queue_edited",id,item});},
@@ -355,6 +358,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       publishContext(id);
     };
     const receipt = value => {
+      if (value.state !== "running") value = {...value,...policy?.details()};
       const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",value);
       compactionRow={role:"assistant",text:"",customType:"umeko-compaction",entryId,timestamp:Date.now(),compaction:{...value}};
       if(watching===id)emit({type:"subagent_event",id,event:{type:"compaction_event",entryId,timestamp:Date.now(),...value}});
@@ -409,6 +413,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       unsubscribe(); queue.cancel();
       clearTimeout(retryTimer);
       recovery?.close();
+      detachPolicy?.();
+      controller?.dispose();
+      policy?.dispose();
       if (session.agent?.onPayload === configurePayload) session.agent.onPayload = originalPayload;
       if (session.agent?.prepareRequest === prepareRequest) session.agent.prepareRequest = originalPrepareRequest;
       if (session.prompt===prompt) session.prompt=nativePrompt;
@@ -946,5 +953,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   function allowedMcpTools(type, cwd, candidates) {
     return candidates.length ? resolveMcpTools?.(type, cwd, candidates) || [] : [];
   }
-  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts, allowedMcpTools };
+  const runningIds = () => [...rows.values()].map(row=>row.tool.subagent)
+    .filter(row=>active.has(row.status)).map(row=>row.id);
+  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts, allowedMcpTools, runningIds };
 }

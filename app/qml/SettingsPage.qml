@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "ReasoningLevels.js" as Reasoning
+import "SettingsRegistry.js" as SettingsRegistry
 
 Item {
     id: root
@@ -10,18 +11,91 @@ Item {
     signal back()
     property bool editingProvider: false
     property bool editingCommon: false
-    property bool multimodalOpen: false
-    readonly property bool widgetSettingsOpen: tab === 3 && agentPage.pluginsOpen
+    property bool requestHeadersOpen: false
+    property string pendingPluginId: ""
+    property bool pendingPluginImport: false
+    readonly property bool widgetSettingsOpen: tab === 7 || tab === 9
     property string editId: ""
-    function openPluginManagement(identifier) { agentPage.openPlugins(identifier) }
-    function openPluginImport() { agentPage.openPlugins("", true) }
-    function openDatabaseSettings() {
-        if (root.tab !== 3) root.tabSelected(3)
-        Qt.callLater(() => agentPage.openDatabaseSettings())
+    function openPluginManagement(identifier) {
+        pendingPluginId = identifier || ""
+        pendingPluginImport = false
+        if (tab !== 7) tabSelected(7)
+        else if (pluginsTabLoader.item && pendingPluginId) {
+            pluginsTabLoader.item.selectedId = pendingPluginId
+            pendingPluginId = ""
+        }
+    }
+    function openPluginImport() {
+        pendingPluginImport = true
+        if (tab !== 7) tabSelected(7)
+        else if (pluginsTabLoader.item) {
+            pendingPluginImport = false
+            Qt.callLater(() => pluginsTabLoader.item.openImport())
+        }
+    }
+    function openMultimodalCategory(kind) {
+        if (tab !== 13) tabSelected(13)
+        Qt.callLater(() => {
+            multimodalSettings.kind = kind || ""
+        })
+    function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
     }
     function openTranscriptionSettings() {
-        multimodalOpen = true
-        multimodalSettings.kind = "transcription"
+        openMultimodalCategory("transcription")
+    }
+    function openSpeechSettings() {
+        openMultimodalCategory("speech")
+    }
+    function openRequestHeaders() {
+        if (tab !== 4) tabSelected(4)
+        Qt.callLater(() => { requestHeadersOpen = true })
+    }
+    function findChildByName(parentItem, name) {
+        if (!parentItem || !name) return null
+        if (parentItem.objectName === name) return parentItem
+        const kids = parentItem.children || []
+        for (let i = 0; i < kids.length; i++) {
+            const found = findChildByName(kids[i], name)
+            if (found) return found
+        }
+        return null
+    }
+    function scrollToObjectName(name, attempt) {
+        if (!name) return
+        const tries = attempt || 0
+        Qt.callLater(() => {
+            const target = findChildByName(settingsContent, name)
+            if (!target) {
+                if (tries < 3) scrollToObjectName(name, tries + 1)
+                return
+            }
+            const flick = settingsScroll.contentItem
+            const y = flick.contentY + target.mapToItem(flick, Qt.point(0, 0)).y - 24
+            flick.cancelFlick()
+            flick.contentY = Math.max(0, Math.min(y, Math.max(0, flick.contentHeight - flick.height)))
+        })
+    }
+    function navigateToSetting(entry) {
+        if (!entry) return
+        globalSearchField.text = ""
+        searchPopup.close()
+        const targetTab = entry.tab !== undefined ? entry.tab : 0
+        if (tab !== targetTab) tabSelected(targetTab)
+        Qt.callLater(() => {
+            if (entry.subpage === "modelGroup") {
+                openModelGroup(true)
+            } else if (entry.subpage === "multimodal") {
+                multimodalSettings.kind = entry.kind || ""
+            } else if (entry.subpage === "requestHeaders") {
+                requestHeadersOpen = true
+            } else if (entry.subpage === "tools" && toolsAgentLoader.item) {
+                toolsAgentLoader.item.openFold(entry.fold || "")
+            } else if (entry.subpage === "kernel" && kernelAgentLoader.item) {
+                kernelAgentLoader.item.openFold(entry.fold || "")
+            }
+            const scrollTarget = entry.target || entry.fold || ""
+            if (scrollTarget) scrollToObjectName(scrollTarget, 0)
+        })
     }
     CommonProviderDialog { id: commonProviders }
     property string mappingSignature: ""
@@ -53,8 +127,8 @@ Item {
         flick.cancelFlick()
         flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY - delta))
     }
-    onTabChanged: { multimodalOpen = false; modelGroupOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
-    onVisibleChanged: if (!visible) { multimodalOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
+    onTabChanged: { multimodalSettings.kind = ""; modelGroupOpen = false; requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
+    onVisibleChanged: if (!visible) { multimodalSettings.kind = ""; requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
     TapHandler {
         onPressedChanged: if (pressed && root.activeInlineScroll) {
             const target = root.activeInlineScroll
@@ -162,58 +236,287 @@ Item {
         }
     }
     ColumnLayout {
-        anchors.fill: parent; anchors.leftMargin: 40; anchors.rightMargin: 40; anchors.topMargin: 19; anchors.bottomMargin: 24; spacing: 0
+        anchors.fill: parent
+        anchors.leftMargin: root.width < 920 ? 24 : 40
+        anchors.rightMargin: root.width < 920 ? 24 : 40
+        anchors.topMargin: 19; anchors.bottomMargin: 24; spacing: 0
         RowLayout {
             Layout.fillWidth: true
+            spacing: 14
             Text { font.family: Theme.fontFamily; text: I18n.t("设置"); font.pixelSize: Theme.font(24, visible); font.weight: Font.Medium; color: Theme.ink }
             Item { Layout.fillWidth: true }
-            ActionButton { text: I18n.t("返回会话"); glyph: "arrow-left"; quiet: true; onClicked: root.back() }
-        }
-        Item {
-            id: settingsNav
-            Layout.topMargin: 30; Layout.fillWidth: true
-            implicitHeight: tabButtons.implicitHeight
-            property Item selectedButton: null
-            function syncTarget() {
-                let selected = null
-                for (let i = 0; i < tabItems.count; i++) {
-                    const button = tabItems.itemAt(i)
-                    if (button && button.modelData.id === root.tab) { selected = button; break }
+            Item {
+                id: searchBoxContainer
+                Layout.preferredWidth: Math.min(Theme.control(300), Math.max(Theme.control(180), root.width * 0.34))
+                implicitHeight: globalSearchField.implicitHeight
+                property var matches: []
+                property int activeIndex: 0
+                function updateMatches() {
+                    matches = SettingsRegistry.search(globalSearchField.text, backend.language === "en")
+                    activeIndex = 0
+                    if (matches.length > 0 && globalSearchField.activeFocus) {
+                        if (!searchPopup.opened) searchPopup.open()
+                    } else if (searchPopup.opened) {
+                        searchPopup.close()
+                    }
                 }
-                selectedButton = selected
-                if (selected) settingsNavScroll.contentX = Math.max(0,Math.min(Math.max(0,settingsNavScroll.contentWidth-settingsNavScroll.width),selected.x-(settingsNavScroll.width-selected.width)/2))
-            }
-            Component.onCompleted: Qt.callLater(syncTarget)
-            Connections { target: root; function onTabChanged() { settingsNav.syncTarget() } }
-            Flickable {
-                id: settingsNavScroll
-                anchors.fill: parent; contentWidth: tabButtons.implicitWidth; contentHeight: height
-                clip: true; boundsBehavior: Flickable.StopAtBounds
-            PidHighlight {
-                height: settingsNav.selectedButton ? settingsNav.selectedButton.height : 38
-                targetX: settingsNav.selectedButton ? settingsNav.selectedButton.x : 0
-                targetWidth: settingsNav.selectedButton ? settingsNav.selectedButton.width : 0
-            }
-            Row {
-                id: tabButtons; z: 1; spacing: 8
-                Repeater {
-                    id: tabItems
-                    model: [{id:0, title:I18n.t("账号与供应商")}, {id:1, title:I18n.t("API 代理服务")}, {id:3, title:"Agent"}, {id:5, title:I18n.t("外观")}, {id:6, title:I18n.t("关于")}]
-                    onItemAdded: Qt.callLater(settingsNav.syncTarget)
-                    ActionButton {
-                        required property var modelData
-                        objectName: "settingsTab_" + modelData.id
-                        text: modelData.title; quiet: true
-                        onClicked: root.tabSelected(modelData.id)
-                        background: Rectangle { radius: 7; color: parent.hovered && root.tab !== modelData.id ? Theme.hover : "transparent" }
+                InputField {
+                    id: globalSearchField
+                    objectName: "globalSettingsSearch"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    placeholderText: I18n.t("搜索设置项…")
+                    onTextChanged: searchBoxContainer.updateMatches()
+                    onActiveFocusChanged: {
+                        if (activeFocus && text.trim().length > 0) searchBoxContainer.updateMatches()
+                        else if (!activeFocus) Qt.callLater(() => { if (!globalSearchField.activeFocus && !searchList.activeFocus) searchPopup.close() })
+                    }
+                    Keys.onDownPressed: {
+                        if (searchBoxContainer.matches.length > 0) {
+                            searchBoxContainer.activeIndex = (searchBoxContainer.activeIndex + 1) % searchBoxContainer.matches.length
+                            if (!searchPopup.opened) searchPopup.open()
+                        }
+                    }
+                    Keys.onUpPressed: {
+                        if (searchBoxContainer.matches.length > 0) {
+                            searchBoxContainer.activeIndex = (searchBoxContainer.activeIndex - 1 + searchBoxContainer.matches.length) % searchBoxContainer.matches.length
+                        }
+                    }
+                    Keys.onReturnPressed: {
+                        if (searchBoxContainer.matches.length > 0) {
+                            root.navigateToSetting(searchBoxContainer.matches[searchBoxContainer.activeIndex].item)
+                        }
+                    }
+                    Keys.onEnterPressed: Keys.onReturnPressed(event)
+                    Keys.onEscapePressed: { text = ""; searchPopup.close() }
+                }
+                Popup {
+                    id: searchPopup
+                    objectName: "globalSettingsSearchPopup"
+                    y: globalSearchField.height + 6
+                    width: Math.max(searchBoxContainer.width, Theme.control(340))
+                    x: searchBoxContainer.width - width
+                    padding: 6
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    background: Rectangle {
+                        radius: 10
+                        color: Theme.surface
+                        border.color: Theme.line
+                    }
+                    contentItem: ListView {
+                        id: searchList
+                        implicitHeight: Math.min(contentHeight, Theme.control(340))
+                        clip: true
+                        spacing: 2
+                        model: searchBoxContainer.matches
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            objectName: "settingsSearchResult_" + modelData.id
+                            width: searchList.width
+                            implicitHeight: Math.max(44, srRow.implicitHeight + 14)
+                            leftPadding: 10; rightPadding: 10
+                            background: Rectangle {
+                                radius: 7
+                                color: (index === searchBoxContainer.activeIndex || parent.hovered) ? Theme.accentBg : "transparent"
+                            }
+                            contentItem: RowLayout {
+                                id: srRow
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    color: Theme.ink
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12, visible)
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: modelData.category
+                                    color: Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(10, visible)
+                                }
+                            }
+                            onClicked: root.navigateToSetting(modelData.item)
+                        }
                     }
                 }
             }
-            }
+            ActionButton { text: I18n.t("返回会话"); glyph: "arrow-left"; quiet: true; onClicked: root.back() }
         }
-        Rectangle { Layout.fillWidth: true; Layout.topMargin: 15; height: 1; color: Theme.line }
-        ScrollView {
-            id: settingsScroll; objectName: "settingsScroll"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 23
+        Rectangle { Layout.fillWidth: true; Layout.topMargin: 16; height: 1; color: Theme.line }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: root.width < 920 ? 16 : 24
+            Item {
+                id: settingsNav
+                Layout.preferredWidth: Math.round(Math.min(208, Math.max(156, (root.width < 920 ? 164 : 184) * Theme.fontScale)))
+                Layout.fillHeight: true
+                Layout.topMargin: 18
+                property Item selectedButton: null
+                property bool pendingSnap: true
+                function syncTarget() {
+                    let selected = null
+                    for (let i = 0; i < navItems.count; i++) {
+                        const row = navItems.itemAt(i)
+                        if (row && !row.modelData.header && row.modelData.id === root.tab) { selected = row; break }
+                    }
+                    selectedButton = selected
+                    if (selected && settingsNavScroll.height > 0) {
+                        const maxY = Math.max(0, settingsNavScroll.contentHeight - settingsNavScroll.height)
+                        const pad = 8
+                        const itemTop = selected.y - pad
+                        const itemBottom = selected.y + selected.height + pad
+                        const viewTop = settingsNavScroll.contentY
+                        const viewBottom = viewTop + settingsNavScroll.height
+                        if (itemTop < viewTop) {
+                            settingsNavScroll.contentY = Math.max(0, itemTop)
+                        } else if (itemBottom > viewBottom) {
+                            settingsNavScroll.contentY = Math.min(maxY, itemBottom - settingsNavScroll.height)
+                        }
+                    }
+                }
+                Component.onCompleted: Qt.callLater(syncTarget)
+                Connections {
+                    target: root
+                    function onTabChanged() {
+                        if (root.visible) settingsNav.pendingSnap = false
+                        settingsNav.syncTarget()
+                        if (settingsNav.pendingSnap) navHighlight.snap()
+                    }
+                    function onVisibleChanged() {
+                        settingsNav.pendingSnap = true
+                        if (!root.visible) return
+                        settingsNav.syncTarget()
+                        navHighlight.snap()
+                    }
+                }
+                Flickable {
+                    id: settingsNavScroll
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: navColumn.implicitHeight + 12
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    PidHighlight {
+                        id: navHighlight
+                        vertical: true
+                        targetX: 0
+                        targetY: settingsNav.selectedButton ? settingsNav.selectedButton.y : 0
+                        targetWidth: settingsNavScroll.width
+                        targetHeight: settingsNav.selectedButton ? settingsNav.selectedButton.height : 36
+                        onTargetYChanged: {
+                            if (settingsNav.pendingSnap && targetY >= 0 && settingsNav.selectedButton) {
+                                snap()
+                                if (targetY > 0 || root.tab === 10) settingsNav.pendingSnap = false
+                            }
+                        }
+                    }
+                    Column {
+                        id: navColumn
+                        z: 1
+                        width: settingsNavScroll.width
+                        spacing: 3
+                        Repeater {
+                            id: navItems
+                            model: [
+                                { header: true, title: I18n.t("基础") },
+                                { id: 10, title: I18n.t("常规") },
+                                { id: 5,  title: I18n.t("外观") },
+                                { id: 12, title: I18n.t("快捷键设置") },
+                                { id: 8,  title: I18n.t("桌宠与陪伴") },
+                                { id: 9,  title: I18n.t("消息接入") },
+                                { header: true, title: I18n.t("模型与能力") },
+                                { id: 0,  title: I18n.t("模型与供应商") },
+                                { id: 13, title: I18n.t("多模态能力") },
+                                { id: 14, title: I18n.t("长期记忆（QuoteMem）") },
+                                { id: 15, title: I18n.t("Database") },
+                                { id: 11, title: I18n.t("本地能力与环境") },
+                                { id: 1,  title: I18n.t("API 代理服务") },
+                                { id: 3,  title: I18n.t("权限与工具") },
+                                { header: true, title: I18n.t("扩展与系统") },
+                                { id: 7,  title: I18n.t("插件 (Widgets)") },
+                                { id: 4,  title: I18n.t("内核与高级") },
+                                { id: 6,  title: I18n.t("关于与更新") }
+                            ]
+                            onItemAdded: Qt.callLater(settingsNav.syncTarget)
+                            Item {
+                                id: navEntry
+                                required property var modelData
+                                required property int index
+                                width: navColumn.width
+                                height: modelData.header ? Math.round((index === 0 ? 24 : 38) * Theme.fontScale) : Math.round(35 * Theme.fontScale)
+                                RowLayout {
+                                    visible: !!navEntry.modelData.header
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 2
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 2
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 5
+                                    spacing: 8
+                                    Rectangle {
+                                        implicitWidth: groupLabel.implicitWidth + 12
+                                        implicitHeight: Math.round(19 * Theme.fontScale)
+                                        Layout.alignment: Qt.AlignVCenter
+                                        radius: 4
+                                        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.045)
+                                        border.width: 1
+                                        border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+                                        Text {
+                                            id: groupLabel
+                                            anchors.centerIn: parent
+                                            text: navEntry.modelData.title
+                                            color: Theme.muted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.font(10.5, visible)
+                                            font.weight: Font.Medium
+                                            font.letterSpacing: 0.5
+                                        }
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 1
+                                        Layout.alignment: Qt.AlignVCenter
+                                        color: Theme.line
+                                    }
+                                }
+                                AbstractButton {
+                                    visible: !navEntry.modelData.header
+                                    objectName: navEntry.modelData.header ? "" : ("settingsTab_" + navEntry.modelData.id)
+                                    anchors.fill: parent
+                                    text: navEntry.modelData.title
+                                    hoverEnabled: true
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: text
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    onClicked: root.tabSelected(navEntry.modelData.id)
+                                    background: Rectangle {
+                                        radius: 7
+                                        color: parent.hovered && root.tab !== navEntry.modelData.id ? Theme.hover : "transparent"
+                                    }
+                                    contentItem: Text {
+                                        leftPadding: 14
+                                        rightPadding: 10
+                                        text: navEntry.modelData.title
+                                        color: root.tab === navEntry.modelData.id ? Theme.accent : Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12.5, visible)
+                                        font.weight: root.tab === navEntry.modelData.id ? Font.DemiBold : Font.Normal
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { Layout.fillHeight: true; Layout.topMargin: 12; width: 1; color: Theme.line }
+            ScrollView {
+                id: settingsScroll; objectName: "settingsScroll"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 18
             Connections { target: root; function onTabChanged() { settingsScroll.contentItem.contentY = 0 } }
             contentWidth: availableWidth; clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -240,16 +543,9 @@ Item {
 
                 Column {
                     visible: root.tab === 0 && !root.modelGroupOpen; width: parent.width; spacing: 18
-                    MultimodalSettings {
-                        id: multimodalSettings
-                        width: parent.width; expanded: root.multimodalOpen
-                        onOpenRequested: { root.multimodalOpen = true; settingsScroll.contentItem.contentY = 0 }
-                        onBackRequested: { root.multimodalOpen = false; settingsScroll.contentItem.contentY = 0 }
-                        onRouteChanged: settingsScroll.contentItem.contentY = 0
-                    }
                     ItemDelegate {
                         objectName: "modelGroupSettingsEntry"
-                        visible: !root.multimodalOpen; width: parent.width
+                        width: parent.width
                         implicitHeight: Math.max(60, groupEntry.implicitHeight + 28)
                         leftPadding: 20; rightPadding: 20
                         background: Rectangle { radius: 10; color: parent.hovered ? Theme.hover : Theme.surface; border.color: Theme.line }
@@ -266,8 +562,26 @@ Item {
                         }
                         onClicked: root.openModelGroup(true)
                     }
+                    ItemDelegate {
+                        objectName: "providersModelMappingsEntry"
+                        width: parent.width
+                        implicitHeight: Math.max(58, mapEntry.implicitHeight + 24)
+                        leftPadding: 20; rightPadding: 20
+                        background: Rectangle { radius: 10; color: parent.hovered ? Theme.hover : Theme.surface; border.color: Theme.line }
+                        contentItem: RowLayout {
+                            id: mapEntry; spacing: 12
+                            Glyph { name: "sliders"; color: Theme.muted; Layout.preferredWidth: Theme.icon(18); Layout.preferredHeight: Theme.icon(18) }
+                            Text { text: I18n.t("模型映射与参数"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14) }
+                            Text { Layout.fillWidth: true; text: I18n.t("思考档位、上下文窗口、视觉开关与别名"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); elide: Text.ElideRight }
+                            Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
+                        }
+                        onClicked: {
+                            root.tabSelected(1)
+                            root.scrollToObjectName("proxyMappingsSection")
+                        }
+                    }
                     ProviderPluginsSection {
-                        visible: !root.multimodalOpen; width: parent.width
+                        width: parent.width
                         onAccountOpened: card => {
                             const flick = settingsScroll.contentItem
                             const position = card.mapToItem(flick, 0, 0).y
@@ -279,7 +593,6 @@ Item {
                     }
                     SectionCard {
                         objectName: "commonProvidersSection"
-                        visible: !root.multimodalOpen
                         width: parent.width
                         ColumnLayout {
                             id: commonProviderContent
@@ -303,7 +616,6 @@ Item {
                     }
                     SectionCard {
                         objectName: "apiProvidersSection"
-                        visible: !root.multimodalOpen
                         width: parent.width
                         ColumnLayout { id: apiProviderContent; width: parent.width; spacing: 18
                             RowLayout { Layout.fillWidth: true
@@ -322,6 +634,21 @@ Item {
                             }
                         }
                     }
+                    ItemDelegate {
+                        objectName: "providersRequestHeadersEntry"
+                        width: parent.width
+                        implicitHeight: Math.max(58, reqEntry.implicitHeight + 24)
+                        leftPadding: 20; rightPadding: 20
+                        background: Rectangle { radius: 10; color: parent.hovered ? Theme.hover : Theme.surface; border.color: Theme.line }
+                        contentItem: RowLayout {
+                            id: reqEntry; spacing: 12
+                            Glyph { name: "sliders"; color: Theme.muted; Layout.preferredWidth: Theme.icon(18); Layout.preferredHeight: Theme.icon(18) }
+                            Text { text: I18n.t("自定义请求头"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14) }
+                            Text { Layout.fillWidth: true; text: I18n.t("配置 User-Agent 与全局 HTTP 请求头"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); elide: Text.ElideRight }
+                            Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
+                        }
+                        onClicked: root.openRequestHeaders()
+                    }
 
                 }
                 Loader {
@@ -329,6 +656,14 @@ Item {
                     active: root.tab === 0 && root.modelGroupOpen
                     visible: active
                     sourceComponent: ModelGroupSettings { onBackRequested: root.openModelGroup(false) }
+                }
+
+                MultimodalSettings {
+                    id: multimodalSettings
+                    visible: root.tab === 13
+                    width: parent.width
+                    expanded: root.tab === 13
+                    onRouteChanged: settingsScroll.contentItem.contentY = 0
                 }
 
                 ApiProxySettings { visible: root.tab === 1; width: parent.width }
@@ -420,11 +755,172 @@ Item {
                     }
                 }
 
-                AgentPage { id: agentPage; visible: root.tab === 3; width: parent.width; availableHeight: settingsScroll.availableHeight; onNavigated: Qt.callLater(() => settingsScroll.contentItem.contentY = 0) }
+                // tab 10: 常规
+                Loader {
+                    id: generalTabLoader
+                    objectName: "generalTabLoader"
+                    width: parent.width
+                    active: root.tab === 10
+                    visible: root.tab === 10
+                    onLoaded: active = true
+                    sourceComponent: DesktopSettings {
+                        width: parent ? parent.width : 0
+                        section: "general"
+                        onRequestHeadersRequested: root.openRequestHeaders()
+                    }
+                }
+
+                Loader {
+                    objectName: "databaseTabLoader"
+                    width: parent.width
+                    active: root.tab === 15
+                    visible: active
+                    sourceComponent: DatabaseSettings { width: parent ? parent.width : 0 }
+                }
+
+                Loader {
+                    objectName: "quoteMemTabLoader"
+                    width: parent.width
+                    active: root.tab === 14
+                    visible: active
+                    sourceComponent: QuoteMemSettings {
+                        width: parent ? parent.width : 0
+                        onOpenEmbeddingSettings: root.openMultimodalCategory("embedding")
+                    }
+                }
+
+                // tab 11: 本地能力与环境
+                Loader {
+                    id: environmentTabLoader
+                    objectName: "environmentTabLoader"
+                    width: parent.width
+                    active: root.tab === 11
+                    visible: root.tab === 11
+                    onLoaded: active = true
+                    sourceComponent: DesktopSettings {
+                        width: parent ? parent.width : 0
+                        section: "environment"
+                        onRequestHeadersRequested: root.openRequestHeaders()
+                    }
+                }
+
+                // tab 3: 权限与工具
+                Loader {
+                    id: toolsAgentLoader
+                    objectName: "toolsAgentTabLoader"
+                    width: parent.width
+                    active: root.tab === 3
+                    visible: root.tab === 3
+                    onLoaded: active = true
+                    sourceComponent: AgentPage {
+                        width: parent ? parent.width : 0
+                        section: "tools"
+                        availableHeight: settingsScroll.availableHeight
+                        onNavigated: Qt.callLater(() => settingsScroll.contentItem.contentY = 0)
+                    }
+                }
+
+                // tab 4: 内核与高级 (Pi kernel + Windows Shell / Log retention / Custom request headers)
+                Column {
+                    width: parent.width
+                    visible: root.tab === 4 && !root.requestHeadersOpen
+                    spacing: 18
+                    Loader {
+                        id: kernelAgentLoader
+                        objectName: "kernelAgentTabLoader"
+                        width: parent.width
+                        active: root.tab === 4
+                        onLoaded: active = true
+                        sourceComponent: AgentPage {
+                            width: parent ? parent.width : 0
+                            section: "kernel"
+                            availableHeight: settingsScroll.availableHeight
+                            onNavigated: Qt.callLater(() => settingsScroll.contentItem.contentY = 0)
+                        }
+                    }
+                    Loader {
+                        id: advancedDesktopTabLoader
+                        objectName: "advancedDesktopTabLoader"
+                        width: parent.width
+                        active: root.tab === 4
+                        onLoaded: active = true
+                        sourceComponent: DesktopSettings {
+                            width: parent ? parent.width : 0
+                            section: "advanced"
+                            onRequestHeadersRequested: root.requestHeadersOpen = true
+                        }
+                    }
+                }
+
+                // Custom request headers sub-view
+                Column {
+                    objectName: "customRequestsPage"
+                    width: parent.width
+                    visible: root.tab === 4 && root.requestHeadersOpen
+                    spacing: 14
+                    RowLayout {
+                        width: parent.width; spacing: 8
+                        ActionButton { objectName: "backFromRequestHeaders"; text: I18n.t("内核与高级"); glyph: "arrow-left"; quiet: true; onClicked: root.requestHeadersOpen = false }
+                        Glyph { name: "chevron-right"; width: Theme.icon(13); height: Theme.icon(13) }
+                        Text { Layout.fillWidth: true; text: I18n.t("自定义请求"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.Medium; elide: Text.ElideRight }
+                    }
+                    RequestHeadersSettings { width: parent.width }
+                }
+
+                // tab 7: 插件 (Widgets)
+                Loader {
+                    id: pluginsTabLoader
+                    objectName: "pluginsTabLoader"
+                    width: parent.width
+                    height: visible ? settingsScroll.availableHeight : 0
+                    active: root.tab === 7
+                    visible: root.tab === 7
+                    onLoaded: {
+                        active = true
+                        if (root.pendingPluginId) {
+                            item.selectedId = root.pendingPluginId
+                            root.pendingPluginId = ""
+                        }
+                        if (root.pendingPluginImport) {
+                            root.pendingPluginImport = false
+                            Qt.callLater(() => item.openImport())
+                        }
+                    }
+                    sourceComponent: DesktopPluginsPage {
+                        width: parent ? parent.width : 0
+                        height: settingsScroll.availableHeight
+                    }
+                }
+
+                // tab 8: 桌宠与陪伴
+                Loader {
+                    objectName: "petCompanionTabLoader"
+                    width: parent.width
+                    active: root.tab === 8
+                    visible: active
+                    sourceComponent: PetCompanionSettings { width: parent ? parent.width : 0 }
+                }
+
+                // tab 9: 消息接入
+                Loader {
+                    objectName: "imBotTabLoader"
+                    width: parent.width
+                    height: active ? settingsScroll.availableHeight : 0
+                    active: root.tab === 9
+                    visible: active
+                    sourceComponent: ImBotSettings { width: parent ? parent.width : 0; height: settingsScroll.availableHeight; availableHeight: settingsScroll.availableHeight }
+                }
 
                 AppearanceSettings { visible: root.tab === 5; width: parent.width }
+                ShortcutsSettings {
+                    visible: root.tab === 12
+                    width: parent.width
+                    onOpenAppearance: root.tabSelected(5)
+                    onOpenTranscription: root.openTranscriptionSettings()
+                }
                 AboutPage { visible: root.tab === 6; width: parent.width }
                 Item { visible: !root.widgetSettingsOpen; width: 1; height: 12 }
+            }
             }
         }
     }

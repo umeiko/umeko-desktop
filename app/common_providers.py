@@ -1,9 +1,38 @@
 """Curated Key-only accounts; user names never change upstream model IDs."""
 import copy
 import json
+import os
 import re
+import threading
 import uuid
-from PySide6.QtCore import Property, Slot
+from PySide6.QtCore import Property, QTimer, Slot
+
+from .provider_models import fetch_available_models
+
+
+def _resolve_synced_models(preset, temp_provider, request_headers):
+    preset_models = copy.deepcopy(preset['models'])
+    try:
+        discovered = fetch_available_models(
+            temp_provider,
+            kind='chat',
+            request_headers=request_headers,
+            timeout=6,
+        )
+    except Exception:
+        return preset_models
+    if not discovered:
+        return preset_models
+    remote_by_id = {m['upstream']: m for m in discovered if isinstance(m, dict) and m.get('upstream')}
+    if not remote_by_id:
+        return preset_models
+    preset_by_id = {m['upstream']: m for m in preset_models}
+    merged = [preset_by_id[m['upstream']] for m in preset_models if m['upstream'] in remote_by_id]
+    for model in discovered:
+        upstream = model.get('upstream') if isinstance(model, dict) else None
+        if upstream and upstream not in preset_by_id:
+            merged.append(copy.deepcopy(model))
+    return merged[:40] if merged else preset_models
 
 
 class CommonProvidersMixin:
@@ -13,7 +42,8 @@ class CommonProvidersMixin:
 
     @Slot(str, str, str, result=bool)
     @Slot(str, str, str, str, result=bool)
-    def addCommonProvider(self, preset_id, key, alias, region='cn'):
+    @Slot(str, str, str, str, bool, result=bool)
+    def addCommonProvider(self, preset_id, key, alias, region='cn', sync_models=False):
         try:
             preset = next((p for p in self.commonProviders if p['id'] == preset_id), None)
             if not preset:
@@ -42,7 +72,16 @@ class CommonProvidersMixin:
                     number += 1
                     name = preset['name'] + '(' + str(number) + ')'
             taken = {m['alias'] for p in providers for m in p['models']}
-            models = copy.deepcopy(preset['models'])
+            if sync_models:
+                temp_provider = {
+                    'api': preset['api'],
+                    'baseUrl': preset['baseUrl'],
+                    'key': key,
+                    'proxy': self.store.data.get('proxy'),
+                }
+                models = _resolve_synced_models(preset, temp_provider, self.store.data.get('requestHeaders'))
+            else:
+                models = copy.deepcopy(preset['models'])
             for model in models:
                 model['alias'] = model['upstream']
                 index = 2
@@ -63,3 +102,75 @@ class CommonProvidersMixin:
         except (ValueError, OSError, KeyError) as error:
             self.toast.emit(str(error))
             return False
+
+    @Slot(str)
+    def syncCommonProviderModelsAsync(self, provider_id):
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen' and not os.environ.get('UMEKO_FORCE_MODEL_SYNC'):
+            return
+        provider = self.gateway.provider(provider_id)
+        if not provider or provider.get('api') not in ('openai', 'anthropic') or not provider.get('key'):
+            return
+        preset_id = provider.get('presetId', '')
+        region = provider.get('presetRegion', 'cn')
+        preset = next((p for p in self.commonProviders if p['id'] == preset_id), None)
+        if not preset:
+            return
+        if region == 'international' and preset.get('international'):
+            preset = {**preset, **preset['international']}
+        temp_provider = {
+            'api': provider['api'],
+            'baseUrl': provider['baseUrl'],
+            'key': provider['key'],
+            'proxy': provider.get('proxy') or self.store.data.get('proxy'),
+        }
+        request_headers = copy.deepcopy(self.store.data.get('requestHeaders'))
+
+        def worker():
+            try:
+                discovered = fetch_available_models(
+                    temp_provider,
+                    kind='chat',
+                    request_headers=request_headers,
+                    timeout=6,
+                )
+            except Exception:
+                return
+            if not discovered:
+                return
+            preset_models = copy.deepcopy(preset['models'])
+            remote_by_id = {m['upstream']: m for m in discovered if isinstance(m, dict) and m.get('upstream')}
+            if not remote_by_id:
+                return
+            preset_by_id = {m['upstream']: m for m in preset_models}
+            merged = [preset_by_id[m['upstream']] for m in preset_models if m['upstream'] in remote_by_id]
+            for model in discovered:
+                upstream = model.get('upstream') if isinstance(model, dict) else None
+                if upstream and upstream not in preset_by_id:
+                    merged.append(copy.deepcopy(model))
+            merged = merged[:40]
+            if not merged:
+                return
+
+            def apply_synced():
+                current = self.gateway.provider(provider_id)
+                if not current or self._models_busy(provider_id):
+                    return
+                existing_upstreams = [m['upstream'] for m in current.get('models', [])]
+                next_upstreams = [m['upstream'] for m in merged]
+                if existing_upstreams == next_upstreams:
+                    return
+                taken = {m['alias'] for p in self.store.data['providers'] if p['id'] != provider_id for m in p['models']}
+                rows = copy.deepcopy(merged)
+                for model in rows:
+                    model['alias'] = model['upstream']
+                    index = 2
+                    while model['alias'] in taken:
+                        model['alias'] = model['upstream'] + '-' + str(index)
+                        index += 1
+                    taken.add(model['alias'])
+                if self.saveProvider(provider_id, current['name'], current['api'], current['baseUrl'], '', json.dumps(rows)):
+                    self.toast.emit(f"已从官方接口同步 {len(rows)} 个可用模型")
+
+            QTimer.singleShot(0, apply_synced)
+
+        threading.Thread(target=worker, daemon=True).start()

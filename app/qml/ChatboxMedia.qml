@@ -43,6 +43,8 @@ Column {
             Behavior on color { ColorAnimation { duration: 110 } }
             TextMetrics { id: nameSize; font: filename.font; text: filename.text }
             function open() {
+                // A copy of a server file: open the server file itself (fresh copy, host:path title).
+                if (item.source === "remote" && root.Window.window) { root.Window.window.previewChatImage(item, root.items); return }
                 if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item, root.dataSource)
                 else if (previewable && root.Window.window) root.Window.window.previewChatDocument(
                     sheet ? Object.assign({}, item, {kind:"xlsx"}) : item, "", root.selectionController?.dataSource)
@@ -105,8 +107,8 @@ Column {
                         anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: mouse => { if (mouse.button === Qt.RightButton) contextMenu.popup(mouse.x, mouse.y); else card.open() }
                     }
-                    HoverTip { objectName: "chatboxTip_" + card.key; active: headerArea.interactionHovered && !headerArea.pressed && !contextMenu.visible; heading: card.item.title || card.item.name || ""; text: [card.item.path, card.item.caption, card.item.previewNote].filter(value => !!value).join("\n") }
-                    Accessible.role: Accessible.Button; Accessible.name: card.item.title || card.item.name || I18n.t("文件"); Accessible.description: card.item.path || ""
+                    HoverTip { objectName: "chatboxTip_" + card.key; active: headerArea.interactionHovered && !headerArea.pressed && !contextMenu.visible; heading: card.item.title || card.item.name || ""; text: [card.item.display || card.item.path, card.item.caption, card.item.previewNote].filter(value => !!value).join("\n") }
+                    Accessible.role: Accessible.Button; Accessible.name: card.item.title || card.item.name || I18n.t("文件"); Accessible.description: card.item.display || card.item.path || ""
                 }
                 Loader {
                     active: card.inlineAudio

@@ -300,6 +300,42 @@ def check_margin(width):
         check_removal("margin", "composerAttachments", count)
 
 
+def check_uploading(label, row_name, items, notify, can_send):
+    """Remote project (B2): chips still uploading to the server wrap like the others, say
+    「上传中…」, and sending waits until every upload has finished. A terminal chip is never
+    uploaded and never blocks sending."""
+    for index, item in enumerate(items):
+        if item.get("kind") != "terminal" and index % 2 == 0:
+            item.update(uploading=True, source="local", localPath=item["path"])
+    notify()
+    count = len(items)
+    wait(lambda: find(row_name) is not None and len(buttons(find(row_name))) == count, f"{label}: {count} uploading chips")
+    QTest.qWait(120)
+    row = find(row_name)
+    chips = buttons(row)
+    tops = {round(b.mapToItem(row, QPointF(0, 0)).y() + row.property("contentY")) for b in chips}
+    assert len(tops) >= 2, f"{label}: {count} chips did not wrap ({len(tops)} row)"
+    assert all(horizontally_inside(b, row) for b in chips), f"{label}: a chip runs past the right edge"
+    names = {}
+    for b in chips:
+        chip = b.parentItem()
+        names[evaluate(chip, "modelData.id")] = (evaluate(chip, "attachmentName.text"), round(float(chip.property("opacity")), 2))
+    for item in items:
+        text, opacity = names[item["id"]]
+        if item.get("uploading"):
+            assert text == item["name"] + " · 上传中…" and opacity == 0.65, (label, item["name"], text, opacity)
+        else:
+            assert text == item["name"] and opacity == 1, (label, item["name"], text, opacity)
+    assert not can_send(), f"{label}: send is possible while attachments upload"
+    for item in items:
+        if item.pop("uploading", None):
+            item.update(path="/home/umeko-dev/.local/share/umeko/attachments/key-1/0123456789ab/" + item["name"])
+    notify()
+    wait(can_send, f"{label}: send stays blocked after the uploads finished")
+    wait(lambda: all(" · 上传中…" not in evaluate(b.parentItem(), "attachmentName.text") for b in buttons(find(row_name))),
+         f"{label}: a finished upload still says 上传中")
+
+
 results = []
 try:
     QTest.qWait(300)
@@ -326,6 +362,18 @@ try:
         check_terminal(width)
         check_large_paste(width)
         check_margin(width)
+        # Remote project uploads (B2): six images, a terminal and a large paste, half uploading.
+        assert backend.addAttachments(json.dumps(urls[:6]))
+        backend._view.attachments.append({**terminal_attachment(dict(terminalId="terminal-ID-aabbccddeeff", name="dev-linux",
+                                                                       initialFolder="proj")), "id": "terminal-upload"})
+        backend.attachmentsChanged.emit()
+        prompt_input = find("promptInput")
+        prompt_input.setProperty("text", "看看这些文件")
+        send = find("sendButton")
+        check_uploading(f"main {width}", "composerAttachments", backend._view.attachments, backend.attachmentsChanged.emit,
+                        lambda: not send.property("disabled"))
+        prompt_input.setProperty("text", "")
+        check_removal("main uploading", "composerAttachments", 7)
 
         # Side chat.
         backend.desktopPlugins.openPage("side-chat")
@@ -339,6 +387,13 @@ try:
             heights[count] = check_surface("side", "sideComposerAttachments", "sidePromptInput", None, count, single)
         results.append(("side", width, heights))
         check_removal("side", "sideComposerAttachments", 8)
+        assert backend.sideChat.addAttachments(json.dumps(urls[:6]))
+        side_input = find("sidePromptInput")
+        side_input.setProperty("text", "看看这些文件")
+        check_uploading(f"side {width}", "sideComposerAttachments", backend.sideChat._state(backend._view).attachments,
+                        backend.sideChat.changed.emit, lambda: evaluate(find("sidePromptInput"), "root.canSubmit"))
+        side_input.setProperty("text", "")
+        check_removal("side uploading", "sideComposerAttachments", 6)
         evaluate(window, "toggleSideChat()")
         wait(lambda: find("sidePromptInput") is None, "side chat closed")
         QTest.qWait(300)

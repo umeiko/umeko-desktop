@@ -87,14 +87,29 @@ PidPopup {
             contentItem: Text { text: roleSlot.displayText; color: Theme.ink; font: roleSlot.font; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
             indicator: Glyph { name: "chevron-down"; color: Theme.muted; width: Theme.icon(14); height: width; x: roleSlot.width - width - 12; y: (roleSlot.height - height) / 2 }
             background: Rectangle { radius: 8; color: Theme.bg; border.color: roleSlot.activeFocus ? Theme.accent : Theme.line }
+            popup: Popup {
+                y: roleSlot.height + 4; width: roleSlot.width; padding: 5
+                implicitHeight: Math.min(280, roleSlotList.contentHeight + 10)
+                background: Rectangle { radius: 8; color: Theme.surface; border.color: Theme.line }
+                contentItem: ListView {
+                    id: roleSlotList
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    implicitHeight: contentHeight
+                    model: roleSlot.popup.visible ? roleSlot.delegateModel : null
+                    currentIndex: roleSlot.highlightedIndex
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                }
+            }
             delegate: ItemDelegate {
                 id: roleDelegate
                 required property int index
-                width: roleSlot.width
+                width: roleSlot.width - 10
+                height: Math.max(Theme.control(36), font.pixelSize + 14)
                 text: (index + 1) + " · " + I18n.t(Character.role(index).name || "")
                 highlighted: roleSlot.highlightedIndex === index
-                contentItem: Text { font.family: Theme.fontFamily; text: roleDelegate.text; color: Theme.ink; font.pixelSize: Theme.font(12, visible); verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: roleDelegate.highlighted ? Theme.accentBg : Theme.surface }
+                contentItem: Text { font.family: Theme.fontFamily; text: roleDelegate.text; color: Theme.ink; font.pixelSize: Theme.font(12, visible); verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                background: Rectangle { radius: 5; color: roleDelegate.highlighted ? Theme.accentBg : "transparent" }
             }
         }
         Flickable {
@@ -153,6 +168,7 @@ PidPopup {
             ActionButton { objectName: "resetSubagentCharacter"; visible: root.roleMode; text: I18n.t("恢复此槽位默认形象"); quiet: true; onClicked: backend.selectSubagentCharacter(roleSlot.currentIndex, "") }
             ActionButton { objectName: "exportCharacterSkill"; visible: !root.roleMode; text: I18n.t("制作角色 Skill"); glyph: "download"; quiet: true; onClicked: { skillPicker.selectedFile = String(skillPicker.currentFolder) + "/create-umeko-character.zip"; skillPicker.open() } }
             Item { Layout.fillWidth: true }
+            ActionButton { objectName: "openCharacterSkinCatalogButton"; visible: !root.roleMode; text: I18n.t("皮肤商店…"); glyph: "widget-market"; onClicked: backend.desktopPlugins.pet.openSkinCatalog("character") }
             ActionButton { objectName: "importCharacterButton"; visible: !root.roleMode; text: I18n.t("导入人设包"); glyph: "plus"; onClicked: importPicker.open() }
         }
     }

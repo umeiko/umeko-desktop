@@ -18,7 +18,15 @@ from uuid import uuid4
 from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
+from .briefing_video import local_video_tools, narrators, render_video
 from .document_preview import DocumentPreview, document_kind
+from .cowork_briefing import (
+    BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, BRIEFING_VIDEO_LENGTHS, add_briefing_source, briefing_output_name,
+    briefing_task_prompt, build_scheduled_wake_message, ensure_sources_file,
+    get_briefing_schedule, list_briefing_sources, remove_briefing_source,
+    save_briefing_schedule, schedule_spec_payload, toggle_briefing_source,
+    update_briefing_source, valid_briefing_options,
+)
 from .cowork_catalog import WORKSPACE_ROLES
 from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
                                document_task_prompt, translation_paths, translation_ready)
@@ -29,6 +37,7 @@ from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_qui
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
 from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
+from .voice_cloning import QWEN_LANGUAGES
 from .webview import configuration
 
 
@@ -139,6 +148,7 @@ def valid_options(kind, options):
 class CoworkStudy(QObject):
     changed = Signal()
     imageRequest = Signal(object)
+    briefingPhaseChanged = Signal(str, str)
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -147,6 +157,9 @@ class CoworkStudy(QObject):
         self._states = OrderedDict()
         self._pending = {}
         self._document_turns = {}
+        self._schedule_requests = {}
+        self._schedule_bootstrapping = set()
+        self._schedule_signal_connected = False
         self._translation_installed = translation_ready(translation_paths(assets=self.b.localCapabilities))
         self._imports = {}
         self._refreshes = {}
@@ -164,6 +177,8 @@ class CoworkStudy(QObject):
         self.b.jobDone.connect(self._on_import)
         self.b.jobDone.connect(self._on_refresh)
         self.b.jobDone.connect(self._on_presentation)
+        self.b.jobDone.connect(self._on_briefing_video)
+        self.briefingPhaseChanged.connect(self._set_briefing_phase, Qt.QueuedConnection)
         self.b._pool.event.connect(self._on_agent_event)
 
     def _text(self, zh, en):
@@ -181,6 +196,34 @@ class CoworkStudy(QObject):
     def workspaceType(self):
         return self.cowork.profiles.get(self.instanceId, {}).get('typeId', '')
 
+    @Slot(result='QVariantMap')
+    def briefingVideoOptions(self):
+        tools = local_video_tools()
+        return {'voices': narrators(self.b.store.data), 'supported': hyperframes_supported(),
+                'hasEncoder': bool(tools['ffmpeg'] and tools['ffprobe']), 'hasBrowser': bool(tools['browser']),
+                'installed': bool(self.b.localCapabilities.paths('hyperframes'))}
+
+    @Property(bool, notify=changed)
+    def renderingBriefingVideo(self):
+        return bool(self._document_turns.get(self.instanceId, {}).get('rendering'))
+
+    @Property(str, notify=changed)
+    def briefingVideoPhase(self):
+        return self._document_turns.get(self.instanceId, {}).get('phase', '')
+
+    @Slot(str, str)
+    def _set_briefing_phase(self, identifier, phase):
+        turn = self._document_turns.get(identifier)
+        if turn and turn.get('rendering'):
+            turn['phase'] = phase
+            self.changed.emit()
+
+    @Slot()
+    def cancelBriefingVideo(self):
+        turn = self._document_turns.get(self.instanceId, {})
+        if turn.get('rendering'):
+            turn['video']['cancelled'].set()
+
     @Property('QVariantMap', notify=changed)
     def workspaceRole(self):
         role = self.cowork.categories.get(self.workspaceType)
@@ -189,6 +232,273 @@ class CoworkStudy(QObject):
     @Property(bool, notify=changed)
     def translationReady(self):
         return translation_ready(translation_paths(assets=self.b.localCapabilities))
+
+    @Property('QVariantList', notify=changed)
+    def briefingSources(self):
+        if self.workspaceType != 'briefing':
+            return []
+        return self._current(lambda workspace: list_briefing_sources(workspace, self.b.root)) or []
+
+    @Slot(str, bool)
+    def toggleBriefingSource(self, source_id, enabled):
+        if self.workspaceType != 'briefing':
+            return
+        self._current(lambda workspace: toggle_briefing_source(workspace, self.b.root, str(source_id or ''), bool(enabled)))
+        self.changed.emit()
+
+    @Slot(str, str, str, str, str, result=str)
+    def addBriefingSource(self, name, kind, url, repo, category):
+        if self.workspaceType != 'briefing':
+            return self._text('当前角色不支持添加信息源', 'Briefing sources are unavailable for this role')
+        result = self._current(
+            lambda workspace: add_briefing_source(workspace, self.b.root, name, kind, url, repo, category)
+        )
+        if not result:
+            return self._text('工作区尚未就绪', 'Workspace is not ready')
+        ok, err = result
+        if ok:
+            self.changed.emit()
+            return ''
+        parts = err.split(' / ', 1)
+        return self._text(parts[0], parts[1] if len(parts) > 1 else parts[0])
+
+    @Slot(str, str, str, str, str, str, result=str)
+    def updateBriefingSource(self, source_id, name, kind, url, repo, category):
+        if self.workspaceType != 'briefing':
+            return self._text('当前角色不支持编辑信息源', 'Briefing sources are unavailable for this role')
+        result = self._current(
+            lambda workspace: update_briefing_source(workspace, self.b.root, source_id, name, kind, url, repo, category)
+        )
+        if not result:
+            return self._text('工作区尚未就绪', 'Workspace is not ready')
+        ok, err = result
+        if ok:
+            self.changed.emit()
+            return ''
+        parts = err.split(' / ', 1)
+        return self._text(parts[0], parts[1] if len(parts) > 1 else parts[0])
+
+    @Slot(str)
+    def removeBriefingSource(self, source_id):
+        if self.workspaceType != 'briefing':
+            return
+        self._current(lambda workspace: remove_briefing_source(workspace, self.b.root, str(source_id or '')))
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def openBriefingScheduleWidget(self):
+        plugins = self.b.desktopPlugins
+        if not plugins.enabled('scheduled-tasks'):
+            self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
+                         'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+            return False
+        if not plugins.openPage('scheduled-tasks'):
+            self._notify('当前会话暂无法打开定时任务面板', 'Could not open Scheduled Tasks right now')
+            return False
+        return True
+
+    @Property('QVariantMap', notify=changed)
+    def briefingSchedule(self):
+        if self.workspaceType != 'briefing':
+            return {}
+        return self._current(lambda workspace: get_briefing_schedule(workspace, self.b.root)) or {}
+
+    def _connect_schedule_signal(self):
+        if self._schedule_signal_connected:
+            return
+        plugins = getattr(self.b, '_desktop_plugins', None)
+        if plugins is not None:
+            plugins.response.connect(self._on_briefing_schedule_response)
+            self._schedule_signal_connected = True
+
+    def _record_session_snapshot(self, record):
+        return {
+            'token': record.key,
+            'id': record.id,
+            'workspace': record.workspace,
+            'title': record.title,
+            'busy': record.busy,
+            'messages': [],
+            'leafId': getattr(record, 'search_leaf', ''),
+        }
+
+    def _ensure_default_briefing_schedule(self, workspace):
+        record = self.b._view
+        if (self.b._closing or self.workspaceType != 'briefing' or not record or record.history_only
+                or record.cowork != self.instanceId):
+            return
+        plugins = getattr(self.b, '_desktop_plugins', None)
+        if plugins is None or not plugins.enabled('scheduled-tasks'):
+            return
+        sched = get_briefing_schedule(workspace, self.b.root)
+        if not sched['enabled'] or sched['initialized'] or sched['task_id']:
+            return
+        ws_key = str(workspace)
+        if ws_key in self._schedule_bootstrapping:
+            return
+        self._schedule_bootstrapping.add(ws_key)
+        if not self._dispatch_briefing_schedule(workspace, record, sched, action='create', silent=True):
+            self._schedule_bootstrapping.discard(ws_key)
+
+    def cleanup_briefing_schedule(self, role):
+        if not isinstance(role, dict) or role.get('typeId') != 'briefing':
+            return
+        study_dir = role.get('studyFolder') or ''
+        if not study_dir:
+            return
+        try:
+            base = Path(role.get('workspace') or self.cowork.default_workspace(role['id'])).resolve(strict=True)
+            workspace = base / study_dir
+            if not workspace.is_dir() or workspace.resolve() != workspace:
+                return
+            sources_path = workspace / 'sources.json'
+            if not sources_path.is_file():
+                return
+            data = json.loads(sources_path.read_text(encoding='utf-8'))
+            task_id = str((data.get('schedule') or {}).get('task_id') or '').strip()
+            if not task_id:
+                return
+            plugins = getattr(self.b, '_desktop_plugins', None)
+            if plugins is None or not plugins.enabled('scheduled-tasks'):
+                return
+            plugins.call_for('scheduled-tasks', 'delete', json.dumps({'task_id': task_id}, ensure_ascii=False))
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            pass
+
+    def _dispatch_briefing_schedule(self, workspace, record, sched, *, action, silent=False):
+        plugins = getattr(self.b, '_desktop_plugins', None)
+        if plugins is None or not plugins.enabled('scheduled-tasks'):
+            if not silent:
+                self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
+                             'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+            return False
+        self._connect_schedule_signal()
+        plugins.synchronize()
+        session = self._record_session_snapshot(record)
+        ui_lang = self.b.store.data['ui'].get('language', 'zh')
+        kind = sched['kind']
+        kind_zh, kind_en = BRIEFING_ACTIONS.get(kind, BRIEFING_ACTIONS['daily_broadsheet'])
+        if action in ('enable', 'disable') and sched.get('task_id'):
+            method = action
+            payload = {'task_id': sched['task_id']}
+        else:
+            method = 'save' if sched.get('task_id') else 'create'
+            payload = {
+                'name': self._text(f'每日早报 · {kind_zh}', f'Umeko DAILY · {kind_en}'),
+                'message': build_scheduled_wake_message(workspace, self.b.root, kind, ui_lang),
+                'schedule': schedule_spec_payload(sched['frequency'], sched['local_time']),
+                'enabled': bool(sched['enabled']),
+                'target': 'main',
+            }
+            if method == 'save':
+                payload['task_id'] = sched['task_id']
+        req_id = plugins.call_for(
+            'scheduled-tasks',
+            method,
+            json.dumps(payload, ensure_ascii=False),
+            session=session,
+        )
+        if not req_id:
+            if not silent:
+                self._notify('定时任务服务暂不可用，请稍后重试', 'Scheduled Tasks service is temporarily unavailable')
+            return False
+        self._schedule_requests[req_id] = {
+            'workspace': workspace,
+            'sched': dict(sched),
+            'action': action,
+            'silent': silent,
+        }
+        return True
+
+    def _on_briefing_schedule_response(self, req_id, response):
+        pending = self._schedule_requests.pop(req_id, None)
+        if not pending or self.b._closing:
+            return
+        workspace = pending['workspace']
+        self._schedule_bootstrapping.discard(str(workspace))
+        sched = pending['sched']
+        silent = pending['silent']
+        if not isinstance(response, dict) or not response.get('ok'):
+            err = str((response or {}).get('error') or '')
+            # If previously stored task_id was manually deleted from the widget, recreate on explicit user action
+            if pending['action'] in ('save', 'enable') and sched.get('task_id') and not silent:
+                clean = save_briefing_schedule(workspace, self.b.root, {'task_id': '', 'next_label': '', 'initialized': False})
+                record = self.b._view
+                if record and not record.history_only:
+                    self._dispatch_briefing_schedule(workspace, record, {**clean, **sched, 'task_id': ''}, action='create', silent=False)
+                    return
+            if not silent:
+                self._notify(f'定时出刊设置失败：{err}' if err else '定时出刊设置失败',
+                             f'Failed to update briefing schedule: {err}' if err else 'Failed to update briefing schedule')
+            self.changed.emit()
+            return
+        result = response.get('result') if isinstance(response.get('result'), dict) else {}
+        patch = {
+            'enabled': bool(sched['enabled']),
+            'frequency': sched['frequency'],
+            'local_time': sched['local_time'],
+            'kind': sched['kind'],
+            'initialized': True,
+        }
+        if result.get('task_id'):
+            patch['task_id'] = str(result['task_id'])
+        if 'next_label' in result:
+            patch['next_label'] = str(result.get('next_label') or '')
+        saved = save_briefing_schedule(workspace, self.b.root, patch)
+        self.changed.emit()
+        if not silent:
+            if saved['enabled']:
+                nxt = f'（下次：{saved["next_label"]}）' if saved['next_label'] else ''
+                nxt_en = f' (next: {saved["next_label"]})' if saved['next_label'] else ''
+                self._notify(f'已开启定时早报：{saved["local_time"]}{nxt}',
+                             f'Briefing schedule enabled at {saved["local_time"]}{nxt_en}')
+            else:
+                self._notify('已暂停定时早报', 'Briefing schedule paused')
+
+    @Slot(bool, result=bool)
+    def toggleBriefingSchedule(self, enabled):
+        identifier, record = self.instanceId, self.b._view
+        if self.workspaceType != 'briefing' or not identifier or not record or record.history_only:
+            return False
+        want = bool(enabled)
+        def run(workspace):
+            current = get_briefing_schedule(workspace, self.b.root)
+            updated = save_briefing_schedule(workspace, self.b.root, {'enabled': want, 'initialized': True})
+            if not self.b.desktopPlugins.enabled('scheduled-tasks'):
+                self.changed.emit()
+                return True
+            if not want and not updated['task_id']:
+                self.changed.emit()
+                return True
+            action = 'enable' if (want and updated['task_id']) else ('disable' if not want else 'create')
+            return self._dispatch_briefing_schedule(workspace, record, updated, action=action, silent=False)
+        return bool(self._current(run))
+
+    @Slot(str, str, str, result=bool)
+    def scheduleBriefing(self, frequency, local_time, kind):
+        identifier, record = self.instanceId, self.b._view
+        if self.workspaceType != 'briefing' or not identifier or not record or record.history_only:
+            return False
+        if not self.b.desktopPlugins.enabled('scheduled-tasks'):
+            self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
+                         'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+            return False
+        time_text = str(local_time or '').strip()
+        if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', time_text):
+            self._notify('请输入 24 小时制时间，例如 09:30', 'Enter a 24-hour time such as 09:30')
+            return False
+        clean_kind = kind if kind in BRIEFING_ACTIONS else 'daily_broadsheet'
+        clean_freq = frequency if frequency in ('daily', 'weekdays', 'weekly_mon') else 'daily'
+        def run(workspace):
+            updated = save_briefing_schedule(workspace, self.b.root, {
+                'enabled': True,
+                'frequency': clean_freq,
+                'local_time': time_text,
+                'kind': clean_kind,
+                'initialized': True,
+            })
+            return self._dispatch_briefing_schedule(workspace, record, updated, action='save', silent=False)
+        return bool(self._current(run))
 
     @Property(QObject, constant=True)
     def preview(self):
@@ -220,12 +530,21 @@ class CoworkStudy(QObject):
             return self._scopes[key]
 
     def _hyperframes(self, paths=None):
-        paths = paths or self.b.localCapabilities.paths('hyperframes')
-        if not paths:
-            return installed_hyperframes(self._skill_library)
+        if paths is None:
+            paths = self.b.localCapabilities.paths('hyperframes')
+            if not paths:
+                return installed_hyperframes(self._skill_library)
         return {'installed': True, 'version': HYPERFRAMES_VERSION, 'launcher': paths['launcher'],
                 'skills': [paths[key] for key in ('skill', 'cliSkill', 'registrySkill')],
                 'cacheDir': str(self.b.store.directory / 'cache/hyperframes')}
+
+    def _prepare_hyperframes(self):
+        # Only launch the managed package for host renders. Legacy Study skill
+        # folders are user-editable and stay scoped to the Study tool.
+        network = self.cowork.webNetwork
+        prepared = self.b.localCapabilities.prepare('hyperframes', route=lambda url: network.route(
+            {'scope': network.scope, 'url': url}))
+        return self._hyperframes(prepared['assets'][0]['paths'])
 
     def installed_skill_paths(self):
         return self._hyperframes().get('skills', [])
@@ -257,9 +576,7 @@ class CoworkStudy(QObject):
             if action == 'skill' and skills_enabled and isinstance(args, dict) and args.get('package') == 'hyperframes':
                 result = self._hyperframes() or {'installed': False}
                 if args.get('action') == 'install' and not result['installed']:
-                    prepared = self.b.localCapabilities.prepare('hyperframes', route=lambda url: self.cowork.webNetwork.route(
-                        {'scope': self.cowork.webNetwork.scope, 'url': url}))
-                    result = self._hyperframes(prepared['assets'][0]['paths'])
+                    result = self._prepare_hyperframes()
                 elif args.get('action') not in ('install', 'status'):
                     raise ValueError('Unknown installation action')
                 if result['installed']:
@@ -337,7 +654,13 @@ class CoworkStudy(QObject):
                         self._start_import(workspace, [], legacy)
                     else:
                         self._save(workspace, self._state(workspace))
+                        if self.workspaceType == 'briefing':
+                            ensure_sources_file(workspace, self.b.root)
+                            self._ensure_default_briefing_schedule(workspace)
                         return
+                if self.workspaceType == 'briefing':
+                    ensure_sources_file(workspace, self.b.root)
+                    self._ensure_default_briefing_schedule(workspace)
             except (OSError, ValueError, RuntimeError):
                 pass
         self.changed.emit()
@@ -477,7 +800,7 @@ class CoworkStudy(QObject):
 
     @Slot(str)
     def addArtifactToReferences(self, key):
-        if self.importing or self.refreshing:
+        if self.workspaceType == 'briefing' or self.importing or self.refreshing:
             return
 
         def add(workspace):
@@ -729,6 +1052,8 @@ class CoworkStudy(QObject):
         if (not identifier or identifier in self._pending or identifier in self._document_turns or record.busy
                 or self.importing or self.refreshing or record.history_only):
             return False
+        if self.workspaceType == 'briefing' and kind in BRIEFING_STUDIO_ACTIONS:
+            return bool(self._current(lambda workspace: self._generate_briefing(workspace, record, kind, options)))
         if self.workspaceType != 'study':
             if kind != 'note' and kind not in DOCUMENT_ROLES.get(self.workspaceType, ()):
                 return False
@@ -740,6 +1065,102 @@ class CoworkStudy(QObject):
                          'The HyperFrames offline bundle for presentation video supports Windows x64')
             return False
         return bool(self._current(lambda workspace: self._generate(workspace, identifier, record, kind, options)))
+
+    def _generate_briefing(self, workspace, record, kind, options):
+        if not (record.model or self.b.store.data.get('selectedModel')):
+            self._notify('请先选择可用的模型', 'Choose an available model first')
+            return False
+        skill = next((path for path in self.cowork.skill_paths(record) if Path(path).parent.name == BRIEFING_SKILL), '')
+        if not skill:
+            self._notify('请在每日早报角色设置中启用 morning-briefing Skill',
+                         'Enable the morning-briefing Skill in Morning Briefing settings')
+            return False
+        options = options if isinstance(options, dict) else {}
+        video = None
+        if kind == 'video_briefing':
+            if not hyperframes_supported():
+                self._notify('HyperFrames 视频早报目前支持 Windows x64', 'HyperFrames video briefings require Windows x64')
+                return False
+            voice_key = options.get('briefingVideoVoice')
+            voice = next((row for row in narrators(self.b.store.data) if row['key'] == voice_key), None)
+            if not voice:
+                self._notify('请选择已部署的 Umeko TTS 播音员', 'Choose an installed Umeko TTS narrator')
+                return False
+            tools = local_video_tools()
+            if not tools['ffmpeg'] or not tools['ffprobe']:
+                self._notify('视频导出需要 FFmpeg 和 ffprobe', 'Video export requires FFmpeg and ffprobe on your PATH')
+                return False
+            if not tools['browser']:
+                self._notify('HyperFrames 需要 Chrome 或 Edge', 'HyperFrames requires Chrome or Edge')
+                return False
+            video = {'voice': voice, 'tools': tools, 'cancelled': Event()}
+        try:
+            settings = valid_briefing_options(kind, options)
+            source_ids = options.get('sourceIds', [])
+            if not isinstance(source_ids, list) or any(not isinstance(key, str) for key in source_ids):
+                raise ValueError('Invalid references')
+            files = [self._path(workspace, row) for row in self._state(workspace)['sources']
+                     if row['id'] in source_ids]
+            files.extend(self._local_files(options.get('attachmentUrls', [])))
+            files = list(dict.fromkeys(files))
+            sources_path = ensure_sources_file(workspace, self.b.root)
+            all_feeds = list_briefing_sources(workspace, self.b.root)
+            feed_ids = options.get('briefingSourceIds')
+            if isinstance(feed_ids, list) and feed_ids:
+                enabled_feeds = [row for row in all_feeds if row['id'] in set(feed_ids)]
+            else:
+                enabled_feeds = [row for row in all_feeds if row.get('enabled')]
+            if kind == 'deep_briefing' and not settings['topic']:
+                self._notify('请填写专题深挖的主题或目标', 'Enter a research topic or goal for the deep-dive briefing')
+                return False
+            if not enabled_feeds and not files and not settings['topic']:
+                self._notify('请至少勾选一个信息源、添加参考文件或填写主题',
+                             'Select at least one briefing source, attach a file, or enter a topic')
+                return False
+            output_dir = folder(workspace, 'output')
+            output_path = output_dir / briefing_output_name(kind)
+            request_dir = folder(folder(workspace, '.requests'), uuid4().hex)
+            if video:
+                if settings['language'] == 'auto':
+                    settings['language'] = self.b.language
+                _, max_seconds = BRIEFING_VIDEO_LENGTHS[settings['length']]
+                video.update(script=request_dir / 'video-script.json', path=output_path, workspace=workspace,
+                             language=settings['language'], max_seconds=max_seconds)
+        except (OSError, TypeError, ValueError, RuntimeError):
+            self._notify('请检查早报设置与信息源配置', 'Check the briefing settings and sources')
+            return False
+        prompt_body = briefing_task_prompt(
+            kind=kind,
+            settings=settings,
+            sources_path=sources_path,
+            enabled_sources=enabled_feeds,
+            output_path=output_path,
+            references=[str(path) for path in files],
+            skill_path=skill,
+            ui_language=self.b.store.data['ui'].get('language', 'zh'),
+            video_script=video['script'] if video else None,
+        )
+        request_file = request_dir / self._text('早报制作要求.md', 'Briefing requirements.md')
+        try:
+            request_file.write_text(prompt_body, encoding='utf-8')
+        except OSError:
+            self._notify('无法保存早报制作要求', 'Could not save the briefing requirements')
+            return False
+        label = self._text(*BRIEFING_STUDIO_ACTIONS[kind])
+        topic_hint = f'（主题：{settings["topic"][:60]}）' if settings['topic'] else ''
+        en_topic_hint = f' (topic: {settings["topic"][:60]})' if settings['topic'] else ''
+        message = self._text(
+            f'请帮我制作本期「{label}」（Umeko DAILY，已选 {len(enabled_feeds)} 个信息源）{topic_hint}，详细配置见附件。',
+            f'Create today’s “{label}” (Umeko DAILY, {len(enabled_feeds)} sources selected){en_topic_hint}. See attached requirements.',
+        )
+        prompt = attachment_prompt(message, [{'kind': 'file', 'path': str(request_file)}])
+        identifier = record.cowork
+        self._document_turns[identifier] = {'record': record, 'kind': kind, 'deployment': False, 'video': video}
+        if not self.b._send(prompt, use_composer=False):
+            self._document_turns.pop(identifier, None)
+            return False
+        self.changed.emit()
+        return True
 
     def _generate_document(self, workspace, record, kind, options):
         skills = self.cowork.selected_skills(record) if self.b.desktopPlugins.skills_enabled(record) else []
@@ -963,6 +1384,12 @@ class CoworkStudy(QObject):
             return
         document_turn = self._document_turns.get(identifier)
         if document_turn and document_turn['record'] is record:
+            if document_turn.get('rendering'):
+                return
+            if (document_turn.get('video') and event_type == 'done' and not record.cancelled and not record.failed
+                    and not self.b._closing and identifier in self.cowork.profiles):
+                self._start_briefing_video(identifier, document_turn)
+                return
             del self._document_turns[identifier]
             self._refresh_after_turn(record)
             self.changed.emit()
@@ -1027,6 +1454,49 @@ class CoworkStudy(QObject):
         job = self._pending.get(identifier)
         if job and job.get('finishing'):
             self._finish_generation(identifier, job, result['value'] if result['ok'] else None, report_failure=True)
+
+    def _start_briefing_video(self, identifier, turn):
+        turn['rendering'] = True
+        turn['phase'] = 'prepare'
+        video = turn['video']
+        voice = video['voice']
+        parameters = {'voice': voice['id'], 'format': 'wav'}
+        if voice['capability'] == 'speech-qwen3':
+            parameters['language'] = QWEN_LANGUAGES[video['language']]
+        self._refresh_after_turn(turn['record'])
+        self.changed.emit()
+
+        def synthesize(text):
+            if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
+                raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
+            items = self.b.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text, parameters)
+            return items[0]['data'] if isinstance(items, list) and len(items) == 1 else None
+
+        self.b._job('briefing-video:' + identifier, lambda: render_video(
+            video['script'], video['path'], video['workspace'], video['tools'], synthesize, video['cancelled'],
+            max_seconds=video['max_seconds'], language=video['language'], prepare=self._prepare_hyperframes,
+            template=self.b.root / 'cowork-skills' / BRIEFING_SKILL / 'assets/video.html',
+            progress=lambda phase: self.briefingPhaseChanged.emit(identifier, phase)))
+
+    def _on_briefing_video(self, name, result):
+        prefix = 'briefing-video:'
+        if self.b._closing or not name.startswith(prefix):
+            return
+        identifier = name.removeprefix(prefix)
+        turn = self._document_turns.get(identifier)
+        if not turn or not turn.get('rendering'):
+            return
+        del self._document_turns[identifier]
+        self._refresh_after_turn(turn['record'])
+        self.changed.emit()
+        if identifier == self.instanceId:
+            if result['ok']:
+                self._notify('视频早报已加入产物', 'The briefing video is ready in Artifacts')
+            elif turn['video']['cancelled'].is_set():
+                self._notify('已取消视频早报导出', 'Briefing video export cancelled')
+            else:
+                reason = result['value']
+                self._notify(f'视频早报导出失败：{reason}', f'Briefing video export failed: {reason}')
 
     def _finish_generation(self, identifier, job, result=None, report_failure=False):
         del self._pending[identifier]
@@ -1138,6 +1608,9 @@ class CoworkStudy(QObject):
 
     def close(self):
         self._pending.clear()
+        for turn in self._document_turns.values():
+            if turn.get('video'):
+                turn['video']['cancelled'].set()
         self._document_turns.clear()
         self._imports.clear()
         self._refreshes.clear()

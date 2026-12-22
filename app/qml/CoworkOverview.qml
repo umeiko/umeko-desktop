@@ -9,6 +9,11 @@ Rectangle {
     signal createRequested(string typeId)
     signal editTypeRequested(string typeId)
     signal openInstanceRequested(string instanceId)
+    signal newSessionRequested(string instanceId)
+    signal cloneInstanceRequested(string instanceId)
+    signal deleteInstanceRequested(string instanceId, string name)
+    signal renameInstanceRequested(string instanceId, string name)
+    signal changeFolderRequested(string instanceId)
 
     color: Theme.bg
     clip: true
@@ -17,6 +22,12 @@ Rectangle {
 
     readonly property var instances: service.instances || []
     readonly property var catalog: service.catalog || []
+    readonly property int emptyInstanceCount: {
+        let count = 0
+        for (const instance of instances)
+            if ((instance.sessionCount || 0) === 0) count++
+        return count
+    }
     readonly property var instanceCounts: {
         const counts = {}
         for (const instance of instances)
@@ -178,9 +189,21 @@ Rectangle {
 
                         Item { Layout.fillWidth: true }
 
+                        ActionButton {
+                            objectName: "coworkPruneEmpty"
+                            visible: root.emptyInstanceCount > 0
+                            quiet: true
+                            glyph: "trash"
+                            implicitHeight: Theme.control(26)
+                            enabled: !backend.sessionFiles.busy
+                            text: root.tr("清理空实例（" + root.emptyInstanceCount + "）",
+                                          "Clean up empty (" + root.emptyInstanceCount + ")")
+                            onClicked: pruneEmptyPopup.open()
+                        }
+
                         Text {
-                            visible: container.width > Theme.control(460)
-                            text: root.tr("点击卡片继续协作", "Click a card to jump back in")
+                            visible: container.width > Theme.control(540)
+                            text: root.tr("点击打开，右键可管理", "Click to open, right-click to manage")
                             color: Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(11)
@@ -199,8 +222,10 @@ Rectangle {
                             delegate: RoleCard {
                                 id: instanceCard
                                 required property var modelData
+                                readonly property int sessionCount: modelData.sessionCount || 0
                                 tone: instanceIcon.colors
                                 trigger: instanceAction
+                                editHovered: deleteInstanceButton.hovered || deleteInstanceButton.visualFocus
                                 objectName: "coworkInstanceCard_" + modelData.id
                                 width: instanceFlow.cardWidth
                                 height: Math.max(76, Math.round(76 * Math.max(1, Theme.fontScale)))
@@ -215,10 +240,21 @@ Rectangle {
                                     onClicked: root.openInstanceRequested(instanceCard.modelData.id)
                                 }
 
+                                MouseArea {
+                                    anchors.fill: parent
+                                    z: 1
+                                    hoverEnabled: false
+                                    acceptedButtons: Qt.RightButton
+                                    onClicked: mouse => {
+                                        instanceContextMenu.targetInstance = instanceCard.modelData
+                                        instanceContextMenu.openAt(mapToItem(root, mouse.x, mouse.y))
+                                    }
+                                }
+
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.margins: 13
-                                    spacing: 12
+                                    spacing: 10
 
                                     CoworkIcon {
                                         id: instanceIcon
@@ -230,17 +266,44 @@ Rectangle {
 
                                     ColumnLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 3
 
-                                        Text {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: instanceCard.modelData.name
-                                            textFormat: Text.PlainText
-                                            elide: Text.ElideRight
-                                            color: Theme.ink
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.font(13)
-                                            font.weight: Font.DemiBold
+                                            spacing: 6
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                text: instanceCard.modelData.name
+                                                textFormat: Text.PlainText
+                                                elide: Text.ElideRight
+                                                color: Theme.ink
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.font(13)
+                                                font.weight: Font.DemiBold
+                                            }
+
+                                            Rectangle {
+                                                objectName: "coworkInstanceCount_" + instanceCard.modelData.id
+                                                radius: 4
+                                                color: instanceCard.sessionCount > 0 ? instanceCard.tone.bg : Theme.bg
+                                                border.color: instanceCard.sessionCount > 0 ? "transparent" : Theme.line
+                                                implicitWidth: instanceBadgeText.implicitWidth + 10
+                                                implicitHeight: instanceBadgeText.implicitHeight + 4
+                                                Text {
+                                                    id: instanceBadgeText
+                                                    anchors.centerIn: parent
+                                                    text: instanceCard.sessionCount > 0
+                                                        ? root.tr(instanceCard.sessionCount + " 会话", instanceCard.sessionCount + (instanceCard.sessionCount === 1 ? " chat" : " chats"))
+                                                        : root.tr("无会话", "Empty")
+                                                    color: instanceCard.sessionCount > 0 ? instanceCard.tone.fg : Theme.muted
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.font(9)
+                                                    font.weight: Font.Medium
+                                                }
+                                            }
                                         }
 
                                         RowLayout {
@@ -264,17 +327,34 @@ Rectangle {
                                         }
                                     }
 
+                                    ActionButton {
+                                        id: deleteInstanceButton
+                                        objectName: "coworkOverviewInstanceDelete_" + instanceCard.modelData.id
+                                        z: 2
+                                        glyph: "trash"
+                                        glyphColor: hovered ? Theme.danger : Theme.muted
+                                        quiet: true
+                                        implicitWidth: 28
+                                        implicitHeight: 28
+                                        opacity: instanceCard.cardHovered ? 1 : 0.35
+                                        enabled: !backend.sessionFiles.busy
+                                        hint: root.tr("删除实例", "Delete instance")
+                                        Accessible.name: hint
+                                        onClicked: root.deleteInstanceRequested(instanceCard.modelData.id, instanceCard.modelData.name)
+                                        Behavior on opacity { NumberAnimation { duration: 140 } }
+                                    }
+
                                     Glyph {
                                         name: "arrow-right"
-                                        width: Theme.icon(15)
-                                        height: Theme.icon(15)
+                                        width: Theme.icon(14)
+                                        height: Theme.icon(14)
                                         color: instanceCard.cardHovered ? instanceCard.tone.fg : Theme.muted
                                         opacity: instanceCard.cardHovered ? 1 : 0.55
                                     }
                                 }
 
                                 HoverTip {
-                                    active: instanceAction.hovered && !!instanceCard.modelData.workspace
+                                    active: instanceAction.hovered && !deleteInstanceButton.hovered && !!instanceCard.modelData.workspace
                                     text: instanceCard.modelData.workspace || ""
                                 }
                             }
@@ -530,6 +610,108 @@ Rectangle {
                             }
                         }
 
+                    }
+                }
+            }
+        }
+    }
+
+    FloatingMenu {
+        id: instanceContextMenu
+        objectName: "coworkOverviewInstanceMenu"
+        property var targetInstance: null
+        ContextAction {
+            objectName: "coworkOverviewOpen"
+            text: root.tr("打开实例", "Open instance")
+            glyph: "arrow-right"
+            onTriggered: if (instanceContextMenu.targetInstance) root.openInstanceRequested(instanceContextMenu.targetInstance.id)
+        }
+        ContextAction {
+            objectName: "coworkOverviewNewSession"
+            text: root.tr("在此实例新增会话", "New conversation in this instance")
+            glyph: "plus"
+            onTriggered: if (instanceContextMenu.targetInstance) root.newSessionRequested(instanceContextMenu.targetInstance.id)
+        }
+        ContextAction {
+            objectName: "coworkOverviewRename"
+            text: root.tr("重命名实例", "Rename instance")
+            glyph: "edit"
+            enabled: !backend.sessionFiles.busy
+            onTriggered: if (instanceContextMenu.targetInstance) root.renameInstanceRequested(instanceContextMenu.targetInstance.id, instanceContextMenu.targetInstance.name)
+        }
+        ContextAction {
+            objectName: "coworkOverviewClone"
+            text: root.tr("克隆实例", "Clone instance")
+            glyph: "copy"
+            enabled: !backend.sessionFiles.busy
+            onTriggered: if (instanceContextMenu.targetInstance) root.cloneInstanceRequested(instanceContextMenu.targetInstance.id)
+        }
+        ContextAction {
+            objectName: "coworkOverviewFolder"
+            text: root.tr("更换工作目录", "Change working folder")
+            glyph: "folder"
+            enabled: !backend.sessionFiles.busy
+            onTriggered: if (instanceContextMenu.targetInstance) root.changeFolderRequested(instanceContextMenu.targetInstance.id)
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
+        ContextAction {
+            objectName: "coworkOverviewDelete"
+            text: root.tr("删除实例", "Delete instance")
+            glyph: "trash"
+            destructive: true
+            enabled: !backend.sessionFiles.busy
+            onTriggered: if (instanceContextMenu.targetInstance) root.deleteInstanceRequested(instanceContextMenu.targetInstance.id, instanceContextMenu.targetInstance.name)
+        }
+    }
+
+    Popup {
+        id: pruneEmptyPopup
+        objectName: "coworkPruneEmptyPopup"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(440, parent.width - 40)
+        padding: 22
+        modal: true
+        focus: true
+        background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text {
+                Layout.fillWidth: true
+                text: root.tr("清理空实例？", "Remove empty instances?")
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(15, visible)
+                font.weight: Font.Medium
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: root.tr(
+                    "将删除 %1 个没有会话记录的空 Coworker 实例，操作不可恢复。工作目录中的文件会保留。",
+                    "Remove %1 Coworker instances that have no conversations. This cannot be undone. Files in the working folder are kept."
+                ).arg(root.emptyInstanceCount)
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12, visible)
+                lineHeight: 1.45
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: root.tr("取消", "Cancel")
+                    quiet: true
+                    onClicked: pruneEmptyPopup.close()
+                }
+                ActionButton {
+                    objectName: "confirmPruneEmptyButton"
+                    text: root.tr("确认清理", "Remove")
+                    destructive: true
+                    enabled: !backend.sessionFiles.busy
+                    onClicked: {
+                        pruneEmptyPopup.close()
+                        root.service.pruneEmptyInstances()
                     }
                 }
             }

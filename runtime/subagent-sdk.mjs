@@ -11,16 +11,27 @@ import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
+import { localGlobalContextFile, remoteProjectFor, remoteResourceLoaderOptions } from "./remote-project-resources.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
+const remoteWorkspaceFactory = () => globalThis[Symbol.for("umeko:remote-workspace-factory")];
 
 export class DefaultResourceLoader extends NativeResourceLoader {
   constructor(options = {}) {
     const profile = coworkSubagentFromPrompt(options.systemPromptOverride);
     const scoped = profile ? coworkSubagentResources(profile) : {};
+    // A child of a remote session works in the same mirror folder: use the
+    // server project's files, and never treat the mirror as a local project.
+    const remote = profile ? undefined : remoteProjectFor(options.cwd);
+    if (remote) {
+      options.settingsManager?.setProjectTrusted?.(false);
+      options = { ...options, ...remoteResourceLoaderOptions(remote,
+        { globalContextFile: localGlobalContextFile(options.agentDir), base: options }) };
+    }
     const factories = scoped.extensionFactories || options.extensionFactories || [];
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...[globalThis[Symbol.for("umeko:compaction")]?.extension].filter(Boolean),
       ...(profile || factories.some(item => item.name === "chatbox") ? [] : [{name: "chatbox", builtin: true, replaceable: false,
         factory: pi => chatboxExtension(pi, globalThis[Symbol.for("umeko:chatbox-preferences")])}]),
       ...(globalThis[Symbol.for("umeko:gateway-recovery")] ? [{name: "gateway-continuation", hidden: true, replaceable: false,
@@ -35,6 +46,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
         [{ name: "background-jobs", builtin: true, replaceable: false, factory: globalThis[Symbol.for("umeko:background-jobs-factory")] || backgroundJobsExtension }]),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({ getPolicy: () => childPermissionPolicy(permissionHost()?.getPolicy()) }) },
+      // In a remote project session the bridge publishes its server tool factory:
+      // read/write/edit/bash/ls/find/grep then run on the server, not on the local mirror.
+      ...(!profile && remoteWorkspaceFactory() && !factories.some(item => item.name === "remote-workspace") ?
+        [{ name: "remote-workspace", hidden: true, replaceable: false, factory: remoteWorkspaceFactory()() }] : []),
     ], ...(globalThis[Symbol.for("umeko:skill-policy-host")]?.enabled() === false ? {
       noSkills: true, skillsOverride: result => ({ ...result, skills: [] }),
     } : {}) });

@@ -367,10 +367,18 @@ impl HookAggregator {
         dnd: bool,
         cfg: &SoulConfig,
     ) -> Option<ProactiveCandidate> {
-        let dt_sec = if self.last_tick_ms > 0 && now_ms > self.last_tick_ms {
-            ((now_ms - self.last_tick_ms) / 1000).min(120)
+        let raw_dt_sec = if self.last_tick_ms > 0 && now_ms > self.last_tick_ms {
+            (now_ms - self.last_tick_ms) / 1000
         } else {
             0
+        };
+        let dt_sec = if raw_dt_sec > 5 * 60 {
+            // Large gap between ticks (e.g. OS sleep/hibernate or app suspend):
+            // never carry over a pre-sleep active work streak across the gap.
+            self.active_streak_sec = 0;
+            0
+        } else {
+            raw_dt_sec.min(120)
         };
         self.last_tick_ms = now_ms;
         self.in_flow = user_typing;

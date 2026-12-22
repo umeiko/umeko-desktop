@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Item {
     id: root
     property bool launchMode: false
-    readonly property bool modelConfigured: !!backend.modelSelection.model || backend.modelGroupSelected
+    readonly property bool modelConfigured: !!backend.modelSelection.model || backend.modelGroupSelected || backend.activeExternalPi === true
     readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
@@ -13,6 +13,8 @@ Item {
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
+    // Local files attached in a remote project are uploaded first; send waits.
+    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading)
     // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
     readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
     height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset
@@ -98,6 +100,7 @@ Item {
         maximumHeight: Math.min(Theme.control(360), Math.max(Theme.control(66), root.y + root.parent.mapToItem(null, 0, 0).y - 90))
         visible: root.slashVisible
         entries: backend.slashCommands.entries
+        loading: backend.slashCommands.loading
         query: prompt.text
         onChosen: entry => root.chooseSlash(entry)
     }
@@ -326,7 +329,7 @@ Item {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool hasDraft: prompt.text.trim().length > 0 || backend.attachments.length > 0
                     readonly property bool stopAction: backend.running && !hasDraft
-                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !hasDraft && !root.suggestedQuestion)
+                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
                     readonly property string stopHint: backend.subagents.activeCount
                         ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     function activate() {

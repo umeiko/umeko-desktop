@@ -21,10 +21,21 @@
 - Haidass ASR、Umeko Local TTS 和 Haidass 生图可在各自的详情页安装供应商。安装会准备必需组件、配置本地账号、刷新模型并选中该功能。卸载移除本地能力管理配置的账号，共用同一插件的其他账号可继续使用。已下载的资产可复用。
 - Umeko Desktop 启动后会在后台准备当前平台支持的 Haidass ASR 和 Umeko Local TTS。资产齐备且任务空闲时会部署供应商。没有选定供应商的语音功能会自动启用本地供应商，已选择的供应商和开关设置会保留。
 - 手动卸载语音供应商或删除其必需组件后，Umeko 会暂停该能力的启动自动部署，直到你再次安装或启用对应供应商。
+- [远程工作区](remote-environments.md)开启时，桌面端会在后台逐个下载并校验不同目标服务器的引擎（`remote-engine`）。已就绪或手动删除的组件会跳过。下载失败可在引擎详情重试，或等下次启动时自动重试。
 - Umeko Local TTS 默认准备女声旁白。其他音色按需下载，点击「部署」后可在供应商里选用。已有可用音色时会保留当前选择。
 - HTML 演示模板随 Umeko 提供。Linux x64 的内嵌网页预览可安装 Qt WebEngine，重启应用后加载。视频渲染的 HyperFrames 是 Windows x64 的可选下载，运行时还需要本机 Chrome 或 Edge 与 FFmpeg。
 - 历史版本已配置的 PDF 翻译、HyperFrames 和供应商自定义路径可继续使用。也可用 `localCapabilities.import` 把官方原始发布文件纳入统一目录。下载和导入使用同一校验。
 - 对已有的 Haidass 生图、Umeko Local TTS 和 Haidass ASR，管理器会显示已有账号和可迁移的资产路径。手动下载或导入新版时，组件写入当前资产目录。点击旧版组件旁的「迁移」，即可校验本机文件并复制到当前资产库。迁移保留原文件和供应商配置。若文件和当前版本不匹配，仍可下载新版。
+
+## 长期记忆（QuoteMem）
+
+在「设置 → 长期记忆（QuoteMem）」选择模型并点击「下载所需组件」。Windows x64 和 Apple 芯片 Mac 均需安装 QuoteMem 服务本体（`quotemem`）。已安装的组件会复用。只有选择「Haidass 本地向量」时才需要额外下载向量引擎和 Qwen3-Embedding-0.6B INT8 权重（`quotemem-embedding`）。
+
+- 「跟随 Umeko 默认嵌入模型」复用「多模态能力 → 嵌入模型」选中的账号、模型和维度。留空时 QuoteMem 请求 1024 维。支持 1024 和 2048 维。模型不可用或维度不兼容时，点击「设置默认嵌入模型」调整。
+- 「记忆提炼与审核」和「向量检索」都可以先选供应商，再搜索并选择该账号下的模型 ID。启用前请为记忆提炼与审核指定模型。两个用途也可以分别填写第三方 OpenAI 兼容 API。使用 Umeko 模型时自动启动专用本机网关，无需开启对外的 API 代理服务。
+- 首次建库会多次请求嵌入模型，付费 API 可能产生费用。切换向量账号、模型或维度会使用独立记忆库，切回原配置可继续使用原库。
+- 等状态显示「已就绪」后，普通本机桌面对话会跨项目记录和召回。关闭功能或删除会话会保留已有记忆。点击「打开 QuoteMem 管理页」，可在浏览器中查看和删除记忆。
+- 本轮有记忆注入时，提问下方会出现云朵气泡。点击查看记忆正文，再点「查看注入原文」可核对发给模型的完整记忆内容。预览只保留最近 128 次注入，关闭长期记忆或重启应用后清空。
 
 ## 在 Agent 中使用
 
@@ -37,7 +48,7 @@
 | `localCapabilities.download` | `id` 可用资产或能力 ID。按能力准备当前平台所需的资产 |
 | `localCapabilities.import` | 传入资产 `id` 和官方原始文件在桌面设备上的绝对 `path` |
 | `localCapabilities.verify` | 传入已安装资产的 `id`，重新计算文件校验值 |
-| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
+| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`speech-qwen3`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
 | `localCapabilities.uninstallProvider` | 传入供应商能力 `id`，卸载管理器配置的账号 |
 | `localCapabilities.deploy` | 传入权重资产 `id`，例如 `tts-narrator-male`，部署并登记到对应供应商 |
 | `localCapabilities.setRoot` | `path` 为用户指定的本机绝对目录，空字符串恢复默认目录 |
@@ -53,7 +64,12 @@
 | `html-preview` | Linux x64 的可选 Qt WebEngine，安装后重启 Umeko |
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
-| `speech-output` | 安装 Umeko Local TTS 引擎和共享权重，再按用户选择准备音色。用 `get` 查看每个音色的资产 ID |
+| `speech-output` | 安装 Umeko Local TTS（GPT-SoVITS）和共享权重，再按用户选择准备音色。`sovits-clone` 是可选的克隆编码器 |
+| `tts-yanami-anna` | 在 Umeko Local TTS 的「可选音色」中下载八奈见杏菜（约 264 MB）并部署。音色 ID 为 `yanami_anna`，使用 GPT-SoVITS 共享组件，无需安装 Qwen3-TTS |
+| `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（`yanami-anna`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna`，约 921 MB。保留已有的音色选择和语音转写配置 |
+| `qwen3-tts-voice-fujian-xiaoge` | 可选音色「福建小哥」（`fujian-xiaoge`），与八奈见杏菜共用 `qwen3-tts-0.6b-base` 模型和编解码器 |
+| `qwen3-tts-custom` | 可选的 0.6B CustomVoice Q4_K_M 主模型（约 605 MB）。部署后可在 `qwen3-tts-0.6b-customvoice` 中选择 Vivian 等九种官方音色 |
+| `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |
 | `image-q8` | 安装 Haidass 生图 0.2.0 轻量版 |
 | `image-bf16` | 安装 Haidass 生图 0.2.0 BF16 版，管理器会自动合并两卷主模型 |
 

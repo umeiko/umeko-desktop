@@ -3,6 +3,9 @@
 export const NETWORK_RETRY = Object.freeze({ enabled: true, maxRetries: 5, baseDelayMs: 2000, maxAgentDelayMs: 30000 });
 export const GATEWAY_CONTINUATION_DELAYS = Object.freeze([5000, 10000, 30000]);
 export const GATEWAY_TIMEOUT_MARKER = '[Umeko:gateway_timeout]';
+export const LARGE_WRITE_STREAM_BYTES = 8 * 1024;
+export const MAX_LARGE_WRITE_RECOVERIES = 3;
+export const WRITE_TOOL_NAMES = Object.freeze(new Set(['write', 'edit', 'apply_patch', 'remote_files']));
 export const MAX_STREAM_MAX_RETRIES = 100;
 // Disable Pi's own loopback HTTP idle timeout so the local gateway's per-provider
 // streamIdleTimeoutMs (default 300s) is the single source of truth.
@@ -166,4 +169,92 @@ export function buildStagedContinuation(branch = []) {
       unconfirmedTools: unconfirmedTools.slice(-8),
     },
   };
+}
+
+const NON_RECOVERABLE_WRITE_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b401\b|\b403\b|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
+const PAYLOAD_SIZE_WRITE_ERROR = /\b413\b|payload.?too.?large|entity.?too.?large|request.?too.?large|content.?too.?large|body.?too.?large|too.?large|too.?long|max_tokens|output.?token.?limit|length.?limit|truncat|内容过长|请求体过大|超出.*(?:长度|大小|限制)|单次.*(?:过长|过大)/i;
+
+export function isWriteToolCall(name, args = null, rawPrefix = '') {
+  if (!WRITE_TOOL_NAMES.has(name)) return false;
+  if (name !== 'remote_files') return true;
+  if (args && typeof args === 'object') {
+    if (args.action === 'write') return true;
+    if (typeof args.action === 'string' && args.action && args.action !== 'write') return false;
+    if (typeof args.content === 'string') return true;
+  }
+  if (typeof rawPrefix === 'string' && rawPrefix) {
+    if (/"action"\s*:\s*"write"/i.test(rawPrefix)) return true;
+    if (/"action"\s*:\s*"(?!write")[^"]+"/i.test(rawPrefix)) return false;
+    if (/"content"\s*:/i.test(rawPrefix)) return true;
+  }
+  return false;
+}
+
+export function extractWritePath(name, args = null, rawPrefix = '') {
+  if (args && typeof args === 'object') {
+    for (const key of ['path', 'file_path', 'filePath']) {
+      if (typeof args[key] === 'string' && args[key].trim()) return args[key].trim();
+    }
+    if (name === 'apply_patch' && typeof args.patch === 'string') {
+      const m = args.patch.match(/^\*\*\*\s+(?:Add|Update)\s+File:\s*(.+)$/m);
+      if (m?.[1]?.trim()) return m[1].trim();
+    }
+  }
+  if (typeof rawPrefix === 'string' && rawPrefix) {
+    const jsonMatch = rawPrefix.match(/"(?:path|file_path|filePath)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    if (jsonMatch?.[1]) {
+      try {
+        const decoded = JSON.parse(`"${jsonMatch[1]}"`);
+        if (typeof decoded === 'string' && decoded.trim()) return decoded.trim();
+      } catch {
+        return jsonMatch[1].trim();
+      }
+    }
+    if (name === 'apply_patch') {
+      const patchMatch = rawPrefix.match(/\*\*\*\s+(?:Add|Update)\s+File:\s*([^\r\n\\"]+)/);
+      if (patchMatch?.[1]?.trim()) return patchMatch[1].trim();
+    }
+  }
+  return '';
+}
+
+export function isNonRecoverableWriteError(errorMessage = '') {
+  return NON_RECOVERABLE_WRITE_ERROR.test(String(errorMessage || ''));
+}
+
+export function isPayloadSizeWriteError(errorMessage = '') {
+  return PAYLOAD_SIZE_WRITE_ERROR.test(String(errorMessage || ''));
+}
+
+export function formatKiB(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kib = bytes / 1024;
+  return `${kib >= 10 ? kib.toFixed(0) : kib.toFixed(1)} KiB`;
+}
+
+export function formatWriteInterruptedToolResult({ name = 'write', path = '', bytes = 0 } = {}) {
+  const size = formatKiB(bytes);
+  const target = path ? `（${path}）` : '';
+  const sizePart = size ? `（已传输约 ${size}）` : '';
+  return `单次 ${name} 写入内容过长${target}${sizePart}，被网关中断，文件未写入。已将失败原因反馈给智能体，正在自动改用分段写入策略。`;
+}
+
+export function buildLargeWriteRecoveryMessage({ name = 'write', path = '', bytes = 0, reason = 'gateway', attempt = 1, maxAttempts = MAX_LARGE_WRITE_RECOVERIES } = {}) {
+  const target = path ? `${name}(${path})` : name;
+  const size = formatKiB(bytes);
+  const sizeNote = size ? ` (~${size} streamed before cutoff)` : '';
+  const cause = reason === 'length'
+    ? `the single write was too long and hit the model output token limit (stopReason=length)`
+    : `the single write payload was too large${sizeNote} and was cut off/rejected by the gateway`;
+  return [
+    `[Tool Error: ${target} failed — single write too large]`,
+    `Your previous ${target} tool call FAILED and was NOT executed because ${cause}.`,
+    `Nothing was written to disk by that failed call (verify current file state first if unsure).`,
+    `Do NOT retry writing the entire file in a single ${name} call again (recovery attempt ${attempt}/${maxAttempts}).`,
+    `Switch to an incremental writing strategy immediately:`,
+    `- Keep each write / edit / apply_patch tool call small (recommended under ~12-16 KiB per call).`,
+    `- For a large new file, first create a concise skeleton or the first section with write, then append or fill remaining sections across multiple small edit / apply_patch calls; or assemble/generate the file via a short script in bash / powershell.`,
+    `Continue the original task now using this chunked approach.`,
+  ].join('\n');
 }

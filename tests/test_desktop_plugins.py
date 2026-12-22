@@ -729,6 +729,39 @@ def create_plugin(context):return Fixture(context)
         (workspace/'nested').mkdir();(workspace/'nested/child.txt').write_text('fixture')
         self.assertTrue(self.call('delete',{'path':'nested'})['ok']);self.assertFalse((workspace/'nested').exists())
         self.assertTrue(self.call('delete',{'path':'renamed.txt'})['ok']);self.assertFalse((workspace/'renamed.txt').exists())
+    def test_download_actions_stay_in_the_active_plugin_and_worker_scope(self):
+        manager = self.manager
+        widget = 'fixture-downloads'
+        manager.entries[widget] = {'permissions': ['process.execute']}
+        manager._page = widget
+        root = manager.worker_state(widget) / 'downloads'
+        root.mkdir(parents=True)
+        path = root / 'read me.txt'
+        path.write_text('example')
+        previews = []
+        self.host.widgetDocumentRequested.connect(lambda *args: previews.append(args))
+        self.assertEqual(manager.downloadAction('preview', str(path)), '')
+        self.assertEqual(previews, [(str(path), path.name, 'file', widget)])
+        for action in ('open', 'reveal'):
+            self.assertEqual(manager.downloadAction(action, str(path)), '')
+        self.assertEqual(self.host.revealed, [(str(path), False), (str(path), True)])
+        outside = root.parent / 'private.txt'
+        outside.write_text('other')
+        unsafe = root / 'test.cmd'
+        unsafe.touch()
+        self.assertTrue(manager.downloadAction('open', str(unsafe)))
+        self.assertTrue(manager.downloadAction('open', str(root)))
+        self.assertTrue(manager.downloadAction('preview', str(outside)))
+        self.assertTrue(manager.downloadAction('reveal', str(root / '..' / outside.name)))
+        self.assertTrue(manager.downloadAction('preview', 'relative.txt'))
+        self.assertTrue(manager.downloadAction('unknown', str(path)))
+        manager.storage_key = 'another-session'
+        self.assertTrue(manager.downloadAction('preview', str(path)))
+        manager._page = ''
+        self.assertTrue(manager.downloadAction('open', str(path)))
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(len(self.host.revealed), 2)
+
     def test_file_reveal_events_are_scoped_and_explorer_selects_requested_file(self):
         target=Path(self.host._view.workspace)/'nested/file.txt';target.parent.mkdir();target.write_text('fixture')
         self.manager.host_event('git-viewer',{'event':'file.reveal','arguments':{'path':str(target)}})
@@ -854,7 +887,10 @@ def create_plugin(context):return Fixture(context)
 class GitDemoTests(unittest.TestCase):
     def test_git_status_diff_stage_unstage_and_history_on_disposable_repository(self):
         with tempfile.TemporaryDirectory() as name:
-            root=Path(name);subprocess.run(['git','init','-q',str(root)],check=True)
+            def run_git(args, **kwargs):
+                return subprocess.run(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
+
+            root=Path(name);run_git(['git','init','-q',str(root)],check=True)
             spec=importlib.util.spec_from_file_location('git_demo',ROOT/'umeko-plugins/git-viewer/scripts/plugin.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
             m,config,_=validate(ROOT/'umeko-plugins/git-viewer')
             context=Context(ROOT/'umeko-plugins/git-viewer',root,config,{'workspace':str(root)},m['permissions'],m['executables'])
@@ -864,7 +900,7 @@ class GitDemoTests(unittest.TestCase):
             plugin.handle('stage',{'path':path.name});self.assertEqual(plugin.handle('status',{})['entries'][0]['group'],'staged')
             plugin.handle('unstage',{'path':path.name});self.assertTrue(path.exists())
             self.assertEqual(plugin.handle('history',{})['entries'],[])
-            subprocess.run(['git','-C',str(root),'config','user.email','fixture@example.invalid'],check=True);subprocess.run(['git','-C',str(root),'config','user.name','Fixture'],check=True)
+            run_git(['git','-C',str(root),'config','user.email','fixture@example.invalid'],check=True);run_git(['git','-C',str(root),'config','user.name','Fixture'],check=True)
             plugin.handle('stage',{'path':path.name});plugin.handle('commit',{'message':'Fixture commit'})
             path.write_text('second\n');self.assertIn('+second',plugin.handle('diff',{'path':path.name,'group':'changes'})['text'])
             self.assertEqual(plugin.handle('history',{})['entries'][0]['subject'],'Fixture commit')
@@ -874,12 +910,12 @@ class GitDemoTests(unittest.TestCase):
             self.assertIn('first',plugin.handle('commitDiff',{'hash':history[0]['id']})['text'])
             with self.assertRaises(PluginError):plugin.handle('commitDiff',{'hash':'HEAD; invalid'})
             path.write_text('first\n')
-            original=subprocess.check_output(['git','-C',str(root),'symbolic-ref','--short','HEAD'],text=True).strip()
-            subprocess.run(['git','-C',str(root),'checkout','-q','-b','fixture-side'],check=True)
+            original=subprocess.check_output(['git','-C',str(root),'symbolic-ref','--short','HEAD'],text=True,creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
+            run_git(['git','-C',str(root),'checkout','-q','-b','fixture-side'],check=True)
             (root/'side.txt').write_text('side\n');plugin.handle('stage',{'path':'side.txt'});plugin.handle('commit',{'message':'Side commit'})
-            subprocess.run(['git','-C',str(root),'checkout','-q',original],check=True)
+            run_git(['git','-C',str(root),'checkout','-q',original],check=True)
             (root/'main.txt').write_text('main\n');plugin.handle('stage',{'path':'main.txt'});plugin.handle('commit',{'message':'Main commit'})
-            subprocess.run(['git','-C',str(root),'-c','core.hooksPath=NUL' if os.name=='nt' else 'core.hooksPath=/dev/null','-c','commit.gpgSign=false','merge','-q','--no-ff','fixture-side','-m','Merge fixture'],check=True)
+            run_git(['git','-C',str(root),'-c','core.hooksPath=NUL' if os.name=='nt' else 'core.hooksPath=/dev/null','-c','commit.gpgSign=false','merge','-q','--no-ff','fixture-side','-m','Merge fixture'],check=True)
             graph=plugin.handle('history',{})['entries']
             self.assertEqual(len(graph[0]['parents']),2)
             self.assertEqual(len(graph[0]['graph']['edges']),2)
@@ -893,9 +929,9 @@ class GitDemoTests(unittest.TestCase):
             self.assertEqual(plugin.handle('status',{})['branch'],graph[0]['hash'])
             plugin.handle('checkout',{'ref':'refs/heads/'+original})
             with self.assertRaises(PluginError):plugin.handle('createBranch',{'name':'--bad','ref':'HEAD'})
-            subprocess.run(['git','-C',str(root),'remote','add','origin','.'],check=True)
-            subprocess.run(['git','-C',str(root),'update-ref','refs/remotes/origin/remote-fixture',graph[0]['id']],check=True)
-            subprocess.run(['git','-C',str(root),'tag','fixture-tag',graph[0]['id']],check=True)
+            run_git(['git','-C',str(root),'remote','add','origin','.'],check=True)
+            run_git(['git','-C',str(root),'update-ref','refs/remotes/origin/remote-fixture',graph[0]['id']],check=True)
+            run_git(['git','-C',str(root),'tag','fixture-tag',graph[0]['id']],check=True)
             self.assertEqual({row['kind'] for row in plugin.handle('branches',{})['entries']},{'branch','remote','tag'})
             plugin.handle('checkout',{'ref':'refs/remotes/origin/remote-fixture'})
             self.assertEqual(plugin.handle('status',{})['branch'],'remote-fixture')
@@ -910,5 +946,5 @@ class GitDemoTests(unittest.TestCase):
             (root/'scratch.txt').write_text('recover me');plugin.handle('discard',{'path':'scratch.txt','group':'untracked'})
             self.assertFalse((root/'scratch.txt').exists());self.assertTrue(any(p.read_text()=='recover me' for p in (root/'discarded').glob('*/scratch.txt')))
             (root/'ignore me[1].txt').write_text('ignore');plugin.handle('ignore',{'path':'ignore me[1].txt'})
-            self.assertEqual(subprocess.run(['git','-C',str(root),'check-ignore','-q','--','ignore me[1].txt']).returncode,0)
+            self.assertEqual(run_git(['git','-C',str(root),'check-ignore','-q','--','ignore me[1].txt']).returncode,0)
             context.close()

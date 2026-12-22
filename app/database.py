@@ -489,7 +489,21 @@ class DatabaseManager(QObject, SourceOperations):
     def _meta(self, record):
         return self.b.store.data['sessionMeta'].get(record.id, {})
 
+    def _remote_workspace(self, workspace):
+        lookup = getattr(self.b, "_remote_project_for_workspace", None)
+        return bool(lookup(workspace)) if callable(lookup) else False
+
+    def _session_supported(self, record):
+        return (record is not None and not getattr(record, "external_pi", False)
+                and not self._remote_workspace(getattr(record, "workspace", "")))
+
+    @Property(bool, notify=changed)
+    def sessionSupported(self):
+        return self._session_supported(self._current())
+
     def enabled_for(self, record):
+        if not self._session_supported(record):
+            return False
         plugins = getattr(self.b, '_desktop_plugins', None)
         if plugins and not plugins.settings.get('enabled', {}).get('database', True):
             return False
@@ -512,7 +526,7 @@ class DatabaseManager(QObject, SourceOperations):
     @Slot(bool)
     def setSessionEnabled(self, enabled):
         record = self._current()
-        if not record or not self.installed:
+        if not self._session_supported(record) or not self.installed:
             return
         record.database_enabled = enabled
         if record.id:
@@ -539,14 +553,15 @@ class DatabaseManager(QObject, SourceOperations):
 
     @Property(str, notify=changed)
     def workspaceScopeId(self):
-        return self.scope_id(getattr(self._current(), 'workspace', ''))
+        workspace = getattr(self._current(), 'workspace', '')
+        return '' if self._remote_workspace(workspace) else self.scope_id(workspace)
 
     @Property('QVariantList', notify=changed)
     def projects(self):
         active = getattr(self._current(), 'workspace', '') or self.b.store.default_workspace
         projects = {}
         for item in [dict(path=str(active)), *self.b.store.data.get('projects', [])]:
-            if path := item.get('path'):
+            if (path := item.get('path')) and not self._remote_workspace(path):
                 key = self.scope_id(path)
                 projects[key] = dict(id=key, workspace=str(path), name=item.get('name') or Path(path).name or str(path))
         return list(projects.values())

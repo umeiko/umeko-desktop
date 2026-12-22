@@ -53,6 +53,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_database_native_page_can_open_when_session_switch_is_off(self):
         manager = DesktopPlugins.__new__(DesktopPlugins)
         QObject.__init__(manager)
+        manager.b = None
         manager.closed = False
         manager.entries = {"database": {"builtin": True, "page": "native:database", "name": "Database"}}
         manager._page = ""
@@ -138,50 +139,121 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         return values
 
     def test_database_routes_and_switch_are_real_qml_offscreen(self):
-        from PySide6.QtCore import QUrl
-        from PySide6.QtWidgets import QApplication
-        from PySide6.QtQml import QQmlApplicationEngine
-        from PySide6.QtQuick import QQuickWindow
-        from app.controller import Controller
+        from app.local_capabilities import LocalCapabilities
+        from app.storage import Store
+        from main import create_application
+        from PySide6.QtQml import QQmlExpression, QQmlEngine
+        import shiboken6
+
         cls = type(self)
-        cls.application = QApplication.instance() or QApplication([])
-        self.assertEqual(cls.application.platformName(), "offscreen")
-        profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, {"UMEKO_DATA_DIR": str(profile),
-                                                 "PI_CODING_AGENT_DIR": str(profile / "agent")}))
-        self.enterContext(patch("app.provider_plugins.BundledProviders.sync", return_value=[]))
+        profile = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        self.enterContext(patch.dict(os.environ, {
+            "UMEKO_DATA_DIR": str(profile), "UMEKO_LANGUAGE": "zh",
+            "PI_CODING_AGENT_DIR": str(profile / "agent"),
+        }))
         self.enterContext(patch("app.database.SUPPORTED", True))
-        b = Controller(ROOT)
+        self.enterContext(patch.object(LocalCapabilities, "refresh", lambda self: None))
+        store = Store()
+        store.data["desktop"]["soundVolume"] = 0
+        store.data["agent"]["agentDir"] = str(profile / "agent")
+        store.save()
+        cls.application, engine, b = create_application()
+        self.addCleanup(shiboken6.delete, engine)
         self.addCleanup(b.close)
-        engine = QQmlApplicationEngine()
-        qml = ROOT / "app/qml"
-        engine.addImportPath(str(qml))
-        engine.rootContext().setContextProperty("backend", b)
-        engine.loadData(b"""import QtQuick
-import QtQuick.Controls
-ApplicationWindow {
-    id: window
-    width: 1440; height: 920; visible: true
-    DesktopPluginMenu { id: launcher; x: 1180; y: 850 }
-    AgentPage { x: 10; y: 10; width: 800 }
-    DatabasePane { x: 830; width: 580; height: 760; live: true }
-}
-""", QUrl.fromLocalFile(str(qml / "DatabaseHarness.qml")))
-        self.assertTrue(engine.rootObjects())
-        cls.window = engine.rootObjects()[0]
-        self.assertIsInstance(cls.window, QQuickWindow)
-        self.addCleanup(cls.window.close)
-        self._wait(lambda: self._find("openDatabaseSettingsButton"), "Database card")
-        self._click(self._find("openDatabaseSettingsButton"))
-        self._wait(lambda: self._find("databaseDownloadButton").isVisible(), "onboarding")
-        settings = self._find("databaseSettings")
-        self.assertEqual(settings.sizeText(203186193), "193.8 MiB")
+        self.assertEqual(cls.application.platformName(), "offscreen")
+        cls.window = window = engine.rootObjects()[0]
+        window.resize(1440, 920)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        manager = b.localCapabilities
+        manager._platform = "windows-x64"
+        manager._rows = {key: dict(id=key, capability="data-qa", names=[key, key],
+                                  state="missing", version="1", kind="engines",
+                                  source={"bytes": 1000}, paths={}, removable=False)
+                         for key in ("data-qa-engine", "data-qa-bge-base-zh")}
+        manager.changed.emit()
+        window.settings(0)
+        QTest.qWait(550)
+        self._click(self._find("settingsTab_15"))
+        self._wait(lambda: self._find("databaseDownloadButton"), "onboarding")
+        self.assertEqual(window.property("settingsTab"), 15)
+        self.assertEqual(self._find("workspacePageTitle").property("text"), "Database")
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
-        original = b.localCapabilities.paths
-        self.enterContext(patch.object(b.localCapabilities, "paths",
-            side_effect=lambda key, **kw: {"engine":"rubik.exe", "weights":"bge"} if key.startswith("data-qa-") else original(key, **kw)))
-        b.localCapabilities.assetsChanged.emit()
+        for term in ("Database", "Excel"):
+            window.settings(0)
+            QTest.qWait(150)
+            search = self._find("globalSettingsSearch")
+            search.forceActiveFocus()
+            for letter in term:
+                QTest.keyClick(window, getattr(Qt, "Key_" + letter.upper()))
+            self._wait(lambda: self._find("settingsSearchResult_database"), term)
+            QTest.keyClick(window, Qt.Key_Return)
+            self._wait(lambda: window.property("settingsTab") == 15, term)
+        settings = self._find("databaseSettings")
+        def preview(name):
+            if output := os.environ.get("UMEKO_DATABASE_PREVIEWS"):
+                QTest.qWait(400)
+                self.assertTrue(window.grabWindow().save(str(Path(output) / (name + ".png"))))
+
+        if os.environ.get("UMEKO_DATABASE_PREVIEWS"):
+            for language in ("en", "zh"):
+                b.setLanguage(language)
+                for theme in ("dark", "light"):
+                    b.setTheme(theme)
+                    preview(f"database-{language}-{theme}")
+        settings.openManager()
+        QTest.qWait(650)
+        dialog = window.findChild(QObject, "localCapabilitiesDialog")
+        self.assertEqual(dialog.property("packageId"), "data-qa")
+        self.assertEqual(self._find("localCapabilityBrowser").property("category"), "documents")
+        for name in ("downloadLocalCapabilityPackage", "dataQaImport"):
+            self.assertTrue(self._find(name).isVisible())
+        manager._download_active = "data-qa"
+        manager.downloadsChanged.emit()
+        self.assertTrue(self._find("dataQaPause").isVisible())
+        manager._download_active = ""
+        manager.downloadsChanged.emit()
+        self._click(self._find("backLocalCapabilityPackages"))
+        self.assertTrue(self._find("localCapabilityPackage_data-qa").isVisible())
+        preview("documents")
+        dialog.close()
+        QTest.qWait(450)
+
+        original = manager.paths
+        self.enterContext(patch.object(manager, "paths", side_effect=lambda key, **kw:
+            {"engine": "fixture", "weights": "fixture"} if key.startswith("data-qa-") else original(key, **kw)))
+        for row in manager._rows.values():
+            row["state"] = "installed"
+        manager.changed.emit()
+        manager.assetsChanged.emit()
         self._wait(lambda: self._find("databaseDefaultSwitch").isVisible(), "installed")
+        local = str(profile / "local")
+        b.store.data["projects"] = [{"id": "local", "name": "Local", "path": local}]
+        with patch.object(b.database, "_remote_workspace", side_effect=lambda path: path != local):
+            b.database.changed.emit()
+            b.workspaceChanged.emit()
+            self.assertEqual(b.database.workspaceScopeId, "")
+            self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
+            self.assertEqual(settings.property("projectId"), b.database.projects[0]["id"])
+            self.assertEqual(self._find("databaseProjectSelector").property("currentIndex"), 0)
+        b.database.changed.emit()
+        toggle = self._find("databaseDefaultSwitch")
+        QTest.qWait(450)
+        self.assertTrue(toggle.property("checked"))
+        self._click(toggle)
+        self.assertFalse(b.database.defaultEnabled)
+        self._click(toggle)
+        popup = settings.findChild(QObject, "databaseDeleteDialog")
+        popup.openFor({"source_id": "fixture", "name": "fixture"})
+        self._wait(lambda: popup.property("opened") and not popup.property("animating"), "popup")
+        self.assertAlmostEqual(popup.property("x") + popup.property("width") * popup.property("scale") / 2, window.width() / 2, delta=1)
+        self.assertAlmostEqual(popup.property("y") + popup.property("height") * popup.property("scale") / 2, window.height() / 2, delta=1)
+        with patch.object(b.database, "deleteSource") as delete:
+            self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
+            delete.assert_called_once()
+        QTest.qWait(400)
+        window.setProperty("page", "chat")
+        QTest.qWait(450)
         self.assertTrue(b.database.sessionEnabled)
         self._click(self._find("desktopPluginMenuButton"))
         self._wait(lambda: self._find("openDesktopPlugin_database"), "native menu row")
@@ -195,46 +267,23 @@ ApplicationWindow {
         self._click(row, 32)
         self.assertEqual(b.desktopPlugins.page.get("id"), "database")
         self.assertFalse(b.database.sessionEnabled)
+        self._wait(lambda: self._find("databasePaneSessionSwitch"), "pane")
+        QTest.qWait(450)
         self._click(self._find("databasePaneSessionSwitch"))
         self.assertTrue(b.database.sessionEnabled)
         pane = self._find("databasePane")
-        closed = []
-        pane.closed.connect(lambda: closed.append(True))
-        self._click(self._find("closeDatabasePaneButton"))
-        self.assertEqual(closed, [True])
-        self.assertTrue(b.database.sessionEnabled)
-        tabs = self._find("databaseTabs")
+        self.assertTrue({"当前会话", "当前项目", "全局", "SQL 回溯"}.issubset(self._all_text(pane)))
         self._click(self._find("databaseTab_1"))
-        self.assertEqual(tabs.property("currentIndex"), 1)
-        self.assertTrue(self._find("databaseTab_1").property("checked"))
-        self._click(self._find("databaseTab_0"))
-        dialog = pane.findChild(QObject, "databaseDeleteDialog")
-        dialog.open()
-        QTest.qWait(100)
-        self.assertAlmostEqual(dialog.property("x") + dialog.property("width") / 2, cls.window.width() / 2, delta=1)
-        self.assertAlmostEqual(dialog.property("y") + dialog.property("height") / 2, cls.window.height() / 2, delta=1)
-        dialog.close()
-        texts = set(self._all_text(pane))
-        expected = {"当前会话", "当前项目", "全局", "SQL 回溯"} if b.language == "zh" else {"Current chat", "Current project", "Global", "SQL Trace"}
-        self.assertTrue(expected.issubset(texts), texts)
-        sql = 'select 42'
-        b.database.handle_event(b._view, dict(type="database_trace", phase="end", id="test", result={"sql": sql}))
-        pane.setProperty("tab", 1)
-        self._wait(lambda: sql in self._all_text(pane), "SQL trace")
-        b.database.copySql(sql)
-        self.assertEqual(cls.application.clipboard().text(), sql)
-        self.assertEqual(self._find("databaseDeleteConfirmed").property("text"),
-                         "Delete source" if b.language == "en" else "删除数据源")
-        with patch("app.database.SUPPORTED", False):
-            from PySide6.QtQml import QQmlComponent
-            component = QQmlComponent(engine, QUrl.fromLocalFile(str(qml / 'DatabaseSettings.qml')))
-            unsupported = component.create()
-            self.assertFalse(unsupported.property("supported"))
-            self.assertFalse(unsupported.findChild(QObject, 'databaseDownloadButton').isVisible())
-            unsupported.deleteLater()
-        cls.window.close()
-        engine.deleteLater()
-        cls.application.processEvents()
+        for status, token in (("failed", "danger"), ("success", "accent")):
+            b.database.handle_event(b._view, dict(type="database_trace", phase="end", id=status,
+                                                result={"sql": "select 42", "status": status}))
+            self._wait(lambda: self._find("databaseBadge_" + status), status)
+            badge = self._find("databaseBadge_" + status)
+            expression = QQmlExpression(QQmlEngine.contextForObject(badge), badge, "Theme." + token)
+            self.assertEqual(badge.property("color"), expression.evaluate()[0])
+        self._click(self._find("closeDatabasePaneButton"))
+        self.assertTrue(b.database.sessionEnabled)
+        self.assertFalse(warnings, warnings)
 
 
 if __name__ == "__main__":

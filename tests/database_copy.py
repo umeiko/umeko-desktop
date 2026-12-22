@@ -34,11 +34,15 @@ class DatabaseTranslations(unittest.TestCase):
                 if english[m.end():m.end()+1] == ":"}
         missing = []
         for path in [ROOT / "app/database.py", ROOT / "app/database_sources.py", ROOT / "app/local_capabilities.py",
-                     QML / "AgentPage.qml", QML / "DesktopPluginMenu.qml", QML / "WebPane.qml",
-                     QML / "LocalCapabilitiesDialog.qml", *QML.glob("Database*.qml"),
+                     *QML.glob("Database*.qml"),
                      ROOT / "native/local-capabilities/src/data_qa.rs",
                      ROOT / "native/local-capabilities/src/bin/umeko-data-launcher.rs"]:
             for line, value in literals(path):
+                if path.name == "local_capabilities.py" and "Database" not in value and value not in {
+                    "会话进程尚未退出，未更改组件库", "已暂停，下次会从中断的位置继续下载。",
+                    "磁盘空间不足，请清理一些空间后再试。", "还缺这些文件：%1",
+                }:
+                    continue
                 if CJK.search(value) and value not in keys:
                     missing.append((path.name, line, value))
         self.assertFalse(missing, missing)

@@ -131,7 +131,9 @@ smokes=(
   tests/global_agent_self_ui_smoke.py
   tests/desktop_pet_task_ui_smoke.py
   tests/desktop_plugins_ui_smoke.py
+  tests/git_install_ui_smoke.py
   tests/im_bot_ui_smoke.py
+  tests/pet_catalog_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
@@ -213,8 +215,12 @@ smokes=(
   tests/provider_login_cancel_ui_smoke.py
   tests/pid_thread_ui_smoke.py
   tests/reasoning_auto_ui_smoke.py
+  tests/remote_chatbox_preview_ui_smoke.py
   tests/conversation_titles_ui_smoke.py
   tests/composer_running_ui_smoke.py
+  tests/quotemem_settings_ui_smoke.py
+  tests/local_capabilities_ui_smoke.py
+  tests/database_ui_offscreen.py
 )
 
 selected=()

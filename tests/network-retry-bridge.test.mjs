@@ -56,6 +56,18 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
     const next = replies.shift();
     if (next?.delayMs) await new Promise(resolve => setTimeout(resolve, next.delayMs));
     if (!next || next.error) {
+      if (next?.partialToolCall) {
+        const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "test-model" };
+        const { id: callId = "write-big-1", name = "write", rawArgs = "" } = next.partialToolCall;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }] }, finish_reason: null }] })}\n\n`);
+        for (let offset = 0; offset < rawArgs.length; offset += 8192) {
+          const piece = rawArgs.slice(offset, offset + 8192);
+          res.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: piece } }] }, finish_reason: null }] })}\n\n`);
+        }
+        res.end(`data: ${JSON.stringify({ type: "error", error: { message: next.error } })}\n\n`);
+        return;
+      }
       if (next?.partialText) {
         const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "test-model" };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -67,13 +79,23 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
       res.end(JSON.stringify({ error: { message: next?.error || "Unexpected fixture request" } }));
       return;
     }
-    const delta = next.tool ? { role: "assistant", tool_calls: [{ index: 0, id: next.tool,
+    if (next.lengthToolCall) {
+      const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "test-model" };
+      const { id: callId = "write-len-1", name = "write", rawArgs = "" } = next.lengthToolCall;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: rawArgs } }] }, finish_reason: null }] })}\n\n`);
+      res.end(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: "length" }], usage: { prompt_tokens: 1800, completion_tokens: 4096, total_tokens: 5896 } })}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    const delta = next.writeTool ? { role: "assistant", tool_calls: [{ index: 0, id: next.writeTool.id || "write-small-1",
+      type: "function", function: { name: "write", arguments: JSON.stringify({ path: join(dir, next.writeTool.path), content: next.writeTool.content }) } }] }
+      : next.tool ? { role: "assistant", tool_calls: [{ index: 0, id: next.tool,
       type: "function", function: { name: "read", arguments: JSON.stringify({ path: join(dir, "fixture.txt") }) } }] }
       : { role: "assistant", content: next.content || "fixture success" };
     const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "test-model" };
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
-      `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: next.tool ? "tool_calls" : "stop" }],
+      `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: (next.tool || next.writeTool) ? "tool_calls" : "stop" }],
         usage: { prompt_tokens: 1800, completion_tokens: 5, total_tokens: 1805 } })}\n\ndata: [DONE]\n\n`);
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -111,7 +133,7 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
     workspace: dir, defaultCwd: dir, agentDir, sessionDir: join(dir, "sessions"),
     model: "test-model", models: [{ id: "test-model", contextWindow: 128000, streamMaxRetries }],
     agent: { autoCompaction: false, safeMode: !compaction } });
-  return { command, calls };
+  return { command, calls, dir };
 }
 
 const failure = { error: "Network error: stream interrupted" };
@@ -271,4 +293,72 @@ test("stopping during a gateway continuation delay prevents the next request", {
   assert.equal(f.calls.length, 1);
   assert.deepEqual(assistantErrors(events), []);
   assert.ok(!events.some(event => event.type === "gateway_continuation"));
+});
+
+test("72 KiB write cut off mid-stream turns into a write tool error and lets the agent switch to chunked writes", { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const hugePartial = `{"path":"big.html","content":"${"x".repeat(72 * 1024)}`;
+  const events = await f.command({ type: "prompt", text: "generate big.html" }, [
+    {
+      partialToolCall: { id: "write-72k", name: "write", rawArgs: hugePartial },
+      error: "Network error: stream interrupted. 接收模型输出时未收到正常结束标记即断流，请稍后重试",
+    },
+    { writeTool: { id: "write-chunk-1", path: "big.html", content: "<html>chunked</html>" } },
+    { content: "已改为分段写入 big.html。" },
+  ]);
+  assert.deepEqual(attempts(events), [], "Must not blindly auto-retry the same oversized write");
+  assert.deepEqual(assistantErrors(events), [], "Task must not stop with a fatal assistant error");
+  assert.deepEqual(continuationWaits(events), [], "Large-write recovery continues immediately without gateway backoff");
+  const failedTool = events.find(e => e.type === "tool" && e.name === "write" && e.state === "error");
+  assert.ok(failedTool, "Expected visible write error tool event");
+  assert.equal(failedTool.args?.path, "big.html");
+  assert.match(failedTool.result, /单次 write 写入内容过长.*big\.html.*72 KiB.*未写入/);
+  const recoveryCall = f.calls[1].body;
+  const serialized = JSON.stringify(recoveryCall.messages);
+  assert.match(serialized, /Tool Error: write\(big\.html\) failed — single write too large/);
+  assert.match(serialized, /Do NOT retry writing the entire file in a single write call/);
+  assert.equal(readFileSync(join(f.dir, "big.html"), "utf8"), "<html>chunked</html>");
+  const state = events.findLast(e => e.type === "state");
+  assert.ok(state.messages.some(m => (m.tools || []).some(tool => tool.name === "write" && tool.state === "error" && /72 KiB/.test(tool.result))));
+  assert.ok(state.messages.some(m => m.text === "已改为分段写入 big.html。"));
+});
+
+test("large-write gateway recovery is bounded at 3 attempts and does not mask quota errors or small writes", { timeout: 60000 }, async t => {
+  const f = await fixture(t, { streamMaxRetries: 1 });
+  const hugePartial = `{"path":"loop.txt","content":"${"a".repeat(24 * 1024)}`;
+  const cutoff = { partialToolCall: { id: "w-loop", name: "write", rawArgs: hugePartial }, error: "Stream ended without finish_reason" };
+  const exhausted = await f.command({ type: "prompt", text: "looping write" }, [cutoff, cutoff, cutoff, cutoff]);
+  assert.equal(exhausted.filter(e => e.type === "tool" && e.name === "write" && e.state === "error").length, 3);
+  assert.equal(assistantErrors(exhausted).length, 1);
+
+  const quota = await f.command({ type: "prompt", text: "quota write" }, [{
+    partialToolCall: { id: "w-quota", name: "write", rawArgs: hugePartial },
+    error: "[Umeko:model_quota] insufficient_quota",
+  }]);
+  assert.equal(quota.filter(e => e.type === "tool" && e.name === "write" && e.state === "error").length, 0);
+  assert.equal(assistantErrors(quota).length, 1);
+
+  const tinyPartial = `{"path":"tiny.txt","content":"hello"}`;
+  const smallRetry = await f.command({ type: "prompt", text: "small write" }, [
+    { partialToolCall: { id: "w-small", name: "write", rawArgs: tinyPartial }, error: "Network error: stream interrupted" },
+    { content: "Retried small write normally" },
+  ]);
+  assert.deepEqual(attempts(smallRetry), [1], "Small write (<8 KiB) keeps normal transient retry");
+  assert.equal(smallRetry.filter(e => e.type === "tool" && e.name === "write" && e.state === "error").length, 0);
+});
+
+test("output token limit mid-write guides the agent to switch to chunked writes", { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const truncated = `{"path":"report.md","content":"${"b".repeat(20 * 1024)}`;
+  const events = await f.command({ type: "prompt", text: "write report.md" }, [
+    { lengthToolCall: { id: "write-len", name: "write", rawArgs: truncated } },
+    { writeTool: { id: "write-part-1", path: "report.md", content: "# Part 1\n" } },
+    { content: "分段写入完成。" },
+  ]);
+  assert.deepEqual(assistantErrors(events), []);
+  const secondCall = JSON.stringify(f.calls[1].body.messages);
+  assert.match(secondCall, /Tool Error: write\(report\.md\) failed — single write too large/);
+  assert.match(secondCall, /stopReason=length/);
+  assert.match(secondCall, /Switch to an incremental writing strategy/);
+  assert.equal(readFileSync(join(f.dir, "report.md"), "utf8"), "# Part 1\n");
 });

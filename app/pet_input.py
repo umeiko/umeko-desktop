@@ -56,6 +56,7 @@ class PetInputMask(QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self._closed = False
         self._cache = OrderedDict()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-input-mask')
         self._pending = None
@@ -63,21 +64,23 @@ class PetInputMask(QObject):
         self._last_shape = None
         self._decoded.connect(self._finish, Qt.QueuedConnection)
 
-    def clear(self):
+    def clear(self, *, notify=True):
         if self._pending is not None:
             self._pending.cancel()
             self._pending = None
         self._cache.clear()
         self._path = ''
         self._last_shape = None
-        self.changed.emit()
+        if notify and not self._closed:
+            self.changed.emit()
 
     def close(self):
+        self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
-        self.clear()
+        self.clear(notify=False)
 
     def _finish(self, future):
-        if future is not self._pending:
+        if self._closed or future is not self._pending:
             return
         self._pending = None
         try:
@@ -91,6 +94,8 @@ class PetInputMask(QObject):
         self.changed.emit()
 
     def _shape(self, path):
+        if self._closed:
+            return
         if path in self._cache:
             self._cache.move_to_end(path)
             self._last_shape = self._cache[path]
@@ -98,7 +103,12 @@ class PetInputMask(QObject):
             if self._pending is not None:
                 self._pending.cancel()
             self._path = path
-            self._pending = self._executor.submit(_animation_silhouette, path)
+            try:
+                self._pending = self._executor.submit(_animation_silhouette, path)
+            except RuntimeError:
+                self._path = ''
+                self._pending = None
+                return
 
             def finished(future):
                 try:
@@ -119,6 +129,8 @@ class PetInputMask(QObject):
 
     @Slot(QWindow, QUrl, QRectF, float, QRectF, QRectF)
     def update(self, window, source, art, tilt, bubble, reminder):
+        if self._closed:
+            return
         region = QRegion()
         shape = self._shape(source.toLocalFile())
         if shape is not None:

@@ -49,7 +49,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
 
     def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
         folders = set()
-        for role in ('ocr', 'knowledge', 'media', 'data'):
+        for role in ('ocr', 'knowledge', 'media', 'data', 'briefing'):
             config = self.config(role)
             runtime = config['cowork']
             folder = self.root / runtime['artifactFolder']
@@ -94,7 +94,8 @@ class CoworkCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(options[key]['valid'], role == 'study')
                 selected = set(cowork.typeDetails(role)['tools']) & expected
                 self.assertEqual(selected, expected - {'ocr_image'} if role == 'study' else
-                                 {'read_pdf_text'} if role == 'knowledge' else {'ocr_image'} if role == 'ocr' else set())
+                                 {'read_pdf_text'} if role == 'knowledge' else {'ocr_image'} if role == 'ocr' else
+                                 {'web_search', 'web_fetch'} if role == 'briefing' else set())
                 children = {row['id']: row for row in cowork.subagentToolOptions}
                 self.assertTrue(all(not children[key]['valid'] for key in FRONTEND_SLIDES_TOOLS))
                 self.assertFalse(children.keys() & set(DELEGATION_TOOLS))

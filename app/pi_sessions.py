@@ -55,6 +55,10 @@ class SessionState:
     history_only: bool = False
     history_only: bool = False
     cowork: str = ""
+    external_pi: bool = False
+    external_models: list = field(default_factory=list)
+    external_thinking_levels: list = field(default_factory=list)
+    external_version: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""
     file: str = ""

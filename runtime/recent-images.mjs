@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { currentRemoteSessionFs } from "./remote-session-fs.mjs";
 
 const IMAGE_BYTES = 256 * 1024; // Base64 bytes, not the decoded file size.
 const REQUEST_IMAGE_BYTES = 512 * 1024;
@@ -9,8 +10,10 @@ const eligible = message => ["user", "toolResult", "custom"].includes(message.ro
 
 function imageReference(message, block, index, messageIndex, resolvePath) {
   try {
-    const path = resolvePath(message, block, index, messageIndex);
-    accessSync(path, constants.R_OK);
+    const resolved = resolvePath(message, block, index, messageIndex);
+    // A server path ({serverPath}) cannot be checked from this computer.
+    const path = typeof resolved === "string" ? resolved : resolved.serverPath;
+    if (typeof resolved === "string") accessSync(path, constants.R_OK);
     return { type: "text", text: `[Image removed from context to save space. Use read on ${JSON.stringify(path)} to see it again.]` };
   } catch {
     return { type: "text", text: "[Image omitted from model context to save space. The original is still in the chat.]" };
@@ -69,7 +72,19 @@ async function fitImageBudget(messages, original, resolvePath, resize) {
   return { messages: result };
 }
 
-export function createRecentImagesExtension({ getLimit = () => 3, resizeImage } = {}) {
+// In a remote session the model's read tool reads server files, so a removed
+// image is referenced by its server path. A local file outside the mirror and
+// the session's own image copies cannot be read there; those become the
+// "omitted" note instead.
+function remoteImagePath(remoteFs, original, cwd) {
+  if (!original) throw new Error("No server path for this image");
+  const local = resolve(cwd, original), inMirror = relative(cwd, local);
+  if (isAbsolute(original) && (inMirror.startsWith("..") || isAbsolute(inMirror)) && existsSync(local))
+    throw new Error("The image is a local file");
+  return { serverPath: remoteFs.resolveKnown(original, { mirrorDir: cwd }) };
+}
+
+export function createRecentImagesExtension({ getLimit = () => 3, resizeImage, getRemoteFs = currentRemoteSessionFs } = {}) {
   const resizedImages = new Map();
   async function resize(block) {
     if (block.data.length > MAX_RESIZE_INPUT_BYTES) return null;
@@ -112,6 +127,7 @@ export function createRecentImagesExtension({ getLimit = () => 3, resizeImage } 
       const sessionFile = ctx.sessionManager.getSessionFile();
       const directory = sessionFile ? join(dirname(sessionFile), basename(sessionFile) + ".images")
         : join(ctx.sessionManager.getSessionDir(), safeName(ctx.sessionManager.getSessionId()) + ".images");
+      const remoteFs = getRemoteFs();
       function resolvePath(message, block, index, messageIndex) {
         let original;
         if (message.role === "toolResult") original = calls.get(message.toolCallId);
@@ -121,6 +137,7 @@ export function createRecentImagesExtension({ getLimit = () => 3, resizeImage } 
           const imageIndex = message.content.slice(0, index).filter(item => item.type === "image").length;
           original = paths[imageIndex];
         }
+        if (remoteFs) return remoteImagePath(remoteFs, original, ctx.cwd);
         if (original) {
           const path = resolve(ctx.cwd, original);
           try { accessSync(path, constants.R_OK); return path; } catch { /* Preserve the session's original bytes below. */ }

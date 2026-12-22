@@ -1,15 +1,15 @@
 # Database
 
-Umeko Database integrates a local spreadsheet query engine (`umeko-rubiksql`) and local Chinese embedding model directly into everyday chats on Windows x64.
+Umeko Database integrates a local spreadsheet query engine (`umeko-rubiksql`) and local Chinese embedding model directly into everyday local chats on Windows x64.
 
 ## Setup & Controls
-- **Install & Configure**: Open **Settings → Agent → Database** to download the engine and embedding model (or import both offline ZIP archives from local files).
-- **Default Behavior**: Once installed, Database is enabled by default for new chats (configurable in **Settings → Agent → Database**). The shared local daemon starts lazily only when a Database tool is invoked or when managing sources, and unloads idle embedding memory automatically.
+- **Install & Configure**: Open **Settings → Database** to download the engine and embedding model (or import both offline ZIP archives from local files).
+- **Default Behavior**: Once installed, Database is enabled by default for new local built-in Pi chats (configurable in **Settings → Database**). The shared local daemon starts lazily only when a Database tool is invoked or when managing sources, and unloads idle embedding memory automatically.
 - **Per-Chat Toggle & SQL Trace**: Open the **Widgets** menu on the main chat page to see Database status, toggle Database on/off for the current chat, or open the **Database** side panel to browse `Current chat` / `Current project` / `Global` sources and inspect full SQL query history and CSV exports.
 
 ## Data Scopes
-- **Global (`global`)**: Persistent spreadsheets configured in **Settings → Agent → Database**, readable from any chat where Database is enabled.
-- **Project (`project`)**: Persistent spreadsheets bound to a workspace directory, automatically visible in chats opened under that workspace and isolated from other projects.
+- **Global (`global`)**: Persistent spreadsheets configured in **Settings → Database**, readable from any local chat where Database is enabled.
+- **Project (`project`)**: Persistent spreadsheets bound to a local workspace directory, automatically visible in chats opened under that workspace and isolated from other projects.
 - **Current chat (`session`)**: Ad-hoc `.xlsx` / `.csv` files added inside a conversation via `add_data_file` or the Database side panel; automatically purged when that conversation is deleted without affecting global or project sources.
 
 ## Tools & Workflow
@@ -22,3 +22,4 @@ When Database is enabled in a chat, its four MCP tools (`add_data_file`, `data_s
 - Supported formats: unencrypted `.xlsx` and `.csv` files (`.xls` must be saved as `.xlsx` first).
 - Only table schemas and query snippets required to answer are sent to the active chat's selected model; model credentials are short-lived, session-scoped, and never stored in engine files.
 - Engine indexes live in an isolated private folder denied to agent file/shell tools under Windows Sandbox.
+- Database is unavailable in remote workspace sessions and External Pi sessions.

@@ -34,7 +34,7 @@ class VideoSettingsTests(unittest.TestCase):
             store.data['multimodal'] = copy.deepcopy(legacy)
             store.save()
             loaded = Store(Path(directory)).data['multimodal']
-            self.assertEqual(loaded, {**legacy, 'video': VIDEO_DEFAULTS, 'transcription': DEFAULTS['transcription']})
+            self.assertEqual(loaded, {**DEFAULTS, **legacy, 'video': VIDEO_DEFAULTS})
 
     def test_optional_video_values_remain_strings(self):
         for seconds, size in [('', ''), ('8', '1280x720'), (' 12 ', ' 720x1280 ')]:
@@ -98,7 +98,7 @@ class VideoSettingsTests(unittest.TestCase):
                     var kind = 'video', loaded = true, account = {{}};
                     var saved = {json.dumps(settings)};
                     var size = {{}}, quality = {{}}, count = {{}}, speed = {{}};
-                    var videoSize = {{}}, seconds = {{}};
+                    var videoSize = {{}}, seconds = {{}}, embeddingDims = {{}};
                     var Qt = {{callLater: function() {{}}}}, syncPickers = function() {{}};
                     var writes = [], backend = {{saveMultimodalSettings: function(raw) {{
                         writes.push(JSON.parse(raw)); return true;

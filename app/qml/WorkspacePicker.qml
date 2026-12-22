@@ -8,7 +8,9 @@
  */
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
+import "remoteConnectionStatus.js" as RemoteStatus
 
 Popup {
     id: root
@@ -33,6 +35,7 @@ Popup {
         autocompleteTimer.stop()
     }
     property bool newConversation: false
+    property bool useExternalPi: false
     property string localProjectStatus: ""
     property string pendingLocalProjectPath: ""
     property var hostChoices: []
@@ -41,6 +44,21 @@ Popup {
     property string selectedPlatform: "linux"
     property bool ensuringHost: false
     property string ensureReqId: ""
+    property bool addHostOpen: false
+    property bool addingHost: false
+    property string addHostReqId: ""
+    property string addHostError: ""
+    property bool addAuthRequired: false
+    property string addAuthMode: "password"
+    property string addAuthKeyPath: ""
+    property bool addAuthShowPassword: false
+    property bool addAuthPassphraseNeeded: false
+    property string addAuthHint: ""
+    property string awaitingEngineId: ""
+    onClosed: {
+        awaitingEngineId = ""
+        resetAddAuthState()
+    }
 
     property string typedPath: ""
     property bool browserOpen: false
@@ -79,11 +97,17 @@ Popup {
         return null
     }
 
-    readonly property bool isReconnecting: {
-        if (ensuringHost) return true
-        const row = selectedEnvRow
-        return !!row && (row.state === "reconnecting" || row.state === "connecting")
-    }
+    readonly property var connectionStatus: RemoteStatus.describe(selectedEnvRow, ensuringHost)
+    readonly property var missingEngine: connectionStatus.missingEngine || null
+    readonly property var missingEngineProgress: missingEngine && backend.localCapabilities ? (backend.localCapabilities.downloads.progress[missingEngine.assetId] || null) : null
+    readonly property bool missingEngineDownloading: !!missingEngine && !!backend.localCapabilities
+        && (backend.localCapabilities.downloads.active === missingEngine.assetId
+            || backend.localCapabilities.downloads.queued.includes(missingEngine.assetId))
+    // True while the selected machine is being reached: detecting it, connecting
+    // (which prepares the remote component) or reconnecting.
+    readonly property bool isReconnecting: connectionStatus.busy
+    // The failure text: the listing's own error, else the connection error.
+    readonly property string connectionErrorText: connectionStatus.error && !missingEngine ? (browserError || connectionStatus.detail) : ""
 
     readonly property string effectiveSelectedPath: {
         if (browserOpen && selectedIndex >= 0 && selectedIndex < browserEntries.length) {
@@ -98,9 +122,13 @@ Popup {
 
     function openForWorkspace(initialTab, newConversation) {
         root.newConversation = newConversation === true
+        root.useExternalPi = false
         activeTab = allowRemote ? (initialTab || (backend.activeRemoteWorkspace && backend.activeRemoteWorkspace.environment ? "remote" : "local")) : "local"
         mkdirOpen = false
         mkdirName = ""
+        addHostOpen = false
+        addHostError = ""
+        awaitingEngineId = ""
         browserError = ""
         autocompleteVisible = false
         const defaultPath = root.newConversation ? backend.defaultWorkspace : backend.projectPickerDefaultPath
@@ -135,7 +163,11 @@ Popup {
     }
 
     function chooseLocalUrl(url) {
-        if (backend.setWorkspace(url)) finishSelection()
+        if (backend.setWorkspace(url)) {
+            if (root.newConversation && root.useExternalPi && backend.externalPiReady)
+                backend.newExternalPiSession()
+            finishSelection()
+        }
     }
 
     function localProjectText(code) {
@@ -160,6 +192,9 @@ Popup {
         if (create && value !== pendingLocalProjectPath) return
         const result = backend.selectLocalProjectDirectory(value, create, root.newConversation)
         if (result === "selected") {
+            if (root.newConversation && root.useExternalPi && backend.externalPiReady) {
+                backend.newExternalPiSessionIn(value)
+            }
             root.finishSelection()
             return
         }
@@ -231,6 +266,127 @@ Popup {
         }
     }
 
+    readonly property var unconfiguredSshHosts: {
+        const configured = backend.remoteEnvironments || []
+        const sshHosts = backend.sshConfigHosts || []
+        const seen = ({})
+        for (let i = 0; i < configured.length; i++) {
+            if (configured[i].host) seen[configured[i].host] = true
+        }
+        const out = []
+        for (let j = 0; j < sshHosts.length; j++) {
+            const alias = sshHosts[j] && sshHosts[j].alias ? String(sshHosts[j].alias) : ""
+            if (!alias || seen[alias]) continue
+            seen[alias] = true
+            out.push(alias)
+            if (out.length >= 6) break
+        }
+        return out
+    }
+
+    function friendlySshErrorHeadline(raw) {
+        const msg = String(raw || "").toLowerCase()
+        if (!msg) return ""
+        if (msg.indexOf("timed out") >= 0 || msg.indexOf("timeout") >= 0)
+            return I18n.t("连接超时：无法访问目标主机，请检查 IP、网络连通性或 SSH 端口。")
+        if (msg.indexOf("connection refused") >= 0)
+            return I18n.t("连接被拒绝：目标主机的 SSH 服务未启动或端口未开放。")
+        if (msg.indexOf("permission denied") >= 0 || msg.indexOf("authentication failed") >= 0)
+            return I18n.t("SSH 认证失败：请确认已完成免密密钥配置或 ~/.ssh/config 认证可用。")
+        if (msg.indexOf("could not resolve hostname") >= 0 || msg.indexOf("nodename nor servname") >= 0 || msg.indexOf("name or service not known") >= 0)
+            return I18n.t("无法解析主机名：请检查主机地址或 ~/.ssh/config 别名拼写。")
+        if (msg.indexOf("host key verification failed") >= 0)
+            return I18n.t("主机密钥校验失败：请先在终端手动执行一次 ssh 确认主机指纹。")
+        if (msg.indexOf("no route to host") >= 0 || msg.indexOf("network is unreachable") >= 0)
+            return I18n.t("网络不可达：本机与目标主机当前不在可连通的网络中。")
+        return I18n.t("无法连接到目标远程机器，请检查主机地址与 SSH 配置。")
+    }
+
+    function resetRemoteBrowseState() {
+        awaitingEngineId = ""
+        typedPath = ""
+        pathInput.text = ""
+        currentBrowsePath = ""
+        parentBrowsePath = ""
+        browserEntries = []
+        selectedIndex = -1
+        browserOpen = false
+        browserLoading = false
+        browserError = ""
+        homeLoading = false
+        homeReqId = ""
+        autocompleteItems = []
+        autocompleteVisible = false
+        mkdirOpen = false
+        mkdirName = ""
+    }
+
+    function resetAddAuthState() {
+        addAuthRequired = false
+        addAuthMode = "password"
+        addAuthKeyPath = ""
+        addAuthShowPassword = false
+        addAuthPassphraseNeeded = false
+        addAuthHint = ""
+        if (typeof pickerAddPasswordField !== "undefined" && pickerAddPasswordField) pickerAddPasswordField.text = ""
+        if (typeof pickerAddPassphraseField !== "undefined" && pickerAddPassphraseField) pickerAddPassphraseField.text = ""
+    }
+
+    function decodeFileUrlToPath(rawUrl) {
+        let value = String(rawUrl || "").trim()
+        if (!value) return ""
+        if (value.indexOf("file://") === 0) {
+            value = value.slice(7)
+            if (/^\/[A-Za-z]:/.test(value)) value = value.slice(1)
+            try { value = decodeURIComponent(value) } catch (e) {}
+        }
+        return value
+    }
+
+    function acceptDroppedKeyUrl(rawUrl) {
+        const cleaned = decodeFileUrlToPath(rawUrl)
+        if (!cleaned) return
+        addAuthKeyPath = cleaned
+        addAuthRequired = true
+        addAuthMode = "key"
+        addAuthPassphraseNeeded = false
+        addHostError = ""
+        addAuthHint = ""
+    }
+
+    function keyBasename(rawPath) {
+        const text = String(rawPath || "").replace(/[\\/]+$/, "")
+        if (!text) return ""
+        const parts = text.split(/[\\/]/)
+        return parts[parts.length - 1] || text
+    }
+
+    function openAddHostView() {
+        addHostOpen = true
+        addHostError = ""
+        resetAddAuthState()
+        autocompleteVisible = false
+        mkdirOpen = false
+        backend.refreshSshConfigHosts()
+        Qt.callLater(() => pickerAddHostField.forceActiveFocus())
+    }
+
+    function cancelAddHost() {
+        if (addingHost) {
+            addingHost = false
+            addHostReqId = ""
+            Qt.callLater(() => {
+                if (addAuthRequired && addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
+                else pickerAddHostField.forceActiveFocus()
+            })
+            return
+        }
+        addHostOpen = false
+        addHostError = ""
+        resetAddAuthState()
+        if (hostChoices.length > 0) Qt.callLater(() => pathInput.forceActiveFocus())
+    }
+
     function applyHostChoice(index) {
         if (index < 0 || index >= hostChoices.length) return
         const choice = hostChoices[index]
@@ -239,12 +395,7 @@ Popup {
         selectedEnvName = choice.envName
         if (choice.platform) selectedPlatform = choice.platform
         if (changedHost) {
-            browserError = ""
-            browserEntries = []
-            selectedIndex = -1
-            autocompleteItems = []
-            autocompleteVisible = false
-            mkdirOpen = false
+            resetRemoteBrowseState()
         }
         if (!choice.configured && choice.host) {
             ensuringHost = true
@@ -492,9 +643,55 @@ Popup {
         })
     }
 
+    function submitNewHost() {
+        const host = pickerAddHostField.text.trim()
+        if (!host || addingHost) return
+        const plat = pickerAddPlatformCombo.currentIndex === 1 ? "linux"
+            : pickerAddPlatformCombo.currentIndex === 2 ? "windows" : ""
+        if (addAuthRequired) {
+            if (addAuthMode === "password") {
+                const pw = pickerAddPasswordField.text
+                if (!pw) {
+                    addHostError = I18n.t("请输入 SSH 登录密码")
+                    pickerAddPasswordField.forceActiveFocus()
+                    return
+                }
+                addingHost = true
+                addHostError = ""
+                browserError = ""
+                addHostReqId = backend.addRemoteEnvironmentWithAuth("", host, plat, {
+                    mode: "password",
+                    password: pw
+                })
+                return
+            }
+            if (!addAuthKeyPath) {
+                addHostError = I18n.t("请先拖入或选择一个 SSH 私钥文件")
+                return
+            }
+            addingHost = true
+            addHostError = ""
+            browserError = ""
+            addHostReqId = backend.addRemoteEnvironmentWithAuth("", host, plat, {
+                mode: "key",
+                keyPath: addAuthKeyPath,
+                passphrase: pickerAddPassphraseField.text
+            })
+            return
+        }
+        addingHost = true
+        addHostError = ""
+        browserError = ""
+        addHostReqId = backend.addRemoteEnvironment("", host, plat)
+    }
+
     function handleEscape() {
         if (activeTab === "local" && pendingLocalProjectPath) {
             cancelLocalCreation()
+            return
+        }
+        if (addHostOpen) {
+            cancelAddHost()
             return
         }
         if (mkdirOpen) {
@@ -514,6 +711,24 @@ Popup {
         root.close()
     }
 
+    Connections {
+        target: backend && backend.localCapabilities ? backend.localCapabilities : null
+        ignoreUnknownSignals: true
+        function onAssetsChanged() {
+            if (!root.awaitingEngineId || !backend.localCapabilities) return
+            const rows = backend.localCapabilities.rows || []
+            const ready = rows.some(r => r.id === root.awaitingEngineId && (r.state === "installed" || r.state === "bundled"))
+            if (ready) {
+                root.awaitingEngineId = ""
+                root.browserError = ""
+                if (root.visible && root.activeTab === "remote" && root.selectedEnvName) {
+                    root.homeLoading = true
+                    root.homeReqId = backend.fetchRemoteHome(root.selectedEnvName)
+                }
+            }
+        }
+    }
+
     Timer {
         id: autocompleteTimer
         interval: 140
@@ -527,7 +742,57 @@ Popup {
         function onRemoteHostsChanged() { root.rebuildHostChoices() }
 
         function onRemoteAddHostFinished(reqId, result) {
-            if (reqId !== root.ensureReqId) return
+            if (root.addHostReqId && reqId === root.addHostReqId) {
+                root.addingHost = false
+                root.addHostReqId = ""
+                if (!result.ok) {
+                    if (result.code === "REMOTE_AUTH_REQUIRED") {
+                        root.addAuthRequired = true
+                        if (result.passphraseRequired === true) {
+                            root.addAuthMode = "key"
+                            root.addAuthPassphraseNeeded = true
+                        }
+                        if (!result.authFailed) {
+                            const methods = Array.isArray(result.authMethods) ? result.authMethods : []
+                            const allowsPassword = methods.length === 0
+                                || methods.indexOf("password") >= 0
+                                || methods.indexOf("keyboard-interactive") >= 0
+                            root.addAuthMode = allowsPassword ? "password" : "key"
+                            root.addAuthHint = I18n.t("服务器 %1 需要身份认证，请输入密码（自动配置免密）或拖入 SSH 私钥。").arg(pickerAddHostField.text.trim())
+                            root.addHostError = ""
+                            Qt.callLater(() => {
+                                if (root.addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
+                            })
+                        } else {
+                            root.addHostError = result.error || I18n.t("认证失败，请检查密码或 SSH 私钥。")
+                            Qt.callLater(() => {
+                                if (root.addAuthPassphraseNeeded) pickerAddPassphraseField.forceActiveFocus()
+                                else if (root.addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
+                            })
+                        }
+                        return
+                    }
+                    root.addHostError = result.error || I18n.t("无法添加远程机器")
+                    return
+                }
+                const added = result.environment || {}
+                root.addHostOpen = false
+                root.addHostError = ""
+                root.resetAddAuthState()
+                pickerAddHostField.text = ""
+                root.resetRemoteBrowseState()
+                root.selectedEnvName = added.name || ""
+                root.selectedHost = added.host || ""
+                root.selectedPlatform = added.platform || "linux"
+                root.rebuildHostChoices()
+                if (root.selectedEnvName) {
+                    root.browserOpen = true
+                    root.homeLoading = true
+                    root.homeReqId = backend.fetchRemoteHome(root.selectedEnvName)
+                }
+                return
+            }
+            if (!root.ensureReqId || reqId !== root.ensureReqId) return
             root.ensuringHost = false
             root.ensureReqId = ""
             if (!result.ok) {
@@ -549,8 +814,17 @@ Popup {
             if (reqId !== root.homeReqId) return
             root.homeLoading = false
             root.homeReqId = ""
+            root.awaitingEngineId = ""
             if (!result.ok) {
-                root.browserError = result.error || I18n.t("无法获取远程主目录")
+                if (result.code === "REMOTE_ENGINE_REQUIRED" || root.missingEngine) {
+                    // A startup download can finish without a click on the download button.
+                    if (root.visible && root.activeTab === "remote" && root.missingEngine)
+                        root.awaitingEngineId = root.missingEngine.assetId
+                    root.browserOpen = false
+                    root.browserError = ""
+                } else {
+                    root.browserError = result.error || I18n.t("无法获取远程主目录")
+                }
                 return
             }
             if (result.host && result.host !== root.selectedHost) return
@@ -571,7 +845,10 @@ Popup {
             if (root.inflightByKey[meta.key] === reqId) delete root.inflightByKey[meta.key]
 
             // Auto-retry a failed listing once (except when path simply does not exist).
-            if (!result.ok && !result.missing && meta.attempt === 0 && meta.host === root.selectedHost) {
+            // A failed remote component download already used its whole time
+            // limit; retrying would start the same download again.
+            if (!result.ok && !result.missing && result.code !== "REMOTE_ASSET_DOWNLOAD"
+                    && meta.attempt === 0 && meta.host === root.selectedHost) {
                 const retryWaiter = meta.waiters[0] || { purpose: "browse" }
                 root.requestDirListing(meta.dirPath, { fresh: true, purpose: retryWaiter.purpose, attempt: 1 })
                 return
@@ -625,12 +902,18 @@ Popup {
 
             FormDialogHeader {
                 Layout.fillWidth: true
-                artwork: "sidebar-folder"
-                tint: Theme.lineIcons ? Theme.accent : "#f39a12"
-                title: I18n.t("选择工作目录")
-                subtitle: root.activeTab !== "local" ? "" : root.newConversation
-                    ? I18n.t("在所选文件夹中开始新会话。")
-                    : I18n.t("将本机文件夹作为项目打开。")
+                artwork: root.activeTab === "remote" ? "sidebar-remote-folder" : "sidebar-folder"
+                tint: Theme.lineIcons ? Theme.accent : (root.activeTab === "remote" ? "#2563eb" : "#f39a12")
+                title: root.activeTab === "remote" && root.addHostOpen ? I18n.t("添加远程机器") : I18n.t("选择工作目录")
+                subtitle: root.activeTab === "remote"
+                    ? (root.addHostOpen
+                        ? I18n.t("输入 SSH 主机地址，自动探测系统架构并保存连接。")
+                        : root.newConversation
+                            ? I18n.t("在远程服务器所选目录中开始新会话。")
+                            : I18n.t("将远程服务器目录作为远程项目打开。"))
+                    : root.newConversation
+                        ? I18n.t("在所选文件夹中开始新会话。")
+                        : I18n.t("将本机文件夹作为项目打开。")
                 closeName: "workspacePickerClose"
                 onDismissed: root.close()
             }
@@ -667,7 +950,15 @@ Popup {
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
-                        onClicked: root.activeTab = "local"
+                        onClicked: {
+                            if (root.addingHost) {
+                                root.addingHost = false
+                                root.addHostReqId = ""
+                            }
+                            root.addHostOpen = false
+                            root.addHostError = ""
+                            root.activeTab = "local"
+                        }
                     }
                     Button {
                         objectName: "workspaceTabRemote"
@@ -722,7 +1013,11 @@ Popup {
                         currentIndex = 0
                         if (!project) return
                         root.close()
-                        root.projectSessionRequested(project)
+                        if (root.useExternalPi && backend.externalPiReady) {
+                            if (backend.newExternalPiSessionIn(project.path || "")) root.workspaceSelected()
+                        } else {
+                            root.projectSessionRequested(project)
+                        }
                     }
                 }
 
@@ -808,6 +1103,76 @@ Popup {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     spacing: 10
+                    Rectangle {
+                        id: runtimeSwitch
+                        objectName: "workspaceRuntimeSwitch"
+                        visible: root.newConversation && backend.externalPiReady
+                        implicitHeight: Theme.control(32)
+                        implicitWidth: runtimeSwitchRow.implicitWidth + 6
+                        radius: 8
+                        color: Theme.bg
+                        border.color: Theme.line
+                        RowLayout {
+                            id: runtimeSwitchRow
+                            anchors.centerIn: parent
+                            spacing: 2
+                            Button {
+                                objectName: "workspaceRuntimeBuiltin"
+                                implicitHeight: Theme.control(26)
+                                leftPadding: 10; rightPadding: 10
+                                hoverEnabled: true
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: !root.useExternalPi ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                    border.color: !root.useExternalPi ? Theme.line : "transparent"
+                                }
+                                contentItem: Text {
+                                    text: I18n.t("Umeko 原生")
+                                    color: !root.useExternalPi ? Theme.ink : Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12)
+                                    font.weight: !root.useExternalPi ? Font.DemiBold : Font.Normal
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: root.useExternalPi = false
+                            }
+                            Button {
+                                objectName: "workspaceRuntimeExternal"
+                                implicitHeight: Theme.control(26)
+                                leftPadding: 10; rightPadding: 10
+                                hoverEnabled: true
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.useExternalPi ? "#10b9811f" : (parent.hovered ? Theme.hover : "transparent")
+                                    border.color: root.useExternalPi ? "#10b98166" : "transparent"
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 5
+                                    Image {
+                                        Layout.preferredWidth: Theme.icon(13)
+                                        Layout.preferredHeight: Theme.icon(13)
+                                        source: "../icons/pi.svg"
+                                        sourceSize.width: 28
+                                        sourceSize.height: 28
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                    }
+                                    Text {
+                                        text: I18n.t("外部 Pi")
+                                        color: root.useExternalPi ? "#059669" : Theme.muted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12)
+                                        font.weight: root.useExternalPi ? Font.DemiBold : Font.Normal
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                                onClicked: root.useExternalPi = true
+                            }
+                        }
+                    }
                     Item { Layout.fillWidth: true }
                     ActionButton {
                         objectName: "localCancelCreateButton"
@@ -840,9 +1205,10 @@ Popup {
                 visible: root.activeTab === "remote"
                 spacing: 12
 
-                // 1. Host row
+                // 1. Host row (hidden while in dedicated Add Machine sub-view)
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: !root.addHostOpen
                     spacing: 10
                     Text {
                         text: I18n.t("远程机器：")
@@ -853,7 +1219,7 @@ Popup {
                     ComboBox {
                         id: hostCombo
                         objectName: "remoteHostCombo"
-                        Layout.preferredWidth: 240
+                        Layout.preferredWidth: 250
                         implicitHeight: Theme.control(34)
                         model: root.hostChoices.map(item => item.label)
                         font.family: Theme.fontFamily
@@ -888,19 +1254,73 @@ Popup {
                             y: (parent.height - height) / 2
                             color: Theme.muted
                         }
+                        delegate: ItemDelegate {
+                            id: hostOpt
+                            required property var modelData
+                            required property int index
+                            width: hostCombo.width - 8
+                            height: Theme.control(32)
+                            highlighted: hostCombo.highlightedIndex === index
+                            background: Rectangle {
+                                radius: 6
+                                color: hostOpt.highlighted || hostOpt.hovered ? Theme.accentBg : Theme.surface
+                            }
+                            contentItem: Text {
+                                text: String(hostOpt.modelData)
+                                color: hostOpt.index === hostCombo.currentIndex ? Theme.accent : Theme.ink
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                font.weight: hostOpt.index === hostCombo.currentIndex ? Font.DemiBold : Font.Normal
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                leftPadding: 8
+                                rightPadding: 8
+                            }
+                        }
+                        popup: Popup {
+                            y: hostCombo.height + 4
+                            width: hostCombo.width
+                            padding: 4
+                            implicitHeight: Math.min(220, hostListView.contentHeight + 8)
+                            background: Rectangle {
+                                radius: 8
+                                color: Theme.surface
+                                border.color: Theme.line
+                            }
+                            contentItem: ListView {
+                                id: hostListView
+                                clip: true
+                                implicitHeight: contentHeight
+                                model: hostCombo.popup.visible ? hostCombo.delegateModel : null
+                                currentIndex: hostCombo.highlightedIndex
+                            }
+                        }
+                    }
+                    ActionButton {
+                        id: addHostToggleBtn
+                        objectName: "remotePickerAddHostButton"
+                        height: Theme.control(34)
+                        glyph: "plus"
+                        text: I18n.t("添加机器")
+                        primary: root.hostChoices.length === 0
+                        quiet: root.hostChoices.length > 0
+                        onClicked: root.openAddHostView()
                     }
                     RowLayout {
-                        visible: root.isReconnecting
+                        visible: root.isReconnecting || root.connectionStatus.error || root.homeLoading
                         spacing: 6
                         BusyIndicator {
-                            running: root.isReconnecting
+                            running: root.isReconnecting || root.homeLoading
+                            visible: running
                             Layout.preferredWidth: Theme.icon(16)
                             Layout.preferredHeight: Theme.icon(16)
                         }
                         Text {
                             objectName: "remoteReconnectingLabel"
-                            text: I18n.t("正在重新连接")
-                            color: Theme.muted
+                            text: (root.isReconnecting || root.connectionStatus.error)
+                                ? I18n.t(root.connectionStatus.text)
+                                : I18n.t("正在读取主目录…")
+                            color: root.connectionStatus.error ? Theme.danger : Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
                         }
@@ -908,9 +1328,873 @@ Popup {
                     Item { Layout.fillWidth: true }
                 }
 
+                // 1a-inline. Compact progress bar when connecting with browser panel collapsed
+                Rectangle {
+                    objectName: "remoteInlineProgressCard"
+                    Layout.fillWidth: true
+                    visible: !root.addHostOpen && root.hostChoices.length > 0 && !root.browserOpen && root.isReconnecting && !root.missingEngine
+                    radius: 9
+                    color: Theme.bg
+                    border.color: Theme.line
+                    implicitHeight: inlineProgCol.implicitHeight + 20
+
+                    ColumnLayout {
+                        id: inlineProgCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: I18n.t(root.connectionStatus.phaseText || root.connectionStatus.text)
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: Theme.ink
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                            }
+                            Text {
+                                visible: root.connectionStatus.percent >= 0
+                                text: root.connectionStatus.percent + "%"
+                                color: Theme.accent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        Rectangle {
+                            id: inlineTrack
+                            Layout.fillWidth: true
+                            height: 6
+                            radius: 3
+                            color: Theme.line
+                            clip: true
+
+                            Rectangle {
+                                visible: root.connectionStatus.progress >= 0
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accent
+                                width: Math.max(parent.height, parent.width * Math.max(0, Math.min(1, root.connectionStatus.progress)))
+                                Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            }
+
+                            Rectangle {
+                                id: inlineIndeterminate
+                                visible: root.connectionStatus.progress < 0
+                                width: Math.max(36, parent.width * 0.3)
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accent
+                                property real phase: 0
+                                x: (parent.width + width) * phase - width
+                                NumberAnimation on phase {
+                                    running: inlineIndeterminate.visible && root.visible
+                                    from: 0; to: 1; duration: 1200; loops: Animation.Infinite
+                                    easing.type: Easing.InOutQuad
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1a. Empty-machine welcome state (when no remote host exists yet)
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: !root.addHostOpen && root.hostChoices.length === 0
+                    radius: 10
+                    color: Theme.bg
+                    border.color: Theme.line
+                    implicitHeight: emptyRemoteCol.implicitHeight + 36
+
+                    ColumnLayout {
+                        id: emptyRemoteCol
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 8
+                        Glyph {
+                            Layout.alignment: Qt.AlignHCenter
+                            sourceName: "sidebar-remote-folder"
+                            name: "server"
+                            color: Theme.accent
+                            Layout.preferredWidth: Theme.icon(28)
+                            Layout.preferredHeight: Theme.icon(28)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: I18n.t("尚未配置远程机器")
+                            color: Theme.ink
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.font(13)
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: I18n.t("先添加一台可通过 SSH 访问的 Linux 或 Windows 服务器，之后即可直接浏览并选择远程工作目录。")
+                            color: Theme.muted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.font(12)
+                        }
+                    }
+                }
+
+                // 1b. Dedicated Add-Machine sub-view (hides browse UI to prevent mixing two machines)
+                Rectangle {
+                    id: addHostPanel
+                    objectName: "remotePickerAddHostPanel"
+                    Layout.fillWidth: true
+                    visible: root.addHostOpen
+                    radius: 10
+                    color: addHostDropArea.containsDrag ? Theme.accentBg : Theme.bg
+                    border.color: addHostDropArea.containsDrag ? Theme.accent : Theme.line
+                    border.width: addHostDropArea.containsDrag ? 2 : 1
+                    implicitHeight: addHostCol.implicitHeight + 28
+
+                    FileDialog {
+                        id: sshKeyFileDialog
+                        objectName: "remotePickerSshKeyDialog"
+                        title: I18n.t("选择 SSH 私钥文件")
+                        fileMode: FileDialog.OpenFile
+                        onAccepted: root.acceptDroppedKeyUrl(selectedFile)
+                    }
+
+                    DropArea {
+                        id: addHostDropArea
+                        objectName: "remotePickerAddHostDropArea"
+                        anchors.fill: parent
+                        enabled: root.addHostOpen && !root.addingHost
+                        onEntered: drag => {
+                            if (drag.hasUrls) drag.accept(Qt.CopyAction)
+                            else drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (drop.hasUrls && drop.urls.length > 0) {
+                                root.acceptDroppedKeyUrl(drop.urls[0])
+                                drop.accept(Qt.CopyAction)
+                            }
+                        }
+                    }
+
+                    FontMetrics {
+                        id: platformComboMetrics
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(13)
+                    }
+
+                    ColumnLayout {
+                        id: addHostCol
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            ActionButton {
+                                objectName: "remotePickerAddHostBack"
+                                height: Theme.control(28)
+                                quiet: true
+                                glyph: "arrow-left"
+                                text: I18n.t("返回")
+                                onClicked: root.cancelAddHost()
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: I18n.t("支持 ~/.ssh/config 主机别名，或 user@host / IP 地址")
+                                color: Theme.muted
+                                elide: Text.ElideRight
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            TextField {
+                                id: pickerAddHostField
+                                objectName: "remotePickerAddHostInput"
+                                Layout.fillWidth: true
+                                implicitHeight: Theme.control(36)
+                                enabled: !root.addingHost
+                                placeholderText: I18n.t("例如 btt-cb1 或 user@192.168.1.10")
+                                placeholderTextColor: Theme.muted
+                                color: Theme.ink
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                selectByMouse: true
+                                leftPadding: 11; rightPadding: 11
+                                background: Rectangle {
+                                    radius: 8
+                                    color: Theme.surface
+                                    border.color: pickerAddHostField.activeFocus ? Theme.accent : Theme.line
+                                }
+                                onTextEdited: {
+                                    if (root.addHostError) root.addHostError = ""
+                                    if (root.addAuthHint) root.addAuthHint = ""
+                                }
+                                Keys.onReturnPressed: root.submitNewHost()
+                                Keys.onEnterPressed: root.submitNewHost()
+                            }
+                            ComboBox {
+                                id: pickerAddPlatformCombo
+                                objectName: "remotePickerAddPlatformInput"
+                                enabled: !root.addingHost
+                                padding: 0; leftPadding: 0; rightPadding: 0
+                                Layout.preferredWidth: Math.max(
+                                    Theme.control(128),
+                                    Math.ceil(Math.max(
+                                        platformComboMetrics.advanceWidth(I18n.t("自动检测")),
+                                        platformComboMetrics.advanceWidth("Linux"),
+                                        platformComboMetrics.advanceWidth("Windows")
+                                    )) + 52
+                                )
+                                implicitHeight: Theme.control(36)
+                                model: [I18n.t("自动检测"), "Linux", "Windows"]
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                background: Rectangle {
+                                    radius: 8
+                                    color: Theme.surface
+                                    border.color: pickerAddPlatformCombo.activeFocus ? Theme.accent : Theme.line
+                                }
+                                contentItem: Text {
+                                    text: pickerAddPlatformCombo.displayText
+                                    font: pickerAddPlatformCombo.font
+                                    color: Theme.ink
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                    leftPadding: 11; rightPadding: 26
+                                }
+                                indicator: Glyph {
+                                    name: "chevron-down"
+                                    width: Theme.icon(12); height: width
+                                    x: parent.width - width - 9
+                                    y: (parent.height - height) / 2
+                                    color: Theme.muted
+                                }
+                                delegate: ItemDelegate {
+                                    id: platOpt
+                                    required property var modelData
+                                    required property int index
+                                    width: pickerAddPlatformCombo.width - 8
+                                    height: Theme.control(32)
+                                    highlighted: pickerAddPlatformCombo.highlightedIndex === index
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: platOpt.highlighted || platOpt.hovered ? Theme.accentBg : Theme.surface
+                                    }
+                                    contentItem: Text {
+                                        text: String(platOpt.modelData)
+                                        color: platOpt.index === pickerAddPlatformCombo.currentIndex ? Theme.accent : Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(13)
+                                        font.weight: platOpt.index === pickerAddPlatformCombo.currentIndex ? Font.DemiBold : Font.Normal
+                                        verticalAlignment: Text.AlignVCenter
+                                        leftPadding: 8
+                                    }
+                                }
+                                popup: Popup {
+                                    y: pickerAddPlatformCombo.height + 4
+                                    width: pickerAddPlatformCombo.width
+                                    padding: 4
+                                    implicitHeight: platList.contentHeight + 8
+                                    background: Rectangle { radius: 8; color: Theme.surface; border.color: Theme.line }
+                                    contentItem: ListView {
+                                        id: platList
+                                        clip: true
+                                        implicitHeight: contentHeight
+                                        model: pickerAddPlatformCombo.popup.visible ? pickerAddPlatformCombo.delegateModel : null
+                                        currentIndex: pickerAddPlatformCombo.highlightedIndex
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quick-pick chips from ~/.ssh/config
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: root.unconfiguredSshHosts.length > 0 && !root.addingHost
+                            spacing: 6
+                            Text {
+                                height: Theme.control(24)
+                                verticalAlignment: Text.AlignVCenter
+                                text: I18n.t("快速填入：")
+                                color: Theme.muted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                            }
+                            Repeater {
+                                model: root.unconfiguredSshHosts
+                                Button {
+                                    required property string modelData
+                                    implicitHeight: Theme.control(24)
+                                    leftPadding: 9; rightPadding: 9
+                                    hoverEnabled: true
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    background: Rectangle {
+                                        radius: 12
+                                        color: parent.hovered ? Theme.accentBg : Theme.surface
+                                        border.color: parent.hovered ? Theme.accent : Theme.line
+                                    }
+                                    contentItem: Text {
+                                        text: modelData
+                                        textFormat: Text.PlainText
+                                        color: parent.hovered ? Theme.accent : Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12)
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        pickerAddHostField.text = modelData
+                                        root.addHostError = ""
+                                        pickerAddHostField.forceActiveFocus()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Proactive toggle to specify password or SSH key before first probe
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !root.addAuthRequired && !root.addingHost
+                            spacing: 6
+                            ActionButton {
+                                objectName: "remotePickerShowAuthButton"
+                                height: Theme.control(26)
+                                quiet: true
+                                glyph: "lock"
+                                text: I18n.t("填写密码或拖入 SSH 私钥")
+                                onClicked: {
+                                    root.addAuthRequired = true
+                                    root.addHostError = ""
+                                    Qt.callLater(() => {
+                                        if (root.addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
+                                    })
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        // SSH Authentication panel (Password -> auto-install pubkey, or Drag & Drop SSH Private Key)
+                        Rectangle {
+                            id: addAuthCard
+                            objectName: "remotePickerAuthCard"
+                            Layout.fillWidth: true
+                            visible: root.addAuthRequired
+                            radius: 9
+                            color: Theme.surface
+                            border.color: addHostDropArea.containsDrag ? Theme.accent : Qt.alpha(Theme.accent, 0.45)
+                            implicitHeight: addAuthCol.implicitHeight + 24
+
+                            ColumnLayout {
+                                id: addAuthCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Glyph {
+                                        name: "lock"
+                                        color: Theme.accent
+                                        Layout.preferredWidth: Theme.icon(15)
+                                        Layout.preferredHeight: Theme.icon(15)
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: I18n.t("SSH 身份认证")
+                                        color: Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(13)
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Rectangle {
+                                        implicitHeight: Theme.control(28)
+                                        implicitWidth: authModeRow.implicitWidth + 6
+                                        radius: 7
+                                        color: Theme.bg
+                                        border.color: Theme.line
+                                        Row {
+                                            id: authModeRow
+                                            anchors.centerIn: parent
+                                            spacing: 3
+                                            Button {
+                                                objectName: "remotePickerAuthPasswordTab"
+                                                implicitHeight: Theme.control(22)
+                                                leftPadding: 10; rightPadding: 10
+                                                enabled: !root.addingHost
+                                                hoverEnabled: true
+                                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                                background: Rectangle {
+                                                    radius: 5
+                                                    color: root.addAuthMode === "password" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                                    border.color: root.addAuthMode === "password" ? Theme.line : "transparent"
+                                                }
+                                                contentItem: Text {
+                                                    text: I18n.t("密码登录")
+                                                    color: root.addAuthMode === "password" ? Theme.ink : Theme.muted
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.font(12)
+                                                    font.weight: root.addAuthMode === "password" ? Font.DemiBold : Font.Normal
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                                onClicked: {
+                                                    root.addAuthMode = "password"
+                                                    root.addHostError = ""
+                                                    Qt.callLater(() => pickerAddPasswordField.forceActiveFocus())
+                                                }
+                                            }
+                                            Button {
+                                                objectName: "remotePickerAuthKeyTab"
+                                                implicitHeight: Theme.control(22)
+                                                leftPadding: 10; rightPadding: 10
+                                                enabled: !root.addingHost
+                                                hoverEnabled: true
+                                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                                background: Rectangle {
+                                                    radius: 5
+                                                    color: root.addAuthMode === "key" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                                    border.color: root.addAuthMode === "key" ? Theme.line : "transparent"
+                                                }
+                                                contentItem: Text {
+                                                    text: I18n.t("SSH 密钥")
+                                                    color: root.addAuthMode === "key" ? Theme.ink : Theme.muted
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.font(12)
+                                                    font.weight: root.addAuthMode === "key" ? Font.DemiBold : Font.Normal
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                                onClicked: {
+                                                    root.addAuthMode = "key"
+                                                    root.addHostError = ""
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.addAuthHint
+                                        ? root.addAuthHint
+                                        : root.addAuthMode === "password"
+                                            ? I18n.t("输入登录密码后将自动为服务器配置本机 SSH 公钥免密登录，不会保存明文密码。")
+                                            : I18n.t("将 SSH 私钥文件拖放到下方区域，或点击选择文件，连接后将自动安全保管私钥。")
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12)
+                                }
+
+                                // Password mode fields
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: root.addAuthMode === "password"
+                                    spacing: 8
+                                    TextField {
+                                        id: pickerAddPasswordField
+                                        objectName: "remotePickerAuthPasswordInput"
+                                        Layout.fillWidth: true
+                                        implicitHeight: Theme.control(36)
+                                        enabled: !root.addingHost
+                                        echoMode: root.addAuthShowPassword ? TextInput.Normal : TextInput.Password
+                                        placeholderText: I18n.t("请输入 SSH 登录密码")
+                                        placeholderTextColor: Theme.muted
+                                        color: Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(13)
+                                        selectByMouse: true
+                                        leftPadding: 11; rightPadding: 11
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: Theme.bg
+                                            border.color: pickerAddPasswordField.activeFocus ? Theme.accent : Theme.line
+                                        }
+                                        onTextEdited: if (root.addHostError) root.addHostError = ""
+                                        Keys.onReturnPressed: root.submitNewHost()
+                                        Keys.onEnterPressed: root.submitNewHost()
+                                    }
+                                    ActionButton {
+                                        height: Theme.control(36)
+                                        quiet: true
+                                        enabled: !root.addingHost
+                                        glyph: root.addAuthShowPassword ? "eye-off" : "eye"
+                                        hint: root.addAuthShowPassword ? I18n.t("隐藏密码") : I18n.t("显示密码")
+                                        onClicked: root.addAuthShowPassword = !root.addAuthShowPassword
+                                    }
+                                }
+
+                                // SSH Key mode (Drag & Drop + Browse + optional Passphrase)
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: root.addAuthMode === "key"
+                                    spacing: 8
+
+                                    Rectangle {
+                                        id: keyDropZone
+                                        objectName: "remotePickerAuthKeyDropZone"
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.max(Theme.control(72), keyDropContent.implicitHeight + 20)
+                                        radius: 8
+                                        color: addHostDropArea.containsDrag ? Theme.accentBg : (keyDropHover.hovered && !root.addAuthKeyPath ? Theme.hover : Theme.bg)
+                                        border.color: addHostDropArea.containsDrag || root.addAuthKeyPath ? Theme.accent : Theme.line
+                                        border.width: addHostDropArea.containsDrag ? 2 : 1
+
+                                        HoverHandler {
+                                            id: keyDropHover
+                                            cursorShape: !root.addAuthKeyPath && !root.addingHost ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            enabled: !root.addAuthKeyPath && !root.addingHost
+                                            onClicked: sshKeyFileDialog.open()
+                                        }
+
+                                        ColumnLayout {
+                                            id: keyDropContent
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.margins: 12
+                                            spacing: 4
+
+                                            // Empty drop prompt
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                visible: !root.addAuthKeyPath
+                                                spacing: 3
+                                                RowLayout {
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    spacing: 6
+                                                    Glyph {
+                                                        name: "paperclip"
+                                                        color: Theme.accent
+                                                        Layout.preferredWidth: Theme.icon(15)
+                                                        Layout.preferredHeight: Theme.icon(15)
+                                                    }
+                                                    Text {
+                                                        text: addHostDropArea.containsDrag
+                                                            ? I18n.t("松开鼠标以使用此 SSH 私钥")
+                                                            : I18n.t("将 SSH 私钥文件拖放到此处，或点击选择文件")
+                                                        color: addHostDropArea.containsDrag ? Theme.accent : Theme.ink
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.font(12.5)
+                                                        font.weight: Font.DemiBold
+                                                    }
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    text: I18n.t("支持 id_ed25519、id_rsa、.pem 等 OpenSSH 私钥（勿拖入 .pub 公钥）")
+                                                    color: Theme.muted
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.font(11.5)
+                                                }
+                                            }
+
+                                            // Selected key display
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                visible: !!root.addAuthKeyPath
+                                                spacing: 10
+                                                Glyph {
+                                                    name: "lock"
+                                                    color: Theme.accent
+                                                    Layout.preferredWidth: Theme.icon(16)
+                                                    Layout.preferredHeight: Theme.icon(16)
+                                                }
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 2
+                                                    Text {
+                                                        objectName: "remotePickerAuthKeyName"
+                                                        Layout.fillWidth: true
+                                                        text: root.keyBasename(root.addAuthKeyPath)
+                                                        textFormat: Text.PlainText
+                                                        elide: Text.ElideRight
+                                                        color: Theme.ink
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.font(13)
+                                                        font.weight: Font.DemiBold
+                                                    }
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        text: root.addAuthKeyPath
+                                                        textFormat: Text.PlainText
+                                                        elide: Text.ElideMiddle
+                                                        color: Theme.muted
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.font(11)
+                                                    }
+                                                }
+                                                ActionButton {
+                                                    height: Theme.control(28)
+                                                    quiet: true
+                                                    enabled: !root.addingHost
+                                                    text: I18n.t("更换")
+                                                    onClicked: sshKeyFileDialog.open()
+                                                }
+                                                ActionButton {
+                                                    height: Theme.control(28)
+                                                    quiet: true
+                                                    enabled: !root.addingHost
+                                                    text: I18n.t("清除")
+                                                    onClicked: {
+                                                        root.addAuthKeyPath = ""
+                                                        root.addAuthPassphraseNeeded = false
+                                                        pickerAddPassphraseField.text = ""
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    TextField {
+                                        id: pickerAddPassphraseField
+                                        objectName: "remotePickerAuthPassphraseInput"
+                                        Layout.fillWidth: true
+                                        implicitHeight: Theme.control(34)
+                                        enabled: !root.addingHost
+                                        echoMode: TextInput.Password
+                                        placeholderText: root.addAuthPassphraseNeeded
+                                            ? I18n.t("此私钥已加密，请输入私钥口令（Passphrase）")
+                                            : I18n.t("私钥口令（如私钥未加密可留空）")
+                                        placeholderTextColor: Theme.muted
+                                        color: Theme.ink
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12.5)
+                                        selectByMouse: true
+                                        leftPadding: 11; rightPadding: 11
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: Theme.bg
+                                            border.color: pickerAddPassphraseField.activeFocus || root.addAuthPassphraseNeeded ? Theme.accent : Theme.line
+                                        }
+                                        onTextEdited: if (root.addHostError) root.addHostError = ""
+                                        Keys.onReturnPressed: root.submitNewHost()
+                                        Keys.onEnterPressed: root.submitNewHost()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Live connecting / probing progress state
+                        Rectangle {
+                            Layout.fillWidth: true
+                            visible: root.addingHost
+                            radius: 8
+                            color: Theme.accentBg
+                            border.color: Qt.alpha(Theme.accent, 0.35)
+                            implicitHeight: addProgressRow.implicitHeight + 18
+
+                            RowLayout {
+                                id: addProgressRow
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 10
+                                BusyIndicator {
+                                    running: root.addingHost
+                                    Layout.preferredWidth: Theme.icon(18)
+                                    Layout.preferredHeight: Theme.icon(18)
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.addAuthRequired && root.addAuthMode === "password"
+                                            ? I18n.t("正在验证密码并自动配置免密 SSH 密钥…")
+                                            : root.addAuthRequired && root.addAuthMode === "key"
+                                                ? I18n.t("正在使用私钥连接 %1 并探测系统平台…").arg(pickerAddHostField.text.trim())
+                                                : I18n.t("正在连接 %1 并探测系统平台…").arg(pickerAddHostField.text.trim())
+                                        textFormat: Text.PlainText
+                                        color: Theme.ink
+                                        wrapMode: Text.Wrap
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12.5)
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.addAuthRequired && root.addAuthMode === "password"
+                                            ? I18n.t("正在写入本机公钥到目标服务器并校验免密连接，完成后不会保留密码。")
+                                            : I18n.t("正在执行 SSH 握手并检测目标架构；若地址有误可点击「取消」立即中止。")
+                                        textFormat: Text.PlainText
+                                        color: Theme.muted
+                                        wrapMode: Text.Wrap
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(11.5)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Friendly SSH error box
+                        Rectangle {
+                            Layout.fillWidth: true
+                            visible: !root.addingHost && root.addHostError.length > 0
+                            radius: 8
+                            color: Qt.alpha(Theme.danger, Theme.dark ? 0.14 : 0.07)
+                            border.color: Qt.alpha(Theme.danger, 0.35)
+                            implicitHeight: addErrorCol.implicitHeight + 18
+
+                            ColumnLayout {
+                                id: addErrorCol
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.friendlySshErrorHeadline(root.addHostError)
+                                    textFormat: Text.PlainText
+                                    color: Theme.danger
+                                    wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12.5)
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.addHostError
+                                    textFormat: Text.PlainText
+                                    color: Theme.muted
+                                    wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(11.5)
+                                }
+                            }
+                        }
+
+                        // Footer inside Add-Machine sub-view
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: I18n.t("添加成功后将自动保存，并直接进入该机器的目录浏览。")
+                                color: Theme.muted
+                                wrapMode: Text.Wrap
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                            }
+                            ActionButton {
+                                height: Theme.control(34)
+                                quiet: true
+                                text: I18n.t("取消")
+                                onClicked: root.cancelAddHost()
+                            }
+                            ActionButton {
+                                objectName: "remotePickerAddHostConfirm"
+                                height: Theme.control(34)
+                                primary: true
+                                text: root.addingHost ? I18n.t("连接中…")
+                                    : root.addAuthRequired ? I18n.t("认证并添加")
+                                    : I18n.t("连接并添加")
+                                enabled: !root.addingHost && pickerAddHostField.text.trim().length > 0
+                                    && (!root.addAuthRequired
+                                        || (root.addAuthMode === "password" ? pickerAddPasswordField.text.length > 0 : root.addAuthKeyPath.length > 0))
+                                onClicked: root.submitNewHost()
+                            }
+                        }
+                    }
+                }
+
+                // 1c. Missing remote engine prompt banner
+                Rectangle {
+                    id: missingEngineBanner
+                    objectName: "remotePickerMissingEngineBanner"
+                    Layout.fillWidth: true
+                    visible: !root.addHostOpen && !!root.missingEngine
+                    radius: 10
+                    color: Theme.accentBg
+                    border.color: Theme.accent
+                    implicitHeight: missingEngineCol.implicitHeight + 20
+
+                    ColumnLayout {
+                        id: missingEngineCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.missingEngine
+                                        ? I18n.t("检测到目标服务器架构为 %1，需先下载对应的远程工作区引擎。").arg(root.missingEngine.label || root.missingEngine.targetPlatform)
+                                        : ""
+                                    color: Theme.ink
+                                    wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(13)
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: {
+                                        if (!root.missingEngine) return ""
+                                        const prog = root.missingEngineProgress
+                                        if (prog && prog.total > 0) {
+                                            const pct = Math.min(100, Math.floor(100 * (prog.bytes || 0) / prog.total))
+                                            return I18n.t("正在下载远程引擎…") + " " + pct + "%"
+                                        }
+                                        if (root.missingEngineDownloading) return I18n.t("正在准备下载远程引擎…")
+                                        const mb = root.missingEngine.bytes ? Math.max(1, Math.round(root.missingEngine.bytes / 1048576)) + " MB" : ""
+                                        return I18n.t("下载完成后将自动继续连接。") + (mb ? " (" + mb + ")" : "")
+                                    }
+                                    color: Theme.muted
+                                    wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12)
+                                }
+                            }
+                            ActionButton {
+                                objectName: "remotePickerDownloadEngineButton"
+                                height: Theme.control(32)
+                                primary: true
+                                text: root.missingEngineDownloading ? I18n.t("下载中…") : I18n.t("立即下载引擎")
+                                enabled: !!root.missingEngine && !root.missingEngineDownloading && !!backend.localCapabilities
+                                onClicked: {
+                                    if (!root.missingEngine || !backend.localCapabilities) return
+                                    root.awaitingEngineId = root.missingEngine.assetId
+                                    backend.localCapabilities.perform("download", root.missingEngine.assetId, "")
+                                }
+                            }
+                            ActionButton {
+                                objectName: "remotePickerOpenCapabilitiesButton"
+                                height: Theme.control(32)
+                                quiet: true
+                                text: I18n.t("本地能力管理")
+                                onClicked: {
+                                    if (root.Window.window && root.Window.window.openLocalCapabilities)
+                                        root.Window.window.openLocalCapabilities("remote-engine")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 2. Path input row + Browse... + ~ Home
                 Item {
                     Layout.fillWidth: true
+                    visible: !root.addHostOpen && root.hostChoices.length > 0
                     implicitHeight: pathRow.implicitHeight
                     z: 20
 
@@ -1023,6 +2307,7 @@ Popup {
                             onClicked: {
                                 root.autocompleteVisible = false
                                 root.browserError = ""
+                                root.browserOpen = true
                                 root.ensureReadyThen(function(envName) {
                                     root.homeLoading = true
                                     root.homeReqId = backend.fetchRemoteHome(envName)
@@ -1094,7 +2379,7 @@ Popup {
                     id: browserPanel
                     objectName: "remoteBrowserPanel"
                     Layout.fillWidth: true
-                    visible: root.browserOpen
+                    visible: !root.addHostOpen && root.hostChoices.length > 0 && root.browserOpen
                     implicitHeight: browserLayout.implicitHeight
                     radius: 10
                     color: Theme.bg
@@ -1390,11 +2675,11 @@ Popup {
                                 anchors.centerIn: parent
                                 width: parent.width - 32
                                 spacing: 8
-                                visible: root.browserLoading || root.browserEntries.length === 0
+                                visible: root.homeLoading || root.browserLoading || root.browserEntries.length === 0
 
                                 BusyIndicator {
                                     Layout.alignment: Qt.AlignHCenter
-                                    running: root.browserLoading || root.isReconnecting
+                                    running: root.homeLoading || root.browserLoading || root.isReconnecting
                                     visible: running
                                     Layout.preferredWidth: Theme.icon(24)
                                     Layout.preferredHeight: Theme.icon(24)
@@ -1406,13 +2691,68 @@ Popup {
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: root.isReconnecting ? I18n.t("正在重新连接")
+                                    text: root.isReconnecting ? [root.connectionStatus.text, root.connectionStatus.detail, root.connectionStatus.hint].filter(Boolean).map(line => I18n.t(line)).join("\n")
+                                        : root.homeLoading ? I18n.t("正在连接远程机器并读取主目录…")
                                         : root.browserLoading ? I18n.t("正在加载…")
-                                        : root.browserError ? root.browserError
+                                        : root.browserError ? I18n.t(root.browserError)
+                                        : root.connectionErrorText ? I18n.t(root.connectionErrorText)
                                         : I18n.t("此目录下没有子目录")
-                                    color: (!root.isReconnecting && !root.browserLoading && root.browserError) ? Theme.danger : Theme.muted
+                                    color: (!root.isReconnecting && !root.homeLoading && !root.browserLoading && (root.browserError || root.connectionErrorText)) ? Theme.danger : Theme.muted
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.font(13)
+                                }
+
+                                RowLayout {
+                                    objectName: "remoteConnectionProgressBar"
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: Math.min(parent.width, 320)
+                                    visible: root.isReconnecting && !root.missingEngine
+                                    spacing: 8
+
+                                    Rectangle {
+                                        id: browserProgTrack
+                                        Layout.fillWidth: true
+                                        height: 6
+                                        radius: 3
+                                        color: Theme.line
+                                        clip: true
+
+                                        Rectangle {
+                                            objectName: "remoteConnectionProgressFill"
+                                            visible: root.connectionStatus.progress >= 0
+                                            height: parent.height
+                                            radius: 3
+                                            color: Theme.accent
+                                            width: Math.max(parent.height, parent.width * Math.max(0, Math.min(1, root.connectionStatus.progress)))
+                                            Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                        }
+
+                                        Rectangle {
+                                            id: browserIndeterminate
+                                            visible: root.connectionStatus.progress < 0
+                                            width: Math.max(40, parent.width * 0.3)
+                                            height: parent.height
+                                            radius: 3
+                                            color: Theme.accent
+                                            property real phase: 0
+                                            x: (parent.width + width) * phase - width
+                                            NumberAnimation on phase {
+                                                running: browserIndeterminate.visible && root.visible && root.browserOpen
+                                                from: 0; to: 1; duration: 1200; loops: Animation.Infinite
+                                                easing.type: Easing.InOutQuad
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        objectName: "remoteConnectionProgressPercent"
+                                        visible: root.connectionStatus.percent >= 0
+                                        text: root.connectionStatus.percent + "%"
+                                        color: Theme.accent
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12)
+                                        font.weight: Font.DemiBold
+                                    }
                                 }
                             }
                         }
@@ -1473,19 +2813,19 @@ Popup {
                 // Error line + direct choose button when browser pane is collapsed
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: !root.browserOpen
+                    visible: !root.addHostOpen && root.hostChoices.length > 0 && !root.browserOpen
                     spacing: 10
                     Text {
                         Layout.fillWidth: true
-                        visible: !!root.browserError && !root.isReconnecting
-                        text: root.browserError
+                        visible: !root.missingEngine && !!(root.browserError || root.connectionErrorText) && !root.isReconnecting
+                        text: I18n.t(root.browserError || root.connectionErrorText)
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Theme.danger
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12)
                     }
-                    Item { Layout.fillWidth: true; visible: !root.browserError || root.isReconnecting }
+                    Item { Layout.fillWidth: true; visible: root.missingEngine || !(root.browserError || root.connectionErrorText) || root.isReconnecting }
                     Button {
                         objectName: "remoteDirectChooseButton"
                         implicitHeight: Theme.control(34)
@@ -1515,6 +2855,7 @@ Popup {
                 Text {
                     objectName: "remoteKeyboardHint"
                     Layout.fillWidth: true
+                    visible: !root.addHostOpen && root.hostChoices.length > 0
                     text: I18n.t("Enter 进入目录  Esc 返回路径输入")
                     color: Theme.muted
                     font.family: Theme.fontFamily

@@ -378,6 +378,6 @@
         "scope": "session"
       }
     },
-    "prompt": "For reminders or work the user asks you to do later or repeatedly, use the registered scheduled_task tool with action=create before confirming. Its schema has the required parameters. A user's own plans are context: for '一分钟后我会自己回来，现在先润色这句话', only polish the sentence. Preserve the requested delay and unit. For calendar times, omit zone so the scheduler uses the user's current computer time zone: '明天早上八点' -> {frequency:'once', day:'tomorrow', local_time:'08:00'}; '每天早上八点' -> {frequency:'daily', local_time:'08:00'}; '每周一和周五九点' -> {frequency:'weekly', weekdays:['mon','fri'], local_time:'09:00'}; '每月1号早上8点' -> {frequency:'monthly', day_of_month:1, local_time:'08:00'}. Pass at for a full timestamp with offset. Confirm the time from next_label. When a scheduled wake-up arrives, carry out its message."
+    "prompt": "For tasks that require waiting, scheduled timing, or recurring triggers, use scheduled_task to schedule a wake-up for this session or a specified target session."
   }
 }

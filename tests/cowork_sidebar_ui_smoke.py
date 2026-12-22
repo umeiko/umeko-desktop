@@ -255,7 +255,7 @@ def run(output=None):
             assert view.property('groupedCowork')
             features = [item['typeId'] for item in cowork.rows if item['kind'] == 'coworkType']
             assert features == ['study', 'office', 'ocr', 'knowledge', 'media', 'data', fixture.weekly,
-                                'papers', fixture.legal], features
+                                'papers', 'briefing', fixture.legal], features
             for type_id in ('ocr', 'media', fixture.weekly):
                 assert row('cowork-type:' + type_id).property('visible')
             assert visible('coworkFeatureRunning_ocr')

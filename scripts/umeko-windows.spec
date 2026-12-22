@@ -22,9 +22,11 @@ runtime_files = (
     'conversation-search.mjs',
     'session-files.mjs',
     'update-engine.mjs',
+    'pet-catalog.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
     'async-compaction.mjs',
+    'compaction-policy.mjs',
     'bridge.mjs',
     'desktop-output.mjs',
     'input-queue.mjs',
@@ -36,6 +38,8 @@ runtime_files = (
     'recent-images.mjs',
     'auxiliary-vision.mjs',
     'generation.mjs',
+    'multimodal-tools.mjs',
+    'quotemem.mjs',
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
     'side-chat.mjs',
@@ -60,6 +64,8 @@ runtime_files = (
     'umeko-operations.json',
     'webview-component.mjs',
     'webview-component.json',
+    'external-pi-bridge.mjs',
+    'external-pi-extension.mjs',
 )
 data_files = (
     ('runtime/skills', 'runtime/skills'),
@@ -96,7 +102,7 @@ transcript_worker = root / "build/transcript-worker/umeko-transcript-worker.exe"
 if transcript_worker.is_file():
     binaries.append((str(transcript_worker), "transcript-worker"))
 hidden_imports = ["zoneinfo"]
-for package in ("pypinyin", "tzdata"):
+for package in ("pypinyin", "tzdata", "sspilib"):
     package_data, package_binaries, package_imports = collect_all(package)
     datas += package_data
     binaries += package_binaries
@@ -111,6 +117,8 @@ analysis = Analysis(
 )
 modules = PYZ(analysis.pure)
 entry = dict(exclude_binaries=True, icon=str(root / "app/icons/app.ico"))
-desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False, **entry)
+# The desktop process keeps PyInstaller's default manifest and adds the Windows segment heap.
+desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False,
+              manifest=str(root / "scripts/umeko-windows.manifest"), **entry)
 cli = EXE(modules, analysis.scripts, [], name="Umeko-cli", console=True, **entry)
 bundle = COLLECT(desktop, cli, analysis.binaries, analysis.datas, name="Umeko")

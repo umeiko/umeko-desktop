@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="$lang">
+<head>
+<meta charset="utf-8">
+<title>Umeko Daily</title>
+<script src="assets/gsap.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0 }
+body { font-family: "Segoe UI",sans-serif; color: #102845 }
+#daily { position: relative; width: 1280px; height: 720px; background: #f7f6f0; overflow: hidden }
+header { position: absolute; inset: 50px 72px auto; display: flex; align-items: center; height: 44px; gap: 16px }
+.brand { width: 50px; height: 40px; border-radius: 14px 14px 14px 0; background: #235ae8; display: flex;
+         align-items: center; justify-content: center; gap: 10px; clip-path: polygon(0 0,100% 0,100% 100%,28% 100%,0 66%) }
+.brand::before, .brand::after { content: ""; background: white; width: 5px; height: 12px; border-radius: 3px }
+b { font-size: 26px; letter-spacing: 3px }
+time { margin-left: auto; font: 23px Consolas,monospace; letter-spacing: 2px }
+.rule { position: absolute; top: 119px; left: 72px; width: 1136px; height: 3px; background: #ced7df }
+#progress { height: 100%; background: #235ae8; transform-origin: left }
+section { position: absolute; inset: 0 }
+.story { position: absolute; left: 76px; top: 177px; width: 634px }
+.index { color: #235ae8; font: bold 30px Consolas,monospace; margin-bottom: 22px }
+.index span { font-size: 20px; color: #4e6174 }
+h1 { font-size: 68px; font-weight: 750; line-height: 1.14; max-height: 272px; text-wrap: balance; overflow-wrap: anywhere }
+.art, .sky { position: absolute; right: 72px; top: 164px; width: 448px; height: 350px; border-radius: 24px; overflow: hidden }
+.art img { width: 100%; height: 100%; object-fit: contain; background: #e8edf4 }
+.sky { background: linear-gradient(#8abefb, #ffe4ba 62%) }
+.sun { position: absolute; width: 170px; height: 170px; left: 139px; top: 63px; border-radius: 50%;
+       background: #ff7035; box-shadow: 0 0 0 32px #fffbdf38, 0 0 0 64px #fffbdf30, 0 0 0 96px #fffbdf26 }
+.sea { position: absolute; inset: 62% 0 0; background: linear-gradient(#507eda, #143478) }
+.light { position: absolute; left: 30%; width: 40%; height: 100%; background: repeating-linear-gradient(#ffeeac 0 3px, transparent 3px 10px);
+         clip-path: polygon(0 0,100% 0,62% 100%,38% 100%) }
+.shores { position: absolute; bottom: -1px; left: -20px; width: 500px; height: 125px }
+.caption { position: absolute; inset: auto 0 0; height: 162px; color: #fff; background: #102845;
+           display: flex; align-items: center; justify-content: center }
+p { width: 1064px; max-height: 126px; font-size: 35px; font-weight: 500; line-height: 1.32;
+    text-align: center; text-wrap: balance; overflow-wrap: anywhere }
+</style>
+</head>
+<body>
+<div id="daily" data-composition-id="daily" data-start="0" data-duration="$duration"
+     data-width="1280" data-height="720" data-fps="$fps">
+  <header><div class="brand"></div><b>UMEKO DAILY</b><time>$date</time></header>
+  <div class="rule"><div id="progress"></div></div>
+  <div class="sky" aria-hidden="true">
+    <div class="sun"></div>
+    <div class="sea"><div class="light"></div></div>
+    <svg class="shores" viewBox="0 0 500 125" data-layout-allow-overflow>
+      <path fill="#2a4992" d="M0 5 Q65 58 129 55 T238 94 L0 118Z"/>
+      <path fill="#163670" d="M500 25 Q429 21 386 67 T214 115 L500 128Z"/>
+      <path fill="#102845" d="M0 72 Q85 62 170 103 T500 65 V125 H0Z"/>
+    </svg>
+  </div>
+  $scenes
+  <audio id="narration" class="clip" src="assets/narration.wav" data-track-index="2"
+         data-start="0" data-duration="$duration"></audio>
+</div>
+<script>
+const tl = gsap.timeline({ paused: true });
+tl.fromTo("#progress", { scaleX: 0 }, { scaleX: 1, duration: $duration, ease: "none" }, 0);
+tl.fromTo(".sun", { y: 55 }, { y: -42, duration: $duration, ease: "sine.inOut" }, 0);
+tl.to(".shores", { x: -28, duration: $duration, ease: "none" }, 0);
+for (const scene of document.querySelectorAll("section")) {
+    const start = Number(scene.dataset.start);
+    const duration = Number(scene.dataset.duration);
+    for (const text of scene.querySelectorAll("h1,p")) {
+        let size = parseInt(getComputedStyle(text).fontSize);
+        while (size > 18 && (text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1)) {
+            size -= 2;
+            text.style.fontSize = size + "px";
+        }
+    }
+    tl.from(scene.querySelector(".story"), { y: 24, opacity: 0.15, duration: Math.min(.44, duration), ease: "power3.out" }, start);
+    const image = scene.querySelector("img");
+    if (image) tl.from(image, { scale: 1.06, duration, ease: "sine.out" }, start);
+}
+window.__timelines = window.__timelines || {};
+window.__timelines.daily = tl;
+</script>
+</body>
+</html>

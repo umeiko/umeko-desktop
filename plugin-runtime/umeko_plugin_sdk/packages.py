@@ -1,6 +1,7 @@
 """Validate/import inert plugin ZIPs before any Python or QML is activated."""
-import json, os, re, shutil, stat, tempfile, zipfile
+import hashlib, json, os, re, shutil, stat, tempfile, time, zipfile
 import math
+import uuid
 from pathlib import Path, PurePosixPath
 from . import PluginError
 MAX_BYTES=128*1024*1024
@@ -17,6 +18,23 @@ def relative(value):
     if any(x in ('','..') or x.endswith(('.', ' ')) or re.fullmatch(r'(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?',x,re.I) for x in parts):
         raise PluginError('插件路径包含不支持的目录段')
     return '/'.join(x for x in parts if x!='.')
+
+def _is_link_or_junction(path):
+    """Return true for symbolic links and Windows junctions."""
+    path = Path(path)
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, 'is_junction', None)
+        if callable(is_junction) and is_junction():
+            return True
+        if os.name == 'nt':
+            tag = getattr(os.lstat(path), "st_reparse_tag", None)
+            return tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
+    except OSError:
+        # A path which cannot be inspected is unsafe to import.
+        return True
+    return False
 
 def validate_config(value, schema):
     if not isinstance(value,dict): raise PluginError('插件配置必须是 JSON 对象')
@@ -54,10 +72,13 @@ def validate_schema(schema, depth=0):
         if key in schema and (type(schema[key]) not in (int,float) or not math.isfinite(schema[key])):raise PluginError(key+' 无效')
 
 def validate(folder):
-    root=Path(folder).resolve()
+    # Validate the complete tree before opening any declared file.  This also
+    # catches a junction/reparse point which could otherwise redirect a
+    # manifest lookup after the initial directory check.
+    root = _check_directory_limits(folder)
     def file(name):
         p=root/relative(name)
-        if not p.resolve().is_relative_to(root) or p.is_symlink() or not p.is_file():raise PluginError('插件缺少文件或使用了符号链接：'+str(name))
+        if _is_link_or_junction(p) or not p.resolve().is_relative_to(root) or not p.is_file():raise PluginError('插件缺少文件或使用了符号链接：'+str(name))
         return p
     p=file('manifest.json')
     if p.stat().st_size>65536:raise PluginError('插件清单过大')
@@ -167,6 +188,142 @@ def inspect_archive(archive, temporary_root=None):
         _unpack(archive,stage)
         return validate(stage)[0]
 
+def _check_directory_limits(folder):
+    """Check a checked-out package without following links or executing code."""
+    original = Path(folder)
+    if _is_link_or_junction(original):
+        raise PluginError('插件目录不存在或不是安全目录')
+    root = original.resolve()
+    if not root.is_dir() or _is_link_or_junction(root):
+        raise PluginError('插件目录不存在或不是安全目录')
+    total = 0
+    files = 0
+    seen = set()
+    for current, dirs, names in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        if _is_link_or_junction(current_path):
+            raise PluginError('插件不支持符号链接或目录联接')
+        for name in dirs + names:
+            path = current_path / name
+            rel = relative(path.relative_to(root).as_posix())
+            key = rel.casefold()
+            if key in seen:
+                raise PluginError('插件包存在重复或大小写冲突的路径')
+            seen.add(key)
+            if _is_link_or_junction(path):
+                raise PluginError('插件不支持符号链接或目录联接')
+        for name in names:
+            path = current_path / name
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise PluginError('插件不支持符号链接或特殊文件')
+            files += 1
+            if files > MAX_FILES:
+                raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+            try:
+                total += path.stat().st_size
+            except OSError as error:
+                raise PluginError('无法读取插件文件') from error
+            if total > MAX_BYTES:
+                raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+    return root
+
+def _tree_digest(root):
+    """Hash sorted relative file names, sizes, and bytes for TOCTOU checks."""
+    root = Path(root)
+    digest = hashlib.sha256()
+    files = []
+    for path in root.rglob('*'):
+        rel = path.relative_to(root)
+        if any(part.casefold() == '.git' for part in rel.parts):
+            continue
+        if path.is_file():
+            files.append((rel.as_posix(), path))
+    for name, path in sorted(files, key=lambda item: item[0]):
+        data = path.read_bytes()
+        digest.update(name.encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(str(len(data)).encode('ascii'))
+        digest.update(b'\0')
+        digest.update(data)
+    return digest.hexdigest()
+
+def inspect_directory(folder):
+    """Validate an extracted plugin directory without importing its code."""
+    manifest = validate(folder)[0]
+    manifest['digest'] = _tree_digest(folder)
+    return manifest
+
+def _rename_with_retry(source, destination, attempts=5, delay=0.05):
+    """Retry transient Windows AV/indexer locks around atomic directory moves."""
+    for attempt in range(max(1, attempts)):
+        try:
+            Path(source).rename(destination)
+            return
+        except OSError as error:
+            winerror = getattr(error, 'winerror', None)
+            transient = winerror in (5, 32) or (os.name == 'nt' and isinstance(error, PermissionError))
+            if not transient or attempt + 1 >= max(1, attempts):
+                raise
+            if delay:
+                time.sleep(delay)
+
+def install_directory(source, destination, reserved=(), current_configs=None, expected=None, replace=False):
+    """Atomically install an already extracted, inert plugin directory."""
+    source = Path(source)
+    destination = Path(destination)
+    m, config, schema = validate(source)
+    if expected:
+        for key in ('id', 'version', 'name', 'description', 'permissions'):
+            actual = list(m.get(key, [])) if key == 'permissions' else m.get(key, '')
+            wanted = list(expected.get(key, [])) if key == 'permissions' else expected.get(key)
+            if actual != wanted:
+                raise PluginError('插件内容在确认前发生变化，请重新检查')
+        if expected.get('digest') and _tree_digest(source) != expected['digest']:
+            raise PluginError('插件内容在确认前发生变化，请重新检查')
+    if m['id'] in reserved:
+        raise PluginError('不能覆盖内置官方插件')
+    if current_configs and m['id'] in current_configs:
+        config = current_configs[m['id']]
+        validate_config(config, schema)
+    target = destination / m['id'] / m['version']
+    for path in (destination, target.parent, target):
+        if os.path.lexists(path) and _is_link_or_junction(path):
+            raise PluginError('插件不支持符号链接或目录联接')
+    if target.exists() and not replace:
+        raise PluginError('该插件版本已安装；请先卸载或使用新版本号')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.staging-', dir=str(target.parent)))
+    try:
+        shutil.copytree(source, temporary / 'package', symlinks=True,
+                        ignore=lambda _, names: [n for n in names if n.casefold() == '.git'])
+        copied, _, _ = validate(temporary / 'package')
+        if expected:
+            for key in ('id', 'version', 'name', 'description', 'permissions'):
+                actual = list(copied.get(key, [])) if key == 'permissions' else copied.get(key, '')
+                wanted = list(expected.get(key, [])) if key == 'permissions' else expected.get(key)
+                if actual != wanted:
+                    raise PluginError('插件内容在确认前发生变化，请重新检查')
+            if expected.get('digest') and _tree_digest(temporary / 'package') != expected['digest']:
+                raise PluginError('插件内容在确认前发生变化，请重新检查')
+        backup = None
+        if target.exists():
+            backup = target.parent / ('.backup-' + uuid.uuid4().hex)
+            _rename_with_retry(target, backup)
+        try:
+            _rename_with_retry(temporary / 'package', target)
+        except Exception:
+            if backup is not None and not target.exists():
+                _rename_with_retry(backup, target)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(temporary, ignore_errors=True)
+    return {'manifest': m, 'config': config, 'path': str(target)}
+
 def install(archive, destination, reserved=(), current_configs=None):
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.staging-',dir=destination) as temporary:
@@ -179,5 +336,5 @@ def install(archive, destination, reserved=(), current_configs=None):
         target=destination/m['id']/m['version']
         target.parent.mkdir(parents=True,exist_ok=True)
         if target.exists():raise PluginError('该插件版本已安装；请先卸载或使用新版本号')
-        stage.rename(target)
+        _rename_with_retry(stage,target)
         return {'manifest':m,'config':config,'path':str(target)}

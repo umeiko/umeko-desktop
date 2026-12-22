@@ -47,7 +47,22 @@ Item {
                         }
                         Text { text: I18n.t("%1 张表").arg((sourceCard.modelData.tables || []).length); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                     }
-                    ProgressBar { Layout.fillWidth: true; visible: root.progress(sourceCard.modelData) > 0 && root.progress(sourceCard.modelData) < 1; value: root.progress(sourceCard.modelData) }
+                    ProgressBar {
+                        id: progressBar
+                        Layout.fillWidth: true; visible: root.progress(sourceCard.modelData) > 0 && root.progress(sourceCard.modelData) < 1; value: root.progress(sourceCard.modelData)
+                        padding: 0
+                        background: Rectangle { implicitHeight: 5; radius: 3; color: Theme.accentBg }
+                        contentItem: Item {
+                            implicitHeight: 5
+                            Rectangle {
+                                width: parent.width * progressBar.visualPosition
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accent
+                                Behavior on width { NumberAnimation { duration: 100 } }
+                            }
+                        }
+                    }
                     RowLayout { Layout.fillWidth: true; spacing: 6
                         ActionButton { text: sourceCard.expanded ? I18n.t("收起表结构") : I18n.t("查看表结构"); quiet: true; glyph: root.width < 540 ? "" : sourceCard.expanded ? "chevron-up" : "chevron-down"; onClicked: sourceCard.expanded = !sourceCard.expanded }
                         Item { Layout.fillWidth: true }
@@ -72,61 +87,51 @@ Item {
         }
         Text { visible: root.rows.length === 0; width: parent.width; text: root.emptyText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; topPadding: 12; bottomPadding: 12 }
     }
-    Dialog {
+    PidPopup {
         id: confirmDelete
         objectName: "databaseDeleteDialog"
         parent: Overlay.overlay
         anchors.centerIn: parent
+        // Qt positions the overlay using the initial scale. Keep the PID fade centered.
+        scale: 1
         property var source: null
         function openFor(value) { source = value; open() }
-        title: I18n.t("确认删除数据源？")
         modal: true
-        width: Math.min(420, parent.width - 32)
+        padding: 20
+        width: Math.min(420, (parent?.width || 452) - 32)
+        height: deleteContent.implicitHeight + padding * 2
         background: Rectangle { color: Theme.surface; radius: 12; border.color: Theme.line }
-        header: Text {
-            text: confirmDelete.title
-            padding: 18
-            bottomPadding: 0
-            color: Theme.ink
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(16)
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-        footer: RowLayout {
-            spacing: 8
-            Item { Layout.fillWidth: true }
-            ActionButton {
-                text: I18n.t("取消")
-                Layout.bottomMargin: 12
-                onClicked: confirmDelete.reject()
+        contentItem: ColumnLayout {
+            id: deleteContent
+            spacing: 14
+            Text {
+                text: I18n.t("确认删除数据源？")
+                color: Theme.ink
+                font.pixelSize: Theme.font(15)
+                font.weight: Font.DemiBold
             }
-            ActionButton {
-                objectName: "databaseDeleteConfirmed"
-                text: I18n.t("删除数据源")
-                destructive: true
-                Layout.rightMargin: 12
-                Layout.bottomMargin: 12
-                onClicked: confirmDelete.accept()
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("将永久移除「%1」的索引和缓存，原始文件不会被删除。").arg(confirmDelete.source?.name || confirmDelete.source?.filename || "")
+                color: Theme.muted
+                font.pixelSize: Theme.font(12)
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton { text: I18n.t("取消"); onClicked: confirmDelete.close() }
+                ActionButton {
+                    objectName: "databaseDeleteConfirmed"
+                    destructive: true
+                    text: I18n.t("删除数据源")
+                    onClicked: {
+                        root.manager.deleteSource(confirmDelete.source.source_id, root.scope, root.scopeId)
+                        confirmDelete.close()
+                    }
+                }
             }
         }
-        contentItem: Text { width: 360; height: Math.max(70, contentHeight + 40); text: I18n.t("将永久移除「%1」的索引和缓存，原始文件不会被删除。").arg(confirmDelete.source?.name || confirmDelete.source?.filename || ""); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; padding: 20 }
-        onAccepted: {
-            if (!root.manager || typeof root.manager.deleteSource !== "function") return
-            try { root.manager.deleteSource(source.source_id, root.scope, root.scopeId) } catch (error) { }
-        }
-    }
-    function progress(source) {
-        const value = Number(source.pending_rebuild?.progress ?? source.progress ?? 0)
-        return value > 1 ? value / 100 : Math.max(0, value)
-    }
-    function statusText(source) {
-        const p = Math.round(progress(source) * 100)
-        const state = source.pending_rebuild ? "rebuilding" : source.state || ""
-        const labels = {received: I18n.t("等待学习"), reading: I18n.t("读取中 %1%").arg(p), learning: I18n.t("学习中 %1%").arg(p), rebuilding: I18n.t("重建中 %1%").arg(p), paused: I18n.t("已暂停"), ready: I18n.t("已就绪"), failed: I18n.t("失败")}
-        return labels[state] || state || I18n.t("等待学习")
-    }
-    function rebuild(source) {
-        if (manager && typeof manager.rebuildSource === "function") manager.rebuildSource(source.source_id, root.scope, root.scopeId)
     }
 }

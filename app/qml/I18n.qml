@@ -21,6 +21,14 @@ QtObject {
         const certificate = text.match(/^TLS certificate validation failed \(([^)]+)\); check the provider's Network settings and CA file, then open request details(.*)$/)
         if (certificate) return root.language === "en" ? text : "证书校验失败（" + certificate[1] + "），请检查供应商的网络设置与 CA 证书，并查看请求详情" + certificate[2]
         if (root.language !== "en") return text
+        const voiceProgress = text.match(/^正在校验语音 \((\d+) \/ (\d+)\)$/)
+        if (voiceProgress) return English.strings["正在校验语音 (%1 / %2)"].arg(voiceProgress[1]).arg(voiceProgress[2])
+        const packError = text.match(/^(形象目录不能包含链接|形象文件不存在|无法读取形象文件|形象目录包含非目录特殊文件|形象目录包含非普通文件|插件缺少文件或使用了符号链接)：([\s\S]+)$/)
+        if (packError) {
+            const prefix = packError[1] + "："
+            return English.strings[prefix] ? English.strings[prefix] + packError[2]
+                                           : t(prefix + "%1").arg(packError[2])
+        }
         const providerError = text.match(/^供应商返回 HTTP (\d+)：([\s\S]*)$/)
         if (providerError) {
             let detail = providerError[2]
@@ -35,6 +43,8 @@ QtObject {
         if (groupFailed) return "All available models in the model group failed (last error: " + t(groupFailed[1]) + ")"
         const connectFailed = text.match(/^无法连接供应商：([\s\S]*)$/)
         if (connectFailed) return "Could not connect to provider: " + connectFailed[1]
+        const petInstall = text.match(/^正在安装 ([a-z][a-z0-9-]{0,47})…$/)
+        if (petInstall) return English.strings["正在安装 %1…"].arg(petInstall[1])
         if (Object.prototype.hasOwnProperty.call(English.strings, text)) return English.strings[text]
         const assetError = text.match(/^(.+ \/ [A-Za-z ]+ \()(.*\))$/)
         if (assetError && Object.prototype.hasOwnProperty.call(English.strings, assetError[1]))
@@ -50,6 +60,26 @@ QtObject {
             [/^发现新版本 (.+)$/, "New version available: $1"],
             [/^当前构建版本高于最新正式版（(.+)）。$/, "This build is newer than the latest stable release ($1)."],
             [/^发现发布版本 (.+)，请前往发布页确认。$/, "Found release $1. Check the release page for details."],
+            [/^服务器上的目录不存在：([\s\S]+)$/, English.strings["服务器上的目录不存在：{path}"].replace("{path}", "$1")],
+            [/^无法连接服务器：([\s\S]+)$/, English.strings["无法连接服务器：{error}"].replace("{error}", "$1")],
+            [/^已下载 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/, English.strings["已下载 {progress}"].replace("{progress}", "$1")],
+            [/^正在上传远程引擎：(\d+\.\d MB \/ \d+\.\d MB)$/, "Uploading remote engine: $1"],
+            [/^正在连接服务器：(\S+)，已下载远程组件 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/,
+             English.strings["正在连接服务器：{host}，已下载远程组件 {progress}"].replace("{host}", "$1").replace("{progress}", "$2")],
+            [/^本机缓存目录 ([\s\S]+) 中的 (\S+) 校验值与发布版本不一致，已删除并重新下载。$/,
+             English.strings["本机缓存目录 {cache} 中的 {asset} 校验值与发布版本不一致，已删除并重新下载。"].replace("{cache}", "$1").replace("{asset}", "$2")],
+            [/^也可将 (\S+) 放到本机缓存目录 ([\s\S]+)，放好后自动继续。$/,
+             English.strings["也可将 {asset} 放到本机缓存目录 {cache}，放好后自动继续。"].replace("{asset}", "$1").replace("{cache}", "$2")],
+            [/^本机缓存目录 ([\s\S]+) 无法写入（([^）]*)），无法下载远程组件 (\S+)。请检查该目录的写入权限后重新连接。$/,
+             English.strings["本机缓存目录 {cache} 无法写入（{reason}），无法下载远程组件 {asset}。请检查该目录的写入权限后重新连接。"]
+                 .replace("{cache}", "$1").replace("{reason}", "$2").replace("{asset}", "$3")],
+            [/^正在连接服务器：(\S+)$/, English.strings["正在连接服务器：{host}"].replace("{host}", "$1")],
+            [/^下载远程组件 (\S+) 失败：([\s\S]*)。可将该文件放到本机缓存目录 ([\s\S]+) 后重新连接。$/,
+             English.strings["下载远程组件 {asset} 失败：{reason}。可将该文件放到本机缓存目录 {cache} 后重新连接。"]
+                 .replace("{asset}", "$1").replace("{reason}", "$2").replace("{cache}", "$3")],
+            [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
+            [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
+            [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

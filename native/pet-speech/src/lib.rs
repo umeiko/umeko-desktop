@@ -286,6 +286,9 @@ fn pcm(samples: &[f32], encoding: Encoding, channels: usize) -> Vec<u8> {
     bytes
 }
 
+mod decode;
+mod tts_sync;
+
 struct Output {
     audio: Vec<u8>,
     cues: Vec<Cue>,

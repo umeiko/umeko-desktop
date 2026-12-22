@@ -33,6 +33,7 @@ from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
+from . import remote_projects
 from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
@@ -45,7 +46,10 @@ from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SEL
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
 from .thinking_formats import FORMAT_OPTIONS
-from .model_capabilities import normalize_model, vision_suggestion
+from .model_capabilities import (
+    audio_input_suggestion, normalize_audio_input, normalize_model, normalize_video_input,
+    video_input_suggestion, vision_suggestion,
+)
 from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
@@ -58,7 +62,10 @@ from .session_files import SessionFiles
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
-from .image_providers import ImageProvidersMixin, PRESETS as IMAGE_PROVIDER_PRESETS, CUSTOM_PRESET as CUSTOM_IMAGE_PROVIDER
+from .image_providers import (
+    ImageProvidersMixin, PRESETS as IMAGE_PROVIDER_PRESETS, CUSTOM_PRESET as CUSTOM_IMAGE_PROVIDER,
+    DECISION_PRESETS, DECISION_CUSTOM_PRESET, EMBEDDING_PRESETS, EMBEDDING_CUSTOM_PRESET,
+)
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
@@ -103,10 +110,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
     modelSelectionChanged = Signal()
+    externalPiChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
         return copy.deepcopy([*IMAGE_PROVIDER_PRESETS, CUSTOM_IMAGE_PROVIDER])
+
+    @Property('QVariantList', constant=True)
+    def decisionProviderPresets(self):
+        return copy.deepcopy([*DECISION_PRESETS, DECISION_CUSTOM_PRESET])
+
+    @Property('QVariantList', constant=True)
+    def embeddingProviderPresets(self):
+        return copy.deepcopy([*EMBEDDING_PRESETS, EMBEDDING_CUSTOM_PRESET])
 
     @Property('QVariantList', notify=changed)
     def imageProviders(self):
@@ -132,6 +148,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property(QObject, constant=True)
+    def quoteMem(self):
+        return self._quote_mem
+
+    @Property(QObject, constant=True)
     def localCapabilities(self):
         return self._local_capabilities
 
@@ -144,6 +164,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         lets ordinary chats use the same service without enabling Cowork.
         """
         return self._database
+
+    @Property(QObject, constant=True)
+    def voiceCloning(self):
+        return self._voice_cloning
 
     @Property(QObject, constant=True)
     def voiceInput(self):
@@ -246,6 +270,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = self.store.directory / 'task-completion-sound' / relative
         else:
             path = self.root / 'app/qml/sounds' / (preset + '.wav')
+        self._task_completion_sound.set_volume(settings.get('soundVolume', 70) / 100.0)
         self._task_completion_sound.play(str(path), restart=preview)
 
     @Slot()
@@ -339,6 +364,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     sidebarChanged = Signal()
     layoutChanged = Signal()
     toast = Signal(str)
+    # Takes back a toast that no longer applies; Main.qml clears it only while it still shows that text.
+    toastWithdrawn = Signal(str)
     requestDetailsRequested = Signal(str)
     webRequested = Signal(str, str)
     documentRequested = Signal(str, str, str)
@@ -365,6 +392,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantList', notify=changed)
     def auxiliaryVisionModels(self):
         return self._auxiliaryVisionModels()
+
+    @Property('QVariantList', notify=changed)
+    def auxiliaryVideoModels(self):
+        return self._auxiliaryVideoModels()
+
+    @Property('QVariantList', notify=changed)
+    def auxiliaryAudioModels(self):
+        return self._auxiliaryAudioModels()
 
     @Property('QVariantList', notify=changed)
     def pluginSessionProfiles(self):
@@ -485,6 +520,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
+        from .quotemem import QuoteMem
+        self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
         self.private_server = LocalServer(self.gateway, 0, self.private_token, private=True)
         self.public_server = None
@@ -503,6 +540,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
+        from .voice_cloning import VoiceCloning
+        self._voice_cloning = VoiceCloning(self)
         self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
@@ -581,6 +620,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_send_error = ""
         self._latest = ""
         self._kernel_status = "就绪"
+        self._external_pi_status = {
+            "installed": False, "healthy": False, "path": "", "version": "", "customPath": "",
+            "agentDir": "", "authExists": False, "error": "", "checking": False,
+        }
+        self._external_pi_check_serial = 0
+        if self.store.data.get("desktop", {}).get("externalPiEnabled"):
+            QTimer.singleShot(300, self.refreshExternalPi)
         self._view.approval = {}
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
@@ -623,6 +669,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._composer_assist
 
     @Property(QObject, constant=True)
+    def remoteFiles(self):
+        return self._remote_chat_files()
+
+    def _remote_chat_files(self):
+        # Created on first use (QML reads it when a chat with file rows loads).
+        files = getattr(self, '_remote_files', None)
+        if files is None:
+            from .remote_chat_files import RemoteChatFiles
+            files = self._remote_files = RemoteChatFiles(self)
+        return files
+
+    @Property(QObject, constant=True)
     def loginStartup(self):
         return self._login_startup
 
@@ -633,6 +691,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def slashCommands(self):
         return self._slash_commands
+
+    @Property(QObject, constant=True)
+    def remoteProjectConfig(self):
+        return self._remote_project_config_service()
+
+    def _remote_project_config_service(self):
+        """Server-side project configuration of remote projects, created on first use."""
+        config = getattr(self, '_remote_project_config', None)
+        if config is None:
+            from .remote_project_config import RemoteProjectConfig
+            config = self._remote_project_config = RemoteProjectConfig(self)
+        return config
 
     @Property(QObject, constant=True)
     def piManagement(self):
@@ -728,24 +798,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.store.data.update(workspace="", activeProject="")
         # The index can name a deleted supplier or a retired pre-plugin model.
         # Keep a valid historical selection; otherwise use the current selection.
-        available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
-                     if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                     for m in p["models"] if m.get("hidden") is not True]
-        if self.modelGroupReady:
-            available.append(GROUP_SELECTION)
-        historical = record.pending_selection or (record.provider, record.model)
-        current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
-        selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
-        if not record.busy and historical != selected:
-            if record.process and historical == GROUP_SELECTION:
-                record.stale = True
-            record.provider, record.model = selected
-            record.context_usage = {}
-        if record.pending_selection and record.pending_selection != selected:
-            record.pending_selection = selected if selected != (record.provider, record.model) else None
-        self._remember_model_selection(*selected)
-        self._reconcile_reasoning(record)
-        self._reasoning_discovery.sync_active()
+        if not record.external_pi:
+            available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
+                         if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
+                         for m in p["models"] if m.get("hidden") is not True]
+            if self.modelGroupReady:
+                available.append(GROUP_SELECTION)
+            historical = record.pending_selection or (record.provider, record.model)
+            current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
+            selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
+            if not record.busy and historical != selected:
+                if record.process and historical == GROUP_SELECTION:
+                    record.stale = True
+                record.provider, record.model = selected
+                record.context_usage = {}
+            if record.pending_selection and record.pending_selection != selected:
+                record.pending_selection = selected if selected != (record.provider, record.model) else None
+            self._remember_model_selection(*selected)
+            self._reconcile_reasoning(record)
+            self._reasoning_discovery.sync_active()
         self._mark_read(record)
         self._viewport_save.start()
         self._cowork.view_changed(previous)
@@ -776,6 +847,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # create a notification loop during ordinary settings updates.
         self.database.changed.emit()
         self.agentResourcesChanged.emit()
+        if previous.external_pi != record.external_pi or record.external_pi:
+            self.externalPiChanged.emit()
+            self.modelSelectionChanged.emit()
+            self.reasoningDetectionChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
 
@@ -955,6 +1030,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
         for model in provider["models"]:
             model.update(normalize_model(model))
+            model.update(normalize_audio_input(model))
+            model.update(normalize_video_input(model))
         return provider
 
     @Property("QVariantList", notify=changed)
@@ -1025,6 +1102,45 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, result="QVariantMap")
     def visionSuggestion(self, model_name):
         return vision_suggestion(model_name)
+
+    @Slot(str, result="QVariantMap")
+    def audioInputSuggestion(self, model_name):
+        return audio_input_suggestion(model_name)
+
+    @Slot(str, result="QVariantMap")
+    def videoInputSuggestion(self, model_name):
+        return video_input_suggestion(model_name)
+
+    @Slot(str, str, str, str, result=str)
+    @Slot(str, str, str, str, str, result=str)
+    def fetchProviderModels(self, provider_id, api, base_url, api_key, kind="chat"):
+        from .provider_models import fetch_available_models
+        try:
+            existing = self.gateway.provider(provider_id) if provider_id else None
+            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            if not key:
+                raise ValueError("请先填写或保存 API Key")
+            url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
+            if not url:
+                raise ValueError("请先填写 Base URL")
+            protocol = (api or "").strip() or (existing or {}).get("api", "openai")
+            if protocol not in ("openai", "anthropic"):
+                protocol = "openai"
+            temp_provider = {
+                "api": protocol,
+                "baseUrl": url,
+                "key": key,
+                "proxy": (existing or {}).get("proxy", {"mode": "system", "url": ""}),
+            }
+            models = fetch_available_models(
+                temp_provider,
+                kind=kind or "chat",
+                request_headers=self.store.data.get("requestHeaders"),
+                timeout=12,
+            )
+            return json.dumps({"ok": True, "models": models}, ensure_ascii=False)
+        except Exception as exc:
+            return json.dumps({"ok": False, "models": [], "error": str(exc)}, ensure_ascii=False)
 
     @Property("QVariantList", notify=chatChanged)
     def messages(self):
@@ -1097,12 +1213,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return
 
-        from .selection_attachment import write_selection
+        from .remote_attachments import service as remote_attachments
         workspace = self._view.workspace or self.store.data['workspace']
         read = self._chat_selection_reader(selection, preserve_loaded=True)
+        write = remote_attachments(self).selection_writer(workspace, self._view)
 
         # Keep attachments in click order even when the selection spans paged history.
-        self._side_selection_jobs.append(lambda: write_selection(workspace, read()))
+        self._side_selection_jobs.append(lambda: write(read()))
         if len(self._side_selection_jobs) == 1:
             self._job(f'attach-side-selection:{self._selection_epoch}', self._side_selection_jobs[0])
 
@@ -1157,11 +1274,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record.busy and record.phase != "running":
             self.toast.emit("Pi 加载完成后可添加附件")
             return False
-        from .selection_attachment import write_selection
+        from .remote_attachments import service as remote_attachments
         self._selection_attachment = (record, self._selection_epoch, current)
         self.attachmentsChanged.emit()
         workspace = record.workspace or self.store.data['workspace'] or self.store.default_workspace
-        self._job('attach-chat-selection', lambda: write_selection(workspace, read()))
+        write = remote_attachments(self).selection_writer(workspace, record)
+        self._job('attach-chat-selection', lambda: write(read()))
         return True
 
     def _selection_attachment_ready(self, result):
@@ -1175,7 +1293,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             item['id'] = uuid.uuid4().hex
             record.attachments.append(item)
         elif item:
-            self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+            from .remote_attachments import service as remote_attachments
+            self._job('discard-selection-attachment', lambda: remote_attachments(self).discard(item))
             if valid:
                 self.toast.emit('一次最多添加 20 个附件' if len(record.attachments) >= 20 else 'Pi 加载完成后可添加附件')
         elif not result['ok'] and valid:
@@ -1215,6 +1334,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, bool)
     def openChatboxPath(self, raw, reveal):
+        from .remote_open import act_on_copy
+        if act_on_copy(self, raw, "reveal" if reveal else "open"):
+            return
         path = Path(raw)
         if not path.is_absolute() or not path.exists():
             self.toast.emit("文件已移动或不存在")
@@ -1237,10 +1359,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return {}
         kind = "folder" if path.is_dir() else "image" if QImageReader(str(path)).canRead() else "file"
         items = media_view([{"path": str(path), "kind": kind}])
-        return items[0] if items else {}
+        from .remote_previews import chatbox_fields
+        return {**items[0], **chatbox_fields(path, kind)} if items else {}
 
     @Slot(str)
     def attachChatboxFile(self, raw):
+        from .remote_open import act_on_copy
+        if act_on_copy(self, raw, "attach"):
+            return
         path = Path(raw)
         if not path.is_absolute() or not path.exists():
             self.toast.emit("文件已移动或不存在")
@@ -1361,16 +1487,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = os.fspath(path)
         if not isinstance(path, str) or not path:
             return ''
-        key = self._project_workspace_keys.get(path)
+        cache = getattr(self, '_project_workspace_keys', None)
+        if cache is None:
+            cache = self._project_workspace_keys = {}
+        key = cache.get(path)
         if key is None:
             try:
                 resolved = str(Path(path).expanduser().resolve())
             except (OSError, ValueError, RuntimeError):
                 resolved = path
             key = os.path.normcase(resolved)
-            if len(self._project_workspace_keys) >= 1024:
-                self._project_workspace_keys.clear()
-            self._project_workspace_keys[path] = key
+            if len(cache) >= 1024:
+                cache.clear()
+            cache[path] = key
         return key
 
     def _project_rows(self):
@@ -1411,29 +1540,56 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             # Unranked (including newly created) sessions retain catalog order
             # above manually ordered peers within their pin group.
             children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
-        for project in sorted(valid_projects, key=lambda p: not p.get("pinned", False)):
-            if project.get('archived') and not self._show_archived:
-                continue
-            children = by_workspace.get(os.path.normcase(project["path"]), [])
-            if self._show_archived and not children and not project.get('archived'):
-                continue
-            collapsed = project["id"] in self._collapsed_projects
-            is_remote = bool(project.get("environment") and project.get("remotePath"))
-            rows.append({**project, "kind": "project", "title": project["name"], "collapsed": collapsed, "pinned": bool(project.get("pinned")),
-                         "isRemote": is_remote,
-                         "remoteHost": project.get("remoteHost", ""),
-                         "remotePath": project.get("remotePath", ""),
-                         "remoteEnvironment": project.get("environment", ""),
-                         "remotePlatform": project.get("remotePlatform", ""),
-                         "selected": project["id"] == self.store.data["activeProject"]})
-            for session in children:
-                grouped.add(session["id"])
-                if not collapsed:
-                    rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+        def _remote_display_title(project):
+            raw_path = str(project.get("remotePath") or "").strip()
+            if not raw_path:
+                return project["name"]
+            trimmed = raw_path.rstrip("/\\")
+            if not trimmed:
+                return "/"
+            if len(trimmed) == 2 and trimmed[1] == ":" and trimmed[0].isalpha():
+                return trimmed + "\\"
+            parts = [part for part in re.split(r"[\\/]+", trimmed) if part]
+            return parts[-1] if parts else raw_path
+
+        def _append_project_group(group_projects):
+            for project in sorted(group_projects, key=lambda p: not p.get("pinned", False)):
+                if project.get('archived') and not self._show_archived:
+                    continue
+                children = by_workspace.get(os.path.normcase(project["path"]), [])
+                if self._show_archived and not children and not project.get('archived'):
+                    continue
+                collapsed = project["id"] in self._collapsed_projects
+                is_remote = bool(project.get("environment") and project.get("remotePath"))
+                row = {**project, "kind": "project", "title": project["name"], "collapsed": collapsed, "pinned": bool(project.get("pinned")),
+                       "isRemote": is_remote,
+                       "remoteHost": project.get("remoteHost", ""),
+                       "remotePath": project.get("remotePath", ""),
+                       "remoteEnvironment": project.get("environment", ""),
+                       "remotePlatform": project.get("remotePlatform", ""),
+                       "selected": project["id"] == self.store.data["activeProject"]}
+                if is_remote:
+                    row["displayTitle"] = _remote_display_title(project)
+                rows.append(row)
+                for session in children:
+                    grouped.add(session["id"])
+                    if not collapsed:
+                        is_ext = session.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(session["id"], {}).get("runtime") == "external-pi"
+                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], "externalPi": is_ext, **self._session_flags(session["id"])})
+
+        local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
+        remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
+        _append_project_group(local_projects)
+        remote_rows_start = len(rows)
+        if remote_projects:
+            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+            _append_project_group(remote_projects)
+            if len(rows) == remote_rows_start + 1:
+                rows.pop()
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
+            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
         return rows
 
     @Property(bool, notify=chatChanged)
@@ -1488,7 +1644,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not project or self._session_files.busy:
             return
         project['archived'] = archived
-        ids = [s["id"] for s in self._sessions if not s.get("cowork") and s.get("workspace") and os.path.normcase(str(Path(s["workspace"]).resolve())) == os.path.normcase(project["path"])]
+        project_key = self._project_workspace_key(project["path"])
+        ids = [s["id"] for s in self._sessions if not s.get("cowork") and s.get("workspace") and self._project_workspace_key(s["workspace"]) == project_key]
         for session_id in ids:
             self.store.data["sessionMeta"].setdefault(session_id, {})["archived"] = archived
             if archived:
@@ -1516,11 +1673,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
         if not project:
             return
-        if project.get("environment") and project.get("remotePath"):
-            host = project.get("remoteHost") or project["environment"]
-            self.copy(f"{host}:{project['remotePath']}")
+        if remote_projects.is_remote_project(project):
+            remote_projects.reveal_in_file_tree(self, project)
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(project["path"]))
+
+    @Slot(str)
+    def copyRemoteProjectPath(self, project_id):
+        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
+        if remote_projects.is_remote_project(project):
+            self.copy(remote_projects.remote_label(project))
 
     @Slot(str, str)
     def renameProject(self, project_id, title):
@@ -1643,7 +1805,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if source is None or before_id == project_id:
             return False
         target = next((p for p in projects if p.get("id") == before_id), None) if before_id else None
-        if (before_id and target is None) or (target is not None and bool(target.get("pinned")) != bool(source.get("pinned"))):
+        source_remote = bool(source.get("environment") and source.get("remotePath"))
+        target_remote = bool(target.get("environment") and target.get("remotePath")) if target is not None else source_remote
+        if (before_id and target is None) or (target is not None and (bool(target.get("pinned")) != bool(source.get("pinned")) or target_remote != source_remote)):
             return False
         ordered = [p for p in projects if p is not source]
         ordered.insert(next((i for i, p in enumerate(ordered) if p is target), len(ordered)) if target is not None else len(ordered), source)
@@ -1681,9 +1845,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (OSError, ValueError, RuntimeError):
             return False
         if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+            if is_remote:
+                remote_projects.check_folder(self, project)
             return True
         project = self._ensure_project(str(resolved), reopen=True)
         self._use_project(project, fresh=fresh)
+        if is_remote:
+            remote_projects.check_folder(self, project)
         return True
 
     @Slot(str, bool, result=bool)
@@ -1750,6 +1918,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 # Consume a rejected file paste so Qt does not insert its URI as text.
                 accepted = True
                 self.toast.emit(str(error))
+        if accepted:
+            # Remote project: upload the new local files to the server in the background.
+            from .remote_attachments import service as remote_attachments
+            record = self._view
+            remote_attachments(self).stage(record, lambda: record.attachments,
+                                           lambda: record is self._view and self.attachmentsChanged.emit())
         self.attachmentsChanged.emit()
         return accepted
 
@@ -1774,7 +1948,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             image = reader.read()
             if image.isNull():
                 return None
-        item = {"id": uuid.uuid4().hex, "name": path.name, "path": str(path), "kind": kind}
+        # localFile marks entries read from this computer; remote projects upload them.
+        item = {"id": uuid.uuid4().hex, "name": path.name, "path": str(path), "kind": kind, "localFile": True}
         if image is not None:
             item.update(kind="image", preview=QUrl.fromLocalFile(str(path)).toString())
             if encode_image:
@@ -1937,6 +2112,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QStringList", notify=reasoningDetectionChanged)
     def reasoningLevels(self):
+        if self._view.external_pi:
+            levels = self._view.external_thinking_levels or ["minimal", "low", "medium", "high"]
+            return [level for level in levels if level != "off"]
         return self._reasoning_levels(self._view)
 
     @Property(str, notify=reasoningChanged)
@@ -2037,11 +2215,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if value != "off" and value not in self.reasoningLevels: return False
         record = self._view
         record.reasoning_effort = value
-        self.store.data["ui"]["reasoningEffort"] = value
+        if not record.external_pi:
+            self.store.data["ui"]["reasoningEffort"] = value
         if record.id:
             self.store.data["sessionMeta"].setdefault(record.id, {})["reasoningEffort"] = value
         self.store.save()
-        self._pool.write(record, {"type": "reasoning_effort", "value": value})
+        if record.external_pi:
+            if record.process:
+                self._pool.write(record, {"type": "set_reasoning", "level": value})
+        else:
+            self._pool.write(record, {"type": "reasoning_effort", "value": value})
         self.reasoningChanged.emit()
         return True
 
@@ -2430,6 +2613,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=str)
     def readMcp(self, scope):
+        remote = self._remote_project_config_service().remote_for() if scope == "project" else None
+        if remote:
+            # Never block on the server here; the panel loads it with remoteProjectConfig.loadMcp().
+            return self._remote_project_config_service().cached_mcp_text(remote)
         try:
             path = self._mcp_path(scope)
             return path.read_text(encoding="utf-8") if path.exists() else '{\n  "mcpServers": {}\n}'
@@ -2440,6 +2627,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, result=str)
     @Slot(str, str, result=str)
     def mcpConfigPath(self, scope, workspace=None):
+        remote = self._remote_project_for_workspace(self._view.workspace if workspace is None else workspace) if scope == "project" else None
+        if remote:
+            return self._remote_project_config_service().mcp_display(remote)
         try:
             return str(self._mcp_path(scope, workspace))
         except ValueError:
@@ -2459,12 +2649,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, OSError) as error:
             return self.toast.emit(str(error))
         record = self._view
+        if scope == "project" and self._remote_project_config_service().remote_for(record):
+            record.operation = True
+            self.chatChanged.emit()
+            self._remote_project_config_service().save_mcp(record, data)
+            return
         record.operation = True
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
         self.chatChanged.emit()
         global_raw = raw if scope == "global" else self.readMcp("global")
-        project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace else '{"mcpServers":{}}'
+        project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace and not self._remote_project_config_service().remote_for(record) else '{"mcpServers":{}}'
         def save():
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--check-mcp"],
@@ -2537,6 +2732,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def reconnectMcp(self, name):
+        if self._remote_project_config_service().reconnect_refused(self._view, name):
+            return
         if re.fullmatch(r"[A-Za-z0-9_-]+", name) and not self._view.busy:
             self._command_pi("mcp-command", text="/mcp reconnect " + name)
 
@@ -2559,7 +2756,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(result=str)
     def defaultWorkspace(self):
         active = next((p for p in self.store.data['projects']
-                       if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not p.get('remote')), None)
+                       if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not remote_projects.is_remote_project(p)), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
         path = conversation_workspace(self.store.default_workspace)
@@ -2569,7 +2766,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def projectPickerDefaultPath(self):
         active = next((row for row in self.store.data['projects']
                        if row['id'] == self.store.data.get('activeProject')
-                       and not row.get('archived') and not row.get('remote')), None)
+                       and not row.get('archived') and not remote_projects.is_remote_project(row)), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
         return str(self.store.default_workspace)
@@ -2778,14 +2975,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 host = payload['host']
                 platform = payload['platform']
                 requested_name = payload.get('requestedName') or ''
+                identity_file = str(payload.get('identityFile') or '').strip()
+                key_installed = bool(payload.get('keyInstalled'))
                 existing = next((row for row in self._remote_environments.configured() if row['host'] == host), None)
                 if existing:
-                    payload = {'ok': True, 'environment': existing}
+                    if identity_file and existing.get('identityFile') != identity_file:
+                        try:
+                            existing = self._remote_environments.add(existing['name'], existing['host'], existing['platform'], identity_file=identity_file)
+                        except ValueError:
+                            pass
+                    payload = {'ok': True, 'environment': existing, 'keyInstalled': key_installed}
                 else:
                     try:
                         env_name = requested_name or self._unique_remote_env_name(host)
-                        added = self._remote_environments.add(env_name, host, platform)
-                        payload = {'ok': True, 'environment': added}
+                        added = self._remote_environments.add(env_name, host, platform, identity_file=identity_file)
+                        payload = {'ok': True, 'environment': added, 'keyInstalled': key_installed}
                     except ValueError as error:
                         payload = {'ok': False, 'error': str(error)}
             self.remoteAddHostFinished.emit(req_id, payload)
@@ -2824,22 +3028,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             QTimer.singleShot(0, self, lambda r=result: self.remoteAddHostFinished.emit(req_id, r))
             return req_id
         def probe():
-            res = self._remote_service.call('detectPlatform', {'host': host}, timeout=30.0)
+            res = self._remote_service.call('detectPlatform', {'host': host, 'acceptNewHostKey': True}, timeout=30.0)
             if not res.get('ok'):
                 return res
-            return {'ok': True, '_pendingAdd': True, 'host': host, 'platform': res['platform']}
+            return {'ok': True, '_pendingAdd': True, 'host': host, 'platform': res['platform'], 'identityFile': res.get('identityFile', '')}
         return self._start_remote_op('ensureHost', probe)
 
-    @Slot(str, str, str, result=str)
-    def addRemoteEnvironment(self, name, host, platform=''):
+    def _add_remote_environment_impl(self, name, host, platform='', auth=None):
         name = str(name or '').strip()
         host = str(host or '').strip()
         platform = str(platform or '').strip().lower()
+        if hasattr(auth, 'toVariant'):
+            auth = auth.toVariant()
+        auth_dict = None
+        if isinstance(auth, dict) and auth.get('mode') in ('password', 'key'):
+            auth_dict = {
+                'mode': str(auth.get('mode')),
+                'password': str(auth.get('password') or ''),
+                'keyPath': str(auth.get('keyPath') or ''),
+                'passphrase': str(auth.get('passphrase') or ''),
+            }
         if not host:
             req_id = uuid.uuid4().hex
             QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入 OpenSSH 主机别名'}))
             return req_id
-        if platform in ('linux', 'windows'):
+        if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex
             try:
                 added = self._remote_environments.add(name or self._unique_remote_env_name(host), host, platform)
@@ -2848,12 +3061,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 result = {'ok': False, 'error': str(error)}
             QTimer.singleShot(0, self, lambda r=result: self.remoteAddHostFinished.emit(req_id, r))
             return req_id
+        key_store_dir = str(self.store.directory / 'ssh-keys')
         def probe():
-            res = self._remote_service.call('detectPlatform', {'host': host}, timeout=30.0)
+            params = {'host': host, 'acceptNewHostKey': True, 'keyStoreDir': key_store_dir}
+            if auth_dict:
+                params['auth'] = auth_dict
+            res = self._remote_service.call('detectPlatform', params, timeout=45.0)
             if not res.get('ok'):
                 return res
-            return {'ok': True, '_pendingAdd': True, 'host': host, 'requestedName': name, 'platform': res['platform']}
+            resolved_platform = platform if platform in ('linux', 'windows') else res['platform']
+            return {
+                'ok': True,
+                '_pendingAdd': True,
+                'host': host,
+                'requestedName': name,
+                'platform': resolved_platform,
+                'identityFile': res.get('identityFile', ''),
+                'keyInstalled': bool(res.get('keyInstalled')),
+            }
         return self._start_remote_op('ensureHost', probe)
+
+    @Slot(str, str, str, result=str)
+    def addRemoteEnvironment(self, name, host, platform=''):
+        return self._add_remote_environment_impl(name, host, platform, auth=None)
+
+    @Slot(str, str, str, 'QVariant', result=str)
+    def addRemoteEnvironmentWithAuth(self, name, host, platform='', auth=None):
+        return self._add_remote_environment_impl(name, host, platform, auth=auth)
 
     @Slot(str, result=str)
     def testRemoteEnvironment(self, name):
@@ -3019,6 +3253,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=modelSelectionChanged)
     def modelGroupSelected(self):
+        if self._view.external_pi:
+            return False
         return self._view.provider == GROUP_PROVIDER
 
     @Property("QVariantMap", notify=modelSelectionChanged)
@@ -3027,10 +3263,97 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         A model switch notifies only this view: re-reading `config` copies and
         normalizes every provider and model once per QML binding."""
+        if self._view.external_pi:
+            provider, model = self._view.pending_selection or (self._view.provider, self._view.model)
+            return {"provider": provider, "model": model}
         provider, model = self.store.data["selectedProvider"], self.store.data["selectedModel"]
         if provider == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
             provider = model = ""
         return {"provider": provider, "model": model}
+
+    @Property("QVariantMap", notify=externalPiChanged)
+    def externalPiStatus(self):
+        return dict(self._external_pi_status)
+
+    @Property(bool, notify=externalPiChanged)
+    def externalPiReady(self):
+        return bool(self.store.data.get("desktop", {}).get("externalPiEnabled")) and bool(self._external_pi_status.get("healthy"))
+
+    @Property(bool, notify=chatChanged)
+    def activeExternalPi(self):
+        return bool(self._view.external_pi)
+
+    @Property(str, notify=externalPiChanged)
+    def activeExternalPiVersion(self):
+        return self._view.external_version or self._external_pi_status.get("version", "")
+
+    @Property("QVariantList", notify=externalPiChanged)
+    def activeExternalPiModels(self):
+        grouped = {}
+        for item in self._view.external_models:
+            provider = str(item.get("provider") or "external-pi")
+            model_id = str(item.get("id") or "")
+            if not model_id:
+                continue
+            bucket = grouped.setdefault(provider, {"id": provider, "name": provider, "models": []})
+            bucket["models"].append({
+                "alias": model_id,
+                "upstream": str(item.get("name") or model_id),
+                "contextWindow": int(item.get("contextWindow") or 0),
+                "vision": "image" in (item.get("input") or []),
+            })
+        return list(grouped.values())
+
+    @Slot()
+    def refreshExternalPi(self):
+        from .external_pi import detect_external_pi
+        custom_path = self.store.data.get("desktop", {}).get("externalPiPath", "")
+        self._external_pi_check_serial += 1
+        serial = self._external_pi_check_serial
+        self._external_pi_status = {**self._external_pi_status, "customPath": custom_path, "checking": True}
+        self.externalPiChanged.emit()
+        self._job(f"external-pi-check:{serial}", lambda: detect_external_pi(custom_path))
+
+    @Slot()
+    def openExternalPiLogin(self):
+        from .external_pi import detect_external_pi, open_external_pi_login
+        custom_path = self.store.data.get("desktop", {}).get("externalPiPath", "")
+        status = self._external_pi_status
+        if not status.get("installed") or status.get("customPath", "") != custom_path:
+            status = detect_external_pi(custom_path)
+            self._external_pi_status = {**status, "checking": False}
+            self.externalPiChanged.emit()
+        ok, message = open_external_pi_login(status.get("path", ""))
+        self.toast.emit(message)
+        if ok and self._view.external_pi and self._view.process:
+            QTimer.singleShot(1500, self.refreshActiveExternalPiModels)
+
+    @Slot()
+    def refreshActiveExternalPiModels(self):
+        record = self._view
+        if not record.external_pi:
+            return
+        if record.process and record.ready:
+            self._pool.write(record, {"type": "refresh_external_models"})
+        elif not record.process and not record.busy:
+            self._command_pi("warm", record=record)
+
+    @Slot()
+    def newExternalPiSession(self):
+        self.newExternalPiSessionIn(self._view.workspace or self.store.data.get("workspace", ""))
+
+    @Slot(str)
+    def newExternalPiSessionIn(self, workspace):
+        if not self.store.data.get("desktop", {}).get("externalPiEnabled", False):
+            self.toast.emit("请先在「设置 → 本地能力与环境」中开启外部 Pi 运行时（实验性）")
+            return
+        record = self._new_view(workspace or None)
+        record.external_pi = True
+        record.provider = ""
+        record.model = ""
+        record.reasoning_effort = "off"
+        self._activate(record)
+        self._command_pi("warm", record=record)
 
     @Property("QVariantMap", notify=changed)
     def providerNames(self):
@@ -3125,6 +3448,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, str)
     def selectModel(self, provider, model):
         record = self._view
+        if record.external_pi:
+            if record.busy:
+                record.pending_selection = (provider, model) if (provider, model) != (record.provider, record.model) else None
+            else:
+                if (model, provider) != (record.model, record.provider):
+                    record.context_usage = {}
+                record.provider, record.model = provider, model
+                record.pending_selection = None
+                if record.process:
+                    self._pool.write(record, {"type": "set_external_model", "provider": provider, "modelId": model})
+                if record.id:
+                    self._index_record(record)
+                    self.store.save_sessions(self._sessions)
+            self.externalPiChanged.emit()
+            self.modelSelectionChanged.emit()
+            self.chatChanged.emit()
+            self.contextUsageChanged.emit()
+            return
         group = provider == GROUP_PROVIDER
         changes_group = group != self.modelGroupSelected
         if changes_group and (record.busy or record.subagents_active):
@@ -3462,6 +3803,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session_id = session["id"]
         record = self._new_view(session.get("workspace", ""))
         record.cowork = session.get("cowork", "")
+        record.external_pi = (
+            session.get("runtime") == "external-pi"
+            or self.store.data["sessionMeta"].get(session_id, {}).get("runtime") == "external-pi"
+        )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
         record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
@@ -3598,11 +3943,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
             self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
+            return
+        if name.startswith('external-pi-check:'):
+            serial = int(name.rsplit(':', 1)[1])
+            if serial == self._external_pi_check_serial:
+                if result['ok'] and isinstance(result['value'], dict):
+                    self._external_pi_status = {**result['value'], 'checking': False}
+                else:
+                    self._external_pi_status = {**self._external_pi_status, 'installed': False, 'healthy': False, 'error': str(result.get('value', '')), 'checking': False}
+                self.externalPiChanged.emit()
             return
         if name.startswith('group-chat:'):
             # GroupChat delivers its own results without changing desktop settings.
@@ -3625,7 +3979,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if result['ok']:
                 item = result['value']
                 if item and not (current and self._side_chat.stage_selection(item)):
-                    self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+                    from .remote_attachments import service as remote_attachments
+                    self._job('discard-selection-attachment', lambda: remote_attachments(self).discard(item))
             elif current and self._side_chat.available(self._view):
                 self.toast.emit('无法附加所选内容：' + result['value'])
             if epoch == self._selection_epoch and self._side_selection_jobs:
@@ -3791,6 +4146,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._closing = True
         self._titles.close()
+        self._voice_cloning.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
@@ -3813,6 +4169,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
+        self._quote_mem.close()
+        if getattr(self, '_remote_project_config', None) is not None:
+            self._remote_project_config.close()
         self._remote_service.close()
         self._task_records.close()
         if self.public_server:

@@ -41,8 +41,9 @@ GridLayout {
         }
         Item { Layout.fillWidth: true }
     }
-    RowLayout {
-        spacing: 16
+    Flow {
+        Layout.fillWidth: true
+        spacing: 14
         VisionField {
             objectName: root.prefix + "Vision_" + root.row.index
             visible: !root.embeddingOnly
@@ -52,6 +53,54 @@ GridLayout {
             onEdited: (value, automatic) => {
                 root.fieldEdited("visionValue", value)
                 root.fieldEdited("visionAuto", automatic)
+            }
+        }
+        RowLayout {
+            id: audioField
+            visible: !root.embeddingOnly
+            spacing: 3
+            readonly property bool suggested: backend.audioInputSuggestion(root.row.upstream).audioInput
+            readonly property bool automatic: root.row.audioInputAuto !== false
+            ModelSwitch {
+                objectName: root.prefix + "AudioInput_" + root.row.index + "_checkbox"
+                text: I18n.t("音频输入")
+                checked: audioField.automatic ? audioField.suggested : root.row.audioInputValue === true
+                onToggled: {
+                    root.fieldEdited("audioInputValue", checked)
+                    root.fieldEdited("audioInputAuto", false)
+                }
+            }
+            RestoreAutomatic {
+                visible: !audioField.automatic
+                hint: audioField.suggested ? I18n.t("恢复自动识别（开启音频输入）") : I18n.t("恢复自动识别（关闭音频输入）")
+                onClicked: {
+                    root.fieldEdited("audioInputValue", audioField.suggested)
+                    root.fieldEdited("audioInputAuto", true)
+                }
+            }
+        }
+        RowLayout {
+            id: videoField
+            visible: !root.embeddingOnly
+            spacing: 3
+            readonly property bool suggested: backend.videoInputSuggestion(root.row.upstream).videoInput
+            readonly property bool automatic: root.row.videoInputAuto !== false
+            ModelSwitch {
+                objectName: root.prefix + "VideoInput_" + root.row.index + "_checkbox"
+                text: I18n.t("视频输入")
+                checked: videoField.automatic ? videoField.suggested : root.row.videoInputValue === true
+                onToggled: {
+                    root.fieldEdited("videoInputValue", checked)
+                    root.fieldEdited("videoInputAuto", false)
+                }
+            }
+            RestoreAutomatic {
+                visible: !videoField.automatic
+                hint: videoField.suggested ? I18n.t("恢复自动识别（开启视频输入）") : I18n.t("恢复自动识别（关闭视频输入）")
+                onClicked: {
+                    root.fieldEdited("videoInputValue", videoField.suggested)
+                    root.fieldEdited("videoInputAuto", true)
+                }
             }
         }
         ModelSwitch {

@@ -8,6 +8,7 @@ Rectangle {
     property bool blocked: false
     property bool resizing: false
     property bool passiveResizing: false
+    property bool deferContentLayout: false
     readonly property string pageUrl: browser.current?.location || ""
     property string pageTitle: ""
     readonly property var backTarget: mode === "web" ? browser.current?.origin : previewConversation
@@ -21,11 +22,27 @@ Rectangle {
                                                || !!databaseSurface.item && databaseSurface.item.activeFocus
                                                || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
+    // A remote preview is a local copy of a server file: show where it came from.
+    // Read again on every (re)load: a newer copy of the same server file replaces the
+    // copy in place (#477) and may be cut differently.
+    readonly property var documentSource: {
+        void backend.documentPreview.state
+        return documentPath ? backend.desktopPlugins.remotePreview(documentPath) : ({})
+    }
+    // The copy shown here stays out of the remote cache cleanup until the pane closes or shows another file.
+    readonly property string heldCopy: opened && mode === "document" ? documentPath : ""
+    onHeldCopyChanged: backend.desktopPlugins.holdPreviewCopy("webPane", heldCopy)
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
     property real dragWidth: 0
-    readonly property real contentWidth: resizing && opened ? dragWidth : preferredWidth
+    property real contentWidth: 480
+    Component.onCompleted: contentWidth = preferredWidth
+    Binding on contentWidth {
+        value: pane.resizing && pane.opened ? pane.dragWidth : pane.preferredWidth
+        when: !pane.deferContentLayout
+        restoreMode: Binding.RestoreNone
+    }
     readonly property real animatedWidth: resizing && opened ? dragWidth : Math.max(0, motion.value.width - 1)
     readonly property bool moving: motion.moving && !resizing && !passiveResizing
     readonly property bool live: opened && !moving && !blocked && visible
@@ -118,10 +135,11 @@ Rectangle {
         id: heading
         visible: pane.mode !== "subagent" && pane.mode !== "side" && pane.mode !== "study" && pane.mode !== "database"
         width: parent.width; height: Theme.control(pane.mode === "plugin" ? 35 : 44)
-        WidgetIcon {objectName:"webPaneWidgetIcon";visible:pane.mode==="plugin";plugin:backend.desktopPlugins.page;x:16;anchors.verticalCenter:parent.verticalCenter;width:Theme.icon(15);height:width}
-        ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || !!pane.backTarget;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.backTarget ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
+        WidgetIcon {objectName:"webPaneWidgetIcon";visible:pane.mode==="plugin" && !backToStudy.visible;plugin:backend.desktopPlugins.page;x:16;anchors.verticalCenter:parent.verticalCenter;width:Theme.icon(15);height:width}
+        ActionButton { id: backToStudy; objectName:"backPluginToStudyButton";visible:pane.mode==="plugin" && !!backend.cowork.study.instanceId;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t("返回协同办公侧栏");onClicked:pane.showStudyBuddy() }
+        ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || (pane.mode!=="plugin" && !!pane.backTarget);x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.backTarget ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
         Glyph {visible:pane.mode==="document";x:previewBack.visible?Theme.control(88):16;anchors.verticalCenter:parent.verticalCenter;name:backend.documentPreview.state.kind==="code"?"code":"file";width:Theme.icon(15);height:width}
-        Text { objectName:"webPaneTitle"; visible: pane.mode !== "web";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - Theme.control(28) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
+        Text { objectName:"webPaneTitle"; visible: pane.mode !== "web";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):backToStudy.visible?Theme.control(86):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - Theme.control(28) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
         ActionButton { objectName: "closeWebPaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: width; quiet: true; glyph: "x"; hint: I18n.t("关闭预览"); onClicked: pane.dismiss() }
     }
     WebBrowser {
@@ -158,11 +176,18 @@ Rectangle {
     }
     Item {
         id: fileToolbar; x: 12; y: heading.height + viewSwitch.height; width: parent.width - 24; height: pane.mode === "document" ? Theme.control(36) : 0; visible: pane.mode === "document"
-        Text { font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: fileActions.left; anchors.verticalCenter: parent.verticalCenter; text: pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: truncatedNote.visible ? truncatedNote.left : fileActions.left; anchors.rightMargin: truncatedNote.visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text {
+            id: truncatedNote; objectName: "documentPreviewTruncated"
+            anchors.right: fileActions.left; anchors.rightMargin: visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter
+            visible: !!pane.documentSource.truncated
+            text: I18n.t("预览只显示了文件的前 %1").arg(pane.documentSource.shown || ""); textFormat: Text.PlainText; color: Theme.danger
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+        }
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
             ActionButton { objectName: "copyDocumentPreviewButton"; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
-            ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.openChatboxPath(pane.documentPath, false) }
+            ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.desktopPlugins.openPreviewFile(pane.documentPath) }
         }
     }
     Rectangle { x: 1; y: heading.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible && pane.mode !== "web" }

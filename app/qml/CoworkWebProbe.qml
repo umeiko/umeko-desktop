@@ -55,6 +55,7 @@ ColumnLayout {
                     (modelData.status === "ok" ? I18n.t("通过") : I18n.t("失败")) +
                     (modelData.viaProxy ? " · " + I18n.t("由代理解析") : "") +
                     (modelData.route ? " · " + ({system:I18n.t("系统代理"), custom:I18n.t("手动代理"), direct:I18n.t("直连")})[modelData.route] : "") +
+                    (modelData.proxyAuth && modelData.proxyAuth !== "auto" ? " · " + modelData.proxyAuth.toUpperCase() : "") +
                     (modelData.httpStatus ? " · " + modelData.httpStatus : "") +
                     (modelData.authSchemes && modelData.authSchemes.length ? " · " + modelData.authSchemes.join(", ") : "")
                 color: modelData.status === "ok" ? Theme.muted : Theme.danger

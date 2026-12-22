@@ -11,7 +11,7 @@ from pathlib import Path
 from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILTIN_ORDER = ['study', 'office', 'papers', 'ocr', 'knowledge', 'media', 'data']
+BUILTIN_ORDER = ['study', 'office', 'papers', 'ocr', 'knowledge', 'media', 'data', 'briefing']
 
 
 class CoworkSidebarTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class CoworkSidebarTests(unittest.TestCase):
         features = [row for row in cowork.rows if row['kind'] == 'coworkType']
         order = [row['typeId'] for row in features]
         # Features with conversations keep the catalog order, then the rest.
-        self.assertEqual(order, ['office', 'data', 'study', 'papers', 'ocr', 'knowledge', 'media', custom])
+        self.assertEqual(order, ['office', 'data', 'study', 'papers', 'ocr', 'knowledge', 'media', 'briefing', custom])
         by_id = {row['typeId']: row for row in features}
         self.assertEqual((by_id['office']['count'], by_id['office']['empty']), (1, False))
         self.assertEqual((by_id['papers']['count'], by_id['papers']['empty']), (0, True))

@@ -564,10 +564,14 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_search_sandbox(release)
     patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
-    for name in ("async-compaction.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    for name in ("compaction-policy.mjs", "async-compaction.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
+        ext_src = bridge_source.parent / ext_name
+        if ext_src.is_file():
+            copy_runtime_file(ext_src, release / ext_name)
     mcp_pool = bridge_source.parent / 'mcp-connection-pool.mjs'
     if mcp_pool.is_file():
         patch_child_mcp(release)
@@ -579,6 +583,10 @@ def verify_runtime(release: Path, bridge_source: Path):
         if sandbox_adapter.is_file():
             copy_runtime_file(sandbox_adapter, release / name)
     copy_runtime_file(bridge_source.parent / 'generation.mjs', release / 'generation.mjs')
+    if (bridge_source.parent / 'quotemem.mjs').is_file():
+        copy_runtime_file(bridge_source.parent / 'quotemem.mjs', release / 'quotemem.mjs')
+    if (bridge_source.parent / 'multimodal-tools.mjs').is_file():
+        copy_runtime_file(bridge_source.parent / 'multimodal-tools.mjs', release / 'multimodal-tools.mjs')
     for name in ('cowork-tools.mjs', 'cowork-local.mjs', 'quick-ocr.mjs', 'cowork-subagents.mjs', 'study-pdf.mjs', 'pi-web-network.mjs'):
         copy_runtime_file(bridge_source.parent / name, release / name)
     # Updated or previously prepared Pi kernels may predate the Cowork parser.

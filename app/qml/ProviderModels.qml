@@ -13,21 +13,197 @@ ColumnLayout {
     // Saved provider used to show detection results in the gear dialog.
     property string providerId: ""
     property string api: ""
+    property string baseUrl: ""
+    property string apiKey: ""
+    property bool fetchingModels: false
+    property string fetchError: ""
     function load(models) {
         entries.clear()
-        models.forEach(m => entries.append({upstream:m.upstream, savedUpstream:m.upstream, alias:m.alias || "", contextWindowText:String(m.contextWindow || ""), contextWindowAuto:m.contextWindowAuto !== false, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision === true, visionAuto:m.visionAuto !== false, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", hiddenModel:m.hidden === true}))
+        models.forEach(m => entries.append({upstream:m.upstream, savedUpstream:m.upstream, alias:m.alias || "", contextWindowText:String(m.contextWindow || ""), contextWindowAuto:m.contextWindowAuto !== false, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision === true, visionAuto:m.visionAuto !== false, audioInputValue:m.audioInput === true, audioInputAuto:m.audioInputAuto !== false, videoInputValue:m.videoInput === true, videoInputAuto:m.videoInputAuto !== false, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", hiddenModel:m.hidden === true}))
         if (!entries.count && !fixedModels) addModel()
     }
-    function addModel() { entries.append({upstream:"", savedUpstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, savedAlias:"", hiddenModel:false}) }
+    function addModel() { entries.append({upstream:"", savedUpstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, audioInputValue:false, audioInputAuto:true, videoInputValue:false, videoInputAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, savedAlias:"", hiddenModel:false}) }
     function json() {
         let rows = []
         for(let i = 0; i < entries.count; i++) {
             let item = entries.get(i)
-            rows.push({upstream:item.upstream, alias:item.alias, contextWindow:item.contextWindowText, contextWindowAuto:item.contextWindowAuto, vision:item.visionValue, visionAuto:item.visionAuto, reasoningLevels:JSON.parse(item.reasoningLevelsJson), reasoningLevelsAuto:item.reasoningLevelsAuto, reasoningFormat:item.reasoningFormat, reasoningFormatAuto:item.reasoningFormatAuto, hidden:item.hiddenModel})
+            rows.push({upstream:item.upstream, alias:item.alias, contextWindow:item.contextWindowText, contextWindowAuto:item.contextWindowAuto, vision:item.visionValue, visionAuto:item.visionAuto, audioInput:item.audioInputValue, audioInputAuto:item.audioInputAuto, videoInput:item.videoInputValue, videoInputAuto:item.videoInputAuto, reasoningLevels:JSON.parse(item.reasoningLevelsJson), reasoningLevelsAuto:item.reasoningLevelsAuto, reasoningFormat:item.reasoningFormat, reasoningFormatAuto:item.reasoningFormatAuto, hidden:item.hiddenModel})
         }
         return JSON.stringify(rows)
     }
+    function fetchFromOfficial() {
+        if (fetchingModels) return
+        fetchingModels = true
+        fetchError = ""
+        try {
+            const resp = JSON.parse(backend.fetchProviderModels(root.providerId, root.api || "openai", root.baseUrl, root.apiKey, "chat"))
+            if (!resp.ok) {
+                fetchError = resp.error || I18n.t("拉取可用模型失败")
+                backend.toast.emit(fetchError)
+                return
+            }
+            const existing = new Set()
+            for (let i = 0; i < entries.count; i++) {
+                const u = entries.get(i).upstream.trim()
+                if (u) existing.add(u)
+            }
+            fetchedModels.clear()
+            for (const m of (resp.models || [])) {
+                const id = m.upstream || m.id || ""
+                if (!id) continue
+                fetchedModels.append({
+                    upstream: id,
+                    contextWindow: Number(m.contextWindow || 0),
+                    vision: m.vision === true,
+                    audioInput: m.audioInput === true,
+                    videoInput: m.videoInput === true,
+                    alreadyAdded: existing.has(id),
+                    checked: !existing.has(id)
+                })
+            }
+            if (!fetchedModels.count) {
+                backend.toast.emit(I18n.t("接口未返回可用的对话模型"))
+                return
+            }
+            fetchModelsPopup.open()
+        } catch (err) {
+            fetchError = String(err)
+            backend.toast.emit(fetchError)
+        } finally {
+            fetchingModels = false
+        }
+    }
+    function importSelectedFetchedModels() {
+        const existing = new Set()
+        for (let i = 0; i < entries.count; i++) {
+            const u = entries.get(i).upstream.trim()
+            if (u) existing.add(u)
+        }
+        // Remove a single blank placeholder row before importing.
+        if (entries.count === 1 && !entries.get(0).upstream.trim()) entries.remove(0)
+        let added = 0
+        for (let i = 0; i < fetchedModels.count; i++) {
+            const item = fetchedModels.get(i)
+            if (!item.checked || existing.has(item.upstream)) continue
+            entries.append({
+                upstream: item.upstream,
+                savedUpstream: "",
+                alias: "",
+                contextWindowText: item.contextWindow > 0 ? String(item.contextWindow) : "",
+                contextWindowAuto: item.contextWindow <= 0,
+                providerContextWindow: item.contextWindow > 0 ? item.contextWindow : 0,
+                visionValue: item.vision,
+                visionAuto: true,
+                audioInputValue: item.audioInput,
+                audioInputAuto: true,
+                videoInputValue: item.videoInput,
+                videoInputAuto: true,
+                reasoningLevelsJson: JSON.stringify(Reasoning.defaults),
+                reasoningLevelsAuto: true,
+                reasoningFormat: "openai",
+                reasoningFormatAuto: true,
+                savedAlias: "",
+                hiddenModel: false
+            })
+            existing.add(item.upstream)
+            added++
+        }
+        if (!entries.count && !fixedModels) addModel()
+        fetchModelsPopup.close()
+        if (added > 0) backend.toast.emit(I18n.t("已导入 %1 个模型，请点击保存生效").replace("%1", String(added)))
+    }
     ListModel { id: entries }
+    ListModel { id: fetchedModels }
+    Popup {
+        id: fetchModelsPopup
+        objectName: "fetchModelsPopup"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(Theme.control(480), parent ? parent.width - 32 : 480)
+        height: Math.min(Theme.control(520), parent ? parent.height - 48 : 520)
+        padding: 18; modal: true; focus: true
+        background: Rectangle { color: Theme.surface; radius: 14; border.color: Theme.line }
+        Overlay.modal: Rectangle { color: "#66000000" }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("从官方接口拉取的模型") + " (" + fetchedModels.count + ")"
+                    color: Theme.ink; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(15, visible); font.weight: Font.DemiBold
+                }
+                ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: fetchModelsPopup.close() }
+            }
+            InputField {
+                id: fetchFilter
+                Layout.fillWidth: true
+                placeholderText: I18n.t("搜索模型 ID…")
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true; spacing: 6
+                model: fetchedModels
+                delegate: Rectangle {
+                    required property int index
+                    required property string upstream
+                    required property bool vision
+                    required property bool audioInput
+                    required property bool videoInput
+                    required property bool alreadyAdded
+                    required property bool checked
+                    readonly property bool matches: !fetchFilter.text.trim()
+                        || upstream.toLowerCase().includes(fetchFilter.text.trim().toLowerCase())
+                    visible: matches
+                    width: ListView.view.width
+                    height: matches ? Math.max(Theme.control(38), rowContent.implicitHeight + 12) : 0
+                    radius: 8; color: Theme.sidebar; border.color: Theme.line
+                    RowLayout {
+                        id: rowContent
+                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                        CheckBox {
+                            enabled: !alreadyAdded
+                            checked: alreadyAdded || parent.parent.checked
+                            onToggled: fetchedModels.setProperty(index, "checked", checked)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: upstream + (alreadyAdded ? " · " + I18n.t("已存在") : "")
+                            color: alreadyAdded ? Theme.muted : Theme.ink
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: vision || audioInput || videoInput
+                            text: [vision ? I18n.t("图") : "", audioInput ? I18n.t("音") : "", videoInput ? I18n.t("视") : ""].filter(Boolean).join("/")
+                            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                ActionButton {
+                    text: I18n.t("全选新增"); quiet: true
+                    onClicked: {
+                        for (let i = 0; i < fetchedModels.count; i++) {
+                            if (!fetchedModels.get(i).alreadyAdded) fetchedModels.setProperty(i, "checked", true)
+                        }
+                    }
+                }
+                ActionButton {
+                    text: I18n.t("取消全选"); quiet: true
+                    onClicked: {
+                        for (let i = 0; i < fetchedModels.count; i++) fetchedModels.setProperty(i, "checked", false)
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: fetchModelsPopup.close() }
+                ActionButton { text: I18n.t("导入选中"); primary: true; onClicked: root.importSelectedFetchedModels() }
+            }
+        }
+    }
     ModelReasoningDialog {
         id: reasoningDialog; objectName: root.fixedModels ? "pluginModelReasoning" : "providerModelReasoning"
         onConfirmed: (rowIndex, levelsJson, levelsAuto, format, formatAuto) => entries.set(rowIndex, {reasoningLevelsJson:levelsJson, reasoningLevelsAuto:levelsAuto, reasoningFormat:format, reasoningFormatAuto:formatAuto})
@@ -60,6 +236,15 @@ ColumnLayout {
         HelpButton { help: I18n.t("一个供应商可以添加多个模型。模型 ID 填服务端名称，别名用于聊天选择和 API 代理服务；别名留空时使用模型 ID。") }
         Item { Layout.fillWidth: true }
         ActionButton {
+            visible: !root.fixedModels && !root.compact
+            objectName: "fetchProviderModelsButton"
+            text: root.fetchingModels ? I18n.t("拉取中…") : I18n.t("拉取可用模型")
+            glyph: "refresh"
+            enabled: !root.fetchingModels && root.baseUrl.trim().length > 0
+            quiet: true
+            onClicked: root.fetchFromOfficial()
+        }
+        ActionButton {
             visible: !root.fixedModels
             objectName: "addProviderModelButton"
             text: I18n.t("添加模型")
@@ -79,7 +264,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: -7
         wrapMode: Text.Wrap
-        text: I18n.t("上下文长度和图片输入会自动匹配模型，也可手动调整。")
+        text: I18n.t("上下文长度以及图片、音频、视频输入会自动匹配模型，也可手动调整。")
         color: Theme.muted
         font.family: Theme.fontFamily
         font.pixelSize: Theme.font(11)

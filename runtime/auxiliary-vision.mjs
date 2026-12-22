@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
+import { currentRemoteSessionFs } from './remote-session-fs.mjs';
 
 export const ANALYZE_IMAGE = 'analyze_image';
 export const AUTO_VISION_ENTRY = 'umeko-auto-vision';
@@ -16,7 +17,7 @@ const textOf = message => typeof message?.content === 'string' ? message.content
 const OMITTED_IMAGE = '[Image omitted because the selected model does not support images. Original image content is retained in the chat; use auxiliary visual observations when available.]';
 const ATTACHMENT_HEADER = '\n\n附件（用户提供的路径；按需使用原生工具读取）：\n';
 
-function latestAttachedImages(ctx) {
+function latestAttachedImages(ctx, resolvePath = path => resolve(ctx.cwd, path)) {
   const branch = ctx.sessionManager.getBranch();
   for (let index = branch.length - 1; index >= 0; index--) {
     const entry = branch[index];
@@ -26,7 +27,7 @@ function latestAttachedImages(ctx) {
     const attachments = text.slice(marker + ATTACHMENT_HEADER.length).split('\n');
     if (!attachments.every(line => /^- (file|folder|image|web|terminal): .+$/.test(line))) continue;
     const images = attachments.filter(line => /^- (image|file): /i.test(line));
-    if (images.length) return new Set(images.map(line => resolve(ctx.cwd, line.slice(line.indexOf(': ') + 2))));
+    if (images.length) return new Set(images.map(line => resolvePath(line.slice(line.indexOf(': ') + 2))));
   }
   return new Set();
 }
@@ -57,7 +58,15 @@ export function automaticVisionView(entry) {
       provider:data.target?.providerName || data.target?.providerId || tool.arguments?.provider}, path:'', result:String(tool.result || '').slice(0,8192)}]};
 }
 
-export function createAuxiliaryVision({getConfig, quickOcr, emit = () => {}, fetchImpl = globalThis.fetch, timeoutMs = 60000}) {
+// In a remote session image paths name server files: resolve them with the
+// server path rule and read a cached copy of the server file.
+async function readRemoteImage(remoteFs, file, signal) {
+  const info = await remoteFs.stat(file, signal);
+  if (!info?.isFile || info.size > MAX_IMAGE_BYTES) throw new Error('Image file is missing or exceeds 8 MiB');
+  return readFile(await remoteFs.download(file, signal));
+}
+
+export function createAuxiliaryVision({getConfig, quickOcr, emit = () => {}, fetchImpl = globalThis.fetch, timeoutMs = 60000, getRemoteFs = currentRemoteSessionFs}) {
   const cache = new Map();
   const guarded = new WeakSet();
   const options = () => getConfig()?.auxiliaryVision || {};
@@ -242,9 +251,16 @@ export function createAuxiliaryVision({getConfig, quickOcr, emit = () => {}, fet
       parameters:Type.Object({paths:Type.Array(Type.String({minLength:1,maxLength:4096}),{minItems:1,maxItems:4}),question:Type.String({minLength:1,maxLength:6000})}),
       execute:async (_id,params,signal,_update,ctx) => {
         if (!toolAvailable(ctx.model, {ocrFallback})) throw new Error('Auxiliary image analysis is not enabled for the current model');
-        const paths = params.paths.map(path => resolve(ctx.cwd, path));
+        const remoteFs = getConfig()?.remoteWorkspace ? getRemoteFs() : null;
+        let resolvePath;
+        if (remoteFs) {
+          // Loads the server home folder and platform used by resolveKnown.
+          await remoteFs.context(signal);
+          resolvePath = path => remoteFs.resolveKnown(path, {mirrorDir: ctx.cwd});
+        }
+        const paths = params.paths.map(path => resolvePath ? resolvePath(path) : resolve(ctx.cwd, path));
         if (fallback) {
-          const attached = latestAttachedImages(ctx);
+          const attached = latestAttachedImages(ctx, resolvePath);
           if (paths.some(path => !attached.has(path))) throw new Error('Choose an approved image from this OCR request');
         }
         let target;
@@ -252,9 +268,13 @@ export function createAuxiliaryVision({getConfig, quickOcr, emit = () => {}, fet
         for (const file of paths) {
           const mimeType=mimeTypes[extname(file).toLowerCase()];
           if (!mimeType) throw new Error('Use a PNG, JPEG, GIF or WebP image');
+          let data;
+          if (remoteFs) data=await readRemoteImage(remoteFs, file, signal);
+          else {
           const info=await stat(file);
           if (!info.isFile() || info.size > MAX_IMAGE_BYTES) throw new Error('Image file is missing or exceeds 8 MiB');
-          const data=await readFile(file);
+          data=await readFile(file);
+          }
           if (data.length > MAX_IMAGE_BYTES) throw new Error('Image exceeds 8 MiB');
           if (fallback) target = quickOcr.verify(ctx, file, data);
           images.push({type:'image',data:data.toString('base64'),mimeType});

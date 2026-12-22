@@ -85,11 +85,11 @@ function certificateMessage(error) {
   if (error.code === 'CERT_REVOKED') return '更新服务器证书已被撤销，请联系网络管理员';
   return '无法验证更新服务器证书（已使用系统信任证书），请将内网根证书安装到系统受信任的根证书颁发机构后重试';
 }
-export async function proxyTunnel(proxy, target, signal, timeout, ca) {
+export async function proxyTunnel(proxy, target, signal, timeout, ca, connectHeaders = {}) {
   const port=Number(target.port || (target.protocol === 'http:' ? 80 : 443)), hostname=target.hostname.replace(/^\[|\]$/g,'');
   if (proxy.protocol==='http:' || proxy.protocol==='https:') {
     return new Promise((resolve,reject)=>{
-      const headers={Host:`${target.hostname}:${port}`};
+      const headers={...connectHeaders,Host:`${target.hostname}:${port}`};
       if(proxy.username || proxy.password)headers['Proxy-Authorization']='Basic '+Buffer.from(decodeURIComponent(proxy.username)+':'+decodeURIComponent(proxy.password)).toString('base64');
       const connect=(proxy.protocol==='https:'?https:http).request(proxy,{method:'CONNECT',path:`${target.hostname}:${port}`,headers,signal,agent:false,ca,rejectUnauthorized:true});
       const timer=setTimeout(()=>connect.destroy(Object.assign(Error('系统代理连接超时'),{code:'ETIMEDOUT'})),timeout);
@@ -98,6 +98,11 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
         clearTimeout(timer);
         if(res.statusCode!==200){
           socket.destroy();
+          if (connectHeaders['X-Umeko-Web-Tunnel'] && res.headers['x-umeko-proxy-error'] === 'SSPI') {
+            reject(Object.assign(Error('Windows proxy authentication failed. Check the login and proxyAuth in web_tools_config.'),
+              {code:'PROXY_SSPI',stage:'proxy',retryable:false}));
+            return;
+          }
           const authSchemes = [...new Set(Array.from(String(res.headers['proxy-authenticate'] || '')
             .matchAll(/(?:^|,)\s*(Basic|Digest|Negotiate|NTLM)\b/gi), match => match[1].toLowerCase()))];
           reject(Object.assign(Error(`系统代理返回 HTTP ${res.statusCode}`),
@@ -142,6 +147,7 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
   finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 async function requestOnRoute(url, options, redirects = 0) {
+  if (redirects && options.rejectRedirects) throw Error("Redirect blocked");
   const parsed=new URL(url);
   const allowHttp = options.allowHttp === true;
   const schemeOk = parsed.protocol === 'https:' || (allowHttp && parsed.protocol === 'http:');
@@ -183,6 +189,7 @@ async function requestOnRoute(url, options, redirects = 0) {
         },res=>{
           clearTimeout(deadline);
           if([301,302,303,307,308].includes(res.statusCode)){
+            if(options.rejectRedirects){res.destroy();reject(Error("Redirect blocked"));return;}
             res.resume();
             try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
           } else resolve(res);
@@ -198,6 +205,7 @@ async function requestOnRoute(url, options, redirects = 0) {
     const req=(isHttps ? https : http).get(parsed,{agent,...(isHttps ? {ca,rejectUnauthorized:true} : {}),signal:options.signal,headers:{'User-Agent':'Umeko-Updater','Accept-Encoding':'identity',...options.headers}},res=>{
       clearTimeout(deadline);
       if([301,302,303,307,308].includes(res.statusCode)){
+        if(options.rejectRedirects){res.destroy();reject(Error("Redirect blocked"));return;}
         res.resume();
         try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
       } else resolve(res);

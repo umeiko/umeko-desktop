@@ -129,32 +129,37 @@ class PetTests(unittest.TestCase):
             self.pet.configure({'speechIntervalMs': 49})
         with self.assertRaises(ValueError):
             self.pet.configure({'speechVoice': 'unknown'})
+        for patch in ({'speechLanguage': 'cn'}, {'speechInstruct': '字'*201}, {'speechInstruct': 42}):
+            with self.assertRaises(ValueError):
+                self.pet.configure(patch)
         control = self.control()
-        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120}
+        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120,
+                   'speechLanguage': 'chinese', 'speechInstruct': '语气轻快'}
         self.assertTrue(self.rpc(control, 'configure', changes)['ok'])
         state = self.rpc(control, 'status')['result']['config']
         self.assertEqual({name: state[name] for name in changes}, changes)
 
     def test_explicitly_muted_pet_stays_muted_after_reopening(self):
-        self.pet.configure({'speechSoundEnabled': False})
+        self.pet.configure({'speechSoundEnabled': False, 'speechLanguage':'english', 'speechInstruct':' Calm '})
         self.manager.close()
         reopened = DesktopPlugins(self.host)
         self.addCleanup(reopened.close)
         self.assertFalse(reopened.pet.config['speechSoundEnabled'])
-    def test_whale_builtin_has_all_animated_states_and_cannot_be_replaced(self):
+        self.assertEqual(reopened.pet.config['speechLanguage'], 'english')
+        self.assertEqual(reopened.pet.config['speechInstruct'], 'Calm')
+    def test_whale_builtin_has_live2d_rig_and_cannot_be_replaced(self):
         appearances = {row['id']: row for row in self.pet.appearances}
         self.assertTrue(appearances['yanami']['builtin'])
         self.assertTrue(appearances['whale-girl']['builtin'])
+        self.assertTrue(appearances['whale-girl']['live'])
         pack = self.host.root/'umeko-plugins/desktop-pet/assets/whale-girl'
         checked = read_pack(pack, check=True)
-        self.assertEqual(set(checked['states']), {'idle','thinking','working','waiting','done','error'})
-        self.assertTrue(all(checked['images'][name]['animated'] for name in checked['states'].values()))
-        self.assertLess(sum((pack/name).stat().st_size for name in checked['states'].values()), 24*1024*1024)
+        self.assertEqual(checked['version'], 2)
+        self.assertGreaterEqual(checked['liveInfo']['layers'], 40)
         self.pet.configure({'appearance':'whale-girl'})
-        for state in checked['states']:
-            self.pet.motion.state = state
-            self.assertTrue(self.pet.state['source'].endswith('/whale-girl/'+state+'.webp'))
-            self.assertTrue(self.pet.state['animated'])
+        self.assertEqual(self.pet.state['liveVersion'], 2)
+        self.assertTrue(self.pet.state['liveAtlas'].endswith('/whale-girl/live/atlas.png'))
+        self.assertTrue(self.pet.state['liveFaces'].endswith('/whale-girl/live/faces.png'))
         with self.assertRaises(ValueError):self.pet.handle('removeAppearance', {'id':'whale-girl'})
         forged = self.path/'forged';forged.mkdir()
         (forged/'pet.json').write_text(json.dumps({'format':'umeko-pet','version':1,'id':'whale-girl','name':'forged','states':{'idle':'one.png'}}))
@@ -165,56 +170,37 @@ class PetTests(unittest.TestCase):
         self.assertEqual(self.pet._packs['whale-girl']['directory'], pack)
         self.manager.close();second=DesktopPlugins(self.host);self.addCleanup(second.close)
         self.assertEqual(second.pet.config['appearance'],'whale-girl')
-    def test_doubao_has_seven_animated_states_and_protected_persistent_selection(self):
-        from PySide6.QtGui import QImageReader
-        folder = self.host.root/'umeko-plugins/desktop-pet/assets/doubao'
-        pack = read_pack(folder, check=True)
-        self.assertEqual(pack['name'], '豆包')
-        self.assertTrue(next(row for row in self.pet.appearances if row['id'] == 'doubao')['builtin'])
-        for file in [*pack['states'].values(), pack['rareIdle']['image']]:
-            reader = QImageReader(str(folder/file))
-            self.assertEqual(reader.imageCount(), 39 if file == "idle.gif" else 107 if file == "idle-rare.gif" else 56, file)
-            image = reader.read()
-            self.assertEqual((image.width(), image.height()), (512,512))
-            self.assertTrue(image.hasAlphaChannel())
-            self.assertEqual(image.pixelColor(0,0).alpha(), 0)
-        self.assertTrue(self.rpc(self.control(),'selectAppearance',{'id':'doubao'})['ok'])
-        for state in pack['states']:
-            self.pet.motion.state = state
-            self.assertTrue(self.pet.state['source'].endswith('/doubao/'+state+'.gif'))
-            self.assertTrue(self.pet.state['animated'])
-        self.assertFalse(self.rpc(self.control(),'removeAppearance',{'id':'doubao'})['ok'])
+    def test_removed_doubao_appearance_migrates_to_yanami_preserving_settings(self):
+        self.assertNotIn('doubao', {row['id'] for row in self.pet.appearances})
+        self.assertFalse(self.rpc(self.control(), 'selectAppearance', {'id': 'doubao'})['ok'])
         self.manager.close()
+        self.manager.settings.setdefault('config', {})['desktop-pet'] = {
+            **self.pet.config,
+            'appearance': 'doubao',
+            'size': 240,
+            'soulEnabled': True,
+        }
+        self.manager.save()
         second = DesktopPlugins(self.host)
         self.addCleanup(second.close)
-        self.assertEqual(second.pet.config['appearance'], 'doubao')
+        self.assertEqual(second.pet.config['appearance'], 'yanami')
+        self.assertEqual(second.pet.config['size'], 240)
+        self.assertTrue(second.pet.config['soulEnabled'])
 
-    def test_builtin_komari_has_six_valid_animations_and_persists_selection(self):
-        from PySide6.QtGui import QImageReader
+    def test_builtin_komari_has_live2d_rig_and_persists_selection(self):
         packs = {row['id']:row for row in self.pet.appearances}
         self.assertTrue(packs['yanami']['builtin'])
         self.assertTrue(packs['komari']['builtin'])
+        self.assertTrue(packs['komari']['live'])
         pack = read_pack(self.host.root/'umeko-plugins/desktop-pet/assets/komari', check=True)
-        self.assertEqual(set(pack['states']), {'idle','thinking','working','waiting','done','error'})
-        self.assertTrue(all(pack['images'][name]['animated'] and pack['images'][name]['frames'] > 1 for name in pack['states'].values()))
-        clips = {'idle': (39, 1800), 'thinking': (56, 2400), 'working': (56, 2000),
-                 'waiting': (56, 2600), 'done': (56, 2000), 'error': (56, 2500),
-                 'idle-rare': (107, 4200)}
-        for state, (count, duration) in clips.items():
-            reader = QImageReader(str(self.host.root/'umeko-plugins/desktop-pet/assets/komari'/(state+'.gif')))
-            self.assertEqual(reader.imageCount(), count, state)
-            actual_duration = 0
-            for _ in range(count):
-                image = reader.read()
-                self.assertFalse(image.isNull(), state)
-                self.assertEqual((image.width(), image.height()), (512, 512))
-                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
-                actual_duration += reader.nextImageDelay()
-            self.assertEqual(actual_duration, duration, state)
+        self.assertEqual(pack['version'], 2)
+        self.assertGreaterEqual(pack['liveInfo']['layers'], 40)
         control = self.control()
         self.assertTrue(self.rpc(control,'selectAppearance',{'id':'komari'})['ok'])
         self.assertEqual(self.pet.state['appearance'],'komari')
         self.assertEqual(self.pet.state['name'],'小鞠知花')
+        self.assertEqual(self.pet.state['liveVersion'], 2)
+        self.assertTrue(self.pet.state['liveAtlas'].endswith('/komari/live/atlas.png'))
         self.assertFalse(self.rpc(control,'removeAppearance',{'id':'komari'})['ok'])
         self.pet.configure({'visible':False, 'alwaysOnTop':False})
         self.manager.close()
@@ -222,37 +208,45 @@ class PetTests(unittest.TestCase):
         self.assertEqual(second.pet.config['appearance'],'komari')
         self.assertFalse(second.pet.visible)
         self.assertFalse(second.pet.config['alwaysOnTop'])
-    def test_tiara_has_six_alpha_animations_and_is_protected(self):
-        from PySide6.QtGui import QImageReader
+    def test_tiara_has_live2d_rig_and_is_protected(self):
         packs={row['id']:row for row in self.pet.appearances}
         self.assertTrue(packs['tiara']['builtin'])
+        self.assertTrue(packs['tiara']['live'])
         self.assertEqual(packs['tiara']['name'],'马剃天爱星')
         pack=read_pack(self.host.root/'umeko-plugins/desktop-pet/assets/tiara',check=True)
-        self.assertEqual(set(pack['states']),{'idle','thinking','working','waiting','done','error'})
-        for state,file in pack['states'].items():
-            reader=QImageReader(str(self.host.root/'umeko-plugins/desktop-pet/assets/tiara'/file))
-            self.assertEqual(reader.imageCount(),39 if state == "idle" else 56,state)
-            image=reader.read()
-            self.assertEqual((image.width(),image.height()),(512,512))
-            self.assertTrue(image.hasAlphaChannel())
-            self.assertEqual(image.pixelColor(0,0).alpha(),0)
+        self.assertEqual(pack['version'], 2)
+        self.assertGreaterEqual(pack['liveInfo']['layers'], 40)
         control=self.control()
         self.assertTrue(self.rpc(control,'selectAppearance',{'id':'tiara'})['ok'])
         self.assertEqual(self.pet.state['appearance'],'tiara')
+        self.assertEqual(self.pet.state['liveVersion'], 2)
+        self.assertTrue(self.pet.state['liveAtlas'].endswith('/tiara/live/atlas.png'))
+        self.assertTrue(self.pet.state['liveFaces'].endswith('/tiara/live/faces.png'))
         self.assertFalse(self.rpc(control,'removeAppearance',{'id':'tiara'})['ok'])
         second=DesktopPlugins(self.host);self.addCleanup(second.close)
         self.assertEqual(second.pet.config['appearance'],'tiara')
 
     def test_rare_idle_threshold_lifecycle_and_no_poll_rerolls(self):
         from unittest.mock import patch
-        self.pet.configure({'visible':True, 'appearance':'tiara'})
+        folder = self.path / 'rare-v1'
+        folder.mkdir()
+        (folder / 'idle.png').write_bytes(self.image().read_bytes())
+        (folder / 'idle-rare.png').write_bytes(self.image().read_bytes())
+        manifest = folder / 'pet.json'
+        manifest.write_text(json.dumps({
+            'format': 'umeko-pet', 'version': 1, 'id': 'rare-v1-pet', 'name': 'Rare V1',
+            'states': {'idle': 'idle.png'},
+            'rareIdle': {'image': 'idle-rare.png', 'line': '早一点喜欢上我会比较好哦？'},
+        }, ensure_ascii=False), encoding='utf-8')
+        self.pet.begin_import(str(manifest))
+        self.wait(lambda: not self.pet.importing)
+        self.pet.configure({'visible': True, 'appearance': 'rare-v1-pet'})
         spoken=[];self.pet.reaction.connect(spoken.append)
         with patch('app.desktop_pet.random.random', return_value=.004999) as draw:
             self.pet.idleCycle()
             self.assertTrue(self.pet.state['rareIdle'])
-            self.assertTrue(self.pet.state['animated'])
-            self.assertTrue(self.pet.state['source'].endswith('/idle-rare.gif'))
-            self.assertEqual(spoken[-1], self.pet._packs['tiara']['rareIdle']['line'])
+            self.assertTrue(self.pet.state['source'].endswith('/idle-rare.png'))
+            self.assertEqual(spoken[-1], self.pet._packs['rare-v1-pet']['rareIdle']['line'])
             for _ in range(20): self.pet.sample()
             self.assertEqual(draw.call_count, 1, 'Observer polling must not reroll')
             self.pet.configure({'paused':True})
@@ -261,7 +255,6 @@ class PetTests(unittest.TestCase):
         with patch('app.desktop_pet.random.random', return_value=.005):
             self.pet.idleCycle()
             self.assertFalse(self.pet.state['rareIdle'])
-            self.assertTrue(self.pet.state['animated'])
         with patch('app.desktop_pet.random.random', return_value=0) as draw:
             self.pet.idleCycle();self.assertTrue(self.pet.state['rareIdle'])
             self.host._view.busy=True;self.pet.sample()
@@ -270,27 +263,16 @@ class PetTests(unittest.TestCase):
             self.pet.configure({'visible':False});self.pet.idleCycle()
             self.assertEqual(draw.call_count, 1)
 
-    def test_builtin_rare_animations_match_normal_pet_canvas(self):
-        from PySide6.QtGui import QImageReader
-        import hashlib
+    def test_all_builtin_pets_have_valid_live2d_bundles(self):
         root = Path(__file__).resolve().parents[1]
         for identifier in ('yanami', 'komari', 'tiara', 'whale-girl'):
             folder = root / 'umeko-plugins/desktop-pet/assets' / identifier
             pack = read_pack(folder, check=True)
-            rare = folder / pack['rareIdle']['image']
-            normal = QImageReader(str(folder / pack['states']['idle']))
-            reader = QImageReader(str(rare))
-            self.assertEqual(reader.size(), normal.size(), identifier)
-            self.assertEqual(reader.imageCount(), 88 if identifier == 'yanami' else 107 if identifier in ('tiara', 'komari') else 6, identifier)
-            self.assertTrue(pack['images'][rare.name]['animated'], identifier)
-            hashes = set()
-            for _ in range(reader.imageCount()):
-                image = reader.read()
-                self.assertFalse(image.isNull(), identifier)
-                self.assertTrue(image.hasAlphaChannel(), identifier)
-                self.assertEqual(image.pixelColor(0, 0).alpha(), 0, identifier)
-                hashes.add(hashlib.sha256(bytes(image.constBits())).hexdigest())
-            self.assertGreater(len(hashes), 1, identifier)
+            self.assertEqual(pack['version'], 2, identifier)
+            self.assertIn('liveInfo', pack, identifier)
+            self.assertGreaterEqual(pack['liveInfo']['layers'], 40, identifier)
+            for key in ('rig', 'atlas', 'hit', 'faces'):
+                self.assertTrue((folder / pack['live'][key]).is_file(), (identifier, key))
 
     def test_rare_asset_import_retains_only_declared_data_and_validates_paths(self):
         folder=self.path/'rare';folder.mkdir()
@@ -616,7 +598,9 @@ class PetTests(unittest.TestCase):
             self.assertTrue(apps['my-live-v2']['live'])
             self.assertEqual(apps['my-live-v2']['version'], 2)
             self.assertTrue(apps['yanami']['live'])
-            self.assertFalse(apps['komari']['live'])
+            self.assertTrue(apps['komari']['live'])
+            self.assertTrue(apps['tiara']['live'])
+            self.assertTrue(apps['whale-girl']['live'])
 
             self.pet.handle('selectAppearance', {'id': 'my-live-v2'})
             st = self.pet.state
@@ -629,8 +613,17 @@ class PetTests(unittest.TestCase):
             self.assertEqual(skel['format'], 'umeko-live25d')
             self.assertEqual(skel['canvas'], [1024, 1024])
 
-            # 1.0 appearance remains 100% compatible
-            self.pet.handle('selectAppearance', {'id': 'komari'})
+            # 1.0 imported appearance remains 100% compatible
+            v1_dir = work / 'v1-compat'
+            v1_dir.mkdir()
+            (v1_dir / 'one.png').write_bytes(self.image().read_bytes())
+            (v1_dir / 'pet.json').write_text(json.dumps({
+                'format': 'umeko-pet', 'version': 1, 'id': 'v1-compat', 'name': 'V1 Compat',
+                'states': {'idle': 'one.png'},
+            }), encoding='utf-8')
+            import_pack(v1_dir / 'pet.json', self.pet.pack_directory)
+            self.pet.load_packs()
+            self.pet.handle('selectAppearance', {'id': 'v1-compat'})
             self.assertEqual(self.pet.state['liveVersion'], 1)
             self.assertEqual(self.pet.state['spineDirectory'], '')
             self.assertEqual(self.pet.petSkeleton(), '')

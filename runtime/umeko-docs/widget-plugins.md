@@ -265,3 +265,15 @@ finally:
 应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
 
 宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。
+
+## 桌宠形象语音包
+
+帧动画和 2.0 形象都可在 pet.json 增加以下字段。
+
+```json
+"voice": {"format":"umeko-pet-voice","version":1,"manifest":"voice/manifest.json","fallback":"default"}
+```
+
+清单的 items 数组每项包含唯一 id、category、相对清单的 file（Ogg/Opus 或 PCM WAV）、cn、jp、sample_rate（8000–192000）、duration_sec（大于 0 且不超过 120）和每秒 60 帧的 envelope。每帧 open 为 0 到 1，form 为 -1 到 1。每段录音使用独立文件。带语音的包最多 256 项，压缩前后均不超过 128 MiB。
+
+默认跟随当前形象。设置页导入会切换形象并在可见且启用声音时播放 greet_boot，Agent 的 importAppearance 仍需另行调用 selectAppearance。动态回复保留原文，录音仅表达反应。

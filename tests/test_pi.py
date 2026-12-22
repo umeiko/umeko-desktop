@@ -422,6 +422,35 @@ class PiTests(unittest.TestCase):
         self.assertEqual(len([e for e in output if e['type'] == 'message' and e.get('error')]), 1)
         self.assertFalse([e for e in output if e['type'] == 'network_retry'][-1]['active'])
 
+    def test_resume_after_interrupted_tool_calls_keeps_only_completed_batch(self):
+        def assistant(reason, call_id):
+            return {"role": "assistant", "provider": "umeko", "api": "openai-completions",
+                    "model": "umeko-default", "stopReason": reason, "timestamp": 2,
+                    "content": [{"type": "toolCall", "id": call_id, "name": "read", "arguments": {"path": "sample"}}],
+                    "usage": {"input": 1, "output": 1, "totalTokens": 2, "cacheRead": 0, "cacheWrite": 0,
+                              "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}}
+
+        history = [
+            {"role": "user", "content": "inspect", "timestamp": 1},
+            assistant("toolUse", "done"),
+            {"role": "toolResult", "toolCallId": "done", "toolName": "read", "isError": False,
+             "content": [{"type": "text", "text": "previous output"}], "timestamp": 3},
+            assistant("aborted", "unfinished"), assistant("error", "failed"),
+        ]
+        self.response_fn = lambda *_: Completion("recovered")
+        self.command({**self.payload, "legacyHistory": history})
+        for attempt in (1, 2):
+            events = self.command({"type": "prompt", "text": "continue"})
+            self.assertEqual(len(self.calls), attempt)
+            results = [m for m in self.calls[-1][1] if m["role"] == "tool"]
+            self.assertEqual([(m["tool_call_id"], m["content"]) for m in results], [("done", "previous output")])
+            state = next(e for e in events if e["type"] == "state")
+            self.assertEqual(state["messages"][-1]["text"], "recovered")
+            if attempt == 1:
+                self.stop()
+                self.start()
+                self.command({**self.payload, "sessionFile": state["session"]["file"]})
+
     def test_retry_preserves_completed_tools(self):
         def response(model, messages, tools, tokens):
             if messages[-1]['role'] != 'tool':

@@ -2,7 +2,7 @@
 
 这里描述的是**当前 Umeko Desktop**。Pi 是内嵌的 Agent 内核；供应商连接、账号、模型映射、桌面主题、项目及聊天由 Umeko 管理，配置这些内容时以本文档为准。
 
-umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天中选中文字后可用「附加到聊天」生成 Markdown 文本附件，文件名取选中文字的前 20 个字符；重名时自动加序号，内容保留原选文。
+Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天中选中文字后可用「附加到聊天」生成 Markdown 文本附件，文件名取选中文字的前 20 个字符；重名时自动加序号，内容保留原选文。
 
 桌面管理入口为 `umeko_desktop`。有合适的独立 Widget 工具时，按工具名直接调用。查找桌面管理操作时可调用 `{"operation":"help"}`。Umeko 的“插件”分为 **Provider 插件**和 **Widget 插件**：接入模型、登录认证查 Provider；桌面面板、与已激活插件通讯查 Widget。`help` 的 `arguments.topic` 可为 `provider`、`widget` 或 `plugins`，会定位相应文档；Widget 分类还列出当前会话已激活的 Widget 和文档路径。`/help` 只提供目录位置。配置一律通过 `umeko_desktop` 修改，Pi 相关操作使用 Umeko 内嵌的 Pi；不要手工改写 `settings.json`。
 

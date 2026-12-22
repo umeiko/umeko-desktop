@@ -276,4 +276,52 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sleep_gap_and_idle_reset_late_night_work_streak() {
+        let dir = temp_dir("sleep_gap");
+        let mut eng = PetSoulEngine::open(&dir, SoulConfig::default()).unwrap();
+
+        // Accumulate 24 minutes of active late-night work (just under 25 min threshold).
+        let mut ts: u64 = 1_000_000;
+        for _ in 0..25 {
+            let res = eng
+                .ingest_hook(HookEvent::TimeTick {
+                    now_ms: ts,
+                    local_hour: 23,
+                    day_key: "2026-12-22".into(),
+                    umeko_active_recently: true,
+                    user_typing: false,
+                    dnd: false,
+                })
+                .unwrap();
+            assert_ne!(res.candidate.map(|c| c.kind), Some(TriggerKind::LateNightWork));
+            ts += 60_000;
+        }
+        assert!(eng.ingest_hook(HookEvent::TimeTick {
+            now_ms: ts - 60_000,
+            local_hour: 23,
+            day_key: "2026-12-22".into(),
+            umeko_active_recently: true,
+            user_typing: false,
+            dnd: false,
+        }).unwrap().context.work_streak_sec >= 24 * 60);
+
+        // Simulate OS sleep / suspend for 2 hours, then wake at 01:00 -> streak must reset to 0!
+        ts += 2 * 3600 * 1000;
+        let wake = eng
+            .ingest_hook(HookEvent::TimeTick {
+                now_ms: ts,
+                local_hour: 1,
+                day_key: "2026-12-23".into(),
+                umeko_active_recently: true,
+                user_typing: false,
+                dnd: false,
+            })
+            .unwrap();
+        assert_eq!(wake.context.work_streak_sec, 0);
+        assert_ne!(wake.candidate.map(|c| c.kind), Some(TriggerKind::LateNightWork));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

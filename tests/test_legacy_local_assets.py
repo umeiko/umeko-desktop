@@ -22,6 +22,80 @@ from app.windows_job import run_managed
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def remote_manager(self, directory, enabled=True):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = False
+
+        host = Host()
+        self.addCleanup(setattr, host, '_closing', True)
+        host.store = SimpleNamespace(directory=Path(directory),
+                                     data={'desktop': {'remoteWorkspaceEnabled': enabled}, 'providers': []})
+        host.toast = Mock()
+        host._models_busy = lambda: False
+        manager = LocalCapabilities(host)
+        manager._deployment = Mock()
+        manager._deployment.startup_source.return_value = None
+        manager._catalog_snapshot = lambda root: None
+        manager._request = Mock(return_value={})
+        manager.prepare = Mock(return_value={})
+        host._job = lambda name, run: manager._complete(name, {'ok': True, 'value': run()})
+        manager._rows = {
+            'remote-engine-' + platform: {'capability': 'remote-engine', 'state': state, 'removable': True}
+            for platform, state in [('linux-x64', 'missing'), ('linux-arm64', 'installed'),
+                                    ('windows-x64', 'incomplete'), ('windows-arm64', 'unsupported')]
+        }
+        return manager
+
+    def test_remote_startup_respects_toggle_queue_and_failed_downloads(self):
+        with TemporaryDirectory() as directory:
+            manager = self.remote_manager(directory, enabled=False)
+            manager.remote_workspace_changed(True)  # A CLI host never starts background preparation.
+            manager.start_automatic_assets()
+            manager._advance_startup_assets()
+            manager.prepare.assert_not_called()
+            manager.remote_workspace_changed(True)
+            manager._download_queue['other'] = 'download'
+            manager._advance_startup_assets()
+            manager.prepare.assert_not_called()
+            manager._download_queue.clear()
+            manager.prepare.side_effect = [OSError('offline'), {}]
+            manager._advance_startup_assets()
+            self.assertEqual(manager.downloads['failed'], {'remote-engine-linux-x64': 'offline'})
+            manager.b.toast.emit.assert_not_called()
+            manager._advance_startup_assets()
+            manager._advance_startup_assets()
+            self.assertEqual([call.args[0] for call in manager.prepare.call_args_list],
+                             ['remote-engine-linux-x64', 'remote-engine-windows-x64'])
+            manager._deployment.begin.assert_not_called()
+
+    def test_remote_startup_stops_scheduling_when_disabled_during_transfer(self):
+        with TemporaryDirectory() as directory:
+            manager = self.remote_manager(directory)
+            manager.start_automatic_assets()
+            manager.prepare.side_effect = lambda *args, **kwargs: manager.remote_workspace_changed(False)
+            manager._advance_startup_assets()
+            manager._advance_startup_assets()
+            manager.prepare.assert_called_once()
+            self.assertFalse(manager.busy)
+
+    def test_remote_removal_survives_restart_until_manual_reinstall(self):
+        with TemporaryDirectory() as directory:
+            key = 'remote-engine-linux-x64'
+            manager = self.remote_manager(directory)
+            manager._rows[key]['state'] = 'installed'
+            manager.enqueue('remove', key)
+            manager._request.assert_called_once_with(manager._root, 'remove', id=key)
+            reopened = self.remote_manager(directory)
+            reopened.start_automatic_assets()
+            reopened._advance_startup_assets()
+            self.assertEqual(reopened.prepare.call_args.args[0], 'remote-engine-windows-x64')
+            reopened._rows[key]['state'] = 'installed'
+            reopened.enqueue('download', key)
+            self.assertNotIn(key, self.remote_manager(directory)._disabled_startup)
+
     def test_removals_are_queued_behind_active_download_and_respect_manual_uninstall(self):
         app = QCoreApplication.instance() or QCoreApplication([])
 
@@ -51,9 +125,9 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             manager._deployment.uninstall.assert_called_once_with('speech-input')
             self.assertFalse(manager.busy)
             reopened = LocalCapabilities(host)
-            reopened.start_automatic_speech()
+            reopened.start_automatic_assets()
             self.assertEqual(reopened._startup_speech, ['speech-output'])
-            reopened._set_startup_speech('speech-input', True)
+            reopened._set_startup_asset('speech-input', True)
             self.assertFalse(LocalCapabilities(host)._disabled_startup)
             host._closing = True
 
@@ -165,7 +239,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             host = Host()
-            host.store = SimpleNamespace(directory=Path(directory))
+            host.store = SimpleNamespace(directory=Path(directory), data={'desktop': {'remoteWorkspaceEnabled': False}})
             record = SimpleNamespace(busy=True)
             host._pool = SimpleNamespace(records={'chat': record}, protected=lambda record: record.busy)
             host.voiceInput = SimpleNamespace(active=False)
@@ -179,9 +253,9 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             deployment.begin.side_effect = lambda details, **_options: details['capability']
             deployment.finish.return_value = {}
             try:
-                manager.start_automatic_speech()
+                manager.start_automatic_assets()
                 for capability in ('speech-input', 'speech-output'):
-                    manager._advance_startup_speech()
+                    manager._advance_startup_assets()
                     app.processEvents()
                     self.assertIn(capability, manager.downloads['waiting'])
                 deployment.begin.assert_not_called()
@@ -190,15 +264,15 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 for capability in ('speech-input', 'speech-output'):
                     details = {'capability': capability}
                     record.busy = False
-                    manager._advance_startup_speech()
+                    manager._advance_startup_assets()
                     deployment.begin.assert_called_with(details, automatic=True)
                     record.busy = True
                     manager._provider_finished(capability, {})
-                    manager._advance_startup_speech()
+                    manager._advance_startup_assets()
                     self.assertIn(capability, manager.downloads['waiting'])
                     self.assertFalse(manager.busy)
                     record.busy = False
-                    manager._advance_startup_speech()
+                    manager._advance_startup_assets()
                     deployment.finish.assert_called_with(capability, details, automatic=True)
                 self.assertFalse(manager.downloads['waiting'])
                 self.assertFalse(manager.downloads['failed'])
@@ -445,7 +519,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             host = Host()
             host.store = SimpleNamespace(directory=profile, data={'providers': accounts, 'multimodal': {
                 spec.kind: {'providerId': spec.plugin, 'model': spec.model, 'toolEnabled': True,
-                            'voiceInputEnabled': True} for spec in PROVIDERS.values()}})
+                            'voiceInputEnabled': True} for spec in PROVIDERS.values() if spec.plugin in (TTS, ASR, IMAGE)}})
             host.providerPlugins = SimpleNamespace(_package_path=package, _state_path=lambda identifier: state / identifier,
                                                    _secrets=lambda identifier: {'local_tts_paths': {
                                                        'model_directory': '"' + str(custom) + '"',
@@ -478,7 +552,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                              {identifier: paths for identifier, paths in expected.items()
                               if not identifier.startswith('image-q8-')})
             self.assertEqual({row['id']: row['state'] for row in manager.providerRows}, {
-                'speech-input': 'legacy', 'speech-output': 'legacy', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
+                'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
             })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])
@@ -495,3 +569,56 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 self.assertNotIn('legacyPaths', rescanned['asr-engine'])
                 self.assertEqual(rescanned['asr-weights']['legacyPaths'], {'models': str(asr_weights)})
             host._closing = True
+
+    def test_remove_legacy_asset_only_deletes_owned_files_and_tts_can_upgrade(self):
+        from app.legacy_local_assets import TTS_SHARED_FILES, remove_legacy_asset
+
+        with TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            legacy_dir = profile / 'provider-plugins' / 'state' / TTS / 'runtime-v0.1.0'
+            for rel in TTS_SHARED_FILES:
+                p = legacy_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'shared')
+            engine = legacy_dir / 'umeko-local'
+            engine.write_bytes(b'old-engine')
+            voice = legacy_dir / 'voices' / 'narrator_female.refpack'
+            voice.write_bytes(b'voice-data')
+
+            removed_engine = remove_legacy_asset('tts-engine', {'engine': str(engine)}, profile=profile)
+            self.assertEqual(removed_engine, 1)
+            self.assertFalse(engine.exists())
+            self.assertTrue(voice.is_file())
+
+            removed_shared = remove_legacy_asset('tts-shared', {'models': str(legacy_dir)}, profile=profile)
+            self.assertEqual(removed_shared, len(TTS_SHARED_FILES))
+            for rel in TTS_SHARED_FILES:
+                self.assertFalse((legacy_dir / rel).exists())
+            # Sibling unmigrated voice must stay intact
+            self.assertTrue(voice.is_file())
+
+            removed_voice = remove_legacy_asset('tts-narrator-female', {'voice': str(voice)}, profile=profile)
+            self.assertEqual(removed_voice, 1)
+            self.assertFalse(voice.exists())
+
+            # Legacy TTS 0.1.0 can upgrade when catalog has provider-tts 0.2.0
+            self.assertTrue(LocalProviderDeployment.can_upgrade(
+                'speech-output', {'pluginId': TTS, 'pluginVersion': '0.1.0'}, '0.2.0'))
+            self.assertFalse(LocalProviderDeployment.can_upgrade(
+                'speech-output', {'pluginId': TTS, 'pluginVersion': '0.2.0'}, '0.2.0'))
+
+    def test_remote_engine_paths_reports_installed_platforms(self):
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = True
+
+        with TemporaryDirectory() as directory:
+            host = Host()
+            host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
+            manager = LocalCapabilities(host)
+            manager._rows = {
+                'remote-engine-linux-x64': {'id': 'remote-engine-linux-x64', 'state': 'installed',
+                                            'paths': {'asset': '/lib/linux.tar.gz'}},
+                'remote-engine-windows-x64': {'id': 'remote-engine-windows-x64', 'state': 'missing'},
+            }
+            self.assertEqual(manager.remote_engine_paths(), {'linux-x64': '/lib/linux.tar.gz'})

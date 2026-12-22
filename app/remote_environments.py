@@ -3,7 +3,7 @@ import re
 
 
 _NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
-_HOST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,252}')
+_HOST = re.compile(r'(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}')
 _STATES = {'disconnected', 'connecting', 'connected', 'reconnecting', 'error'}
 
 
@@ -23,10 +23,19 @@ class RemoteEnvironments:
         saved = self.store.data.get('remoteEnvironments')
         if not isinstance(saved, list):
             return []
-        return [item for item in saved if isinstance(item, dict)
-                and all(isinstance(item.get(key), str) for key in ('name', 'host', 'platform'))
-                and _NAME.fullmatch(item['name']) and _HOST.fullmatch(item['host'])
-                and item['platform'] in ('linux', 'windows')]
+        result = []
+        for item in saved:
+            if not (isinstance(item, dict)
+                    and all(isinstance(item.get(key), str) for key in ('name', 'host', 'platform'))
+                    and _NAME.fullmatch(item['name']) and _HOST.fullmatch(item['host'])
+                    and item['platform'] in ('linux', 'windows')):
+                continue
+            entry = {key: item[key] for key in ('name', 'host', 'platform')}
+            identity_file = item.get('identityFile')
+            if isinstance(identity_file, str) and identity_file.strip():
+                entry['identityFile'] = identity_file.strip()
+            result.append(entry)
+        return result
 
     def rows(self):
         rows = []
@@ -35,22 +44,33 @@ class RemoteEnvironments:
             states = list(self.connections.get(identity, {}).values())
             status = next((status for state in ('connected', 'reconnecting', 'connecting', 'error', 'disconnected')
                            for status in reversed(states) if status['state'] == state), {'state': 'disconnected'})
-            rows.append({key: item[key] for key in ('name', 'host', 'platform')} | status)
+            base = {key: item[key] for key in ('name', 'host', 'platform')}
+            if 'identityFile' in item:
+                base['identityFile'] = item['identityFile']
+            rows.append(base | status)
         return rows
 
-    def add(self, name, host, platform):
+    def add(self, name, host, platform, identity_file=''):
         if not _NAME.fullmatch(name):
             raise ValueError('Use a unique environment name made of letters, numbers, dots, dashes or underscores.')
         if not _HOST.fullmatch(host):
             raise ValueError('Enter an OpenSSH host alias. Configure credentials, port and jump hosts in OpenSSH.')
         if platform not in ('linux', 'windows'):
             raise ValueError('platform must be linux or windows')
+        clean_identity = str(identity_file or '').strip()
         environments = self.configured()
         existing = next((item for item in environments if item['name'] == name), None)
         item = {'name': name, 'host': host, 'platform': platform}
-        if existing and any(existing[key] != value for key, value in item.items()):
-            raise ValueError('This environment name already exists.')
-        if not existing:
+        if clean_identity:
+            item['identityFile'] = clean_identity
+        if existing:
+            if any(existing[key] != item[key] for key in ('name', 'host', 'platform')):
+                raise ValueError('This environment name already exists.')
+            if clean_identity and existing.get('identityFile') != clean_identity:
+                self.store.data['remoteEnvironments'] = [item if row['name'] == name else row for row in environments]
+                self.store.save()
+                self.changed()
+        else:
             self.store.data['remoteEnvironments'] = [*environments, item]
             self.store.save()
             self.changed()
@@ -84,6 +104,29 @@ class RemoteEnvironments:
         for key in ('recovered', 'resumed'):
             if isinstance(event.get(key), bool):
                 status[key] = event[key]
+        download = event.get('download')
+        if state in ('connecting', 'reconnecting') and isinstance(download, dict) and isinstance(download.get('asset'), str):
+            status['download'] = {key: download[key] for key in ('asset', 'cacheDir') if isinstance(download.get(key), str)} | {
+                key: int(download[key]) for key in ('received', 'total')
+                if isinstance(download.get(key), (int, float)) and not isinstance(download[key], bool) and download[key] >= 0}
+            if download.get('discarded') is True:
+                status['download']['discarded'] = True
+        progress = event.get('progress')
+        if state in ('connecting', 'reconnecting') and isinstance(progress, dict) and isinstance(progress.get('phase'), str):
+            prog = {'phase': progress['phase']}
+            for key in ('percent', 'sent', 'total'):
+                val = progress.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                    prog[key] = int(val)
+            status['progress'] = prog
+        missing_engine = event.get('missingEngine')
+        if state == 'error' and isinstance(missing_engine, dict) and isinstance(missing_engine.get('assetId'), str):
+            status['missingEngine'] = {
+                key: missing_engine[key] for key in ('assetId', 'targetPlatform', 'label', 'asset')
+                if isinstance(missing_engine.get(key), str)
+            } | ({'bytes': int(missing_engine['bytes'])}
+                 if isinstance(missing_engine.get('bytes'), (int, float)) and not isinstance(missing_engine.get('bytes'), bool)
+                 else {})
         network = event.get('networkStatus')
         if state == 'connected' and isinstance(network, dict) and network.get('network') in ('local', 'remote'):
             status['networkStatus'] = {key: network[key] for key in ('network', 'message', 'outbound', 'outboundLabel')

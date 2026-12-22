@@ -13,7 +13,7 @@ ICONS = ROOT / "app/icons"
 PLUGINS = ROOT / "umeko-plugins"
 
 LINE_ICONS = sorted("""
-sidebar-add sidebar-archive sidebar-folder sidebar-group sidebar-settings
+sidebar-add sidebar-archive sidebar-folder sidebar-group sidebar-remote-folder sidebar-settings
 search-conversation search-user search-assistant
 settings-image settings-local settings-model-group settings-multimodal settings-network settings-provider
 settings-speech settings-transcription settings-video settings-vision
@@ -37,7 +37,7 @@ PLUGIN_ICONS = [
         "background-jobs", "chatbox", "codemode", "mcp", "package", "subagents", "tool-search", "umeko-control")),
 ]
 # Cowork, Study Buddy, provider and brand artwork keeps its own colours.
-KEPT = ["cowork-data", "cowork-knowledge", "cowork-media", "cowork-mode", "cowork-ocr", "cowork-office",
+KEPT = ["cowork-briefing", "cowork-data", "cowork-knowledge", "cowork-media", "cowork-mode", "cowork-ocr", "cowork-office",
         "cowork-papers", "cowork-study", "cowork-workspace", "umeko-mode", "study-excel", "study-html", "study-map",
         "study-powerpoint", "study-quiz", "study-report", "study-research", "study-slides", "study-translate",
         "study-video", "study-word", "pi", "alert-triangle"]
@@ -197,7 +197,9 @@ class LineIconTests(unittest.TestCase):
         mixed = {("umeko-plugins/pi-manager/qml/ExtensionIcon.qml", "tool-search"):
                  r'color: parent\.lineIcons \? parent\.colors\.accent : "transparent"',
                  ("app/qml/Main.qml", "sidebar-folder"):
-                 r'color: modelData\.cowork \? \(sourceName \? "transparent" : [^)]*\) : Theme\.muted'}
+                 r'color: modelData\.cowork \? \(sourceName \? "transparent" : [^)]*\) : \(sidebarItem\.project && modelData\.isRemote === true \? Theme\.accent : Theme\.muted\)',
+                 ("app/qml/Main.qml", "sidebar-remote-folder"):
+                 r'color: modelData\.cowork \? \(sourceName \? "transparent" : [^)]*\) : \(sidebarItem\.project && modelData\.isRemote === true \? Theme\.accent : Theme\.muted\)'}
         problems = []
         for path in qml_sources():
             if path.suffix != ".qml":

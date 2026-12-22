@@ -23,6 +23,26 @@ Rectangle {
     property bool workspaceOpen:true
     property var contextEntry:({})
     property string pendingReveal: sdk.revealPath || ""
+    // A remote workspace opens on a local mirror folder; the header names the
+    // server folder from the start instead of the mirror until the listing
+    // returns its own root (plugin.py _remote_root_label).
+    function remoteRootLabel() {
+        const remote=sdk.session.remoteWorkspace
+        if(!remote || !remote.remotePath)return ""
+        const path=String(remote.remotePath).replace(/[\\/]+$/,"")
+        const base=path.replace(/\\/g,"/").split("/").pop() || path || "workspace"
+        return remote.host ? remote.host+":"+base : base
+    }
+    function remotePathLabel() {
+        const remote=sdk.session.remoteWorkspace
+        return remote && remote.remotePath ? (remote.host ? remote.host+":" : "")+remote.remotePath : ""
+    }
+    // Remote projects list server files: there is no local file to show in the
+    // system file manager or to put on the system clipboard.
+    readonly property var remoteWorkspace: sdk.session && sdk.session.remoteWorkspace ? sdk.session.remoteWorkspace : null
+    readonly property bool remote: !!remoteWorkspace
+    readonly property string rootTooltip: remote ? (remoteWorkspace.host || remoteWorkspace.environment) + ":" + remoteWorkspace.remotePath : sdk.session.workspace || ""
+    function relativePath(path) { return remote && remoteWorkspace.platform === "windows" ? path.replace(/\//g, "\\") : path }
     function t(zh,en) { return sdk.language.indexOf("zh") === 0 ? zh : en }
     function saveDoubleClickAction(value) {
         error=""
@@ -109,10 +129,10 @@ Rectangle {
     property string renameError:""
     property bool renameBusy:false
     property string deleteEntry:""
-    Shortcut {sequence:"Ctrl+C";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.call("copy",{path:root.selectedPath})}
-    Shortcut {sequence:"Ctrl+X";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.call("cut",{path:root.selectedPath})}
+    Shortcut {sequence:"Ctrl+C";enabled:!root.remote && list.activeFocus && !!root.selectedPath;onActivated:root.call("copy",{path:root.selectedPath})}
+    Shortcut {sequence:"Ctrl+X";enabled:!root.remote && list.activeFocus && !!root.selectedPath;onActivated:root.call("cut",{path:root.selectedPath})}
     Shortcut {sequence:"Shift+Alt+C";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.call("copyPath",{path:root.selectedPath},"copyPath")}
-    Shortcut {sequence:"Ctrl+K, Ctrl+Shift+C";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.sdk.copyText(root.selectedPath)}
+    Shortcut {sequence:"Ctrl+K, Ctrl+Shift+C";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.sdk.copyText(root.relativePath(root.selectedPath))}
     Shortcut {sequence:"F2";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.renameSelected()}
     Shortcut {sequence:"Delete";enabled:list.activeFocus && !!root.selectedPath;onActivated:root.deleteSelected()}
     Component.onCompleted:refresh()
@@ -168,6 +188,28 @@ Rectangle {
                 background:Rectangle {color:root.c.surface;border.color:actionChoice.activeFocus?root.c.accent:root.c.line;radius:3}
                 contentItem:Text {text:actionChoice.displayText;font:actionChoice.font;color:root.c.ink;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight;leftPadding:8*root.sdk.scale;rightPadding:24*root.sdk.scale}
                 indicator:VsIcon {name:"chevron-down";size:14*root.sdk.scale;color:root.c.muted;x:parent.width-width-6*root.sdk.scale;y:(parent.height-height)/2}
+                popup:Popup {
+                    y:actionChoice.height+2;width:actionChoice.width;padding:3
+                    implicitHeight:Math.min(220,actionChoiceList.contentHeight+6)
+                    background:Rectangle {color:root.c.surface;border.color:root.c.line;radius:3}
+                    contentItem:ListView {
+                        id:actionChoiceList;clip:true;boundsBehavior:Flickable.StopAtBounds;implicitHeight:contentHeight
+                        model:actionChoice.popup.visible?actionChoice.delegateModel:null
+                        currentIndex:actionChoice.highlightedIndex
+                        ScrollBar.vertical:ScrollBar {policy:ScrollBar.AsNeeded}
+                    }
+                }
+                delegate:ItemDelegate {
+                    id:actionChoiceItem
+                    required property var modelData
+                    required property int index
+                    width:actionChoice.width-6;height:Math.max(26*root.sdk.scale,actionChoiceItem.font.pixelSize+10)
+                    font:actionChoice.font
+                    highlighted:actionChoice.highlightedIndex===index
+                    text:String(modelData ?? "")
+                    contentItem:Text {text:actionChoiceItem.text;textFormat:Text.PlainText;color:root.c.ink;font:actionChoiceItem.font;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter}
+                    background:Rectangle {radius:2;color:actionChoiceItem.highlighted?root.c.accentBg:"transparent"}
+                }
             }
         }
         TextField {
@@ -179,8 +221,8 @@ Rectangle {
         Rectangle {
             Layout.fillWidth:true;implicitHeight:22*root.sdk.scale;color:root.c.surface
             VsIcon {x:3*root.sdk.scale;anchors.verticalCenter:parent.verticalCenter;name:root.workspaceOpen?"chevron-down":"chevron-right";size:16*root.sdk.scale;color:root.c.ink}
-            Text {anchors.verticalCenter:parent.verticalCenter;x:22*root.sdk.scale;width:parent.width-x-8*root.sdk.scale;text:(root.rootName || root.sdk.session.workspace.split(/[\\/]/).pop() || Umeko.I18n.t("工作目录")).toUpperCase();elide:Text.ElideRight;color:root.c.ink;font.family:"Segoe UI";font.pixelSize:11*root.sdk.scale;font.weight:Font.DemiBold;textFormat:Text.PlainText}
-            MouseArea {anchors.fill:parent;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse;ToolTip.text:root.sdk.session.workspace || ""}
+            Text {anchors.verticalCenter:parent.verticalCenter;x:22*root.sdk.scale;width:parent.width-x-8*root.sdk.scale;text:(root.rootName || root.remoteRootLabel() || root.sdk.session.workspace.split(/[\\/]/).pop() || Umeko.I18n.t("工作目录")).toUpperCase();elide:Text.ElideRight;color:root.c.ink;font.family:"Segoe UI";font.pixelSize:11*root.sdk.scale;font.weight:Font.DemiBold;textFormat:Text.PlainText}
+            MouseArea {objectName:"fileTreeRootHeader";anchors.fill:parent;hoverEnabled:true;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse && !!root.rootTooltip;ToolTip.delay:600;ToolTip.text:root.rootTooltip}
         }
         Text {visible:!!root.error;Layout.fillWidth:true;Layout.margins:14;text:root.error;textFormat:Text.PlainText;color:root.c.danger;wrapMode:Text.Wrap;font.pixelSize:12*root.sdk.scale}
         ListView {
@@ -235,6 +277,7 @@ Rectangle {
                 }
             }
             Text {anchors.centerIn:parent;visible:list.count===0 && !root.loading && !root.error;text:Umeko.I18n.t("当前目录为空");color:root.c.muted;font.pixelSize:12*root.sdk.scale}
+            Text {objectName:"fileTreeLoading";anchors.centerIn:parent;visible:list.count===0 && root.loading>0 && !root.error;text:Umeko.I18n.t("正在加载…");color:root.c.muted;font.pixelSize:12*root.sdk.scale}
         }
         Text {visible:root.clipped;Layout.fillWidth:true;Layout.margins:10;wrapMode:Text.Wrap;text:Umeko.I18n.t("目录条目较多，已限制单层及总预览数量。刷新可重新加载。");color:root.c.muted;font.pixelSize:10*root.sdk.scale}
     }
@@ -245,15 +288,15 @@ Rectangle {
         background:Rectangle {color:root.c.surface;radius:5;border.color:root.c.line}
         VsMenuItem {objectName:"fileManagerPreview";text:Umeko.I18n.t("预览文件");colors:root.c;uiScale:root.sdk.scale;enabled:!root.contextEntry.directory;onTriggered:root.call("preview",{path:root.contextEntry.path})}
         VsMenuItem {text:Umeko.I18n.t("打开方式…");colors:root.c;uiScale:root.sdk.scale;enabled:!root.contextEntry.directory;onTriggered:root.call("openWith",{path:root.contextEntry.path})}
-        VsMenuItem {text:Umeko.I18n.t("在文件管理器中打开");colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("reveal",{path:root.contextEntry.path})}
+        VsMenuItem {objectName:"fileManagerReveal";visible:!root.remote;height:visible?implicitHeight:0;text:Umeko.I18n.t("在文件管理器中打开");colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("reveal",{path:root.contextEntry.path})}
         MenuSeparator {contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
         VsMenuItem {text:Umeko.I18n.t("附加到聊天");colors:root.c;uiScale:root.sdk.scale;enabled:!root.contextEntry.directory;onTriggered:root.call("attach",{path:root.contextEntry.path})}
         MenuSeparator {contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
-        VsMenuItem {objectName:"fileManagerCut";text:Umeko.I18n.t("剪切");shortcutText:"Ctrl+X";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("cut",{path:root.contextEntry.path})}
-        VsMenuItem {objectName:"fileManagerCopy";text:Umeko.I18n.t("复制");shortcutText:"Ctrl+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("copy",{path:root.contextEntry.path})}
-        MenuSeparator {contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
-        VsMenuItem {text:Umeko.I18n.t("复制路径");shortcutText:"Shift+Alt+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("copyPath",{path:root.contextEntry.path},"copyPath")}
-        VsMenuItem {text:Umeko.I18n.t("复制相对路径");shortcutText:"Ctrl+K Ctrl+Shift+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.sdk.copyText(root.contextEntry.path)}
+        VsMenuItem {objectName:"fileManagerCut";visible:!root.remote;height:visible?implicitHeight:0;text:Umeko.I18n.t("剪切");shortcutText:"Ctrl+X";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("cut",{path:root.contextEntry.path})}
+        VsMenuItem {objectName:"fileManagerCopy";visible:!root.remote;height:visible?implicitHeight:0;text:Umeko.I18n.t("复制");shortcutText:"Ctrl+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("copy",{path:root.contextEntry.path})}
+        MenuSeparator {visible:!root.remote;height:visible?implicitHeight:0;contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
+        VsMenuItem {objectName:"fileManagerCopyPath";text:Umeko.I18n.t("复制路径");shortcutText:"Shift+Alt+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.call("copyPath",{path:root.contextEntry.path},"copyPath")}
+        VsMenuItem {objectName:"fileManagerCopyRelativePath";text:Umeko.I18n.t("复制相对路径");shortcutText:"Ctrl+K Ctrl+Shift+C";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.sdk.copyText(root.relativePath(root.contextEntry.path))}
         MenuSeparator {contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
         VsMenuItem {objectName:"fileManagerRename";text:Umeko.I18n.t("重命名…");shortcutText:"F2";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.renameSelected()}
         VsMenuItem {objectName:"fileManagerDelete";text:Umeko.I18n.t("永久删除");shortcutText:"Del";colors:root.c;uiScale:root.sdk.scale;onTriggered:root.deleteSelected()}

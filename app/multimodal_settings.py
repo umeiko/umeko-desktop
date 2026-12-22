@@ -5,7 +5,35 @@ import copy
 import math
 import re
 
-MULTIMODAL_APIS = ('image', 'speech', 'video', 'transcription')
+GENERATION_APIS = ('image', 'speech', 'video', 'transcription')
+MULTIMODAL_APIS = ('image', 'speech', 'video', 'transcription', 'decision', 'embedding')
+
+OPENAI_IMAGE_MODEL_IDS = (
+    'gpt-image-2.6-sunburst',
+    'gpt-image-2.6-flare',
+    'gpt-image-2.5-sunburst',
+    'gpt-image-2.5-flare',
+    'gpt-image-1.5',
+    'gpt-image-1',
+    'dall-e-3',
+)
+GEMINI_DECISION_MODEL_IDS = ('gemini-decision-2', 'gemini-decision-1')
+OPENAI_EMBEDDING_MODEL_IDS = ('text-embedding-3-large', 'text-embedding-3-small')
+GEMINI_EMBEDDING_MODEL_IDS = ('gemini-embedding-001',)
+
+
+def is_openai_chat_provider(provider):
+    if not isinstance(provider, dict) or provider.get('api') != 'openai':
+        return False
+    base = str(provider.get('baseUrl') or '').strip().lower()
+    return provider.get('presetId') == 'codex' or '://api.openai.com' in base
+
+
+def is_gemini_chat_provider(provider):
+    if not isinstance(provider, dict) or provider.get('api') != 'openai':
+        return False
+    base = str(provider.get('baseUrl') or '').strip().lower()
+    return provider.get('presetId') == 'gemini' or '://generativelanguage.googleapis.com' in base
 
 
 def validate_image_prompt_instructions(value):
@@ -28,10 +56,17 @@ DEFAULTS = {
     'video': {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True},
     'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': '',
                       'toolEnabled': False, 'voiceInputEnabled': False, 'microphoneId': ''},
+    'audioUnderstanding': {'providerId': '', 'model': '', 'autoAnalyze': False, 'toolEnabled': True},
+    'decision': {'providerId': '', 'model': '', 'toolEnabled': True},
+    'embedding': {'providerId': '', 'model': '', 'dimensions': ''},
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
 LOCAL_TTS_PROVIDER = 'umeko-tts-provider'
+QWEN_TTS = 'haidass-qwen3-tts'
+QWEN_CUSTOM = 'qwen3-tts-0.6b-customvoice'
+QWEN_BASE = 'qwen3-tts-0.6b-base'
+QWEN_VOICES = ('vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna', 'sohee')
 
 
 def is_generation_plugin(provider):
@@ -88,10 +123,23 @@ def provider_models(provider, kind):
         overrides = provider.get('generationModelLists', {})
         if kind in overrides:
             return overrides[kind]
+        if kind == 'embedding' and is_embedding_plugin(provider):
+            return [model['alias'] for model in provider.get('models', []) if model.get('hidden') is not True]
         if 'generationModels' in provider:
             models = provider['generationModels']
             return list(provider.get('speechVoices', {})) if kind == 'speech' and not models else models
         return [model['upstream'] for model in provider.get('models', [])]
+    if kind == 'image' and is_openai_chat_provider(provider):
+        return list(OPENAI_IMAGE_MODEL_IDS)
+    if kind == 'decision' and is_gemini_chat_provider(provider):
+        return list(GEMINI_DECISION_MODEL_IDS)
+    if kind == 'embedding':
+        if provider.get('api') == 'embedding':
+            return provider.get('generationModels', [])
+        if is_openai_chat_provider(provider):
+            return list(OPENAI_EMBEDDING_MODEL_IDS)
+        if is_gemini_chat_provider(provider):
+            return list(GEMINI_EMBEDDING_MODEL_IDS)
     return provider.get('imageModels' if kind == 'image' else 'generationModels', [])
 
 
@@ -109,10 +157,12 @@ def update_speech_voices(provider, edits, models):
 
 def default_speech_voice(provider, model):
     voices = speech_voices(provider).get(model, [])
-    return voices[0]['id'] if provider.get('api') != 'plugin' and voices else ''
+    return voices[0]['id'] if voices and (provider.get('api') != 'plugin' or provider.get('localCapability') == 'speech-qwen3') else ''
 
 
 def speech_output_limits(provider):
+    if provider.get('pluginId') == QWEN_TTS:
+        return ('wav',), (1., 1.)
     # The released local TTS worker accepts only WAV and speeds from .5 to 2.
     if provider.get('pluginId') == LOCAL_TTS_PROVIDER:
         return ('wav',), (.5, 2)
@@ -153,7 +203,7 @@ def clear_selections(settings, provider_ids, *, disable_tools=()):
     for kind, row in settings.items():
         if row['providerId'] in provider_ids:
             updated = {**row, 'providerId': '', 'model': ''}
-            if row['providerId'] in disable_tools:
+            if row['providerId'] in disable_tools and 'toolEnabled' in updated:
                 updated['toolEnabled'] = False
             if kind == 'transcription':
                 updated['voiceInputEnabled'] = False
@@ -203,6 +253,9 @@ def validate(value):
                 if kind == 'video' and key == 'size' and item:
                     if not re.fullmatch(r'[0-9]+x[0-9]+', item) or any(int(n) <= 0 for n in item.split('x')):
                         raise ValueError('视频分辨率应为正整数宽x高或留空 / Video resolution must be positive WIDTHxHEIGHT or blank')
+                if kind == 'embedding' and key == 'dimensions' and item:
+                    if not re.fullmatch(r'[0-9]+', item) or int(item) <= 0 or int(item) > 65536:
+                        raise ValueError('向量维度应为 1–65536 的正整数或留空 / Embedding dimensions must be a positive integer or blank')
                 if key == 'format' and item not in (IMAGE_FORMATS if kind == 'image' else SPEECH_FORMATS):
                     raise ValueError('生成格式无效 / Invalid generation format')
             clean[key] = item

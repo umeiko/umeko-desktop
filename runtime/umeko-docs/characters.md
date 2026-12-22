@@ -4,7 +4,7 @@
 
 ## 查询和切换
 
-先调用 `{"operation":"characters.list"}` 查询当前可用 ID；`characters.get` 返回正在使用的资源及台词。内置 `yanami` 为八奈见，`komari` 为小鞠知花，`kaju` 为温水佳树，`tiara` 为马剃天爱星，`whale-girl` 为鲸鱼娘，`doubao` 为豆包，六者都是不可删除或覆盖的内置完整角色。切换示例：
+先调用 `{"operation":"characters.list"}` 查询当前可用 ID；`characters.get` 返回正在使用的资源及台词。内置 `yanami` 为八奈见，`komari` 为小鞠知花，`kaju` 为温水佳树，`tiara` 为马剃天爱星，`whale-girl` 为鲸鱼娘，五者都是不可删除或覆盖的内置完整角色。切换示例：
 
 ```json
 {"operation":"characters.select","arguments":{"id":"komari"}}
@@ -66,7 +66,7 @@
 
 `assets`、`dialogue` 和它们的每个项目都可以省略；省略的美术使用八奈见，省略的台词使用原有默认值。`dialogue.json` 使用上面 `config` 对象的相同结构，可以只提供要改的场景、角色名称和口头禅；包内角色图片统一放在 `assets.subagent0`–`subagent3`（头像与完成图）、`assets.subagentCatch0`–`subagentCatch3`（接文件）；包内台词 JSON 的子代理项不填 `avatar` 或 `catch`，填写会导致导入失败。`picker` 是可选的主角色选择窗口封面；省略时使用头像，不替换聊天或子智能体头像。`background` 只在当前主题原本展示人物水印的区域出现；纯色主题保持纯色。主形象不会自动覆盖子代理各自的角色。
 
-资源路径相对于清单目录，只能指向包内实际文件，不能是绝对路径、`..`、符号链接或远程地址。清单、台词 JSON 各最多 64 KiB，每张图片最多 12 MiB、1600 万像素，引用总量最多 96 MiB。`id` 为 1–48 位小写字母/数字/短横线，不能覆盖内置 `yanami`/`komari`/`kaju`/`tiara`/`whale-girl`/`doubao`/`kazuhiko`；名称最多 48 字符。
+资源路径相对于清单目录，只能指向包内实际文件，不能是绝对路径、`..`、符号链接或远程地址。清单、台词 JSON 各最多 64 KiB，每张图片最多 12 MiB、1600 万像素，引用总量最多 96 MiB。`id` 为 1–48 位小写字母/数字/短横线，不能覆盖内置 `yanami`/`komari`/`kaju`/`tiara`/`whale-girl`/`kazuhiko`；名称最多 48 字符。
 
 将清单与图片放在 ZIP 根目录或唯一的一级目录中，导入 ZIP 或清单后直接应用。ZIP 最多 128 条目、解压总量 96 MiB + 128 KiB；只允许 JSON 和图片，拒绝符号链接、重复或冲突路径。
 

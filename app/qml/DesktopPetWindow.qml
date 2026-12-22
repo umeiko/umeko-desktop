@@ -8,12 +8,20 @@ Window {
     id: root
     objectName: "desktopPetWindow"
     required property var pet
+    // The native sprite remains logically visible while an external Sakiko
+    // companion owns the rendered surface.  Keep this window alive so its
+    // caption and task state can be handed back without rebuilding QML.
+    readonly property bool externalActive: !!pet.externalActive
+    readonly property var externalAnchor: pet.externalAnchor || ({})
+    property bool hostResizing: false
     readonly property var state: pet.state
     readonly property var config: pet.config
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
     property bool assistantCaption: false
+    onAssistantCaptionChanged: if (pet) pet.setAssistantCaptionActive(assistantCaption)
     property bool modelFailureCaption: false
+    property bool liveAudioCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []
     property int revealedGlyphs: 0
@@ -42,8 +50,8 @@ Window {
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
-    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
-    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused
+    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled && config.speechVoiceMode !== "off"
+    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused && config.speechEngine === "bibibobo"
     property rect menuScreen: Qt.rect(0, 0, 0, 0)
     function updateInputMask() {
         if (visible) pet.inputMask.update(root, spriteSource, artRect, tilt, bubbleRect, reminderRect)
@@ -57,9 +65,12 @@ Window {
     onTiltChanged: Qt.callLater(updateInputMask)
     onSpeechBounceEnabledChanged: if (!speechBounceEnabled && bounce) stopSpeechBounce()
     onReplySoundEnabledChanged: {
-        if (!replySoundEnabled && speechTimeline.length) {
-            speechTimeline = []
-            typing.interval = config.speechIntervalMs
+        if (!replySoundEnabled) {
+            liveAudioCaption = false
+            if (speechTimeline.length) {
+                speechTimeline = []
+                typing.interval = config.speechIntervalMs
+            }
         }
     }
     Connections {
@@ -72,10 +83,14 @@ Window {
         if(keys && keys!==reminderKeys)clearCaption()
         reminderKeys=keys
     }
-    function clearCaption() {
+    function clearCaption(stopAudio = true) {
+        if (externalActive && caption)
+            pet.project_external_caption(stopAudio ? "cancel" : "end", {})
         typing.stop()
+        speech.clipDuration = 0
         speech.stop()
         speech.waitedForTyping = false
+        speech.audioMs = 0
         stopSpeechBounce()
         revealedGlyphs = 0
         captionBoundaries = []
@@ -83,17 +98,50 @@ Window {
         caption = ""
         assistantCaption = false
         modelFailureCaption = false
-        pet.stopSpeechSound()
+        liveAudioCaption = false
+        if (stopAudio) pet.stopSpeechSound()
+    }
+    function projectCaption() {
+        if (externalActive && caption)
+            pet.project_external_caption("start", {text: caption, durationMs: speech.interval,
+                                                    assistant: assistantCaption})
+    }
+    onExternalActiveChanged: {
+        if (externalActive) projectCaption()
+        if (taskWindow) taskWindow.scheduleFit()
     }
     function stopSpeechBounce() {
         bounce.stop()
         speechLift = 0
     }
-    function showCaption(text, assistant, modelFailure = false) {
-        clearCaption()
+    function showPreparedCaption(text, boundaries, timeline, durationMs, hasAudio) {
+        clearCaption(false)
+        if (!text) return
+        assistantCaption = true
+        modelFailureCaption = false
+        liveAudioCaption = !!hasAudio
+        captionBoundaries = boundaries
+        speechTimeline = timeline || []
+        caption = text
+        typing.interval = speechTimeline.length ? 16 : config.speechIntervalMs
+        speech.audioMs = hasAudio ? durationMs : 0
+        revealGlyphs()
+        if (revealedGlyphs < captionBoundaries.length) typing.start()
+        speech.restart()
+        if (!hasAudio) projectCaption()
+    }
+    function showCaption(text, assistant, modelFailure = false, keepClip = false) {
+        if (assistant && !modelFailure && text && config.speechSoundEnabled
+                && config.speechVoiceMode !== "off" && pet.usesAsyncTts()) {
+            pet.enqueue_assistant_speech(text)
+            return
+        }
+        // The host owns the queue. Replacing a bubble must preserve later utterances.
+        clearCaption(!keepClip && (!assistant || modelFailure))
         if (!text) return
         assistantCaption = assistant
         modelFailureCaption = modelFailure
+        liveAudioCaption = false
         captionBoundaries = pet.speechBoundaries(text)
         speechTimeline = replySoundEnabled ? pet.speakReply(text, captionBoundaries) : []
         caption = text
@@ -101,6 +149,7 @@ Window {
         revealGlyphs()
         if (revealedGlyphs < captionBoundaries.length) typing.start()
         speech.restart()
+        if (!keepClip) projectCaption()
     }
     function revealGlyphs() {
         let next = revealedGlyphs
@@ -145,15 +194,27 @@ Window {
     width: petWidth
     height: petHeight
     color: "transparent"
-    visible: windowsReady && pet.visible
+    visible: windowsReady && pet.visible && !externalActive
     transientParent: null
     // macOS hides Tool windows when another app is active. Keep a non-modal panel there.
     flags: (Qt.platform.os === "osx" ? Qt.Dialog : Qt.Tool) | Qt.FramelessWindowHint
            | (config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
     title: I18n.t("桌面伴侣")
-    function bounds() {
-        const area=pet.screenBounds(Math.round(x+width/2),Math.round(y+height/2))
-        return Qt.rect(area.x,area.y,area.width,area.height)
+    // Native geometry can change before the frame binding updates on a DPI transition.
+    function currentFrame() {
+        return externalActive ? effectivePetFrame : Qt.rect(x, y, width, height)
+    }
+    function bounds() { return effectiveBounds(currentFrame()) }
+    readonly property rect effectivePetFrame: externalActive
+        ? Qt.rect(Number(externalAnchor.x || 0), Number(externalAnchor.y || 0),
+                  Number(externalAnchor.width || petWidth), Number(externalAnchor.height || petHeight))
+        : Qt.rect(x, y, width, height)
+    readonly property real effectiveHeadTop: externalActive && externalAnchor.headTop !== undefined
+        ? Number(externalAnchor.headTop) : baseHeadTop
+    function effectiveBounds(frame = effectivePetFrame) {
+        const area = pet.screenBounds(Math.round(frame.x + frame.width / 2),
+                                      Math.round(frame.y + frame.height / 2))
+        return Qt.rect(area.x, area.y, area.width, area.height)
     }
     function openContextMenu(point) {
         const globalPoint = menu.parent.mapToGlobal(point)
@@ -179,10 +240,22 @@ Window {
     onVisibleChanged: {
         if (visible) { if (!placed) place(false); else constrain(); Qt.callLater(updateInputMask) }
         else {
-            if (speech) clearCaption()
-            if (taskComposer) taskComposer.close()
+            hoverDwellTimer.stop()
+            // Switching to the external renderer hides this native window
+            // while retaining the active caption and composer queue.
+            if (!pet.visible) {
+                if (speech) clearCaption()
+                if (taskComposer) taskComposer.close()
+            }
             if (expressions) expressions.close()
         }
+    }
+    Connections {
+        target: root.pet
+        function onExternalComposerRequested() {
+            if (root.externalActive && root.assistant.bound) root.openTaskComposer(true)
+        }
+        function onExternalAnchorChanged() { taskWindow.scheduleFit() }
     }
     onAssistantChanged: {
         if (taskComposer && (!assistant.bound || taskComposer.targetId !== assistant.id)) taskComposer.close()
@@ -210,10 +283,49 @@ Window {
     onClosing: close => { close.accepted = false; pet.ui("hide",{}) }
     Connections {
         target: root.pet
+        function onSpeechPlaybackAborted() {
+            root.liveAudioCaption = false
+            if (root.speechTimeline.length) {
+                root.speechTimeline = []
+                typing.interval = root.config.speechIntervalMs
+            }
+        }
+        function onSpeechAudioFinished(hasMore) {
+            if (!root.assistantCaption) return
+            root.liveAudioCaption = false
+            if (root.revealedGlyphs < root.captionBoundaries.length) {
+                root.revealedGlyphs = root.captionBoundaries.length
+                typing.stop()
+            }
+            if (!hasMore) {
+                speech.audioMs = 0
+                speech.waitedForTyping = true
+                speech.restart()
+            }
+        }
+        function onAssistantSpeechPrepared(text, boundaries, timeline, durationMs, hasAudio) {
+            if (!text) { root.clearCaption(); return }
+            if (root.reminderCard.length) return
+            root.showPreparedCaption(text.slice(0, 1024), boundaries, timeline, durationMs, hasAudio)
+        }
+        function onSpeechClipStarted(text, duration) {
+            if (text === root.caption) {
+                speech.clipDuration = duration + 500
+                speech.restart()
+            }
+        }
         function onReaction(text) {
-            if(!text){root.clearCaption();return}
-            if(root.reminderCard.length || root.assistantCaption && speech.running)return
-            root.showCaption(text, false)
+            // A pack reaction already scheduled its own clip. Clear only the old bubble.
+            const keepClip = root.pet.isClipReaction()
+            if (root.pet.awaitingSpeech() || root.assistantCaption && speech.running) return
+            if(!text){root.clearCaption(!keepClip);return}
+            if(root.reminderCard.length)return
+            root.showCaption(text, false, false, keepClip)
+        }
+        function onSpeechReady(duration) {
+            if (!root.assistantCaption) return
+            speech.audioMs = duration
+            speech.restart()
         }
         function onAssistantSpeech(text) {
             if(!text){root.clearCaption();return}
@@ -250,17 +362,28 @@ Window {
     }
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
+        property int clipDuration: 0
         property bool waitedForTyping: false
+        property int audioMs: 0
         interval: {
             const extra = root.assistantCaption ? 2500 : 0
             if (root.modelFailureCaption) return Math.max(12000, root.pet.speechDuration(root.caption) + extra)
+            if (audioMs) return audioMs + extra
             if (waitedForTyping) return 900 + extra
             if (root.assistantCaption) return root.pet.speechDuration(root.caption) + extra
-            return Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
+            return Math.max(clipDuration, root.pet.speechDuration(root.caption), root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         }
         onTriggered: {
-            if (typing.running) waitedForTyping = true
-            else root.clearCaption()
+            if (typing.running) { waitedForTyping = true; return }
+            if (root.pet.hasQueuedSpeech()) {
+                const prev = root.caption
+                root.pet.notifyCaptionFinished()
+                if (root.caption === prev) restart()
+                return
+            }
+            // A recorded reaction may outlast its short caption.
+            root.clearCaption(false)
+            root.pet.notifyCaptionFinished()
         }
     }
     Timer {
@@ -297,7 +420,7 @@ Window {
         readonly property real bodyHeight: Math.max(captionMeasure.implicitHeight + 16,
                                                     root.assistantCaption ? soundToggle.height + 8 : 0)
         // Respect both letterboxing and the transparent margin inside the art.
-        y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
+        y:root.externalActive ? 4 : Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
         z: root.assistantCaption ? 2 : 0
         width: Math.min(root.width, paddingX * 2 + Math.max(Math.ceil(captionUnwrapped.implicitWidth) + firstLineInset,
                                                             root.modelFailureCaption ? modelSettings.implicitWidth : 0))
@@ -371,29 +494,20 @@ Window {
             }
         }
     }
-    Rectangle {
-        id:reminder;objectName:"desktopPetReminderCard";z:4;anchors.horizontalCenter:parent.horizontalCenter
-        y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        width:root.width;height:reminderContents.implicitHeight+20;radius:12
-        color:Theme.surface;border.color:Theme.line;visible:root.reminderCard.length>0
-        ColumnLayout {
-            id:reminderContents;anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:10;spacing:6
-            Text { font.family: Theme.fontFamily;Layout.fillWidth:true;text:root.reminderCard.length===1?I18n.t("提醒到期"):I18n.t("有 {count} 项提醒已到期").replace("{count}",root.reminderCard.length);textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.ink;font.bold:true;font.pixelSize: Theme.font(11, visible)}
-            Text { font.family: Theme.fontFamily;objectName:"desktopPetReminderCardTitle";Layout.fillWidth:true;text:root.reminderCard.length?root.reminderCard[0].title:"";textFormat:Text.PlainText;wrapMode:Text.Wrap;maximumLineCount:3;elide:Text.ElideRight;color:Theme.ink;font.pixelSize: Theme.font(11, visible)}
-            Text { font.family: Theme.fontFamily;Layout.fillWidth:true;visible:root.reminderCard.length===1;text:root.reminderCard.length?root.localTime(root.reminderCard[0].dueAt):"";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
-            Flow {
-                Layout.fillWidth:true;spacing:4
-                ReminderButton {objectName:"desktopPetReminderView";text:I18n.t(root.reminderCard.length===1?"查看":"查看待办");font.pixelSize: Theme.font(10, visible);onClicked:root.viewReminderCard()}
-            }
-        }
+    PetDueCard {
+        id: reminder
+        host: root
+        visible: !root.externalActive && root.reminderCard.length > 0
+        y: Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
     }
-    Rectangle {
-        objectName:"desktopPetReminderUnreadDot";z:6
-        width:10*Theme.fontScale;height:width;radius:width/2;color:Theme.danger
-        visible:root.reminderCard.length>0
-        x:Math.min(root.width-width-2,reminder.x+reminder.width-width-2);y:Math.max(2,reminder.y-3)
-        border.width:2;border.color:Theme.surface
-        TapHandler {onTapped:root.viewReminderCard()}
+    ExternalPetReminderWindow {
+        id: reminderWindow
+        objectName: "desktopPetExternalReminderWindow"
+        host: root
+        composerHeight: taskWindow.visible ? taskComposer.height : 0
+        onYChanged: taskWindow.scheduleFit()
+        onHeightChanged: taskWindow.scheduleFit()
+        onVisibleChanged: taskWindow.scheduleFit()
     }
     Loader {
         id:art;objectName:"desktopPetAnimationLoader"
@@ -426,7 +540,8 @@ Window {
                         atlasSource: root.state.liveAtlas || ""
                         appearanceId: root.state.appearance || ""
                         action: root.state.action
-                        paused: root.config.paused || !root.visible
+                        paused: root.config.paused || !root.visible || root.hostResizing
+                        performanceMode: root.config.performanceMode || "balanced"
                         dragging: pointer.pressed && root.dragged
                         tracking: pointer.containsMouse && !pointer.pressed && !paused
                         gazeTarget: tracking ? Qt.point(pointer.mouseX / pointer.width - .48,
@@ -438,6 +553,7 @@ Window {
                         soulState: root.soulState
                         reply: root.assistantCaption ? root.caption : ""
                         spokenText: root.assistantCaption ? root.revealedCaption : ""
+                        hasLiveAudio: root.liveAudioCaption
                         failedReply: root.modelFailureCaption
                         onFailed: Qt.callLater(() => { root.rigFailed = true })
                     }
@@ -452,7 +568,10 @@ Window {
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready
+                        source: !root.usePuppet && root.state.animated ? root.state.source : ""
+                        Component.onDestruction: { playing = false; source = "" }
+                        fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:!root.usePuppet && root.state.animated && root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }
@@ -461,8 +580,13 @@ Window {
     MouseArea {
         id:pointer;objectName:"desktopPetPointer";anchors.fill:art
         acceptedButtons:Qt.LeftButton | Qt.RightButton;hoverEnabled:true;cursorShape:pressed?Qt.ClosedHandCursor:Qt.PointingHandCursor
-        onEntered:root.pet.interact("hover")
+        onEntered: {
+            if (root.visible && !root.config.paused && !pointer.pressed && !menu.visible)
+                hoverDwellTimer.restart()
+        }
+        onExited: hoverDwellTimer.stop()
         onPressed:mouse => {
+            hoverDwellTimer.stop()
             root.dragged=false
             const cursor = root.pet.cursorPosition()
             root.pressX=cursor.x;root.pressY=cursor.y;root.startX=root.x;root.startY=root.y
@@ -483,7 +607,7 @@ Window {
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
-            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+            if(root.dragged){root.pet.notifyDragReturn();root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
             else {
                 if (art.item) art.item.tap(mouse.x, mouse.y)
                 root.pet.interact("tap")
@@ -492,7 +616,20 @@ Window {
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
         }
-        onCanceled:if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+        onCanceled: {
+            hoverDwellTimer.stop()
+            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+        }
+    }
+    Timer {
+        id: hoverDwellTimer
+        interval: 1200
+        repeat: false
+        onTriggered: {
+            if (pointer.containsMouse && !pointer.pressed && root.visible
+                    && !root.config.paused && !menu.visible)
+                root.pet.interact("hover")
+        }
     }
     DropArea {
         id: petDropArea
@@ -513,31 +650,41 @@ Window {
             for (let i = 0; i < drop.urls.length; ++i) urls.push(String(drop.urls[i]))
             if (urls.length && root.pet.addTaskAttachments(urls)) {
                 drop.acceptProposedAction()
-                taskComposer.waitingActivationAfterDrop = true
                 root.raise()
                 root.requestActivate()
-                root.openTaskComposer()
-                Qt.callLater(() => {
-                    taskWindow.raise()
-                    taskWindow.requestActivate()
-                    taskInput.forceActiveFocus()
-                })
+                root.openTaskComposer(true)
             }
         }
     }
-    function openTaskComposer() {
+    function openTaskComposer(deferActivation = false) {
         if (!root.assistant.bound) return
         if (taskComposer.targetId !== root.assistant.id) taskInput.clear()
         taskComposer.targetId = root.assistant.id
         taskComposer.error = ""
+        taskComposer.activationPhase = "opening"
         taskWindow.fit(true)
-        if (!taskComposer.notificationBlocked) taskComposer.open()
+        if (taskComposer.notificationBlocked) {
+            taskComposer.activationPhase = "closed"
+            return
+        }
+        taskComposer.activationPhase = deferActivation ? "awaiting_activation" : "active"
+        pet.setExternalTracking(true)
+        taskComposer.open()
+        if (deferActivation) {
+            activationGrace.restart()
+            Qt.callLater(() => {
+                if (!taskComposer.visible) return
+                taskWindow.raise()
+                taskWindow.requestActivate()
+                taskInput.forceActiveFocus(Qt.PopupFocusReason)
+            })
+        }
     }
     // A non-modal tool window does not grab/rewrite pet mouse events.
     Window {
         id: taskWindow
         objectName: "desktopPetTaskWindow"
-        transientParent: root
+        transientParent: root.externalActive ? null : root
         color: "transparent"
         flags: Qt.Tool | Qt.FramelessWindowHint | (root.config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
         visible: taskComposer.visible
@@ -545,30 +692,32 @@ Window {
         // Always derive its geometry from the content, never from that stale size.
         property int widthLimit: 400
         property bool applyingGeometry: false
-        readonly property rect petFrame: Qt.rect(root.x, root.y, root.width, root.height)
+        readonly property rect petFrame: root.effectivePetFrame
         readonly property var notice: reminder.visible ? reminder : bubble.visible && root.assistantCaption ? bubble : null
-        readonly property real headTop: notice ? notice.y
+        readonly property real headTop: root.externalActive ? root.effectiveHeadTop : notice ? notice.y
             : art.y + art.height - (art.item ? art.item.paintedHeight : art.height) * (1 - (root.state.contentTop || 0))
         readonly property real noticeBottom: notice ? notice.y + notice.height : 0
         function fit(opening = false) {
             if (!visible && !opening) return
-            const area = root.bounds()
+            const frame = root.currentFrame()
+            const area = root.effectiveBounds(frame)
             widthLimit = Math.max(1, area.width - 16)
             const w = taskComposer.width
             const h = taskComposer.height
-            const left = root.x + (root.width - w) / 2
-            const top = root.y + headTop - h - 8
+            const left = frame.x + (frame.width - w) / 2
+            const top = (root.externalActive ? (reminderWindow.visible ? reminderWindow.y : headTop) : frame.y + headTop) - h - 8
             const minimum = area.y + 8
             const maximum = area.y + area.height - h - 8
-            const below = root.y + noticeBottom + 8
+            const below = reminderWindow.visible ? reminderWindow.y + reminderWindow.height + 8 : frame.y + noticeBottom + 8
             const aboveFits = top >= minimum && top <= maximum
             const belowFits = below >= minimum && below <= maximum
             // Prefer above the notice; use below near the top edge. Only
             // hide the capsule if neither placement can leave it readable.
-            const preferred = notice && !aboveFits && belowFits ? below : top
+            const hasNotice = !!(notice || reminderWindow.visible)
+            const preferred = hasNotice && !aboveFits && belowFits ? below : top
             const tx = Math.round(Math.max(area.x + 8, Math.min(area.x + area.width - w - 8, left)))
             const ty = Math.round(Math.max(minimum, Math.min(maximum, preferred)))
-            taskComposer.notificationBlocked = !!notice && !aboveFits && !belowFits
+            taskComposer.notificationBlocked = hasNotice && !aboveFits && !belowFits
             if (x === tx && y === ty && width === w && height === h) return
             applyingGeometry = true
             setGeometry(tx, ty, w, h)
@@ -588,15 +737,41 @@ Window {
         onYChanged: scheduleFit()
         onWidthChanged: scheduleFit()
         onHeightChanged: scheduleFit()
-        onActiveChanged: if (active) taskComposer.waitingActivationAfterDrop = false
+        onActiveChanged: {
+            if (active && taskComposer.activationPhase === "awaiting_activation") {
+                taskComposer.activationPhase = "active"
+                activationGrace.stop()
+            }
+        }
         onClosing: event => { event.accepted = false; taskComposer.close() }
+        Timer {
+            id: activationGrace
+            interval: 1200
+            repeat: false
+            onTriggered: if (taskWindow.active && taskComposer.activationPhase === "awaiting_activation")
+                taskComposer.activationPhase = "active"
+        }
         // Defer focus checks so pet-to-input transitions, file pickers, drag-drops, and IME composition
         // do not dismiss the draft. No global mouse grab is used.
         Timer {
             interval: 150; repeat: true; running: taskComposer.opened
             onTriggered: {
-                if (!taskWindow.active && !root.active && !taskInput.inputMethodComposing
-                    && !taskComposer.pickingAttachment && !taskComposer.waitingActivationAfterDrop)
+                if ((taskComposer.activationPhase === "awaiting_activation" && activationGrace.running)
+                        || taskComposer.activationPhase === "opening")
+                    return
+                const cursor = root.pet.cursorPosition()
+                const overPet = root.externalActive && cursor.x >= taskWindow.petFrame.x
+                    && cursor.y >= taskWindow.petFrame.y
+                    && cursor.x < taskWindow.petFrame.x + taskWindow.petFrame.width
+                    && cursor.y < taskWindow.petFrame.y + taskWindow.petFrame.height
+                const pointerInside = overPet || (cursor.x >= taskWindow.x && cursor.y >= taskWindow.y
+                    && cursor.x < taskWindow.x + taskWindow.width && cursor.y < taskWindow.y + taskWindow.height)
+                // Windows can leave foreground ownership with the external renderer.
+                if (root.externalActive && taskComposer.activationPhase === "awaiting_activation"
+                        && Qt.application.state !== Qt.ApplicationActive)
+                    return
+                if (!taskWindow.active && !root.active && !pointerInside && !taskInput.inputMethodComposing
+                    && !taskComposer.pickingAttachment)
                     taskComposer.close()
             }
         }
@@ -630,7 +805,7 @@ Window {
             property bool sending: false
             property bool notificationBlocked: false
             property bool pickingAttachment: false
-            property bool waitingActivationAfterDrop: false
+            property string activationPhase: "closed"
             readonly property var attachmentItems: root.pet.taskAttachments || []
             readonly property real attachmentOffset: attachmentItems.length > 0 ? Theme.control(32) : 0
             readonly property color inputBlue: Theme.dark ? "#83b7ff" : "#2463c4"
@@ -648,8 +823,14 @@ Window {
             margins: -1
             focus: true
             closePolicy: (taskInput.inputMethodComposing || pickingAttachment) ? Popup.NoAutoClose : Popup.CloseOnEscape
-            onAboutToHide: { waitingActivationAfterDrop = false; Qt.inputMethod.reset() }
+            onAboutToHide: {
+                activationPhase = "closed"
+                activationGrace.stop()
+                root.pet.setExternalTracking(false)
+                Qt.inputMethod.reset()
+            }
             onOpened: {
+                if (root.externalActive || activationGrace.running) return
                 taskWindow.requestActivate()
                 taskInput.forceActiveFocus(Qt.PopupFocusReason)
                 Qt.inputMethod.update(Qt.ImQueryAll)
@@ -803,7 +984,7 @@ Window {
                     id: taskAttach; objectName: "desktopPetTaskAttach"
                     anchors.left: parent.left; anchors.leftMargin: Theme.control(5)
                     anchors.verticalCenter: taskScroll.verticalCenter
-                    glyph: "plus"; text: I18n.t("添加附件")
+                    glyph: "paperclip"; text: I18n.t("添加附件")
                     onClicked: {
                         taskComposer.pickingAttachment = true
                         taskFileDialog.open()
@@ -921,6 +1102,7 @@ Window {
         Connections {
             target: petMenu
             function onAboutToShow() {
+                hoverDwellTimer.stop()
                 // Retain stacking after toggling the pet's always-on-top flag.
                 const popupWindow = petMenu.contentItem.Window.window
                 popupWindow.flags |= Qt.WindowStaysOnTopHint

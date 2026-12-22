@@ -35,6 +35,51 @@ class DatabaseManagerTests(unittest.TestCase):
         backend._write_pi = Mock()
         return backend
 
+    def test_non_local_sessions_skip_database_and_keep_attachment_staging(self):
+        from app.controller import Controller
+        from app.desktop_plugins import DesktopPlugins
+        from PySide6.QtCore import QUrl
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            b.database = db = DatabaseManager(b)
+            self.addCleanup(db.close)
+            b.store.data['projects'] = [{'path': td}, {'path': 'remote'}]
+            b._remote_project_for_workspace = lambda path: path == 'remote'
+            b._cowork = Mock()
+            b.attachmentsChanged = Mock()
+            b._file_attachment = Mock(return_value={'path': 'sample.csv'})
+            plugins = DesktopPlugins.__new__(DesktopPlugins)
+            plugins.b, plugins.closed = b, False
+            for external, workspace in [(True, td), (False, 'remote')]:
+                record = b._view
+                record.workspace, record.external_pi = workspace, external
+                record.attachments = []
+                record.database_enabled = False
+                db.setSessionEnabled(True)
+                self.assertFalse(record.database_enabled)
+                self.assertFalse(db.enabled_for(record))
+                self.assertFalse(plugins.openPage('database'))
+                self.assertEqual([p['workspace'] for p in db.projects], [td])
+                with patch('app.remote_attachments.service') as service, patch.object(db, 'preflight') as check:
+                    url = QUrl.fromLocalFile(str(Path(td) / 'sample.csv')).toString()
+                    self.assertTrue(Controller.addAttachments(b, json.dumps([url])))
+                    service.return_value.stage.assert_called_once()
+                    check.assert_not_called()
+            self.assertEqual(db.workspaceScopeId, '')
+
+    def test_download_route_and_perform_overloads(self):
+        from app.local_capabilities import LocalCapabilities
+        network = Mock(coding_scope='coding')
+        manager = NS(b=NS(cowork=NS(webNetwork=network)), busy=False, _pending=None, _rows={}, prepare=Mock())
+        manager._start = lambda key, work, **kwargs: work(None, None)
+        manager._download_asset = lambda key: LocalCapabilities._download_asset(manager, key)
+        manager.enqueue = lambda *args: LocalCapabilities.enqueue(manager, *args)
+        for extra in [(), ('',)]:
+            LocalCapabilities.perform(manager, 'download', 'data-qa', *extra)
+            manager.prepare.call_args.kwargs['route']('https://example.invalid/')
+            network.route.assert_called_with({'scope': 'coding', 'url': 'https://example.invalid/'})
+        self.assertEqual(network.route.call_count, 2)
+
     def test_private_root_and_scope_id(self):
         with tempfile.TemporaryDirectory() as td:
             backend = self.make_backend(td)

@@ -1,7 +1,9 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
-import copy, hashlib, json, os, re, sys, uuid
+import copy, hashlib, json, os, re, shutil, sys, threading, uuid
 from pathlib import Path
+from shiboken6 import isValid
+from .git_install import cleanup as cleanup_git_tree, _is_link_or_junction
 from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 
@@ -25,8 +27,13 @@ class DesktopPlugins(QObject):
     inputRequested=Signal()
     response=Signal(str,"QVariantMap")
     managed=Signal(str,"QVariantMap")
+    gitPluginPreview=Signal("QVariantMap")
+    gitPreviewChanged=Signal()
+    gitPluginFinished=Signal(str,bool,str)
+    gitProgressChanged=Signal()
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
+    serverNoticesChanged=Signal()
     def __init__(self, backend):
         super().__init__(backend)
         self.b=backend;self.root=backend.store.directory/'desktop-plugins';self.registry=self.root/'settings.json'
@@ -47,6 +54,8 @@ class DesktopPlugins(QObject):
         self._cards_refresh.setSingleShot(True)
         self._cards_refresh.timeout.connect(self._load_review_cards)
         self.response.connect(self.review_response)
+        self._retiring_workers = set()
+        self._management = {}
         self.workers={};self._failed_services=set();self.application_token='application:'+uuid.uuid4().hex;self._page='';self._selection='';self._error='';self._session={};self.storage_key='';self._busy=False;self._status='';self.closed=False
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
@@ -66,6 +75,17 @@ class DesktopPlugins(QObject):
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
+        self._git_staging_root=self.root/'git-staging'
+        self._git_jobs={}
+        self._git_previews={}
+        self._git_preview={}
+        self._git_progress_token=''
+        self._git_progress_percent=-1
+        self._git_progress_text=''
+        self._git_progress_lock=threading.Lock()
+        self._git_progress_pending={}
+        self._git_progress_queued=set()
+        self._cleanup_git_staging()
         # A tiny import may complete before begin_import returns its token.
         # Deliver after call_for has registered that token's pending request.
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
@@ -216,6 +236,45 @@ class DesktopPlugins(QObject):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
     def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+
+    def worker_state(self, identifier):
+        scope = 'application' if self.application(identifier) else hashlib.sha256(self.storage_key.encode()).hexdigest()
+        return self.root / 'state' / identifier / scope
+
+    @Slot(str, str, result=str)
+    def downloadAction(self, action, raw):
+        """Handle the active page's local downloads without granting access to other files."""
+        identifier = self._page
+        if (not identifier or not self.enabled(identifier) or action not in ('preview', 'reveal', 'open')
+                or 'process.execute' not in self.entries[identifier].get('permissions', ())):
+            return '该插件无法打开下载文件'
+        try:
+            root = self.worker_state(identifier) / 'downloads'
+            path = Path(raw)
+            if (not path.is_absolute() or '..' in path.parts or not path.is_relative_to(root)
+                    or (os.name == 'nt' and ':' in raw[len(path.drive):])):
+                return '仅能访问本插件的下载文件'
+            root = root.absolute()
+            # Reject redirects through links or junctions, including the downloads directory.
+            if root.resolve(strict=True) != root or path.resolve(strict=True) != path or not path.is_file():
+                return '下载文件不可用'
+        except (OSError, RuntimeError, ValueError):
+            return '下载文件已移动或不存在，请重新下载'
+        suffix = path.suffix.lower()
+        if action == 'preview':
+            if suffix in {'.html', '.htm', '.xhtml'}:
+                return '网页文件请在文件管理器中查看'
+            self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', identifier)
+        elif action == 'reveal':
+            self.b.openChatboxPath(str(path), True)
+        else:
+            if suffix not in {'.txt', '.md', '.csv', '.tsv', '.json', '.log', '.pdf', '.rtf',
+                              '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp',
+                              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.heic',
+                              '.mp3', '.m4a', '.wav', '.mp4', '.mov', '.mkv', '.zip', '.7z', '.rar'}:
+                return '请在文件管理器中确认此类型的文件'
+            self.b.openChatboxPath(str(path), False)
+        return ''
     def _native_page(self, identifier):
         """Return whether a built-in page is hosted directly by QML.
 
@@ -235,6 +294,10 @@ class DesktopPlugins(QObject):
             return value() if callable(value) else value
         except (TypeError, RuntimeError):
             return fallback
+
+    def _database_supported(self):
+        check = getattr(getattr(self.b, 'database', None), '_session_supported', None)
+        return check(getattr(self.b, '_view', None)) if check else True
 
     def _database_installed(self):
         return bool(self._database_value(getattr(self.b, 'database', None), 'installed', False))
@@ -352,7 +415,7 @@ class DesktopPlugins(QObject):
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):
         side = getattr(self.b, 'sideChat', None)
-        rows = list(self.rows)
+        rows = [e for e in self.rows if e['id'] != 'database' or self._database_supported()]
         pages = [e for e in rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
                  and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
         # Database is a built-in native page.  Keep its row visible while the
@@ -394,6 +457,14 @@ class DesktopPlugins(QObject):
     def busy(self):return self._busy
     @Property(str,notify=changed)
     def status(self):return self._status
+    @Property('QVariantMap',notify=gitPreviewChanged)
+    def gitPreview(self):return dict(self._git_preview)
+    @Property(int,notify=gitProgressChanged)
+    def gitProgressPercent(self):return int(self._git_progress_percent)
+    @Property(str,notify=gitProgressChanged)
+    def gitProgressText(self):return self._git_progress_text
+    @Property(str,notify=gitProgressChanged)
+    def gitProgressToken(self):return self._git_progress_token
     @Slot(str,result='QVariantMap')
     def details(self,identifier):
         if identifier not in self.entries:return {}
@@ -536,7 +607,7 @@ class DesktopPlugins(QObject):
                     ledger.clear(record)
     @Slot(str,result=bool)
     def openPage(self,identifier):
-        if self.closed:return False
+        if self.closed or (identifier == 'database' and not self._database_supported()):return False
         # Chat notifications are debounced; bind a newly opened page immediately.
         self.synchronize()
         native_page = self._native_page(identifier) if identifier in self.entries else False
@@ -594,7 +665,7 @@ class DesktopPlugins(QObject):
         p=self.process();w={'process':p,'buffer':b'','pending':set(),'queue':[],'ready':False,'token':self.application_token if application else self._session['token']};self.workers[identifier]=w
         def initialize():
             e=self.entries[identifier];config=self.settings.get('config',{}).get(identifier,read(self.path(identifier)/e.get('config','config.json'),{}))
-            state=self.root/'state'/identifier/('application' if application else hashlib.sha256(self.storage_key.encode()).hexdigest())
+            state=self.worker_state(identifier)
             p.write(self.frame({'id':'initialize','operation':'initialize','arguments':{'path':str(self.path(identifier)),'stateDir':str(state),'config':config,'session':self.worker_session(identifier,self._session),'hostCapabilities':self._host_services.capabilities,'runtimes':self._host_services.runtimes()}}))
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         def failed(*_):
@@ -639,12 +710,19 @@ class DesktopPlugins(QObject):
         if 'service' in w:
             w['service'].stop();self.changed.emit();return
         p=w['process']
+        if p.state() != QProcess.NotRunning:
+            self._retiring_workers.add(p)
+            def retired(*_):
+                self._retiring_workers.discard(p)
+            p.finished.connect(retired)
+            p.errorOccurred.connect(retired)
+            p.destroyed.connect(retired)
         if p.state()==QProcess.Starting:p.kill()
         else:
             p.closeWriteChannel()
             if os.name=='nt':
                 def terminate_tree():
-                    if p.state()==QProcess.NotRunning:return
+                    if not isValid(p) or p.state()==QProcess.NotRunning:return
                     import subprocess
                     subprocess.Popen([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),'/PID',str(p.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 QTimer.singleShot(100,p,terminate_tree)
@@ -657,6 +735,9 @@ class DesktopPlugins(QObject):
     def call(self,method,raw):
         return self.call_for(self._page,method,raw)
     def call_for(self,identifier,method,raw,*,agent=False,timeout_ms=20000,session=None):
+        # Import verifies every Opus clip for both settings and agent requests.
+        if identifier == 'desktop-pet' and method == 'importAppearance':
+            timeout_ms = max(timeout_ms, 180000)
         if (identifier not in self.entries or not self.enabled(identifier)
                 or (not self.session_enabled(identifier) and identifier != 'database')):return ''
         if agent and method not in self.entries[identifier].get('agent',{}).get('methods',{}):return ''
@@ -796,6 +877,16 @@ class DesktopPlugins(QObject):
             self.b.setDraft(draft+(chr(10) if draft and not draft.endswith(chr(10)) else '')+text)
             self.b.editorText.emit(self.b._view.draft)
             return
+        if kind in ('files.copy','file.openWith','file.open','file.reveal') and self._session.get('remoteWorkspace'):
+            # A remote project's local folder is an empty mirror: never open,
+            # reveal or copy from it. Remote pages use remote.open and the file tree.
+            return
+        if kind=='remote.open':
+            if 'workspace.read' in perms:self._open_remote(args)
+            return
+        if kind=='remote.preview':
+            if 'workspace.read' in perms:self._open_remote(args,preview=identifier)
+            return
         if kind in ('files.copy','file.openWith'):
             if 'workspace.read' not in perms or not self._session.get('workspace'):return
             from . import plugin_file_actions
@@ -811,7 +902,10 @@ class DesktopPlugins(QObject):
                 path=Path(args.get('path','')).resolve()
                 if path.is_relative_to(root) and path.is_file():plugin_file_actions.open_with(path)
             return
-        if kind in ('file.open','file.reveal','explorer.reveal'):
+        if kind=='explorer.reveal':
+            if 'workspace.read' in perms and isinstance(args.get('path'),str):self._reveal_in_file_tree(args['path'])
+            return
+        if kind in ('file.open','file.reveal'):
             if 'workspace.read' not in perms or not self._session.get('workspace'):return
             root=Path(self._session['workspace']).resolve();path=Path(args.get('path','')).resolve()
             if not path.is_relative_to(root):return
@@ -820,8 +914,6 @@ class DesktopPlugins(QObject):
             elif kind=='file.reveal':
                 if path.exists():self.b.openChatboxPath(str(path),True)
                 elif path.parent.is_relative_to(root) and path.parent.is_dir():self.b.openChatboxPath(str(path.parent),False)
-            elif not self.openPage('file-tree'):self.b.toast.emit('请先启用文件树插件')
-            else:self._selection=path.relative_to(root).as_posix();self.pageChanged.emit()
             return
         if kind=='notification':self.b.toast.emit(str(args.get('message',''))[:1000]);return
         if kind in ('session.send','session.attach') and 'session.write' not in perms:return
@@ -851,6 +943,11 @@ class DesktopPlugins(QObject):
         if kind=='session.send':
             text=args.get('text','')
             if isinstance(text,str) and text.strip() and len(text)<=32000:(self.b.steer if args.get('steering') else self.b.send)(text)
+        if kind=='session.attach' and 'workspace.read' in perms and self._session.get('remoteWorkspace') and 'relative' in args:
+            # A file already on the server is attached by its server path.
+            from .remote_attachments import service as remote_attachments
+            if not remote_attachments(self.b).attach_server_file(self.b._view,args['relative']):self.b.toast.emit('无法附加该服务器文件')
+            return
         if kind in ('session.attach','preview.file') and 'workspace.read' in perms:
             if not self._session.get('workspace'):return
             root=Path(self._session['workspace']).resolve();path=Path(args.get('path','')).resolve()
@@ -859,18 +956,101 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
-    def manage(self,request,done):
+    def _open_remote(self,args,preview=''):
+        remote=self._session.get('remoteWorkspace');relative=args.get('relative')
+        if not remote or not isinstance(relative,str):return
+        from . import remote_paths
+        from .remote_open import service as remote_open
+        try:server=remote_paths.resolve_in_workspace(remote['remotePath'],relative,remote.get('platform','linux'))
+        except ValueError:return
+        if not remote_paths.rel_path_under(remote['remotePath'],server):return
+        if preview:
+            # Read on the host, not inside the plugin call: a slow connection
+            # must not run into the 20 s plugin operation timeout.
+            target=args.get('session')
+            if isinstance(target,dict) and target.get('token')==self._session.get('token'):
+                remote_open(self.b).preview(remote,server,preview,self._session.get('token',''))
+            return
+        remote_open(self.b).open(remote,server,'openWith' if args.get('mode')=='openWith' else 'default')
+    @Property('QStringList',notify=serverNoticesChanged)
+    def serverNotices(self):
+        """Notices of server downloads and preview reads still running; the window keeps them up."""
+        service=getattr(self.b,'_remote_open_service',None)
+        return service.notices() if service is not None else []
+    @Slot(str,result='QVariantMap')
+    def remotePreview(self,path):
+        """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        return {key:info[key] for key in ('display','serverPath','truncated','size','shown')} if info else {}
+    @Slot(str)
+    def openPreviewFile(self,path):
+        """Open the full file behind a preview: a remote copy downloads the whole server file first."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        if info:
+            from .remote_open import service as remote_open
+            remote_open(self.b).open(info['remote'],info['serverPath'],'default')
+        else:self.b.openChatboxPath(path,False)
+    @Slot(str,str)
+    def holdPreviewCopy(self,owner,path):
+        """``owner`` (a viewer) shows ``path`` now, ``''`` once it closed: a remote copy it shows is kept out of the cache cleanup."""
+        from . import remote_cache
+        held=self.__dict__.setdefault('_held_copies',{})
+        previous=held.pop(owner,'')
+        if previous:remote_cache.release(previous)
+        if not path:return
+        root=(Path(self.b.store.directory)/'cache'/'remote-previews').resolve()
+        try:local=Path(path).resolve()
+        except (OSError,ValueError):return
+        if local.is_relative_to(root):
+            remote_cache.mark_in_use(local);held[owner]=str(local)
+    @Slot(str,result=bool)
+    def revealServerPath(self,path):
+        """Open the file-tree page and select ``path`` there.
+
+        In a remote session ``path`` may be a server path (absolute or relative
+        to the project), a local mirror path or ``~/...``; it is mapped with
+        ``remote_paths`` and selected relative to ``remotePath``. In a local
+        session it must be inside the project folder, as before.
+        """
+        return self._reveal_in_file_tree(path)
+    def _reveal_in_file_tree(self,raw):
+        if self.closed or not isinstance(raw,str) or not raw.strip():return False
+        self.synchronize()
+        workspace=self._session.get('workspace')
+        if not workspace:return False
+        remote=self._session.get('remoteWorkspace')
+        if remote:
+            from . import remote_paths
+            try:server=remote_paths.server_path_for(remote,raw,mirror_dir=workspace)
+            except ValueError:return False
+            relative=remote_paths.rel_path_under(remote['remotePath'],server)
+            if relative is None:
+                self.b.toast.emit('该文件不在当前远程项目中');return False
+        else:
+            root=Path(workspace).resolve();path=(root/raw).resolve()
+            if not path.is_relative_to(root):return False
+            relative=path.relative_to(root).as_posix()
+            if relative=='.':relative=''
+        if not self.openPage('file-tree'):self.b.toast.emit('请先启用文件树插件');return False
+        if self._selection==relative and relative:
+            # Same item again: clear first so the page sees a change and scrolls to it.
+            self._selection='';self.pageChanged.emit()
+        self._selection=relative;self.pageChanged.emit()
+        return True
+    def manage(self,request,done,*,git_token=None):
         if self._busy or self.closed:return ''
         token=uuid.uuid4().hex
-        self._busy=True;self._status='正在处理插件…';self.changed.emit();p=self.process();output=bytearray()
+        p=self.process();output=bytearray()
+        self._management[p] = git_token
+        self._busy=True;self._status='正在处理插件…'
         p.readyReadStandardOutput.connect(lambda:output.extend(bytes(p.readAllStandardOutput())) if len(output)<=LIMIT else p.kill())
         p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         p.started.connect(lambda:(p.write(self.frame(request)),p.closeWriteChannel()))
-        settled=False
         def finish(*_):
-            nonlocal settled
-            if settled:return
-            settled=True
+            if p not in self._management:return
+            del self._management[p]
             try:result=json.loads(output)
             except ValueError:result={'ok':False,'error':'插件管理进程失败，请检查 Python 运行环境'}
             self._busy=False;self._status='操作已完成' if result.get('ok') else result.get('error','插件操作失败')
@@ -883,27 +1063,287 @@ class DesktopPlugins(QObject):
             self.managed.emit(token,result)
             p.deleteLater()
         p.finished.connect(finish);p.errorOccurred.connect(finish)
-        program,args=self.command();p.start(program,args);QTimer.singleShot(30000,p,p.kill);return token
+        program,args=self.command();p.start(program,args);QTimer.singleShot(30000,p,p.kill)
+        self.changed.emit()
+        return token
+
+    @staticmethod
+    def _reap_worker(process, grace=0):
+        if not isValid(process) or process.state()==QProcess.NotRunning:return
+        if grace and process.waitForFinished(grace):return
+        if os.name == 'nt' and process.processId():
+            # A virtualenv launcher can have a child holding the staging files.
+            import subprocess
+            try:
+                subprocess.run([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),
+                    '/PID',str(process.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    timeout=3,creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.TimeoutExpired):pass
+        process.kill()
+        process.waitForFinished(1000)
+
+    def _cancel_management(self, token):
+        for process, owner in list(self._management.items()):
+            if owner == token:
+                # kill/wait can synchronously emit both errorOccurred and finished.
+                del self._management[process]
+                self._reap_worker(process)
+                process.deleteLater()
+                return True
+        return False
+
+    def _cleanup_git_staging(self):
+        root = self._git_staging_root
+        if _is_link_or_junction(root):
+            return
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            for child in root.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    cleanup_git_tree(child)
+                elif child.exists():
+                    child.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _cleanup_git_token(self, token):
+        job = self._git_jobs.pop(token, None)
+        if job:
+            job['cancel'].set()
+            if self.closed and job.get('thread'):
+                job['thread'].join(timeout=6)
+        preview = self._git_previews.pop(token, None)
+        paths = []
+        if preview:
+            paths.extend((preview.get('staging'), preview.get('root')))
+        if job:
+            paths.append(job.get('root'))
+        for value in paths:
+            if value:
+                path = Path(value)
+                if path.name == token and path.parent == self._git_staging_root:
+                    cleanup_git_tree(path)
+        if self._git_preview.get('token') == token:
+            self._git_preview = {}
+            self.gitPreviewChanged.emit()
+        if self._git_progress_token == token and token not in self._git_jobs:
+            with self._git_progress_lock:
+                self._git_progress_pending.pop(token, None)
+                self._git_progress_queued.discard(token)
+            self._git_progress_token = ''
+            self._git_progress_percent = -1
+            self._git_progress_text = ''
+            self.gitProgressChanged.emit()
+
+    def _set_git_progress(self, token, text, percent=-1):
+        # The token check prevents a queued callback from a cancelled install
+        # changing the next install's progress bar.
+        job = self._git_jobs.get(token)
+        if job and token == self._git_progress_token and not job['cancel'].is_set():
+            self._git_progress_text = str(text)[:1000]
+            try:
+                value = int(percent)
+            except (TypeError, ValueError):
+                value = -1
+            self._git_progress_percent = max(-1, min(100, value))
+            self._status = self._git_progress_text
+            self.gitProgressChanged.emit()
+            self.changed.emit()
+
+    def _queue_git_progress(self, token, text, percent, post):
+        """Coalesce a burst of Git stderr frames before crossing into Qt."""
+        if token not in self._git_jobs:
+            return
+        with self._git_progress_lock:
+            self._git_progress_pending[token] = (text, percent)
+            if token in self._git_progress_queued:
+                return
+            self._git_progress_queued.add(token)
+        def deliver():
+            with self._git_progress_lock:
+                self._git_progress_queued.discard(token)
+                value = self._git_progress_pending.pop(token, None)
+            if value is not None:
+                self._set_git_progress(token, *value)
+        post(deliver)
+
+    def _git_clone_finished(self, token, result, error):
+        job = self._git_jobs.get(token)
+        if not job:
+            return
+        if error or job['cancel'].is_set():
+            was_cancelled = job['cancel'].is_set()
+            self._cleanup_git_token(token)
+            self._busy = False
+            self._status = 'Git 安装已取消' if was_cancelled else str(error)[:1000]
+            self.gitPluginFinished.emit(token, False, self._status)
+            self.changed.emit()
+            return
+        try:
+            staging, target, commit, display_url = result
+            staging = Path(staging).resolve()
+            target = Path(target).resolve()
+            token_root = Path(job['root']).resolve()
+            if not staging.is_relative_to(token_root) or not target.is_relative_to(staging):
+                raise ValueError('Git 临时目录位置无效')
+            job.update({'staging': str(staging), 'target': str(target), 'commit': str(commit or ''),
+                        'display_url': str(display_url or job.get('display_url',''))})
+            # Keep validation in the inert worker process. It is bounded by the
+            # same file and symlink caps as ZIP import and never runs plugin code.
+            self._busy = False
+            def inspected(value):
+                if token not in self._git_jobs:
+                    return
+                try:
+                    if not value.get('ok'):
+                        raise ValueError(value.get('error','插件检查失败'))
+                    manifest = value['result']['manifest']
+                    identifier = manifest['id']
+                    if identifier in self.entries and self.entries[identifier].get('builtin'):
+                        raise ValueError('不能覆盖内置官方插件')
+                    source = job['source']
+                    preview = {'ok': True, 'token': token, 'id': identifier,
+                               'digest': manifest['digest'],
+                               'name': manifest.get('name',''), 'version': manifest.get('version',''),
+                               'description': manifest.get('description',''),
+                               'permissions': list(manifest.get('permissions', [])),
+                               'sourceUrl': job['display_url'], 'commit': job['commit'],
+                               'subdir': getattr(source, 'subdir', '') or '',
+                               'replacing': bool(identifier in self.entries and not self.entries[identifier].get('builtin')),
+                               'staging': job['staging'], 'target': job['target'], 'root': job['root']}
+                    self._git_previews[token] = preview
+                    self._git_preview = {k:v for k,v in preview.items() if k not in ('staging','target','root')}
+                    self._git_jobs.pop(token, None)
+                    self._status = '已完成检查，请确认安装'
+                    self.gitPreviewChanged.emit();self.gitPluginPreview.emit(dict(self._git_preview));self.changed.emit()
+                except Exception as validation_error:
+                    self._cleanup_git_token(token);self._busy = False
+                    self._status = str(validation_error)[:1000]
+                    self.gitPluginFinished.emit(token, False, self._status)
+                    self.changed.emit()
+            if not self.manage({'id':'inspect_directory','operation':'inspect_directory','arguments':{'path':str(target)}},
+                               inspected, git_token=token):
+                raise ValueError('插件检查失败')
+        except Exception as error:
+            self._cleanup_git_token(token)
+            self._busy = False
+            self._status = str(error)[:1000]
+            self.gitPluginFinished.emit(token, False, self._status)
+            self.changed.emit()
+
+    @Slot(str, result=str)
+    def inspectGitPlugin(self, url):
+        if self.closed or self._busy:
+            return ''
+        try:
+            from .git_install import clone_git_source, parse_git_source, sanitize_git_url
+            source = parse_git_source(str(url))
+        except Exception as error:
+            self._status = str(error)[:1000];self.changed.emit();return ''
+        token = uuid.uuid4().hex
+        root = self._git_staging_root/token
+        try:
+            if _is_link_or_junction(root.parent):
+                raise OSError
+            root.mkdir(parents=True)
+        except OSError:
+            self._status = 'Git 临时目录位置无效'
+            self.changed.emit()
+            return ''
+        cancel = threading.Event()
+        display_url = sanitize_git_url(str(url))
+        self._git_jobs[token] = {'cancel': cancel, 'root': str(root), 'source': source,
+                                 'display_url': display_url}
+        self._git_progress_token = token
+        self._git_progress_percent = -1
+        self._git_progress_text = '正在从 Git 获取插件…'
+        self.gitProgressChanged.emit()
+        self._busy = True;self._status = '正在从 Git 获取插件…';self.changed.emit()
+        def post(callback):
+            try:
+                QTimer.singleShot(0, self, callback)
+            except RuntimeError:
+                cancel.set()
+        def run():
+            try:
+                def progress_detail(text, percent=-1):
+                    self._queue_git_progress(token, text, percent, post)
+                result = clone_git_source(source, parent=root, cancel=cancel,
+                                         progress=lambda text: progress_detail(text, -1),
+                                         progress_detail=progress_detail)
+                error = None
+            except Exception as caught:
+                result = None;error = caught
+            if not cancel.is_set():
+                post(lambda:self._git_clone_finished(token,result,error))
+            if cancel.is_set():
+                cleanup_git_tree(root)
+        thread = threading.Thread(target=run, name='umeko-git-plugin', daemon=True)
+        self._git_jobs[token]['thread'] = thread
+        thread.start()
+        return token
+
+    @Slot(str, result=bool)
+    def cancelGitPlugin(self, token):
+        token = str(token)
+        known = token in self._git_jobs or token in self._git_previews
+        if not known:return False
+        active = self._cancel_management(token) or token in self._git_jobs
+        self._cleanup_git_token(token)
+        if active or not self._busy:
+            self._busy = False;self._status = 'Git 安装已取消';self.changed.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def confirmGitPlugin(self, token):
+        token = str(token);preview = self._git_previews.get(token)
+        if not preview or self._busy or self.closed:return False
+        if preview['replacing']:
+            worker = self.workers.get(preview['id'], {}).get('process')
+            self.stop(preview['id'])
+            if worker is not None:
+                self._reap_worker(worker, 1000)
+        def done(result):
+            success = False
+            try:
+                if not result.get('ok'):
+                    return
+                if self._apply_import_result(result, disable=True) is False:
+                    return False
+                self._status = '插件已导入，默认保持停用'
+                success = True
+            finally:
+                self._cleanup_git_token(token)
+                self.gitPluginFinished.emit(token, success, self._status)
+        request = {'id':'install_directory','operation':'install_directory','arguments':
+                   {'path':preview['target'],'destination':str(self.root/'packages'),
+                    'reserved':[k for k,e in self.entries.items() if e.get('builtin')],
+                    'configs':self.settings.get('config',{}),
+                    'expected':{k:preview[k] for k in ('id','version','name','description','permissions','digest')},
+                    'replace':preview['replacing']}}
+        if not self.manage(request, done, git_token=token):
+            self._cleanup_git_token(token)
+            return False
+        return True
+
+    def _apply_import_result(self, result, disable=False):
+        if not result.get('ok'):return
+        value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
+        old_path=self.path(identifier) if identifier in self.entries else None
+        old_tools = self.has_session_tools(identifier)
+        old_global = self.has_global_tools(identifier)
+        if self._page==identifier:self.closePage()
+        self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
+        if disable or self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
+        if not self.save():self.entries=old;self.settings=options;return False
+        if old_path and old_path!=self.path(identifier):shutil.rmtree(old_path,ignore_errors=True)
+        if old_tools or self.has_session_tools(identifier):self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
+        self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
     @Slot(str,result=str)
     def importZip(self,url):
         path=QUrl(url).toLocalFile()
         if not path:self._status='请选择本机插件 ZIP 文件';self.changed.emit();return ''
-        def done(result):
-            if not result.get('ok'):return
-            value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
-            old_path=self.path(identifier) if identifier in self.entries else None
-            old_tools = self.has_session_tools(identifier)
-            old_global = self.has_global_tools(identifier)
-            if self._page==identifier:self.closePage()
-            self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
-            if self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
-            if not self.save():self.entries=old;self.settings=options;return False
-            if old_path and old_path!=self.path(identifier):
-                import shutil;shutil.rmtree(old_path,ignore_errors=True)
-            if old_tools or self.has_session_tools(identifier):
-                self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
-            self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
-        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},done)
+        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},self._apply_import_result)
     @Slot(str,str,result=str)
     def saveConfig(self,identifier,raw):
         if identifier not in self.entries or len(raw)>65536:return ''
@@ -959,21 +1399,19 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        for process, owner in list(self._management.items()):
+            if owner is not None:
+                self._cancel_management(owner)
+            else:
+                self._reap_worker(process, 1500)
+        self._busy = False
+        for token in list(self._git_jobs) + list(self._git_previews):
+            self._cleanup_git_token(token)
+        self._cleanup_git_staging()
         self.reminders.close()
         self.global_agents.close()
         self._pet.close()
-        processes=[w["process"] for w in self.workers.values() if 'process' in w]
+        processes=list(self._retiring_workers)+[w["process"] for w in self.workers.values() if 'process' in w]
         for identifier in list(self.workers):self.stop(identifier)
         for process in processes:
-            if process.state()==QProcess.NotRunning or process.waitForFinished(1500):continue
-            if os.name == 'nt':
-                # Killing only the venv launcher leaves the actual worker and
-                # its scheduler lock alive. Timers are unavailable after Qt's
-                # event loop stops, so reap the owned tree here before exit.
-                import subprocess
-                try:
-                    subprocess.run([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),
-                        '/PID',str(process.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                        timeout=3,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                except (OSError, subprocess.TimeoutExpired):pass
-            process.kill();process.waitForFinished(1000)
+            self._reap_worker(process, 1500)

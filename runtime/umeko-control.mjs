@@ -2,7 +2,6 @@
 import { Type } from 'typebox';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { prepareDocumentation } from './umeko-documents.mjs';
 import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
@@ -22,11 +21,11 @@ export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
   topics:{'local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [], isQuickOcr = () => false,
-  getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
+  getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '' }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
   function cancellable(promise, signal) {
@@ -154,24 +153,30 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       if (getPetAssistantBinding()) pi.registerTool({
         name: SEND_TO_USER, label: '告诉用户', exposure: 'direct',
-        description: 'Speak through your bound desktop pet. For pet input, task briefs and notifications, reply here without repeating it in ordinary chat (direct questions in agent chat may use ordinary chat). Keep each bubble short (prefer 10–30 visible characters, hard max 80); if you have more to say, split naturally across multiple send_to_user calls instead of one long bubble. During multi-step or tool-using tasks, proactively share timely progress bubbles while working (think, call tools, and report incrementally) rather than staying silent until the end. Multiple and concurrent calls are queued and displayed in order after a reading pause. Stop on unavailable or binding_changed.',
-        parameters: Type.Object({ text: Type.String({minLength: 1, maxLength: 1024}) }),
+        description: 'Speak through your bound desktop pet. For pet input, task briefs and notifications, reply here without repeating it in ordinary chat (direct questions in agent chat may use ordinary chat). Prefer 10–30 visible characters per bubble, hard max 80. When several sentences are ready, send them together using text and followups for continuous speech. Report new progress as you work. Returns on acceptance. The pet handles playback in order. Do not wait or sleep. Stop on unavailable, queue_full or binding_changed.',
+        parameters: Type.Object({
+          text: Type.String({minLength: 1, maxLength: 1024}),
+          followups: Type.Optional(Type.Array(Type.String({minLength: 1, maxLength: 1024}), {maxItems: 4, description: 'Next bubbles to speak in order.'})),
+        }),
         execute: async (_id, params, signal) => {
-          const text = typeof params.text === 'string' ? params.text.trim().replace(/\s+/gu, ' ') : '';
-          if (!text || [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].length > 80)
-            return {content:[{type:'text',text:'Keep each send_to_user bubble to 1–80 visible characters (prefer 10–30). Split longer content across multiple send_to_user calls.'}],isError:true};
-          if (consecutivePetBubbles >= 5) {
-            return {content:[{type:'text',text:JSON.stringify({ok:true,status:'turn_bubble_limit',note:'本回合气泡已发送完毕，请立即停止调用工具。'})}],isError:false,terminate:true};
-          }
+          const more = params.followups ?? [];
+          if (!Array.isArray(more) || more.length > 4)
+            return {content:[{type:'text',text:'followups must be an array of up to four bubbles.'}],isError:true};
+          const bubbles = [params.text,...more].map(t => typeof t === 'string' && t.length <= 1024 ? t.trim().replace(/\s+/gu, ' ') : '');
+          const segmenter = new Intl.Segmenter(undefined, {granularity:'grapheme'});
+          if (bubbles.some(t => !t || [...segmenter.segment(t)].length > 80))
+            return {content:[{type:'text',text:'Keep each send_to_user bubble to 1–80 visible characters (prefer 10–30). Split longer content into followups.'}],isError:true};
           const speechSignal = signal ? AbortSignal.any([signal,speechLife.signal]) : speechLife.signal;
+          const binding = getPetAssistantBinding();
           const run = speechTail.then(async () => {
             speechSignal.throwIfAborted();
-            petBubblesInRun += 1;
-            consecutivePetBubbles += 1;
-            const result = await this.request('desktop_pet.send_to_user', {text, binding:getPetAssistantBinding()}, speechSignal);
-            if (result.ok !== false && result.status === 'shown') {
-              const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(16000,result.reading_ms)) : 1800;
-              await waitForSpeech(duration,speechSignal);
+            if (consecutivePetBubbles + bubbles.length > 5)
+              return {content:[{type:'text',text:JSON.stringify({ok:false,status:'turn_bubble_limit',note:'超过连续 5 个气泡的限制，本次未发送。'})}],isError:true,terminate:true};
+            const [text,...followups] = bubbles;
+            const result = await this.request('desktop_pet.send_to_user', {text,binding,...(followups.length ? {followups} : {})}, speechSignal);
+            if (result.ok !== false) {
+              petBubblesInRun += bubbles.length;
+              consecutivePetBubbles += bubbles.length;
             }
             const terminate = result.ok !== false && (soulNoteCallsInRun >= 1 || consecutivePetBubbles >= 5);
             return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false,terminate};

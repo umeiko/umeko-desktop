@@ -92,9 +92,12 @@ Item {
     RowMenu {
         id: sessionMenu; objectName: "sessionContextMenu"
         readonly property bool savedSession: root.target.kind === "session"
+        readonly property bool draftSession: root.target.kind === "coworkDraft"
         readonly property bool editableSession: savedSession && !root.target.historyOnly
         readonly property bool instance: !!root.target.instanceId
         // Conversation actions only; instance actions live in the feature menu.
+        ContextAction { objectName: "contextDiscardDraft"; visible: sessionMenu.draftSession; text: root.tr("关闭空草稿", "Discard draft"); glyph: "x"; onTriggered: backend.cowork.discardDraft(root.target.instanceId || root.target.id) }
+        ContextAction { objectName: "contextDeleteDraftInstance"; visible: sessionMenu.draftSession && sessionMenu.instance; text: root.tr("删除此实例", "Delete instance"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteInstance(root.target.instanceId, root.target.instanceName || root.target.title) }
         ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
         ContextAction { objectName: "contextPinSession"; visible: sessionMenu.savedSession; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("session", root.target.id) }
         ContextAction { objectName: "contextArchiveSession"; visible: sessionMenu.savedSession; text: root.target.archived ? I18n.t("取消归档") : I18n.t("归档"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveSession(root.target.id, !root.target.archived) }
@@ -103,7 +106,14 @@ Item {
         ContextAction { objectName: "contextCopyId"; visible: sessionMenu.savedSession; text: I18n.t("复制 Session ID"); glyph: "copy"; onTriggered: backend.copy(root.target.id) }
         ContextAction { objectName: "contextExportSession"; visible: sessionMenu.editableSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: deletePopup.open() }
+        ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: {
+            deletePopup.isCowork = !!root.target.cowork && !!root.target.instanceId
+            deletePopup.instanceId = deletePopup.isCowork ? (root.target.instanceId || "") : ""
+            deletePopup.instanceName = deletePopup.isCowork ? (root.target.instanceName || root.target.title || "") : ""
+            deletePopup.instanceSummary = deletePopup.isCowork ? backend.sessionFiles.coworkSummary(deletePopup.instanceId) : ({})
+            deletePopup.alsoDeleteInstance = deletePopup.isCowork && ((deletePopup.instanceSummary.count || 0) <= 1)
+            deletePopup.open()
+        } }
     }
     RowMenu {
         // Feature row menu, from right-click or the row's more button. The
@@ -187,7 +197,9 @@ Item {
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextRevealProject"; text: root.target.ssh ? (backend.language === "en" ? "Copy remote folder path" : "复制远程目录路径") : I18n.t("在资源管理器中打开"); glyph: root.target.ssh ? "copy" : "folder"; onTriggered: backend.revealProject(root.target.id) }
+        // Remote projects never open Windows Explorer: the folder lives on the server.
+        ContextAction { objectName: "contextRevealProject"; text: root.target.isRemote === true ? I18n.t("在文件树中打开") : I18n.t("在资源管理器中打开"); glyph: "folder"; onTriggered: backend.revealProject(root.target.id) }
+        ContextAction { objectName: "contextCopyRemoteProjectPath"; visible: root.target.isRemote === true; text: I18n.t("复制远程目录路径"); glyph: "copy"; onTriggered: backend.copyRemoteProjectPath(root.target.id) }
         ContextAction { objectName: "contextArchiveProject"; text: backend.showArchived ? I18n.t("恢复项目会话") : I18n.t("归档项目会话"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveProject(root.target.id, !backend.showArchived) }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextRemoveProject"; text: I18n.t("删除项目"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteProject() }
@@ -214,15 +226,80 @@ Item {
     }
     Popup {
         id: deletePopup; objectName: "deleteSessionPopup"; parent: Overlay.overlay
-        width: Math.min(440, parent.width - 40); height: Math.min(parent.height - 40, deleteSessionContent.implicitHeight + 44); padding: 22; modal: true; focus: true
+        property bool isCowork: false
+        property string instanceId: ""
+        property string instanceName: ""
+        property var instanceSummary: ({})
+        property bool alsoDeleteInstance: false
+        readonly property int otherSessionCount: Math.max(0, (instanceSummary.count || 0) - 1)
+        readonly property bool instanceBusy: instanceSummary.busy === true
+        width: Math.min(460, parent.width - 40); height: Math.min(parent.height - 40, deleteSessionContent.implicitHeight + 44); padding: 22; modal: true; focus: true
         x: (parent.width-width)/2; y: (parent.height-height)/2
         background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
-        ColumnLayout { id: deleteSessionContent; anchors.fill: parent; spacing: 18
-            Text { font.family: Theme.fontFamily; text: I18n.t("永久删除这条会话？"); color: Theme.ink; font.pixelSize: Theme.font(15, visible) }
+        ColumnLayout { id: deleteSessionContent; anchors.fill: parent; spacing: 14
+            Text { font.family: Theme.fontFamily; text: I18n.t("永久删除这条会话？"); color: Theme.ink; font.pixelSize: Theme.font(15, visible); font.weight: Font.Medium }
             Text { Layout.fillWidth: true; text: I18n.t("会话历史、附件副本、子智能体记录和缓存将被删除，无法撤销。"); wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+            CheckBox {
+                id: deleteInstanceCheck
+                objectName: "deleteSessionWithInstanceCheck"
+                visible: deletePopup.isCowork
+                checked: deletePopup.alsoDeleteInstance
+                enabled: !deletePopup.instanceBusy
+                Layout.fillWidth: true
+                padding: 0
+                spacing: 8
+                onToggled: deletePopup.alsoDeleteInstance = checked
+                indicator: Rectangle {
+                    implicitWidth: 16; implicitHeight: 16
+                    x: 0; y: (parent.height - height) / 2
+                    radius: 4
+                    color: deleteInstanceCheck.checked ? Theme.danger : Theme.bg
+                    border.color: deleteInstanceCheck.checked ? Theme.danger : Theme.line
+                    Glyph {
+                        anchors.centerIn: parent
+                        visible: deleteInstanceCheck.checked
+                        name: "check"
+                        width: 11; height: 11
+                        color: "#ffffff"
+                    }
+                }
+                contentItem: Text {
+                    leftPadding: deleteInstanceCheck.indicator.width + deleteInstanceCheck.spacing
+                    text: deletePopup.otherSessionCount > 0
+                        ? root.tr("同时删除所属实例「%1」（含其余 %2 条会话，工作目录文件保留）", "Also delete instance “%1” (including %2 other chats; working folder files are kept)").arg(deletePopup.instanceName).arg(deletePopup.otherSessionCount)
+                        : root.tr("同时删除所属 Coworker 实例「%1」（工作目录文件保留）", "Also delete Coworker instance “%1” (working folder files are kept)").arg(deletePopup.instanceName)
+                    wrapMode: Text.Wrap
+                    color: Theme.ink
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible)
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceBusy
+                text: root.tr("该实例仍有任务运行，请先停止任务。", "This instance still has a running task; stop it first.")
+                wrapMode: Text.Wrap
+                color: Theme.danger
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12, visible)
+            }
             RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: deletePopup.close() }
-                ActionButton { objectName: "confirmDeleteSessionButton"; text: I18n.t("删除"); destructive: true; onClicked: { backend.deleteSession(root.target.id); deletePopup.close() } }
+                ActionButton {
+                    objectName: "confirmDeleteSessionButton"
+                    text: deletePopup.isCowork && deletePopup.alsoDeleteInstance ? root.tr("删除会话与实例", "Delete chat & instance") : I18n.t("删除")
+                    destructive: true
+                    enabled: !(deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceBusy) && !backend.sessionFiles.busy
+                    onClicked: {
+                        if (deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceId) {
+                            backend.sessionFiles.deleteCoworker(deletePopup.instanceId)
+                        } else {
+                            backend.deleteSession(root.target.id)
+                        }
+                        deletePopup.close()
+                    }
+                }
             }
         }
     }
