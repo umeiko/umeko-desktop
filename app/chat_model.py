@@ -20,6 +20,23 @@ MAX_GROUP_ROWS = 512
 OPEN_ROWS = 20
 
 
+def fork_entry_id(message):
+    """Return the native Pi boundary for a visible question or reply."""
+    if (message.get('segmentLast') is False or message.get('_loading') or message.get('customType')
+            or message.get('scheduledWake') or message.get('origin')):
+        return ''
+    if message.get('role') == 'user':
+        return message.get('entryId') or ''
+    if (message.get('role') != 'assistant' or not message.get('text') or message.get('error')
+            or message.get('stopReason') in ('aborted', 'error', 'toolUse')):
+        return ''
+    # Indexed history contains only persisted IDs, including in older caches.
+    # Live _entries can also contain temporary search IDs, never fork on those.
+    if '_logical' in message and message.get('_entries'):
+        return message['_entries'][-1]
+    return message.get('_lastEntryId', message.get('entryId')) or ''
+
+
 class ChatModel(QAbstractListModel):
     MessageRole = Qt.UserRole + 1
     questionsChanged = Signal()
@@ -637,7 +654,8 @@ class ChatModel(QAbstractListModel):
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.MessageRole and index.row() < self.rowCount():
-            return self.message(index.row())
+            message = self.message(index.row())
+            return {**message, 'forkEntryId': fork_entry_id(message)}
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages
@@ -894,6 +912,8 @@ class ChatModel(QAbstractListModel):
             if merging and (max_group is None or source_index - starts[-1] < max_group):
                 group = rows[-1]
                 group['_entries'] = group.get('_entries', []) + current['_entries']
+                # The first entry identifies the group, the last includes the full reply.
+                group['_lastEntryId'] = current.get('entryId')
                 if current.get('diagnosticId'): group['diagnosticId'] = current['diagnosticId']
                 if current.get('stagedContinueAvailable'): group['stagedContinueAvailable'] = True
                 if current.get('partialIncomplete'): group['partialIncomplete'] = True

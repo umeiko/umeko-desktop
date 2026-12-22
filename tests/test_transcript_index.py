@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.chat_model import ChatModel
+from app.chat_model import ChatModel, fork_entry_id
 from app.pi_sessions import PiSessionPool, SessionState
 from app import transcript_index
 from app.transcript_index import TranscriptRepository, WeightedLRU, FRAGMENT_CHARS, StaleIndex, Cancelled
@@ -163,6 +163,10 @@ class TranscriptIndexTests(unittest.TestCase):
         snapshot = self.repo.open(self.file)
         self.assertEqual(self.rows(snapshot), ChatModel.project(preview(self.file)[0]))
         self.assertEqual(snapshot.question(0), {'row':0,'title':'task'})
+        reply = dict(snapshot.row(1))
+        self.assertEqual(fork_entry_id(reply), 'final')
+        reply.pop('_lastEntryId', None)  # Existing index from before reply forking.
+        self.assertEqual(fork_entry_id(reply), 'final')
         self.assertEqual(hashlib.sha256(self.file.read_bytes()).hexdigest(), before)
 
     def test_append_only_parses_new_entries_and_warm_open_reuses_index(self):
@@ -238,6 +242,7 @@ class TranscriptIndexTests(unittest.TestCase):
             row = snapshot.row(i)
             self.assertLess(len(row['text']), FRAGMENT_CHARS + 200)
             self.assertEqual(row['continuation'], i > 1)
+            self.assertEqual(fork_entry_id(row), 'a' if i == snapshot.count - 1 else '')
         self.assertEqual(snapshot.copy_text(1), text)
         self.assertEqual(snapshot.question_count, 1)
 

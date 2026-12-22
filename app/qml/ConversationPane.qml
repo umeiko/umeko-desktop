@@ -1681,8 +1681,7 @@ Item {
                             }
                             ActionButton {
                                 objectName: "forkMessage_" + messageRow.index
-                                visible: pane.controller === backend && !pane.messagePrefix && modelData.role === "user"
-                                    && !!modelData.entryId && !modelData.scheduledWake && !modelData.origin
+                                visible: pane.controller === backend && !pane.messagePrefix && !!modelData.forkEntryId
                                     && !pane.window.studyBuddyActive && !backend.historyOnly
                                 selectionController: chatSelection
                                 glyph: "chat-fork"
@@ -1692,7 +1691,7 @@ Item {
                                 enabled: parent.parent.opacity > 0 && !backend.busy
                                 hint: I18n.t("从这条消息分叉")
                                 Accessible.name: hint
-                                onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.entryId)
+                                onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.forkEntryId)
                             }
                             ActionButton {
                                 objectName: "sideInsertMessage_" + messageRow.index

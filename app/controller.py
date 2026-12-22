@@ -36,7 +36,7 @@ from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
 from .legacy_history import is_history_only
 from .transcripts import preview
-from .chat_model import ChatModel
+from .chat_model import ChatModel, fork_entry_id
 from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
@@ -1729,8 +1729,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if view.key != view_key or not view.id or view.history_only or not entry_id:
             return
         message = self._chat_model.message(row)
-        if (message.get("entryId") != entry_id or message.get("role") != "user"
-                or message.get("scheduledWake") or message.get("origin")):
+        if fork_entry_id(message) != entry_id:
             return
         self._fork_session(view.id, entry_id)
 

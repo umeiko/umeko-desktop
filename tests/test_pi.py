@@ -1400,7 +1400,7 @@ class PiTests(unittest.TestCase):
                 self.assertEqual(preview(state["session"]["file"])[0],state["messages"])
                 until(lambda e:e.get("type")=="done")
 
-    def test_message_fork_includes_selected_user_entry_without_replaying_or_copying_later_turns(self):
+    def test_message_fork_includes_selected_entry_without_replaying_or_copying_later_turns(self):
         self.response_fn = lambda *_: Completion("reply")
         self.command(self.payload)
         for text in ("same question", "same question", "later"):
@@ -1408,9 +1408,9 @@ class PiTests(unittest.TestCase):
         original = Path(state["session"]["file"])
         before = original.read_bytes()
         calls = len(self.calls)
-        for row in (2, 0):
+        for row in (3, 2, 1, 0):
             selected = state["messages"][row]
-            self.assertEqual(selected["role"], "user")
+            self.assertEqual(selected["role"], "assistant" if row % 2 else "user")
             fork = next(e for e in self.command({"type": "fork", "targetFile": str(original),
                                                  "entryId": selected["entryId"]}) if e["type"] == "state")
             self.assertNotEqual(fork["session"]["id"], state["session"]["id"])
