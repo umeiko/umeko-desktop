@@ -127,7 +127,7 @@ def validate(folder):
         validate_schema(spec.get('parameters'))
         if spec['parameters'].get('type')!='object':raise PluginError('公开方法参数必须为 JSON 对象')
     declared_tools=agent.get('tools',{})
-    if not isinstance(declared_tools,dict) or len(declared_tools)>16:
+    if not isinstance(declared_tools, dict):
         raise PluginError('Widget 工具清单无效')
     for name, declaration in declared_tools.items():
         timer_tool = m['id'] == 'scheduled-tasks' and name == 'scheduled_task'

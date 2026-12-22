@@ -24,6 +24,56 @@ class WidgetToolTests(unittest.TestCase):
             }}
         self.manager.workers[widget] = {'ready': True}
 
+    def install_shared_tools(self, count):
+        self.install('lookup', 'widget_1', 'global')
+        tools = self.manager.entries['lookup']['agent']['tools']
+        for i in range(2, count + 1):
+            tools[f'widget_{i}'] = {'method': 'query', 'scope': 'global'}
+        return list(tools)
+
+    def test_all_shared_tools_are_registered_and_available(self):
+        chat = SimpleNamespace(global_agent='', key='chat', id='chat')
+        self.manager.b.store = SimpleNamespace(data={})
+        self.manager.session_enabled_for = Mock(return_value=True)
+        for count in (17, 32, 65):
+            with self.subTest(count=count):
+                names = self.install_shared_tools(count)
+                for rows in (self.tools.declarations('lookup'), self.tools.catalog(), self.tools.active(chat),
+                             self.tools.runtime_tools(chat), self.tools.configurable(chat)):
+                    self.assertCountEqual([row['name'] for row in rows], names)
+
+    def test_late_tools_dispatch_to_shared_method(self):
+        self.install_shared_tools(65)
+        for index in (32, 65):
+            with self.subTest(index=index):
+                reply = Mock()
+                args = {'name': f'widget_{index}', 'arguments': {'value': index}}
+                self.assertIsNone(self.tools.call(self.record, args, reply))
+                self.manager.call_for.assert_called_once()
+                self.assertEqual(self.manager.call_for.call_args.args, ('lookup', 'query', f'{{"value": {index}}}'))
+                self.tools.complete('rpc', {'ok': True})
+                reply.assert_called_once_with({'ok': True})
+                self.manager.call_for.reset_mock()
+
+    def test_non_mapping_tools_are_ignored(self):
+        self.install('lookup', 'widget_lookup', 'global')
+        self.manager.entries['lookup']['agent']['tools'] = []
+        self.assertEqual(self.tools.declarations('lookup'), [])
+
+    def test_catalog_drops_only_colliding_names(self):
+        names = self.install_shared_tools(65)
+        self.install('other', 'widget_65', 'global')
+        self.assertCountEqual([row['name'] for row in self.tools.catalog()], names[:-1])
+
+    def test_binding_still_limits_agents_to_sixteen(self):
+        self.install('lookup', 'widget_lookup', 'binding')
+        agents = [f'{i:032x}' for i in range(17)]
+        self.manager.global_agents.agents = {agent: {} for agent in agents}
+        self.tools.bind('lookup', {'agents': agents[:16]})
+        with self.assertRaisesRegex(ValueError, 'Invalid Widget tool bindings'):
+            self.tools.bind('lookup', {'agents': agents})
+        self.assertEqual(self.tools.bindings['lookup', 'binding'], set(agents[:16]))
+
     def test_session_tool_routes_to_the_calling_conversation_and_checks_activation(self):
         self.install('lookup', 'widget_lookup', 'session')
         self.manager.entries['lookup'].update(lifecycle='session', permissions=[])

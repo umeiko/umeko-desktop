@@ -33,6 +33,41 @@ class Host(QObject):
     def setDraft(self,text):self._view.draft=text
     def openChatboxPath(self,path,reveal):self.revealed.append((path,reveal))
 
+class WidgetManifestTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / 'widget'
+        shutil.copytree(ROOT / 'umeko-plugins/file-tree', self.folder)
+        self.path = self.folder / 'manifest.json'
+        self.manifest = json.loads(self.path.read_text(encoding='utf-8'))
+
+    def test_many_widget_tools_can_share_one_method(self):
+        for count in (16, 17, 32, 65):
+            with self.subTest(count=count):
+                tools = {f'widget_{i}': {'method': 'list', 'scope': 'session'} for i in range(1, count + 1)}
+                self.manifest['agent']['tools'] = tools
+                self.path.write_text(json.dumps(self.manifest), encoding='utf-8')
+                self.assertEqual(validate(self.folder)[0]['agent']['tools'], tools)
+
+    def test_widget_tool_validation_and_manifest_limits(self):
+        agent = self.manifest['agent']
+        spec = agent['methods']['list']
+        for change, error in (
+            ({'methods': {f'rpc{i}': spec for i in range(65)}}, '公开方法清单无效'),
+            ({'tools': []}, '工具清单无效'),
+            ({'tools': {'widget_lookup': {'method': 'list', 'scope': 'unknown'}}}, '引用公开方法'),
+            ({'tools': {'send_to_user': {'method': 'list', 'scope': 'session'}}}, '引用公开方法'),
+        ):
+            with self.subTest(change=change):
+                self.path.write_text(json.dumps({**self.manifest, 'agent': {**agent, **change}}), encoding='utf-8')
+                with self.assertRaisesRegex(PluginError, error):
+                    validate(self.folder)
+        self.path.write_bytes(json.dumps(self.manifest).encode('utf-8').ljust(65537))
+        with self.assertRaisesRegex(PluginError, '插件清单过大'):
+            validate(self.folder)
+
+
 class DesktopPluginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QCoreApplication.instance() or QCoreApplication([])
