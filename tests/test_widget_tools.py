@@ -36,6 +36,8 @@ class WidgetToolTests(unittest.TestCase):
         self.assertCountEqual([t['name'] for t in self.tools.runtime_tools(self.record)], ['widget_send', 'IM_reply'])
         self.manager.workers['sample'] = {'ready': True}
         self.assertCountEqual([t['name'] for t in self.tools.active(self.record)], ['widget_send', 'IM_reply'])
+        channel.is_direct = lambda record: False
+        self.assertNotIn('IM_reply', [tool['name'] for tool in self.tools.active(self.record)])
 
     def install_shared_tools(self, count):
         self.install('lookup', 'widget_1', 'global')

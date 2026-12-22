@@ -423,6 +423,8 @@ class ImWidgetChannel:
             raise ValueError('Invalid IM input ID')
         if not run or not run.interactive:
             return {'state': 'closed'}
+        if run.waiting:
+            return {'state': 'busy'}
         if input_id in run.steering:
             return {'state': run.steering[input_id]}
         if run.state != 'running' or len(run.steering) >= 512:
@@ -437,7 +439,7 @@ class ImWidgetChannel:
 
     def finish(self, run, state, error=''):
         self.active.pop(run.record.key, None)
-        if run.interactive and not run.direct and not run.record.im_channel:
+        if not run.direct and not run.record.im_channel:
             # The next private or group turn needs its own tool scope.
             run.record.stale = True
         run.state, run.error = state, error

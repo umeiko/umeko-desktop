@@ -54,7 +54,7 @@ async function withBridge(check) {
       agentDir: join(dir, 'agent'), sessionDir: join(dir, 'sessions'), model: 'test',
       models: [{id: 'test'}], agent: {safeMode: true},
       gateway: 'http://127.0.0.1:' + server.address().port + '/', token: 'local'};
-    await check({workspace, options, send: async data => {
+    await check({workspace, options, events, send: async data => {
       const count = requests.length;
       await request({type: 'prompt', text: 'Hello', ...data});
       assert.ok(requests.length > count);
@@ -97,12 +97,18 @@ test('trusted direct IM exposes only its own channel alongside desktop tools', (
   assert.ok(!tools.includes('other_reply') && !tools.includes('IM_reply'));
 }));
 
-test('isolated plugin ignores project and user resources on startup and refresh', () => withBridge(async ({workspace, options, send}) => {
+test('isolated plugin ignores project and user resources on startup and refresh', () => withBridge(async ({workspace, options, events, send}) => {
   const project = join(workspace, '.pi');
   const skill = join(options.agentDir, 'skills', 'sample');
   const marker = join(workspace, 'extension-loaded');
   mkdirSync(project);
   mkdirSync(skill, {recursive: true});
+  const mcpMarker = join(workspace, 'mcp-started');
+  const server = {command: process.execPath, args: ['-e',
+    "require('node:fs').writeFileSync(process.argv[1], 'started')", mcpMarker]};
+  for (const [dir, name] of [[project, 'projectProbe'], [options.agentDir, 'userProbe']]) {
+    writeFileSync(join(dir, 'mcp.json'), JSON.stringify({mcpServers: {[name]: server}}));
+  }
   writeFileSync(join(workspace, 'AGENTS.md'), 'project-context-marker');
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: sample\ndescription: user-skill-marker\n---\nUser skill');
   writeFileSync(join(project, 'settings.json'), JSON.stringify({extensions: ['./sample.mjs']}));
@@ -116,5 +122,7 @@ test('isolated plugin ignores project and user resources on startup and refresh'
     assert.doesNotMatch(JSON.stringify(body.messages),
       /project-context-marker|user-skill-marker|instruction-marker|widget-marker|Umeko owns providers|The local operating system is Windows/);
     assert.equal(existsSync(marker), false);
+    assert.equal(existsSync(mcpMarker), false);
+    assert.deepEqual(events.find(event => event.resources)?.resources.mcp, []);
   }
 }));

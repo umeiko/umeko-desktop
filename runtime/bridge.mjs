@@ -178,7 +178,7 @@ const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
 // Stop ends the wait for the remote project files before a prompt (see promptWithInterrupts).
 let remoteWaitStop = new AbortController();
-const isExternalImTurn = () => Boolean(config?.imChannel || (executing && !currentRun?.cancelled && currentRun?.imExternal));
+const isExternalImTurn = () => Boolean(config?.imChannel || (executing && currentRun?.imExternal));
 const activeChannelTurn = tool => {
   if (!executing || currentRun?.cancelled || !currentRun?.imTurn || !currentRun.imInteractive) return "";
   if (!tool) return currentRun.imTurn;
@@ -278,7 +278,7 @@ function loadSessionMcpConfig(input, ctx, child = false) {
   const parentCwd = child ? input.workspace || input.defaultCwd : undefined;
   // A remote project's MCP servers are configured on the server and never start here.
   return loadMcpForContext(loadMcpConfig, ctx, { agentDir, parentCwd,
-    safeMode: input.agent?.safeMode || Boolean(remoteProject), trustStore: new Pi.ProjectTrustStore(agentDir) });
+    safeMode: Boolean(input.agent?.safeMode || input.pluginSessionPolicy?.isolatedContext || remoteProject), trustStore: new Pi.ProjectTrustStore(agentDir) });
 }
 
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
@@ -1273,7 +1273,7 @@ async function init(input) {
     ...profile, model: availableModels.has(profile.model) ? profile.model : undefined,
   }));
   configureCoworkSubagents(input.cowork ? coworkProfiles || [] : undefined, profile => [
-    ...(!input.agent?.safeMode && !input.terminalOwned && profile.tools.some(name => name.startsWith("mcp__")) ? [{
+    ...(!isolatedPlugin && !input.agent?.safeMode && !input.terminalOwned && profile.tools.some(name => name.startsWith("mcp__")) ? [{
       name: "cowork-child-mcp", hidden: true, replaceable: false, factory: coworkMcpFactory(input, profile.tools, profile.toolOwners),
     }] : []),
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
@@ -1299,7 +1299,7 @@ async function init(input) {
   // New sub-agents are built by the community package through subagent-sdk.mjs,
   // not by this file; hand them the same server tools as the main session.
   globalThis[Symbol.for("umeko:remote-workspace-factory")] =
-    input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator
+    input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !isolatedPlugin && !input.globalCoordinator
       ? () => createRemoteWorkspaceExtension({
         remoteWorkspace: input.remoteWorkspace, getEntry: remoteEnvironments.getEntry, emit, localCwd: cwd, toolsApi: remoteToolsApi,
       })
@@ -1491,7 +1491,7 @@ async function init(input) {
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
-          ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: restrictedCowork
+          ...(!isolatedPlugin && !input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: restrictedCowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
               setMcpNetwork(mcpEntries);
@@ -1686,7 +1686,7 @@ async function capabilities() {
   }
   const active = session.getActiveToolNames();
   const catalog = collectToolCatalog(session, mcpTools);
-  const entries = [...(runningMcp ? mcpEntries : config.agent?.safeMode || config.cowork || config.terminalOwned ? [] :
+  const entries = config.pluginSessionPolicy?.isolatedContext ? [] : [...(runningMcp ? mcpEntries : config.agent?.safeMode || config.cowork || config.terminalOwned ? [] :
     loadMcpConfig({ agentDir: config.agentDir, cwd: session.sessionManager.getCwd(), projectTrusted: !remoteProject }).servers),
     ...(remoteProject && !config.cowork ? remoteProject.mcpEntries() : [])];
   return {

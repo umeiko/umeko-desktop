@@ -130,7 +130,7 @@ class WidgetTools:
     def _enabled(self, widget):
         sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         return self.manager.enabled(widget) and not (sandbox and sandbox.state['enabled']
-            and 'process.execute' in self.manager.entries[widget].get('permissions', []))
+            and 'process.execute' in self.manager.entries.get(widget, {}).get('permissions', []))
 
     def runtime_tools(self, record):
         tools = self.active(record)
@@ -160,7 +160,7 @@ class WidgetTools:
                                               or getattr(record, 'agent_task_id', None)))
         tools = []
         if (run and run.record is record and getattr(run, 'interactive', False)
-                and getattr(run, 'uses_direct_reply', run.widget == DIRECT_WIDGET_ID)
+                and is_direct(record) and getattr(run, 'uses_direct_reply', run.widget == DIRECT_WIDGET_ID)
                 and bus.active and identifier in bus.agents and self._enabled(run.widget)
                 and self.manager.workers.get(run.widget, {}).get('ready')):
             tools.append(DIRECT_REPLY_TOOL)

@@ -222,6 +222,46 @@ class GlobalAgentTests(unittest.TestCase):
         self.g.select_conversation(other)
         self.assertEqual(view.messageCount, 0)
 
+    def test_external_turn_denies_collaboration_and_self_management(self):
+        self.g.start_direct_turn = Mock()
+        self.g.im_channel.start('a'*32, dict(agent=self.id, group='room', text='hello'), 'start', 'sample')
+        for method, actions in [
+            (self.g.execute, ('list', 'chat', 'reply', 'requests', 'set_model')),
+            (self.g.manage_self, ('self_status', 'create_skill', 'mount', 'unmount')),
+        ]:
+            for action in actions:
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, '外部 IM'):
+                    method(action, {}, self.source)
+
+    def test_channel_tool_delegation_resumes_without_builtin_reply(self):
+        self.g.start_direct_turn = Mock()
+        self.b.store.data['trustedDirectImWidgets'] = ['sample']
+        self.m.entries = {'sample': {'lifecycle': 'application', 'permissions': ['sessions.manage']}}
+        self.m.widget_tools = SimpleNamespace(declarations=lambda _: [{'scope': 'channel'}])
+        bus = self.g.im_channel
+        args = dict(id='a'*32, binding='b'*32, group='private', agent=self.id,
+                    sender='Owner', text='Delegate', timestamp='now', replyMode='channel')
+        bus.request('im.startDirect', args, 'sample')
+        run = bus.active[self.source.key]
+        result = self.dispatch()
+        self.assertIn('private channel', result['next'])
+        self.assertNotIn('IM_reply', result['next'])
+        self.g.tick()
+        self.assertEqual(run.delegations, {result['requestId']})
+        self.g.observe(self.source, {'type': 'done'})
+        self.assertTrue(run.waiting)
+        self.b._command_pi.reset_mock()
+        self.g.execute('reply', {'requestId': result['requestId'], 'result': 'ready'}, self.b._view)
+        self.g.tick()
+        self.b._command_pi.assert_called_once()
+        call = self.b._command_pi.call_args
+        self.assertEqual(call.args, ('widget-notify', self.source))
+        self.assertEqual(call.kwargs['imTurn'], run.id)
+        self.assertEqual(call.kwargs['notification']['data']['result'], 'ready')
+        self.assertNotIn('IM_reply', call.kwargs['notification']['message'])
+        self.assertFalse(run.waiting)
+        self.assertFalse(run.delegations)
+
     def start_im_dispatch(self, channel='weixin'):
         self.g.start_direct_turn = Mock()
         bus = self.g.im_channel

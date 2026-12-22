@@ -140,6 +140,7 @@ function keepRemoteProjectSettings(settings, project) {
  */
 export async function prepareNativeSettings(Pi, input) {
   const settings = await prepareLocalSettings(Pi, input);
+  if (input.pluginSessionPolicy?.isolatedContext) return settings;
   return input.remoteProject ? keepRemoteProjectSettings(settings, input.remoteProject.settings) : settings;
 }
 

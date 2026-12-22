@@ -395,7 +395,7 @@ class PiControllerMixin:
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
-            mcpEnv=self._mcp_environment(record.workspace),
+            mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
             loopReview=True)
