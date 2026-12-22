@@ -1,11 +1,13 @@
 """Move IMBot's staged files into the bound agent workspace and validate IM_reply paths."""
 
 from pathlib import Path
+import re
 import stat
 from unicodedata import normalize
 
 from .message_attachments import attachment_prompt
 
+DIRECT_WIDGET_ID = 'im-bot'
 MAX_FILES = 8
 MAX_BYTES = 32 * 1024 * 1024
 IMAGE_MIME = {'png': 'image/png', 'jpg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp'}
@@ -40,14 +42,19 @@ def reply_paths(workspace, items):
     return str(root), paths
 
 
-def receive_attachments(manager, record, turn, items, text):
+def receive_attachments(manager, record, turn, items, text, widget=DIRECT_WIDGET_ID):
     """The builtin transport stages a flat directory in its private state.
     Rename it on the same volume only after the turn can start. Never copy
     file contents through the GUI thread or the Widget protocol.
     """
     if not isinstance(items, list) or not 1 <= len(items) <= MAX_FILES:
         raise ValueError('Invalid IM attachments')
-    state = (manager.root / 'state' / 'im-bot' / 'application').resolve(strict=True)
+    if not isinstance(widget, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', widget):
+        raise ValueError('Invalid IM widget')
+    state_root = (manager.root / 'state').resolve(strict=True)
+    state = (state_root / widget / 'application').resolve(strict=True)
+    if not state.is_relative_to(state_root) or state != state_root / widget / 'application':
+        raise ValueError('Invalid IM widget state')
     source = state / ('incoming-' + turn)
     dest = Path(record.workspace).resolve(strict=True) / ('received-' + turn)
     if source.resolve(strict=True) != source or dest.exists() or dest.is_symlink():

@@ -87,3 +87,12 @@ test('external IM hides desktop tools only for the current turn', () => withBrid
     assert.ok(restored.includes(tool), tool + JSON.stringify(restored));
   }
 }));
+
+test('trusted direct IM exposes only its own channel alongside desktop tools', () => withBridge(async ({options, send}) => {
+  const tools = names(await send({...options, globalCoordinator: true, reminderBinding: 'test',
+    boundWidgetTools: [widgetTool('private_sample', 'private'), widgetTool('own_reply', 'channel'),
+      widgetTool('other_reply', 'channel', 'other'), widgetTool('IM_reply', 'channel')],
+    imTurn: 'b'.repeat(32), imWidget: 'sample', imInteractive: true, directImPrompt: 'Use own_reply'}));
+  for (const name of [...desktop, 'own_reply']) assert.ok(tools.includes(name), name);
+  assert.ok(!tools.includes('other_reply') && !tools.includes('IM_reply'));
+}));

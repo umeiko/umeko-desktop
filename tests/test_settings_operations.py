@@ -115,6 +115,22 @@ class SettingsOperationTests(unittest.TestCase):
     def persisted(self):
         return json.loads((self.b.store.directory / 'settings.json').read_text(encoding='utf-8'))
 
+    def test_direct_trust_can_be_revoked_after_permission_loss(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        plugins = self.b.desktopPlugins
+        channel = plugins.global_agents.im_channel
+        entry = {'lifecycle': 'application', 'permissions': ['sessions.manage']}
+        run = SimpleNamespace(widget='sample', direct=True)
+        with patch.dict(plugins.entries, sample=entry), patch.dict(channel.active, sample=run), \
+                patch.object(channel, 'cancel_run') as cancel:
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', True))
+            cancel.assert_not_called()
+            entry['permissions'].clear()
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', False))
+            cancel.assert_called_once_with(run)
+            self.assertFalse(self.b.setTrustedDirectImWidget('sample', True))
+
     def test_retired_backend_history_opens_without_a_runtime(self):
         profile = self.b.store.directory
         session = {'id': 'dsh-Test1', 'backend': 'dsh', 'file': '', 'title': '旧会话'}

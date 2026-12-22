@@ -435,10 +435,41 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.emit()
         return True
 
+    def _refresh_direct_im(self):
+        bus = self._desktop_plugins.global_agents
+        for record in bus.records.values():
+            record.stale = True
+        channel = bus.im_channel
+        for run in tuple(channel.active.values()):
+            if run.direct and not channel.is_trusted_direct_widget(run.widget):
+                channel.cancel_run(run)
+
+    @Slot(str, bool, result=bool)
+    def setTrustedDirectImWidget(self, widgetId, enabled):
+        trusted = self.store.data.setdefault('trustedDirectImWidgets', [])
+        if enabled:
+            entry = self._desktop_plugins.entries.get(widgetId, {})
+            if (entry.get('builtin') or entry.get('lifecycle') != 'application'
+                    or 'sessions.manage' not in entry.get('permissions', ())):
+                return False
+            if widgetId in trusted:
+                return True
+            trusted.append(widgetId)
+        elif widgetId in trusted:
+            trusted.remove(widgetId)
+        else:
+            return False
+        self.store.save()
+        self._refresh_direct_im()
+        self.changed.emit()
+        return True
+
     def _settings_changed_externally(self, keys, invalid):
         # Store.save() already merged the external values into memory.
         self.toast.emit('settings.json 无法解析，已另存为 settings.external-invalid.json' if invalid and not keys
                         else 'settings.json 在 Umeko 外被修改，已读入这些修改')
+        if 'trustedDirectImWidgets' in keys:
+            self._refresh_direct_im()
         if 'desktop' in keys and (pool := getattr(self, '_pool', None)):
             pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self.changed.emit()

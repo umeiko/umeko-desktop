@@ -61,6 +61,27 @@ class ImWidgetChannelTests(unittest.TestCase):
     def start(self, digit, agent):
         return self.request('start', id=digit * 32, agent=agent, text='Question', sender='Member', group=agent)
 
+    def test_direct_trust_and_channel_routing(self):
+        service = self.service
+        service.m.entries = {'sample': {'lifecycle': 'application', 'permissions': ['sessions.manage']}}
+        service.b.store = SimpleNamespace(data={'trustedDirectImWidgets': 'sample-extra'})
+        args = dict(id='a'*32, agent='release', text='hello', sender='owner', group='inbox',
+                    binding='b'*32, timestamp='123', prompt='hint', replyMode='channel')
+        with self.assertRaises(ValueError):
+            self.channel.request('im.startDirect', args, 'sample')
+        service.b.store.data['trustedDirectImWidgets'] = ['sample']
+        with self.assertRaises(ValueError):
+            self.channel.request('im.startDirect', args, 'sample')
+        service.m.widget_tools = SimpleNamespace(declarations=lambda _: [{'scope': 'channel'}])
+        self.channel.request('im.startDirect', args, 'sample')
+        record, text = service.started[-1]
+        self.assertTrue(text.startswith('【IM 私聊】\nhint\n'))
+        self.assertTrue(self.channel.is_direct(record))
+        self.assertNotIn('IM_reply', self.channel.system_prompt(record))
+        self.assertFalse(self.channel.active[record.key].uses_direct_reply)
+        service.b.store.data.clear()
+        self.assertTrue(self.channel.is_external(record))
+
     def test_ids_follow_the_original_turn_and_return_only_the_final_reply(self):
         self.assertEqual(self.start('a', 'release')['state'], 'running')
         self.assertEqual(self.start('b', 'release')['state'], 'busy')

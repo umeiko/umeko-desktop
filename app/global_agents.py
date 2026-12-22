@@ -988,8 +988,10 @@ class GlobalAgents(QObject):
                          'Use status="progress" for interim updates only. Respect user approvals.', True)
             result = {'status':'accepted','requestId':identifier}
             if self.im_channel.track_dispatch(caller, identifier):
+                run = self.im_channel.active[caller.key]
+                progress = 'IM_reply(progress=true)' if run.uses_direct_reply else 'private channel'
                 result['next'] = ('The result will resume this IM turn automatically. Send an optional '
-                                  'IM_reply(progress=true) update and yield. Do not poll or dispatch again.')
+                                  f'{progress} update and yield. Do not poll or dispatch again.')
             self.changed()
             return result
         if operation=='reply':

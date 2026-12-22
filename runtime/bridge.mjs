@@ -181,8 +181,9 @@ let remoteWaitStop = new AbortController();
 const isExternalImTurn = () => Boolean(config?.imChannel || (executing && !currentRun?.cancelled && currentRun?.imExternal));
 const activeChannelTurn = tool => {
   if (!executing || currentRun?.cancelled || !currentRun?.imTurn || !currentRun.imInteractive) return "";
-  if (tool && (tool.name === "IM_reply") !== Boolean(currentRun.directImPrompt)) return "";
-  return currentRun.imTurn;
+  if (!tool) return currentRun.imTurn;
+  if (tool.name === "IM_reply") return currentRun.imDirectReply ? currentRun.imTurn : "";
+  return currentRun.imWidget && tool.widget === currentRun.imWidget ? currentRun.imTurn : "";
 };
 let pendingMemberModel;
 let windowsSandbox;

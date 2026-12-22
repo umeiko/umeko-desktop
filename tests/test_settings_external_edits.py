@@ -41,6 +41,15 @@ class ExternalSettingsEditTests(unittest.TestCase):
         change(data)
         (self.directory / 'settings.json').write_text(json.dumps(data, indent=2), encoding='utf-8')
 
+    def test_trust_requires_a_list_of_exact_ids(self):
+        self.edit(lambda data: data.update(trustedDirectImWidgets=['sample', 'sample', 'Bad', '../x', 1]))
+        self.store.save()
+        self.assertEqual(self.store.data['trustedDirectImWidgets'], ['sample'])
+        self.edit(lambda data: data.update(trustedDirectImWidgets='sample-extra'))
+        with self.assertLogs(level='WARNING'):
+            self.store.save()
+        self.assertEqual(self.store.data['trustedDirectImWidgets'], [])
+
     def test_save_keeps_an_external_edit_and_the_in_memory_change(self):
         self.edit(lambda data: data['pluginSessionProfiles']['session-task-service']['tasks'].update(model='test-model-b'))
         self.store.data['ui']['sidebarWidth'] = 300

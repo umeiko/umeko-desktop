@@ -7,7 +7,7 @@ import re
 import uuid
 from time import monotonic
 
-from .im_media import MAX_FILES, receive_attachments, reply_paths
+from .im_media import DIRECT_WIDGET_ID, MAX_FILES, receive_attachments, reply_paths
 from .pi_sessions import SessionState
 
 
@@ -21,7 +21,7 @@ OPERATIONS.update({
     'im.steer': 'steer', 'im.cancel': 'cancel', 'im.sent': 'sent',
 })
 WIDGET_ID = 'welink-cli'
-DIRECT_WIDGET_ID = 'im-bot'
+TRUSTED_DIRECT_PROMPT = '这是来自用户已授权 IM 私聊的回合，请通过当前插件提供的私聊回复工具发送进展与最终答复；需要委派其他桌面会话时可通过 super_agent 派发，完成后结果会自动交回当前私聊。'
 DIRECT_CHANNELS = {'weixin': '微信', 'feishu': '飞书', 'qqbot': 'QQ', 'custom': '第三方 IM'}
 MAX_RUNS = 128
 MAX_CHANNELS = 32
@@ -67,6 +67,8 @@ class Turn:
     id: str = ''
     group: str = ''
     interactive: bool = False
+    direct: bool = False
+    uses_direct_reply: bool = False
     channel: str = ''
     steering: dict = field(default_factory=dict)
     widget: str = ''
@@ -100,15 +102,28 @@ class ImWidgetChannel:
     def turn_metadata(self, run):
         direct = self.is_direct(run.record)
         fields = dict(imTurn=run.id, imExternal=not direct, imInteractive=run.interactive,
-                      imWidget=run.widget, imDirectReply=direct)
+                      imWidget=run.widget, imDirectReply=run.uses_direct_reply)
         if direct:
             fields['directImPrompt'] = self.system_prompt(run.record)
         return fields
 
+    def is_trusted_direct_widget(self, widget):
+        entries = getattr(getattr(self.agents, 'm', None), 'entries', None)
+        if widget == DIRECT_WIDGET_ID:
+            return entries is None or entries.get(widget, {}).get('builtin') is True
+        store = getattr(getattr(self.agents, 'b', None), 'store', None)
+        trusted = (store.data if store else {}).get('trustedDirectImWidgets', ())
+        if not isinstance(trusted, (list, tuple)) or widget not in trusted:
+            return False
+        if entries is None:
+            return True
+        entry = entries.get(widget, {})
+        return entry.get('lifecycle') == 'application' and 'sessions.manage' in entry.get('permissions', ())
+
     def is_direct(self, record):
         # Channel identity comes from the host, never from the sender or message text.
         run = self.active.get(record.key)
-        return bool(run and run.record is record and run.widget == DIRECT_WIDGET_ID
+        return bool(run and run.record is record and run.direct and self.is_trusted_direct_widget(run.widget)
                     and self.agents.records.get(record.global_agent) is record)
 
     def track_dispatch(self, record, request_id):
@@ -135,6 +150,9 @@ class ImWidgetChannel:
         instruction += (f'{remaining} more result(s) pending. Use IM_reply(progress=true) '
                         'only for a useful update and yield.' if remaining else
                         'Deliver the result to the original user now using IM_reply.')
+        if not run.uses_direct_reply:
+            instruction = instruction.replace('IM_reply(progress=true)', 'the private channel progress tool').replace(
+                'IM_reply', 'the private channel reply tool')
         notification['message'] = (instruction + '\n' + notification['message'])[:8000]
         if not self.agents.b._command_pi('widget-notify', run.record, notification=notification,
                                          **self.turn_metadata(run)):
@@ -172,6 +190,8 @@ class ImWidgetChannel:
     def system_prompt(self, record):
         if not self.is_direct(record):
             return ''
+        if not self.active[record.key].uses_direct_reply:
+            return '\n' + TRUSTED_DIRECT_PROMPT
         channel = self.active[record.key].channel
         return '\n' + DIRECT_PROMPT.replace('微信', DIRECT_CHANNELS[channel])
 
@@ -198,6 +218,8 @@ class ImWidgetChannel:
             'sent': {'deliveryId', 'ok', 'error'},
         }.get(action, set()) | {'id'}
         if action == 'startDirect':
+            if widget != DIRECT_WIDGET_ID:
+                fields.update({'prompt', 'replyMode'}.intersection(arguments))
             fields.update({'attachments', 'channel'}.intersection(arguments))
         request_id = arguments.get('id')
         if set(arguments) != fields or not isinstance(request_id, str) or not TURN_ID.fullmatch(request_id):
@@ -210,7 +232,7 @@ class ImWidgetChannel:
         if action == 'steer':
             return self.steer(run, arguments)
         if action == 'sent':
-            if widget == DIRECT_WIDGET_ID:
+            if run and run.uses_direct_reply:
                 self.acknowledge(run, arguments)
             return {}  # Other installed Widgets retain their old acknowledgement protocol.
         if run is None:
@@ -220,7 +242,7 @@ class ImWidgetChannel:
         return run.result()
 
     def send_reply(self, record, arguments, reply):
-        if not self.is_direct(record) or self.active[record.key].waiting:
+        if not self.is_direct(record) or self.active[record.key].waiting or not self.active[record.key].uses_direct_reply:
             return {'ok': False, 'error': '当前没有可回复的 IM 私聊。'}
         if not isinstance(arguments, dict) or set(arguments) - {'text', 'items', 'progress'}:
             return {'ok': False, 'error': 'IM_reply 只接受 text、items 和 progress 参数。'}
@@ -240,7 +262,7 @@ class ImWidgetChannel:
             except (OSError, RuntimeError):
                 return {'ok': False, 'error': '附件不存在或无法读取。'}
         run.deliveries[delivery] = (monotonic() + 70, reply)
-        self.agents.m.send(DIRECT_WIDGET_ID, {'operation': 'event', 'arguments': {
+        self.agents.m.send(run.widget, {'operation': 'event', 'arguments': {
             'name': 'imbot.reply', 'data': data}})
         return None  # The tool completes when the worker acknowledges this specific delivery.
 
@@ -321,11 +343,19 @@ class ImWidgetChannel:
         service = self.agents
         self.require_active()
         direct = action == 'startDirect'
-        channel = arguments.get('channel', 'weixin') if direct else ''
+        channel = arguments.get('channel', 'weixin' if widget == DIRECT_WIDGET_ID else 'custom') if direct else ''
         if direct and (not isinstance(channel, str) or channel not in DIRECT_CHANNELS):
             raise ValueError('Invalid IM channel')
-        if direct != (widget == DIRECT_WIDGET_ID):
+        if (direct and not self.is_trusted_direct_widget(widget)) or (not direct and widget == DIRECT_WIDGET_ID):
             raise ValueError('Invalid IM direct chat source')
+        uses_direct_reply = direct
+        if direct and widget != DIRECT_WIDGET_ID:
+            registry = getattr(service.m, 'widget_tools', None)
+            has_channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(widget))
+            mode = arguments.get('replyMode', 'channel' if has_channel else 'im_reply')
+            if mode not in ('channel', 'im_reply') or mode == 'channel' and not has_channel:
+                raise ValueError('Invalid IM reply mode')
+            uses_direct_reply = mode == 'im_reply'
         interactive = action != 'start'
         agent = service.text(arguments, 'agent', 80)
         group = service.text(arguments, 'group', 120)
@@ -348,9 +378,11 @@ class ImWidgetChannel:
             if record is None:
                 return {'state': 'busy'}
             if direct:
-                if channel == 'weixin':
+                if widget == DIRECT_WIDGET_ID and channel == 'weixin':
                     self.link(agent, binding)
                 prompt = f'【IMBot · {DIRECT_CHANNELS[channel]}私聊】这是来自用户 IM 的消息，只有调用 IM_reply，用户才能收到回复。'
+                if not uses_direct_reply:
+                    prompt = '【IM 私聊】' + ('\n' + hint if hint else '')
             else:
                 prompt = '【外部群聊】' + ('\n' + hint if hint else '')
         else:
@@ -370,8 +402,9 @@ class ImWidgetChannel:
         content = f'{prompt}\n{payload}' if direct else f'{prompt}\n{CHANNEL_NOTE}\n{payload}'
         images = []
         if direct and 'attachments' in arguments:
-            content, images = receive_attachments(service.m, record, request_id, arguments['attachments'], content)
-        run = Turn(record, monotonic(), id=request_id, group=group, interactive=interactive, widget=widget, channel=channel)
+            content, images = receive_attachments(service.m, record, request_id, arguments['attachments'], content, widget=widget)
+        run = Turn(record, monotonic(), id=request_id, group=group, interactive=interactive, widget=widget,
+                   channel=channel, direct=direct, uses_direct_reply=uses_direct_reply)
         self.runs[request_id] = self.active[record.key] = run
         try:
             if interactive:
@@ -399,12 +432,12 @@ class ImWidgetChannel:
         text = self.payload(run.group, arguments, True)
         run.steering[input_id] = 'pending'
         self.agents.b._pool.write(run.record, {'type': 'im-steer', 'turn': run.id, 'messageId': input_id,
-                                              'text': '【外部群聊追加消息】\n' + text})
+                                              'text': ('【IM 私聊追加消息】\n' if run.direct else '【外部群聊追加消息】\n') + text})
         return {'state': 'pending'}
 
     def finish(self, run, state, error=''):
         self.active.pop(run.record.key, None)
-        if run.interactive and not run.record.im_channel and run.widget != DIRECT_WIDGET_ID:
+        if run.interactive and not run.direct and not run.record.im_channel:
             # The next private or group turn needs its own tool scope.
             run.record.stale = True
         run.state, run.error = state, error
@@ -480,7 +513,7 @@ class ImWidgetChannel:
                 # A Pi generation has ended, but the original IM exchange has
                 # not. The transport keeps polling this exact turn.
                 run.waiting = True
-            elif run.widget == DIRECT_WIDGET_ID and not run.delivered:
+            elif run.uses_direct_reply and not run.delivered:
                 self.finish(run, 'failed', '未收到 IM_reply 的发送确认。')
             elif run.interactive or run.reply:
                 self.finish(run, 'completed')

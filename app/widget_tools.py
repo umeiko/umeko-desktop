@@ -127,14 +127,24 @@ class WidgetTools:
     def active(self, record=None, *, agent=''):
         return self._available(record, agent=agent)
 
+    def _enabled(self, widget):
+        sandbox = getattr(self.manager.b, 'windowsSandbox', None)
+        return self.manager.enabled(widget) and not (sandbox and sandbox.state['enabled']
+            and 'process.execute' in self.manager.entries[widget].get('permissions', []))
+
     def runtime_tools(self, record):
         tools = self.active(record)
         # Register once on the main Pi instance, even if the bot links later.
         # Pi exposes IM_reply only for a verified IM turn. call() checks the
         # actual worker, binding and turn again at delivery time.
-        if (record.global_agent and not record.im_channel and not record.agent_task_id
-                and DIRECT_REPLY_TOOL not in tools):
-            tools.append(DIRECT_REPLY_TOOL)
+        if record.global_agent and not getattr(record, 'im_channel', '') and not getattr(record, 'agent_task_id', None):
+            if DIRECT_REPLY_TOOL not in tools:
+                tools.append(DIRECT_REPLY_TOOL)
+            trusted = getattr(self.manager.global_agents.im_channel, 'is_trusted_direct_widget', lambda _: False)
+            for tool in self.catalog():
+                widget = tool['widget']
+                if (tool['scope'] == 'channel' and tool not in tools and self._enabled(widget) and trusted(widget)):
+                    tools.append(tool)
         return tools
 
     def configurable(self, record):
@@ -145,15 +155,18 @@ class WidgetTools:
         identifier = record.global_agent if record else agent
         run = bus.im_channel.active.get(record.key) if record else None
         group_runs = getattr(getattr(bus, 'group_chat', None), 'active', ())
-        private = (not run or run.widget == DIRECT_WIDGET_ID) and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
+        is_direct = getattr(bus.im_channel, 'is_direct', lambda _: run.widget == DIRECT_WIDGET_ID)
+        private = (not run or is_direct(record)) and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
                                               or getattr(record, 'agent_task_id', None)))
-        sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         tools = []
+        if (run and run.record is record and getattr(run, 'interactive', False)
+                and getattr(run, 'uses_direct_reply', run.widget == DIRECT_WIDGET_ID)
+                and bus.active and identifier in bus.agents and self._enabled(run.widget)
+                and self.manager.workers.get(run.widget, {}).get('ready')):
+            tools.append(DIRECT_REPLY_TOOL)
         for tool in self.catalog():
             widget = tool['widget']
-            if not self.manager.enabled(widget):
-                continue
-            if sandbox is not None and sandbox.state['enabled'] and 'process.execute' in self.manager.entries[widget].get('permissions', []):
+            if tool is DIRECT_REPLY_TOOL or not self._enabled(widget):
                 continue
             scope = tool['scope']
             if scope == 'global' and identifier:
