@@ -785,6 +785,7 @@ class LocalServer:
             raise ValueError("内核通道仅允许本机访问；代理服务只支持本机或局域网监听")
         self.gateway, self.token, self.private = gateway, token, private
         self.cowork_web_route = None
+        self.cowork_web_tunnel = None
         self.study_tools_route = None
         self.host, self.authenticator = host, authenticator
         self.closed = False
@@ -849,6 +850,14 @@ class LocalServer:
                 if owner.authenticator:
                     return owner.authenticator(supplied)
                 return bool(supplied) and hmac.compare_digest(supplied.encode("utf-8"), owner.token.encode("utf-8"))
+
+            def do_CONNECT(self):
+                self.close_connection = True
+                if not owner.private or not owner.cowork_web_tunnel or self.headers.get("Origin"):
+                    return self.send_error(404)
+                if not self.authorized():
+                    return self.send_error(401)
+                owner.cowork_web_tunnel(self)
 
             def do_GET(self):
                 if not self.authorized():

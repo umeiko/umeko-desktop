@@ -1,14 +1,16 @@
-"""Desktop-owned proxy settings for Cowork web requests and connection tests."""
+"""Shared network settings for Coding, Cowork, subagents and connection tests."""
 from __future__ import annotations
 
 import json
+import os
+import re
 import secrets
 import subprocess
 import sys
 from collections import OrderedDict
 from threading import Lock
 from time import monotonic
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from PySide6.QtCore import QLockFile, QObject, Property, QUrl, Signal, Slot
@@ -19,9 +21,12 @@ from umeko_provider_sdk.network import validate_ca_file
 from .pi_runtime import CREATE_NO_WINDOW, node_environment, node_executable
 from .platform_support import shared_app_directory
 from .storage import protect
+from .web_proxy_auth import WindowsProxyTunnels
 
-_DEFAULTS = {'mode': 'system', 'proxy': '', 'caFile': '', 'username': '', 'credential': ''}
+_DEFAULTS = {'mode': 'system', 'proxy': '', 'caFile': '', 'username': '', 'credential': '', 'proxyAuth': 'auto'}
 _PROXY_SCHEMES = {'http', 'https', 'socks5', 'socks5h'}
+WINDOWS_AUTH = ('ntlm', 'negotiate')
+_NETWORK_KEYS = {'mode', 'proxy', 'username', 'password', 'clearPassword', 'proxyAuth'}
 _PDF_ROUTES = {'proxy-ip', 'proxy-dns', 'direct'}
 _TOOL_PREFERENCES = {'proxyDns': ('desktop', 'proxy', 'local'), 'search': ('auto', 'web', 'papers')}
 
@@ -37,8 +42,31 @@ def _endpoint(value, schemes):
     if port == 0 or parsed.path not in ('', '/') or parsed.query or parsed.fragment:
         raise ValueError('请输入协议、主机和端口 / Supply a scheme, hostname and port')
     address = f'[{hostname}]' if ':' in hostname else hostname.encode('idna').decode()
+    if not re.fullmatch(r'[a-zA-Z0-9._:\[\]-]+', address):
+        raise ValueError('代理地址无效 / Invalid proxy address')
     default = {'http': 80, 'https': 443, 'socks5': 1080, 'socks5h': 1080}[parsed.scheme]
     return f'{parsed.scheme}://{address}' + (f':{port}' if port and port != default else '')
+
+
+def parse_proxy(value):
+    """Accept a bare host or userinfo and separate secrets before storage."""
+    if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 32 for c in value):
+        raise ValueError('代理地址无效 / Invalid proxy address')
+    raw = value.strip()
+    if '://' not in raw:
+        raw = 'http://' + raw
+    try:
+        parsed = urlsplit(raw)
+        endpoint = _endpoint(parsed.scheme + '://' + parsed.netloc.rsplit('@', 1)[-1], _PROXY_SCHEMES)
+        if parsed.path not in ('', '/') or parsed.query or parsed.fragment:
+            raise ValueError()
+        username = unquote(parsed.username or '', errors='strict')
+        password = unquote(parsed.password or '', errors='strict')
+        if parsed.username is not None and not username:
+            raise ValueError()
+        return endpoint, username, password
+    except (ValueError, UnicodeError):
+        raise ValueError('代理地址无效，特殊字符请使用 URL 编码 / Invalid proxy address. URL-encode special characters') from None
 
 
 def _target(value):
@@ -72,11 +100,7 @@ def system_web_proxy(url):
         return ''
     address = env.get(target.scheme) or env.get('all')
     if address:
-        address = address if '://' in address else 'http://' + address
-        proxy = urlsplit(address)
-        if proxy.scheme not in _PROXY_SCHEMES or not proxy.hostname or proxy.path not in ('', '/') or proxy.query or proxy.fragment:
-            raise ValueError('Unsupported proxy environment setting')
-        return address
+        return _add_credentials(*parse_proxy(address))
     if sys.platform == 'darwin':
         from .cowork_macos_proxy import macos_web_proxy
         route = macos_web_proxy(url)
@@ -93,6 +117,7 @@ def system_web_proxy(url):
 
 class CoworkWeb(QObject):
     changed = Signal()
+    preferencesChanged = Signal()
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -102,11 +127,15 @@ class CoworkWeb(QObject):
         self.coding_scope = secrets.token_urlsafe(32)
         self._probe = None
         self._probe_result = {}
-        self._saved = self._preferences(self.b.store.data.get('coworkWebNetwork', {}))
+        self._legacy = self._preferences(self.b.store.data.get('coworkWebNetwork', {}))
         self._secrets = {}
+        self._secret_lock = Lock()
+        self._tunnels = WindowsProxyTunnels()
         self._pdf_routes = OrderedDict()
         self._pdf_routes_lock = Lock()
-        self._tool_preferences_file = shared_app_directory().resolve() / 'cowork-web-tools.json'
+        root = self.b.store.directory if os.environ.get('UMEKO_DATA_DIR') else shared_app_directory()
+        self._tool_preferences_file = root.resolve() / 'cowork-web-tools.json'
+        self.b.private_server.cowork_web_tunnel = self._tunnels.serve
         self.b.jobDone.connect(self._finished)
         self.b.private_server.cowork_web_route = self.route
 
@@ -118,11 +147,21 @@ class CoworkWeb(QObject):
             'proxyDns': raw.get('proxyDns') is True,
         }
 
-    @Property('QVariantMap', notify=changed)
+    @Property('QVariantMap', notify=preferencesChanged)
     def settings(self):
-        return {key: value for key, value in self._saved.items() if key != 'credential'} | {
-            'hasPassword': bool(self._saved['credential']),
+        saved, tools = self._read()
+        return {key: value for key, value in saved.items() if key != 'credential'} | {
+            'hasPassword': bool(saved['credential']), 'windowsAuth': sys.platform == 'win32',
+            'search': tools['search'], 'proxyDns': self._effective_dns(saved, tools),
         }
+
+    @Slot(str, result='QVariantMap')
+    def splitProxy(self, raw):
+        try:
+            proxy, username, password = parse_proxy(raw)
+            return {'proxy': proxy, 'username': username, 'password': password}
+        except ValueError:
+            return {}
 
     @Property(bool, notify=changed)
     def testing(self):
@@ -132,49 +171,115 @@ class CoworkWeb(QObject):
     def result(self):
         return self._probe_result
 
-    def _draft(self, raw):
-        value = json.loads(raw)
-        mode = value.get('mode', 'system')
+    @staticmethod
+    def _effective_dns(value, tools):
+        return value['proxyDns'] if tools['proxyDns'] == 'desktop' else tools['proxyDns'] == 'proxy'
+
+    def _draft(self, raw, saved):
+        if not isinstance(raw, dict):
+            raise ValueError('Invalid proxy settings')
+        mode = raw.get('mode', 'custom' if 'proxy' in raw else saved['mode'])
         if mode not in ('system', 'custom', 'direct'):
             raise ValueError('请选择代理模式 / Select a proxy mode')
-        proxy = _endpoint(value.get('proxy', '').strip(), _PROXY_SCHEMES) if mode == 'custom' else ''
-        username, password = value.get('username', '').strip(), value.get('password', '')
-        if not isinstance(password, str) or len(username) > 255 or len(password) > 1024:
-            raise ValueError('代理凭据无效 / Invalid proxy credentials')
-        if mode != 'custom':
-            username = password = ''
-        if not username and password:
-            raise ValueError('请填写代理用户名 / Enter the proxy username')
-        ca_file = validate_ca_file(value.get('caFile', ''))
-        keep = (proxy and username and proxy == self._saved['proxy'] and username == self._saved['username']
-                and value.get('clearPassword') is not True)
+        auth = raw.get('proxyAuth', saved['proxyAuth'] if mode == saved['mode'] else 'auto')
+        if auth not in ('auto', 'basic', *WINDOWS_AUTH) or auth in WINDOWS_AUTH and sys.platform != 'win32':
+            raise ValueError('请选择可用的代理认证方式 / Unsupported proxy authentication method')
+        proxy = username = password = ''
+        if mode == 'custom':
+            proxy, embedded, secret = parse_proxy(raw.get('proxy', saved['proxy']))
+            same = proxy == saved['proxy']
+            username = embedded or raw.get('username', saved['username'] if same else '')
+            password = secret if embedded else raw.get('password', '')
+            if not same and 'proxyAuth' not in raw:
+                auth = 'auto'
+            if not isinstance(username, str) or not isinstance(password, str) or len(username) > 255 or len(password) > 1024:
+                raise ValueError('代理凭据无效 / Invalid proxy credentials')
+            username = username.strip()
+            if ':' in username or any(ord(c) < 32 for c in username + password) or not username and password:
+                raise ValueError('请检查代理用户名和密码 / Check the proxy username and password')
+            if auth in WINDOWS_AUTH and not proxy.startswith(('http://', 'https://')):
+                raise ValueError('Windows 认证仅适用于 HTTP(S) 代理 / Windows authentication requires HTTP(S)')
+        elif raw.get('username') or raw.get('password') or raw.get('proxy'):
+            raise ValueError('指定账号请使用手动代理 / Use a manual proxy for explicit credentials')
+        if mode == 'direct':
+            auth = 'auto'
+        ca_file = validate_ca_file(raw['caFile']) if 'caFile' in raw else saved['caFile']
+        keep = (proxy and username and proxy == saved['proxy'] and username == saved['username']
+                and raw.get('clearPassword') is not True)
         return {'mode': mode, 'proxy': proxy, 'caFile': ca_file, 'username': username,
-                'credential': self._saved['credential'] if keep else '',
-                'proxyDns': value.get('proxyDns') is True}, password
+                'credential': saved['credential'] if keep else '', 'proxyAuth': auth,
+                'proxyDns': raw.get('proxyDns', saved['proxyDns']) is True}, password
+
+    def _read(self):
+        defaults = {key: choices[0] for key, choices in _TOOL_PREFERENCES.items()}
+        path = self._tool_preferences_file
+        try:
+            if path.resolve() != path or path.stat().st_size > 64 * 1024:
+                raise ValueError('Invalid web settings file')
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError('Invalid web settings file')
+        defaults.update({key: value for key, value in data.items()
+                         if key in _TOOL_PREFERENCES and value in _TOOL_PREFERENCES[key]})
+        return self._preferences(data.get('network', self._legacy)), defaults
+
+    @staticmethod
+    def _check_revision(saved, tools, expected=None):
+        # Scoped to this desktop process. A concurrent UI edit invalidates an
+        # agent's probe so credentials cannot be rebound to another endpoint.
+        current = str(hash(tuple(sorted(saved.items())) + tuple(sorted(tools.items()))))
+        if expected is not None and expected != current:
+            raise ValueError('Web settings changed during testing')
+        return current
+
+    def _store(self, changes, *, desktop=False, revision=None):
+        path = self._tool_preferences_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(path.with_suffix('.lock')))
+        if not lock.tryLock(200):
+            raise ValueError('联网设置正在使用，请稍后重试 / Web settings are busy')
+        try:
+            previous, tools = self._read()
+            self._check_revision(previous, tools, revision)
+            if desktop:
+                value, password = self._draft(changes, previous)
+                next_tools = {'proxyDns': 'desktop', 'search': changes.get('search', tools['search'])}
+            else:
+                value, password = self._draft({k: v for k, v in changes.items() if k in _NETWORK_KEYS}, previous)
+                next_tools = {**tools, **{k: v for k, v in changes.items() if k in _TOOL_PREFERENCES}}
+            if any(v not in _TOOL_PREFERENCES[k] for k, v in next_tools.items()):
+                raise ValueError('Invalid web tool preferences')
+            if password:
+                with self._secret_lock:
+                    credential = value['credential']
+                    if not credential or self._secrets.get(credential) != password:
+                        credential = protect(password)
+                        self._secrets = {credential: password}
+                    value['credential'] = credential
+            if value != previous or tools != next_tools:
+                temporary = path.with_suffix('.tmp')
+                if path.resolve() != path or temporary.resolve() != temporary:
+                    raise ValueError('The web settings file is redirected')
+                temporary.write_text(json.dumps({**next_tools, 'network': value}), encoding='utf-8')
+                temporary.replace(path)
+                if not value['credential']:
+                    with self._secret_lock:
+                        self._secrets.clear()
+                self.preferencesChanged.emit()
+            return self._public(value, next_tools)
+        finally:
+            lock.unlock()
 
     @Slot(str, result=bool)
     def save(self, raw):
         try:
-            value, password = self._draft(raw)
-            if password:
-                credential = self.b.store._protect_secret('cowork-web-proxy', password)
-                self._secrets = {credential: password}
-                value['credential'] = credential
-            old = self.b.store.data.get('coworkWebNetwork')
-            self.b.store.data['coworkWebNetwork'] = value
-            try:
-                self.b.store.save()
-            except (OSError, RuntimeError):
-                if old is None:
-                    self.b.store.data.pop('coworkWebNetwork', None)
-                else:
-                    self.b.store.data['coworkWebNetwork'] = old
-                raise
+            self._store(json.loads(raw), desktop=True)
         except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as error:
             self._probe_result = {'ok': False, 'stage': 'settings', 'message': str(error)[:250]}
             self.changed.emit()
             return False
-        self._saved = value
         self._probe_result = {}
         self.changed.emit()
         return True
@@ -199,79 +304,61 @@ class CoworkWeb(QObject):
                 self._pdf_routes.move_to_end(key)
         return {'pdfRouteKey': key, 'preferredPdfRoute': saved[0] if saved else ''}
 
-    def _agent_preferences(self, changes):
-        if not isinstance(changes, dict) or any(key not in _TOOL_PREFERENCES or value not in _TOOL_PREFERENCES[key]
-                                                for key, value in changes.items()):
-            return {'ok': False, 'message': 'Invalid web tool preferences'}
-        path = self._tool_preferences_file
-        if not changes:
-            return {'ok': True, 'toolPreferences': self._read_agent_preferences()}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = QLockFile(str(path.with_suffix('.lock')))
-        if not lock.tryLock(2500):
-            return {'ok': False, 'message': 'The global web settings are in use. Retry in a moment'}
-        try:
-            previous = self._read_agent_preferences()
-            values = {**previous, **changes}
-            if values != previous:
-                temporary = path.with_suffix('.tmp')
-                if path.resolve() != path or temporary.resolve() != temporary:
-                    return {'ok': False, 'message': 'The web settings file is redirected'}
-                temporary.write_text(json.dumps(values), encoding='utf-8')
-                temporary.replace(path)
-            return {'ok': True, 'toolPreferences': values}
-        finally:
-            lock.unlock()
-
-    def _read_agent_preferences(self):
-        defaults = {key: choices[0] for key, choices in _TOOL_PREFERENCES.items()}
-        path = self._tool_preferences_file
-        try:
-            if path.resolve() == path and path.stat().st_size <= 4096:
-                saved = json.loads(path.read_text(encoding='utf-8'))
-                if isinstance(saved, dict):
-                    defaults.update({key: value for key, value in saved.items()
-                                     if key in _TOOL_PREFERENCES and value in _TOOL_PREFERENCES[key]})
-        except (OSError, ValueError, RuntimeError):
-            pass
-        return defaults
+    def _public(self, value, tools):
+        return {**tools, 'mode': value['mode'], 'proxy': value['proxy'], 'proxyAuth': value['proxyAuth'],
+                'hasProxyCredentials': bool(value['username']), 'windowsAuth': sys.platform == 'win32',
+                'effectiveProxyDns': self._effective_dns(value, tools), 'revision': self._check_revision(value, tools)}
 
     def route(self, body):
         if not isinstance(body, dict) or not isinstance(body.get('scope'), str):
             return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Invalid Cowork network scope'}
         token = body['scope']
         probe = self._probe
-        if probe and token == probe[0]:
-            value, password = probe[1:3]
-        elif token == self.coding_scope or (token == self.scope and self.b.store.data['desktop'].get('coworkEnabled')):
-            value, password = self._saved, ''
-            if 'toolPreferences' in body:
-                try:
-                    return self._agent_preferences(body['toolPreferences'])
-                except (OSError, RuntimeError):
-                    return {'ok': False, 'message': 'Could not save the global web tool settings'}
-        else:
-            return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Cowork network scope is unavailable'}
         try:
+            if probe and token == probe[0]:
+                value, password = probe[1:3]
+            elif token == self.coding_scope or (token == self.scope and self.b.store.data['desktop'].get('coworkEnabled')):
+                saved, tools = self._read()
+                if 'toolPreferences' in body:
+                    changes = body['toolPreferences']
+                    if not isinstance(changes, dict) or changes.keys() - _NETWORK_KEYS - _TOOL_PREFERENCES.keys():
+                        raise ValueError()
+                    public = self._store(changes, revision=body.get('revision')) if changes else self._public(saved, tools)
+                    return {'ok': True, 'toolPreferences': public}
+                draft = body.get('probeSettings', {})
+                if not isinstance(draft, dict) or draft.keys() - _NETWORK_KEYS:
+                    raise ValueError()
+                self._check_revision(saved, tools, body.get('revision'))
+                value, password = self._draft(draft, saved) if draft else (saved, '')
+                value['proxyDns'] = self._effective_dns(value, tools)
+            else:
+                return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Cowork network scope is unavailable'}
             url = body.get('url')
             target = _target(url)
-            mode = value['mode']
+            mode, auth = value['mode'], value['proxyAuth']
             route = ''
             if mode == 'system':
                 route = system_web_proxy(url)
             elif mode == 'custom':
                 credential = value['credential']
                 if credential and not password:
-                    if credential not in self._secrets:
-                        self._secrets = {credential: protect(credential, True)}
-                    password = self._secrets[credential]
+                    with self._secret_lock:
+                        if credential not in self._secrets:
+                            self._secrets = {credential: protect(credential, True)}
+                        password = self._secrets[credential]
                 route = _add_credentials(value['proxy'], value['username'], password)
-            result = {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode,
+            result = {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode, 'proxyAuth': auth,
+                      'hasProxyCredentials': bool(route and urlsplit(route).username),
                       'proxyDns': mode != 'direct' and value['proxyDns']}
-            if mode == 'system' and route and token == self.scope and 'pdfRoute' in body:
+            if route and auth in WINDOWS_AUTH:
+                if sys.platform != 'win32' or urlsplit(route).scheme not in ('http', 'https'):
+                    raise ValueError()
+                result['proxy'] = parse_proxy(route)[0]
+                result['tunnelKey'] = self._tunnels.issue(target, route, auth, value['caFile'])
+            elif mode == 'system' and route and token == self.scope and 'pdfRoute' in body:
                 result.update(self._pdf_route_preference(body, target, route, value['caFile']))
             return result
-        except (ValueError, OSError, RuntimeError):
+        except (ValueError, TypeError, OSError, RuntimeError):
             # Proxy URLs and credentials may be embedded in native errors.
             return {'ok': False, 'code': 'PROXY_CONFIG', 'message': 'Unable to resolve the configured proxy. Check the system proxy, PAC and credentials.'}
 
@@ -281,7 +368,9 @@ class CoworkWeb(QObject):
             return
         try:
             _target(url)
-            value, password = self._draft(raw) if raw else (self._saved, '')
+            saved, tools = self._read()
+            value, password = (self._draft(json.loads(raw), saved) if raw else
+                               ({**saved, 'proxyDns': self._effective_dns(saved, tools)}, ''))
         except (TypeError, ValueError, OSError, AttributeError) as error:
             self._probe_result = {'ok': False, 'stage': 'settings', 'message': str(error)[:250]}
             self.changed.emit()

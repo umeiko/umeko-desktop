@@ -144,6 +144,20 @@ def test():
             click('settingsTab_11')
             click('openCoworkWebNetwork')
             assert find('coworkWebProxyMode').property('currentIndex') == 0
+            web = cowork.webNetwork
+            method = 'ntlm' if sys.platform == 'win32' else 'auto'
+            assert web.route({'scope': web.coding_scope, 'toolPreferences': {
+                'proxy': 'proxy.test:8080', 'proxyAuth': method, 'search': 'papers'}})['ok']
+            wait(lambda: find('coworkWebProxyMode').property('currentIndex') == 1, 'live agent proxy')
+            assert find('coworkWebProxyAuth').property('currentIndex') == (2 if method == 'ntlm' else 0)
+            assert find('coworkWebSearch').property('currentIndex') == 2
+            address = find('coworkWebProxyAddress')
+            address.setProperty('text', r'TEST\agent:fake%40pass@proxy.test:8080')
+            address.editingFinished.emit()
+            assert address.property('text') == 'http://proxy.test:8080'
+            assert find('coworkWebProxyUser').property('text') == r'TEST\agent'
+            assert find('coworkWebProxyPassword').property('text') == 'fake@pass'
+            find('coworkWebProxyMode').setProperty('currentIndex', 0)
             click('coworkWebProxyDns')
             find('coworkWebProxyMode').setProperty('currentIndex', 2)
             find('coworkWebProbeUrl').setProperty('text', 'https://127.0.0.1')
@@ -153,6 +167,7 @@ def test():
             click('coworkWebSave')
             assert cowork.webNetwork.settings['mode'] == 'direct'
             assert cowork.webNetwork.settings['proxyDns'] is True
+            assert web.route({'scope': web.scope, 'toolPreferences': {}})['toolPreferences']['mode'] == 'direct'
             click('settingsButton')
             ordinary = backend._view
             ordinary.resources['toolCatalog'] = [
