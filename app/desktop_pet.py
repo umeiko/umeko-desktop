@@ -1289,6 +1289,8 @@ class DesktopPet(QObject):
             return
         self._last_interaction = now
         self._last_interaction_kind = kind
+        if kind in ('tap', 'drag') and getattr(self, 'assistant', None) is not None:
+            self.assistant.mark_user_activity()
         if self._rare_idle:
             self._rare_idle = False
             self.changed.emit()

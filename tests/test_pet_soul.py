@@ -449,6 +449,69 @@ class PetSoulIntegrationTests(unittest.TestCase):
             finally:
                 mgr.close()
 
+    def test_idle_keyboard_mouse_overnight_suppresses_late_night_rest_and_empty_room_hooks(self):
+        from datetime import datetime, timedelta
+        from app.pet_assistant import system_idle_seconds
+
+        if os.name == 'nt':
+            live_idle = system_idle_seconds()
+            self.assertIsNotNone(live_idle)
+            self.assertGreaterEqual(live_idle, 0.0)
+
+        self.bind()
+        self.pet.configure({'soulEnabled': True, 'soulHooksEnabled': True, 'soulDnd': False})
+
+        # Simulate user stepped away 2 hours ago; pet is still visible and an unattended background task is running.
+        fake_now_mono = [10_000.0]
+        fake_idle_sec = [7_200.0]
+        self.helper.clock = lambda: fake_now_mono[0]
+        self.helper._idle_seconds = lambda: fake_idle_sec[0]
+        self.helper._last_user_interaction = 1_000.0
+        self.pet._activity = {'state': 'working', 'activeChats': 1, 'activeSubagents': 1}
+        self.assertTrue(self.pet.visible)
+        self.assertFalse(self.helper.is_user_active_recently())
+
+        # Tick every 60s from 23:00 through 04:00 (5 hours overnight) while keyboard/mouse remain idle.
+        self.host._command_pi.reset_mock()
+        t = datetime(2026, 12, 22, 23, 0, 0)
+        for _ in range(300):
+            self.helper._soul_time_tick(now=t)
+            t += timedelta(minutes=1)
+            fake_now_mono[0] += 60.0
+            fake_idle_sec[0] += 60.0
+        self.assertEqual(self.host._command_pi.call_count, 0, 'Overnight idle PC must not emit late-night rest reminders')
+
+        # Even at 06:15, daily_first_greeting must wait until the user is actually back at the keyboard/mouse.
+        self.helper._soul_time_tick(now=datetime(2026, 12, 23, 6, 15, 0))
+        self.assertEqual(self.host._command_pi.call_count, 0)
+
+        # User returns and moves the mouse -> daily_first_greeting fires on the next tick.
+        fake_idle_sec[0] = 2.0
+        self.assertTrue(self.helper.is_user_active_recently())
+        self.helper._soul_time_tick(now=datetime(2026, 12, 23, 8, 30, 0))
+        self.assertEqual(self.host._command_pi.call_count, 1)
+        note = self.host._command_pi.call_args.kwargs['notification']
+        self.assertEqual(note['data']['soulTrigger']['kind'], 'time_hook:daily_first_greeting')
+
+        # Conversely, genuine continuous late-night keyboard/mouse activity (>= 25 min at 01:00) DOES trigger rest care.
+        self.host._command_pi.reset_mock()
+        self.helper.time_hooks.mark_triggered('daily_first_greeting', '2026-12-24')
+        t = datetime(2026, 12, 24, 1, 0, 0)
+        for _ in range(30):
+            fake_idle_sec[0] = 5.0
+            self.helper._soul_time_tick(now=t)
+            t += timedelta(minutes=1)
+            fake_now_mono[0] += 60.0
+        kinds = [c.kwargs['notification']['data']['soulTrigger']['kind'] for c in self.host._command_pi.call_args_list]
+        self.assertIn('late_night_work', kinds)
+
+        # Fallback when OS idle query is unavailable (None): relies on in-app interaction, never pet.visible.
+        self.helper._idle_seconds = lambda: None
+        self.helper._last_user_interaction = fake_now_mono[0] - 600.0
+        self.assertFalse(self.helper.is_user_active_recently())
+        self.helper.mark_user_activity()
+        self.assertTrue(self.helper.is_user_active_recently())
+
 
 if __name__ == '__main__':
     unittest.main()

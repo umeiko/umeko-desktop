@@ -730,8 +730,13 @@ class PetSoul:
             lambda: self._fallback.ingest_hook(event),
         )
 
-    def on_time_tick(self, *, umeko_active_recently: bool, user_typing: bool = False, dnd: bool = False) -> dict[str, Any]:
-        now_ms, hour, day_key = _now_fields()
+    def on_time_tick(self, *, umeko_active_recently: bool, user_typing: bool = False, dnd: bool = False, now: datetime | None = None) -> dict[str, Any]:
+        if now is not None:
+            now_ms = int(now.timestamp() * 1000)
+            hour = int(now.hour)
+            day_key = now.strftime('%Y-%m-%d')
+        else:
+            now_ms, hour, day_key = _now_fields()
         return self.ingest_hook({
             'type': 'time_tick',
             'now_ms': now_ms,

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from datetime import datetime
 import json
+import math
 import shutil
+import sys
 import time
 import uuid
 
@@ -36,14 +39,54 @@ send_to_user 入队后立即返回，桌宠会按顺序逐个气泡展示。可�
 人物设定只影响性格和说话方式，不改变工具权限、真实性和宠物气泡分条简短表达的要求。'''
 
 
+USER_ACTIVE_IDLE_THRESHOLD_SEC = 300.0
+IN_APP_RECENT_GRACE_SEC = 60.0
+
+
+def system_idle_seconds() -> float | None:
+    """Return seconds since the last OS keyboard/mouse input, or None if unavailable.
+
+    Uses read-only OS idle-time queries (no global hooks, no key/mouse logging).
+    """
+    if sys.platform == 'win32':
+        try:
+            class _LastInputInfo(ctypes.Structure):
+                _fields_ = [('cbSize', ctypes.c_uint), ('dwTime', ctypes.c_uint)]
+
+            info = _LastInputInfo()
+            info.cbSize = ctypes.sizeof(_LastInputInfo)
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetTickCount.restype = ctypes.c_uint32
+            if not user32.GetLastInputInfo(ctypes.byref(info)):
+                return None
+            now_tick = int(kernel32.GetTickCount()) & 0xFFFFFFFF
+            elapsed_ms = (now_tick - (int(info.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            return elapsed_ms / 1000.0
+        except (AttributeError, OSError, ValueError):
+            return None
+    if sys.platform == 'darwin':
+        try:
+            cg = ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+            cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+            seconds = float(cg.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))
+            return max(0.0, seconds) if math.isfinite(seconds) else None
+        except (AttributeError, OSError, ValueError):
+            return None
+    return None
+
+
 class PetAssistant(QObject):
     sleepCompleted = Signal(object)
     LEGACY_SOUL_FILES = ('SOUL.md', 'USER.md', 'state.json', 'memory.json', 'thoughts.json', 'diary.json', 'episodes.json', 'sleep_state.json')
     CUSTOM_SOUL_STARTER_MD = '# SOUL.md — 自定义人格\n\n在这里写下你想要的角色性格、说话方式、生活感与红线边界。\n'
 
-    def __init__(self, pet, clock=time.monotonic):
+    def __init__(self, pet, clock=time.monotonic, idle_seconds=None):
         super().__init__(pet)
         self.pet, self.m, self.clock = pet, pet.manager, clock
+        self._idle_seconds = idle_seconds or system_idle_seconds
+        self._last_user_interaction = self.clock()
         self.identifier = self.binding = self.signature = self.error = ''
         self.model_notice_shown = False
         self.reminder_flight = None
@@ -495,6 +538,30 @@ class PetAssistant(QObject):
             target_sleep.record_error(str(exc)[:300])
         self.pet.soulChanged.emit()
 
+    def mark_user_activity(self):
+        self._last_user_interaction = self.clock()
+
+    def is_user_active_recently(self) -> bool:
+        """Estimate whether a human is actively at the keyboard/mouse right now.
+
+        Prefers OS read-only idle time (keyboard/mouse activity within 5 minutes).
+        Allows a brief 60-second grace window after direct in-app interaction or
+        startup, and falls back to in-app interaction recency when the OS query
+        is unavailable. Never treats `pet.visible` or unattended background agent
+        tasks as active human presence.
+        """
+        in_app_idle = max(0.0, self.clock() - self._last_user_interaction)
+        idle_sec = None
+        try:
+            raw = self._idle_seconds()
+            if isinstance(raw, (int, float)) and math.isfinite(raw) and raw >= 0:
+                idle_sec = float(raw)
+        except Exception:
+            idle_sec = None
+        if idle_sec is not None:
+            return idle_sec <= USER_ACTIVE_IDLE_THRESHOLD_SEC or in_app_idle <= IN_APP_RECENT_GRACE_SEC
+        return in_app_idle <= USER_ACTIVE_IDLE_THRESHOLD_SEC
+
     def _soul_time_tick(self, now=None):
         if not (self.enabled and self.soul_enabled):
             self.soul_tick_timer.stop()
@@ -502,7 +569,7 @@ class PetAssistant(QObject):
         current = now or datetime.now()
         dnd = bool(self.pet._config.get('soulDnd', False))
 
-        # 1. Background Daily Sleep Consolidation Hook (runs silently, never blocks chat greeting)
+        # 1. Background Daily Sleep Consolidation Hook (runs silently, ideal while user is idle/asleep)
         if self.soul_hooks_enabled and not self._sleep_running:
             sleep_hook = self.time_hooks.due_sleep_hook(current)
             if sleep_hook:
@@ -511,23 +578,23 @@ class PetAssistant(QObject):
                 if has_material:
                     self.trigger_sleep_consolidation(manual=False, hook_row=sleep_hook)
 
-        # 2. Built-in and user-defined Chat Time Hooks (daily greeting after 06:00, lunch 11:55, evening 20:30, custom)
-        if self.soul_hooks_enabled and not dnd:
+        user_active = self.is_user_active_recently()
+
+        # 2. Built-in and user-defined Chat Time Hooks (only fire while the user is actually present)
+        if self.soul_hooks_enabled and not dnd and user_active:
             due = self.time_hooks.due_hook(current, kind='chat_prompt')
             if due:
                 if self._deliver_time_hook(due, mark_day=True, now=current):
                     return
 
-        # 3. Rust internal time tick (long work streak / AFK return)
+        # 3. Rust internal time tick (long work streak / late-night work / AFK return)
         if not self.soul_hooks_enabled:
             return
-        activity = self.pet._activity or {}
-        active_chats = int(activity.get('activeChats', 0) or 0)
-        active_subagents = int(activity.get('activeSubagents', 0) or 0)
         hook = self.soul.on_time_tick(
-            umeko_active_recently=(active_chats > 0 or active_subagents > 0 or self.pet.visible),
+            umeko_active_recently=user_active,
             user_typing=False,
             dnd=dnd,
+            now=current,
         )
         # Daily first-open greeting is now owned by editable TimeHookStore (`daily_first_greeting`).
         if hook.get('triggered') and (hook.get('candidate') or {}).get('kind') != 'daily_first_visit':
@@ -668,6 +735,7 @@ class PetAssistant(QObject):
             payload = {'id': identifier, 'text': text.strip()}
             if urls:
                 payload['attachments'] = urls
+            self.mark_user_activity()
             result = bus.handle('send', payload, input_from_pet=True)
             return {'ok': True, **result}
         except (ValueError, OSError) as error:
