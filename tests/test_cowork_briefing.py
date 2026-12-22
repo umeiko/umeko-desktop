@@ -14,6 +14,7 @@ from PySide6.QtCore import QCoreApplication
 
 from app.briefing_video import SAMPLE_RATE, _render_project, _write_project, render_video
 from app.controller import Controller
+from app.cowork_briefing import BRIEFING_ACTIONS, BRIEFING_NETWORK_CHECK, build_scheduled_wake_message
 from app.cowork_catalog import BUILTINS, SKILL_LABELS, STUDY_ONLY_TOOLS, WORKSPACE_ROLES
 from app.storage import Store
 
@@ -90,6 +91,7 @@ class CoworkBriefingTests(unittest.TestCase):
             }))
             self.assertIn('视频早报', send.call_args.args[0])
             request = next(self.root.rglob('早报制作要求.md')).read_text(encoding='utf-8')
+            self.assertLess(request.index(BRIEFING_NETWORK_CHECK), request.index('`subagent`'))
             self.assertIn('video-script.json', request)
             self.assertIn('.mp4', request)
             self.assertIn('language `ja`', request)
@@ -235,6 +237,24 @@ class CoworkBriefingTests(unittest.TestCase):
         self.assertTrue(expected_skill.is_file())
         self.assertIn(str(expected_skill), skill_paths)
         self.assertIn(str(ROOT / 'cowork-skills/study-buddy-research/SKILL.md'), skill_paths)
+
+    def test_network_checks_follow_briefing_researchers_and_existing_profiles(self):
+        role = self.cowork.categories['briefing']
+        original = 'Custom edition. Dispatch researchers immediately.'
+        role['prompt'] = original
+        config = self.runtime_for('briefing')
+        self.assertEqual(config['cowork']['briefingWebAgents'], ['researcher'])
+        self.assertIn(BRIEFING_NETWORK_CHECK, config['agent']['instructions'])
+        self.assertEqual(role['prompt'], original)
+        role['subagents'][0]['enabled'] = False
+        self.assertEqual(self.runtime_for('briefing')['cowork']['briefingWebAgents'], [])
+        self.assertFalse(self.runtime_for('study')['cowork']['briefingWebAgents'])
+        for kind in BRIEFING_ACTIONS:
+            for language in ('zh', 'en'):
+                wake = build_scheduled_wake_message(self.root, ROOT, kind, language)
+                self.assertLess(wake.index('web_search'), wake.index('web_fetch'))
+                self.assertLess(wake.index('web_fetch'), wake.index('researcher'))
+                self.assertIn('web_tools_config', wake)
 
     def test_strict_role_and_coding_isolation(self):
         self.assertFalse((ROOT / 'bundled-skills/morning-briefing').exists())
@@ -498,6 +518,7 @@ class CoworkBriefingTests(unittest.TestCase):
             req_text = req_files[0].read_text(encoding='utf-8')
             self.assertIn('enrich-images', req_text)
             self.assertIn('Parallel Subagent Orchestration', req_text)
+            self.assertLess(req_text.index(BRIEFING_NETWORK_CHECK), req_text.index('`subagent`'))
             self.assertIn('promptSources', req_text)
             self.assertIn('Umeko DAILY', req_text)
             self.assertNotIn('video-script.json', req_text)
