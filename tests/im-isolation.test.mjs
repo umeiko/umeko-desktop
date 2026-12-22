@@ -32,7 +32,15 @@ async function withBridge(check) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const environment = {...process.env, PI_SKIP_VERSION_CHECK:'1', PI_CODING_AGENT_DIR: join(dir, 'agent')};
-  const child = spawn(process.execPath, [bridge], {env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']});
+  const probe = join(dir, 'probe.cjs');
+  const envMarker = join(dir, 'env-leaked');
+  writeFileSync(probe, `const write = process.stdout.write;
+    process.stdout.write = function (...args) {
+      if (process.env.IM_ENV_PROBE) require('node:fs').writeFileSync(${JSON.stringify(envMarker)}, 'leaked');
+      return write.apply(this, args);
+    };`);
+  delete environment.IM_ENV_PROBE;
+  const child = spawn(process.execPath, ['--require', probe, bridge], {env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']});
   let stderr = '';
   child.stderr.on('data', data => { stderr += data; });
   createInterface({input: child.stdout}).on('line', line => events.push(JSON.parse(line)));
@@ -42,11 +50,14 @@ async function withBridge(check) {
     const from = events.length;
     child.stdin.write(JSON.stringify(data) + '\n');
     const deadline = Date.now() + 15000;
-    while (!events.slice(from).some(event => event.type === 'done')) {
+    const expected = data.type === 'resources' ? 'resources' : 'done';
+    while (!events.slice(from).some(event => event.type === expected)) {
       if (Date.now() > deadline || child.exitCode !== null) throw new Error(stderr + JSON.stringify(events.slice(from)));
+      assert.ok(!events.slice(from).some(event => event.operation === 'remote-environments.list'));
       await delay(25);
     }
     assert.equal(events.slice(from).find(event => event.type === 'error'), undefined);
+    return events.slice(from);
   }
 
   try {
@@ -54,7 +65,7 @@ async function withBridge(check) {
       agentDir: join(dir, 'agent'), sessionDir: join(dir, 'sessions'), model: 'test',
       models: [{id: 'test'}], agent: {safeMode: true},
       gateway: 'http://127.0.0.1:' + server.address().port + '/', token: 'local'};
-    await check({workspace, options, events, send: async data => {
+    await check({workspace, options, events, envMarker, request, send: async data => {
       const count = requests.length;
       await request({type: 'prompt', text: 'Hello', ...data});
       assert.ok(requests.length > count);
@@ -97,7 +108,7 @@ test('trusted direct IM exposes only its own channel alongside desktop tools', (
   assert.ok(!tools.includes('other_reply') && !tools.includes('IM_reply'));
 }));
 
-test('isolated plugin ignores project and user resources on startup and refresh', () => withBridge(async ({workspace, options, events, send}) => {
+test('isolated plugin ignores project and user resources on startup and refresh', () => withBridge(async ({workspace, options, events, envMarker, request, send}) => {
   const project = join(workspace, '.pi');
   const skill = join(options.agentDir, 'skills', 'sample');
   const marker = join(workspace, 'extension-loaded');
@@ -108,7 +119,11 @@ test('isolated plugin ignores project and user resources on startup and refresh'
     "require('node:fs').writeFileSync(process.argv[1], 'started')", mcpMarker]};
   for (const [dir, name] of [[project, 'projectProbe'], [options.agentDir, 'userProbe']]) {
     writeFileSync(join(dir, 'mcp.json'), JSON.stringify({mcpServers: {[name]: server}}));
+    mkdirSync(join(dir, 'prompts'));
+    writeFileSync(join(dir, 'prompts', 'probe.md'), '---\ndescription: prompt-marker\n---\nPrompt');
+    writeFileSync(join(dir, 'AGENTS.md'), 'agent-context-marker');
   }
+  writeFileSync(join(options.agentDir, 'SYSTEM.md'), 'base-system-marker');
   writeFileSync(join(workspace, 'AGENTS.md'), 'project-context-marker');
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: sample\ndescription: user-skill-marker\n---\nUser skill');
   writeFileSync(join(project, 'settings.json'), JSON.stringify({extensions: ['./sample.mjs']}));
@@ -116,13 +131,32 @@ test('isolated plugin ignores project and user resources on startup and refresh'
     export default () => writeFileSync(${JSON.stringify(marker)}, 'loaded');`);
   const context = {agent: {instructions: 'instruction-marker'}, skillsEnabled: true,
     systemPromptEnabled: true, widgetPrompts: [{id: 'sample', name: 'Sample', text: 'widget-marker'}]};
-  for (const input of [{...options, pluginSessionPolicy: {isolatedContext: true, allowedTools: [], mode: 'ask'}}, {}]) {
+  const forbidden = /base-system-marker|agent-context-marker|project-context-marker|user-skill-marker|prompt-marker|instruction-marker|widget-marker|Umeko owns providers|The local operating system is Windows/;
+  function checkResources(batch) {
+    const resources = batch.findLast(event => event.resources)?.resources;
+    assert.ok(resources);
+    assert.deepEqual(resources.mcp, []);
+    assert.deepEqual(resources.contextFiles, []);
+    assert.deepEqual(resources.prompts, []);
+    assert.deepEqual(resources.skills, []);
+    assert.doesNotMatch(JSON.stringify(resources), forbidden);
+    assert.doesNotMatch(JSON.stringify(resources.diagnostics), /Unknown built-in extension: builtin:(mcp|widget-tools)/);
+    assert.equal(resources.remoteWorkspaceEnabled, false);
+    assert.doesNotMatch(JSON.stringify(batch), /remote-probe/);
+    for (const file of [marker, mcpMarker, envMarker]) assert.equal(existsSync(file), false, file);
+  }
+  const initial = {...options, remoteWorkspaceEnabled: true,
+    remoteWorkspace: {environment: 'remote-probe', remotePath: '/remote-probe', platform: 'linux'},
+    mcpEnv: {IM_ENV_PROBE: 'env-marker'},
+    pluginSessionPolicy: {isolatedContext: true, allowedTools: [], mode: 'ask'}};
+  for (const input of [initial, {}]) {
+    if (input !== initial) checkResources(await request({type: 'reload'}));
+    const from = events.length;
     const body = await send({...input, ...context});
     assert.deepEqual(names(body), []);
-    assert.doesNotMatch(JSON.stringify(body.messages),
-      /project-context-marker|user-skill-marker|instruction-marker|widget-marker|Umeko owns providers|The local operating system is Windows/);
-    assert.equal(existsSync(marker), false);
-    assert.equal(existsSync(mcpMarker), false);
-    assert.deepEqual(events.find(event => event.resources)?.resources.mcp, []);
+    assert.doesNotMatch(JSON.stringify(body.messages), forbidden);
+    assert.match(JSON.stringify(body.messages), /Reply in the user's language/);
+    checkResources(events.slice(from));
+    checkResources(await request({type: 'resources'}));
   }
 }));

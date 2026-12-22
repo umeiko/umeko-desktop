@@ -405,7 +405,7 @@ class PiControllerMixin:
                 'targets': [row for row in self.auxiliaryVisionModels
                             if (row['providerId'], row['model']) in visible_models],
             }
-        remote_workspace = self._remote_project_for_workspace(record.workspace)
+        remote_workspace = None if plugin_policy and plugin_policy.get('isolatedContext') else self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
             Path(record.workspace).mkdir(parents=True, exist_ok=True)
             payload['remoteWorkspace'] = remote_workspace

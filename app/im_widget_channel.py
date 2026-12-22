@@ -423,13 +423,11 @@ class ImWidgetChannel:
             raise ValueError('Invalid IM input ID')
         if not run or not run.interactive:
             return {'state': 'closed'}
-        if run.waiting:
-            return {'state': 'busy'}
         if input_id in run.steering:
             return {'state': run.steering[input_id]}
         if run.state != 'running' or len(run.steering) >= 512:
             return {'state': 'closed'}
-        if not run.record.ready:
+        if run.waiting or not run.record.ready:
             return {'state': 'busy'}
         text = self.payload(run.group, arguments, True)
         run.steering[input_id] = 'pending'
@@ -442,6 +440,7 @@ class ImWidgetChannel:
         if not run.direct and not run.record.im_channel:
             # The next private or group turn needs its own tool scope.
             run.record.stale = True
+        run.waiting = False
         run.state, run.error = state, error
         for _, reply in run.deliveries.values():
             reply({'ok': False, 'error': 'IM 私聊回合已结束。'})

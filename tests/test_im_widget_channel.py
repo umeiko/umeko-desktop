@@ -143,6 +143,30 @@ class ImWidgetChannelTests(unittest.TestCase):
         self.assertEqual((result['state'], result['reply']), ('cancelled', ''))
         self.assertFalse(self.channel.active)
 
+    def test_cancelled_delegation_closes_steering(self):
+        self.check_delegated_steering('cancelled')
+
+    def test_failed_delegation_closes_steering(self):
+        self.check_delegated_steering('failed')
+
+    def check_delegated_steering(self, state):
+        identifier = 'a' * 32
+        self.request('startInteractive', id=identifier, agent='release', sender='Member',
+                     group='Group', text='Question', timestamp='now')
+        record = self.service.records['release']
+        run = self.channel.active[record.key]
+        args = dict(id=identifier, inputId='c' * 32, sender='Member', text='Update', timestamp='now')
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'pending'})
+        run.delegations.add('task')
+        self.channel.observe(record, {'type': 'done'})
+        self.assertTrue(run.waiting)
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'pending'})
+        args['inputId'] = 'd' * 32
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'busy'})
+        self.channel.finish(run, state)
+        self.assertFalse(run.waiting)
+        self.assertEqual(self.request_channel('steer', **args), {'state': 'closed'})
+
     def test_interactive_turn_steers_without_forwarding_model_text(self):
         identifier = 'a' * 32
         stamp = '2026-12-01T15:00:00+08:00'
