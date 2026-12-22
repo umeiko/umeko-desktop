@@ -37,8 +37,13 @@ def needs_packages(paths):
     return any(is_package_input(path) for path in paths)
 
 
-def package_matrix(event, all_platforms, node_changed=False, *, version=VERSION):
-    mode = 'all' if event == 'workflow_dispatch' and all_platforms == 'true' else 'windows'
+def package_matrix(event, all_platforms, node_changed=False, *, version=VERSION, macos_arm64=False):
+    mode = 'windows'
+    if event == 'workflow_dispatch':
+        if all_platforms == 'true':
+            mode = 'all'
+        elif macos_arm64:
+            mode = 'windows-macos-arm64'
     platforms = ALL_PLATFORMS if node_changed else select_platforms(mode, version)
     return {'include': [
         dict(name=NATIVE_JOBS[platform], runner=runner, platform=platform)
@@ -79,7 +84,8 @@ if __name__ == '__main__':
         paths = result.stdout.decode('utf-8', errors='surrogateescape').split('\0')
         packages = needs_packages([p for p in paths if p])
         node_changed = 'scripts/node-distributions.json' in paths
-    matrix = package_matrix(event, os.environ.get('CI_ALL_PLATFORMS', ''), node_changed)
+    matrix = package_matrix(event, os.environ.get('CI_ALL_PLATFORMS', ''), node_changed,
+                            macos_arm64=os.environ.get('CI_MACOS_ARM64') == 'true')
     node_version = json.loads(Path('scripts/node-distributions.json').read_text(encoding='utf-8'))['version']
     with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
         output.write(f'packages={str(packages).lower()}\n')

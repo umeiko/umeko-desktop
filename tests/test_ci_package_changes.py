@@ -26,6 +26,15 @@ class PackageChangesTests(unittest.TestCase):
         self.assertEqual({row['platform'] for row in full},
                          {'windows-x64','linux-x64','macos-arm64','macos-x64'})
 
+    def test_optional_apple_silicon_is_limited_to_manual_builds(self):
+        def targets(event, all_platforms='false'):
+            matrix = scope.package_matrix(event, all_platforms, version='0.9.12', macos_arm64=True)
+            return {job['platform'] for job in matrix['include']}
+        self.assertEqual(targets('workflow_dispatch'), {'windows-x64', 'macos-arm64'})
+        self.assertEqual(targets('workflow_dispatch', 'true'), {'windows-x64', 'macos-arm64', 'linux-x64'})
+        for event in ('push', 'pull_request'):
+            self.assertEqual(targets(event), {'windows-x64'})
+
     def test_main_push_plans_windows_package_without_a_pr_diff_base(self):
         import sys
         with tempfile.TemporaryDirectory() as temporary:
