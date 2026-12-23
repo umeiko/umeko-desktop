@@ -249,7 +249,57 @@ def test():
             assert b._view is builder and builder.draft == '搭建会话的草稿'
             assert cowork.setBuilderMode(False)
             assert b._view is second and not b.messageCount
-            assert not [item for item in warnings if any(part in item for part in ('CoworkActionSetup', 'StudyBuddyPane', 'CoworkOverview'))], warnings
+            # Share the actual authoring result without carrying over the MCP process or session.
+            cowork.showOverview()
+            wait(lambda: find('coworkCardExport_' + type_id), 'export button')
+            scroll = find('coworkHomeScroll').property('contentItem')
+            scroll.setProperty('contentY', max(0, scroll.property('contentHeight') - scroll.height()))
+            QTest.qWait(250)
+            click('coworkCardExport_' + type_id)
+            wait(lambda: find('coworkShareName'), 'export preview')
+            click('coworkInspectPackage')
+            shared = base / 'weekly.coworker.json'
+            assert cowork.sharing.exportFile(shared.as_uri())
+            exported = shared.read_text(encoding='utf-8')
+            assert str(base) not in exported and '搭建会话的草稿' not in exported and '2026-W51' not in exported
+            assert tool not in exported and json.loads(exported)['requirements'] == ['mcp__notes__parent_note']
+            click('coworkShareCancel')
+            scroll.setProperty('contentY', 0.0)
+            QTest.qWait(200)
+            click('coworkHomeInstall')
+            cowork.sharing.preview('file', shared.as_uri())
+            wait(lambda: find('coworkShareName'), 'import preview')
+            assert find('coworkShareName').property('text').endswith(' (2)')
+            capture('install')
+            prior = set(cowork.categories)
+            click('coworkShareConfirm')
+            installed, = set(cowork.categories) - prior
+            click('coworkShareCancel')
+            assert not cowork.saveInstance('', installed, '使用社区模板', str(base))
+            wait(lambda: find('studyGenerate_weekly'), 'installed action')
+            cfg = cowork.runtime_config(b._view, b.store.data['agent'])['cowork']
+            assert tool not in cfg['allowedTools'] and not cfg['mcpDir']
+            assert str(path) not in cfg['skillPaths']
+            assert any(Path(p).read_bytes() == path.read_bytes() for p in cfg['skillPaths'])
+            click('studyGenerate_weekly')
+            wait(lambda: find('coworkField_notes'), 'imported form')
+            assert not b.messageCount and not find('runCoworkAction').isEnabled()
+            imported_workspace = Path(cowork.study.workspacePath)
+            assert imported_workspace != workspace
+            assert cowork.categories[installed]['widget'] == cowork.categories[type_id]['widget']
+            model.request = imported_workspace / '.requests' / '动作要求.md'
+            click('coworkField_week')
+            for key in '2026-W52':
+                QTest.keyClick(window, ord(key))
+            click('runCoworkAction')
+            wait(lambda: not b.busy and len(model.responses) == 3, 'shared Pi action')
+            request = next(model.request.parent.rglob('*.md')).read_text(encoding='utf-8')
+            payload = json.loads(request[request.index('{'):])
+            assert [row['value'] for row in payload['fields']] == ['2026-W52', '项目组', True, '']
+            assert not payload['references']
+            assert Path(payload['outputPath']).parent == imported_workspace / 'output'
+            assert Path(payload['outputPath']).read_text(encoding='utf-8') == '# 项目周报'
+            assert not [item for item in warnings if any(part in item for part in ('CoworkActionSetup', 'StudyBuddyPane', 'CoworkOverview', 'CoworkShareDialog'))], warnings
             print('COWORK_BUILDER_UI_OK')
         finally:
             model.continue_design.set()
