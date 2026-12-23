@@ -287,6 +287,23 @@ test("Cowork fetches intranet sites without an allowlist and verifies the TLS ho
   await assert.rejects(downloadCoworkPage(url.href, options), {stage:"proxy", code:"PROXY_HTTP_504"});
 });
 
+test("TLS compatibility identifies handshake failures and still verifies the peer", async t => {
+  const port = await listen(t, https.createServer({key, cert, minVersion:"TLSv1.3"}, (_, res) => res.end("ok")));
+  const probe = (tlsVersion, host = "wiki.cowork.test") => probeCoworkWeb({
+    url:"https://" + host, lookupHost:async () => [{address:"10.1.1.1", family:4}],
+    resolveRoute:async () => ({mode:"system", proxy:"http://proxy.test", caFile, tlsVersion,
+      openTunnel:async () => net.connect(port, "127.0.0.1")}),
+  });
+  const automatic = await probe("auto");
+  assert.equal(automatic.ok, true);
+  assert.equal(automatic.steps.find(s => s.stage === "tls").tlsVersion, "TLSv1.3");
+  const limited = await probe("1.2");
+  assert.equal(limited.stage, "tls");
+  assert.equal(limited.steps.at(-1).status, "error");
+  assert.equal(limited.steps.some(s => s.stage === "http"), false);
+  assert.equal((await probe("auto", "other.cowork.test")).code, "ERR_TLS_CERT_ALTNAME_INVALID");
+});
+
 test("redirects and DNS never widen scope or downgrade TLS", async () => {
   const lookups = [];
   const result = await probeCoworkWeb({url:"https://docs.corp.test", lookupHost: async host => {
@@ -428,6 +445,16 @@ test("technical searches rank the original paper and reject unrelated acronym ma
       "</channel></rss>"};
   }});
   assert.deepEqual(web.results.map(({title}) => title), [paper]);
+});
+
+test("an HTML challenge is not an empty search feed", async () => {
+  const query = "robotics";
+  for (const scope of ["web", "papers"]) {
+    const download = async () => ({body:"<html><title>Verification required</title></html>"});
+    await assert.rejects(searchCoworkWeb({query, scope}, {download}), {code:"SEARCH_FORMAT"});
+  }
+  const empty = await searchCoworkWeb({query}, {download:async () => ({body:"<rss><channel/></rss>"})});
+  assert.deepEqual(empty.results, []);
 });
 
 test("commerce and semantic-ID queries use paper search and ignore single-word matches", async () => {

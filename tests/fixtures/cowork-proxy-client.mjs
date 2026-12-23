@@ -3,7 +3,7 @@ import dns from "node:dns/promises";
 import {readFileSync} from "node:fs";
 import {syncBuiltinESMExports} from "node:module";
 import {configureCoworkSubagents, coworkSubagentResources} from "../../runtime/cowork-subagents.mjs";
-import {coworkTools} from "../../runtime/cowork-tools.mjs";
+import {briefingEnvironment, coworkTools} from "../../runtime/cowork-tools.mjs";
 import {createPiWebNetwork} from "../../runtime/pi-web-network.mjs";
 
 // Keep DNS and all HTTP traffic inside the fixture.
@@ -62,6 +62,34 @@ const {message} = hooks.get("message_end")({message:{role:"assistant", content:[
 assert.doesNotMatch(JSON.stringify(message), /TEST|fake/);
 assert.equal((await configure(message.content[0].arguments)).persisted, true);
 await checkNews();
+const shell = () => briefingEnvironment({...options, cowork:{webScope:options.scope}}, {PATH:"fixture"});
+assert.deepEqual(await shell(), {PATH:"fixture", UMEKO_BRIEFING_TLS_VERSION:"auto"});
+const legacyUrl = "https://wiki.cowork.test/legacy";
+const protocolUrl = "https://wiki.cowork.test/protocol";
+const tls12 = {tlsVersion:"1.2", testUrl:legacyUrl};
+const original = await configure({testUrl:legacyUrl});
+assert.equal(original.diagnostic.stage, "notice");
+assert.equal(original.diagnostic.steps.find(s => s.stage === "tls").tlsVersion, "TLSv1.3");
+assert.equal(original.diagnostic.steps.find(s => s.stage === "http").httpStatus, 302);
+await assert.rejects(configure({tlsVersion:"1.2"}), /HTTPS testUrl/);
+await assert.rejects(configure({...tls12, testUrl:"http://wiki.cowork.test/"}), /HTTPS testUrl/);
+const trial = await run("web_tools_config", {...tls12, testOnly:true}, {hasUI:false});
+assert.equal(trial.diagnostic.ok, true);
+assert.equal(trial.diagnostic.steps.find(s => s.stage === "tls").tlsVersion, "TLSv1.2");
+assert.equal(trial.persisted, false);
+assert.equal(trial.tlsVersion, "auto");
+assert.equal(trial.route.tlsVersion, "1.2");
+await assert.rejects(run("web_tools_config", tls12, {hasUI:false}), /approval/);
+assert.equal((await configure({...tls12, testUrl:"https://wiki.cowork.test/notice"})).persisted, false);
+assert.equal((await configure({})).tlsVersion, "auto");
+assert.equal((await configure(tls12)).persisted, true);
+assert.deepEqual(await shell(), {PATH:"fixture", UMEKO_BRIEFING_TLS_VERSION:"1.2"});
+async function verifyTls12() {
+  assert.equal((await run("web_fetch", {url:protocolUrl})).text, "TLSv1.2");
+  assert.equal(await (await coding.fetch(protocolUrl)).text(), "TLSv1.2");
+  await checkNews();
+}
+await verifyTls12();
 const failed = await configure({password:"bad", testUrl});
 assert.equal(failed.persisted, false);
 assert.equal((await fetchNews()).text, "Authorized news");
@@ -69,6 +97,8 @@ if (process.platform === "win32") {
   const integrated = await configure({proxyAuth:"ntlm", testUrl});
   assert.equal(integrated.diagnostic.ok, true, JSON.stringify(integrated));
   assert.equal(integrated.persisted, true);
-  await checkNews();
+  await verifyTls12();
 }
+assert.equal((await configure({tlsVersion:"auto", testUrl})).persisted, true);
+assert.equal(await (await coding.fetch(protocolUrl)).text(), "TLSv1.3");
 await coding.close();

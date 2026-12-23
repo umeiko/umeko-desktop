@@ -92,13 +92,13 @@ class WindowsProxyTunnels:
         self._tickets = OrderedDict()
         self._lock = Lock()
 
-    def issue(self, target, proxy, auth, ca_file):
+    def issue(self, target, proxy, auth, ca_file, tls_version='auto'):
         key = secrets.token_urlsafe(32)
         with self._lock:
             now = monotonic()
             while self._tickets and (len(self._tickets) >= 128 or next(iter(self._tickets.values()))[0] < now):
                 self._tickets.popitem(last=False)
-            self._tickets[key] = (now + 15, target, urlsplit(proxy), auth, ca_file)
+            self._tickets[key] = (now + 15, target, urlsplit(proxy), auth, ca_file, tls_version)
         return key
 
     def serve(self, handler):
@@ -107,7 +107,7 @@ class WindowsProxyTunnels:
             ticket = self._tickets.pop(key, None)
         if not ticket or ticket[0] < monotonic():
             return handler.send_error(403)
-        _, target, proxy, auth, ca_file = ticket
+        _, target, proxy, auth, ca_file, tls_version = ticket
         method = {'ntlm': 'NTLM', 'negotiate': 'Negotiate'}[auth]
         # The bridge uses either the original host or a locally checked IP.
         # The proxy itself comes exclusively from the saved or probed route.
@@ -126,6 +126,8 @@ class WindowsProxyTunnels:
                                           timeout=7) as raw:
                 if proxy.scheme == 'https':
                     context = ssl.create_default_context()
+                    if tls_version == '1.2':
+                        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
                     if ca_file:
                         context.load_verify_locations(cafile=ca_file)
                     upstream = context.wrap_socket(raw, server_hostname=proxy.hostname)

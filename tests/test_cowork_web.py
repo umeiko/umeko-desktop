@@ -4,7 +4,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -70,10 +72,13 @@ class Proxy(BaseHTTPRequestHandler):
                 request += data
             if b'authorization:' in request.lower() or b'x-umeko-web-tunnel:' in request.lower():
                 return
-            if request.startswith(b'GET /notice '):
+            if request.startswith(b'GET /notice ') or (
+                    request.startswith(b'GET /legacy ') and upstream.version() != 'TLSv1.2'):
                 upstream.sendall(b'HTTP/1.1 302 Found\r\nLocation: http://notice.invalid/proxycontrolwarn/httpwarning_1.html\r\nContent-Length: 0\r\n\r\n')
             else:
                 body = b'Authorized news'
+                if request.startswith(b'GET /protocol '):
+                    body = upstream.version().encode()
                 if request.startswith(b'GET /search?'):
                     body = b'<rss><channel><item><title>Robotics industry news</title><link>https://wiki.cowork.test/news</link></item></channel></rss>'
                 upstream.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: '
@@ -123,6 +128,10 @@ class WebTest(unittest.TestCase):
         web = CoworkWeb(self.desktop)
         web._tool_preferences_file.write_text('{"search":"papers", "proxyDns":"proxy"}')
         self.assertEqual(web.settings['proxy'], 'http://old.test')
+        self.assertEqual(web.settings['tlsVersion'], 'auto')
+        self.assertFalse(web.save('{"tlsVersion":"1.0"}'))
+        self.assertFalse(web.route({'scope':web.scope, 'toolPreferences':{'tlsVersion':'disabled'}})['ok'])
+        self.assertTrue(web.save('{"tlsVersion":"1.2","proxyDns":true}'))
         self.assertTrue(web.settings['proxyDns'])
         self.assertTrue(web.route({'scope':web.scope, 'toolPreferences':{'mode':'direct', 'search':'web'}})['ok'])
         self.assertEqual(web.settings['mode'], 'direct')
@@ -132,10 +141,48 @@ class WebTest(unittest.TestCase):
         self.assertEqual(current['search'], 'web')
         self.assertFalse(current['effectiveProxyDns'])
         self.assertEqual(current['mode'], 'system')
+        self.assertEqual(current['tlsVersion'], '1.2')
+        probe = other.route({'scope':other.scope, 'url':'https://wiki.cowork.test',
+                             'probeSettings':{'mode':'direct', 'tlsVersion':'auto'}})
+        self.assertEqual(probe['tlsVersion'], 'auto')
+        self.assertEqual(other.settings['tlsVersion'], '1.2')
         self.assertTrue(web.save('{"proxy":"changed.test"}'))
         self.assertFalse(other.route({'scope':other.scope, 'revision':current['revision'],
                                       'toolPreferences':{'proxyAuth':'basic'}})['ok'])
         self.assertEqual(web.settings['proxy'], 'http://changed.test')
+
+    def test_briefing_script_negotiates_tls_and_rejects_access_notices(self):
+        fetch = runpy.run_path(str(ROOT/'cowork-skills/morning-briefing/scripts/fetch_briefing.py'))['http_get']
+
+        class News(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == '/notice':
+                    self.send_response(302)
+                    self.send_header('Location', 'http://notice.invalid/proxycontrolwarn/blocked')
+                else:
+                    self.send_response(200)
+                self.end_headers()
+                self.wfile.write(self.connection.version().encode())
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), News)
+        self.addCleanup(server.server_close)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(TLS/'server.pem', TLS/'server-key.pem')
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        addresses = socket.getaddrinfo('127.0.0.1', server.server_port, type=socket.SOCK_STREAM)
+        self.enterContext(patch('socket.getaddrinfo', return_value=addresses))
+        self.enterContext(patch.dict(os.environ, SSL_CERT_FILE=str(TLS/'ca.pem'), NO_PROXY='*', no_proxy='*'))
+        base = f'https://wiki.cowork.test:{server.server_port}'
+        for version, protocol in [('auto', b'TLSv1.3'), ('1.2', b'TLSv1.2')]:
+            with patch.dict(os.environ, UMEKO_BRIEFING_TLS_VERSION=version):
+                self.assertEqual(fetch(base + '/feed')[0], protocol)
+                with self.assertRaisesRegex(ValueError, 'access notice'):
+                    fetch(base + '/notice')
 
     @unittest.skipUnless(shutil.which('node') and (ROOT/'runtime/node_modules').exists(), 'requires Pi dependencies')
     def test_live_proxy(self):

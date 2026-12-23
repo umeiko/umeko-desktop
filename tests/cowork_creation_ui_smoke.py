@@ -144,6 +144,7 @@ def test():
             click('settingsTab_11')
             click('openCoworkWebNetwork')
             assert find('coworkWebProxyMode').property('currentIndex') == 0
+            assert find('coworkWebTlsVersion').property('currentIndex') == 0
             web = cowork.webNetwork
             method = 'ntlm' if sys.platform == 'win32' else 'auto'
             assert web.route({'scope': web.coding_scope, 'toolPreferences': {
@@ -160,12 +161,14 @@ def test():
             find('coworkWebProxyMode').setProperty('currentIndex', 0)
             click('coworkWebProxyDns')
             find('coworkWebProxyMode').setProperty('currentIndex', 2)
+            find('coworkWebTlsVersion').setProperty('currentIndex', 1)
             find('coworkWebProbeUrl').setProperty('text', 'https://127.0.0.1')
             click('coworkWebProbeRun')
             wait(lambda: cowork.webNetwork.result.get('code') == 'ADDRESS_DENIED', 'web access diagnostic', timeout=30)
             assert find('coworkWebProbeResult').isVisible()
             click('coworkWebSave')
             assert cowork.webNetwork.settings['mode'] == 'direct'
+            assert cowork.webNetwork.settings['tlsVersion'] == '1.2'
             assert cowork.webNetwork.settings['proxyDns'] is True
             assert web.route({'scope': web.scope, 'toolPreferences': {}})['toolPreferences']['mode'] == 'direct'
             click('settingsButton')

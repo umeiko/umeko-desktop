@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { BlockList, isIP } from "node:net";
 import { Agent, buildConnector, fetch as dispatchFetch } from "undici";
 import { checkGatewayRedirect, desktopWebRoute, publicWebUrl, webCertificates, webDnsRoute, webToolPreferences } from "./cowork-tools.mjs";
-import { proxyTunnel } from "./update-engine.mjs";
+import { proxyTunnel, webTlsOptions } from "./update-engine.mjs";
 
 const syntheticDns = new BlockList();
 syntheticDns.addSubnet("198.18.0.0", 15, "ipv4");
@@ -39,7 +39,7 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
           }
           try {
             socket = route.openTunnel ? await route.openTunnel(target, signal, 7000)
-              : await proxyTunnel(new URL(route.proxy), target, signal, 7000, ca);
+              : await proxyTunnel(new URL(route.proxy), target, signal, 7000, ca, {}, route.tlsVersion);
           } catch (error) {
             if (error.code === "PROXY_SSPI") throw error;
             if (error.proxyStatus === 407)
@@ -51,7 +51,7 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
           }
           if (url.protocol === "http:") return callback(null, socket);
         }
-        buildConnector({ca, timeout: 8000})({...options, httpSocket: socket}, (error, connected) => {
+        buildConnector({ca, timeout: 8000, ...webTlsOptions(route.tlsVersion)})({...options, httpSocket: socket}, (error, connected) => {
           if (error) socket?.destroy();
           callback(error, connected);
         });
@@ -68,7 +68,7 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       const deadline = AbortSignal.timeout(5000);
       const route = await routeFor(url, signal ? AbortSignal.any([deadline, signal]) : deadline);
-      if (route.mode === "system" && !route.proxy && !route.caFile && !route.dnsMode)
+      if (route.mode === "system" && !route.proxy && !route.caFile && !route.dnsMode && route.tlsVersion !== "1.2")
         return legacyFetch(input, init);
       const request = input instanceof Request ? {
         method:input.method, headers:[...input.headers], body:input.body, duplex:input.duplex,

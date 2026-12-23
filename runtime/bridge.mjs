@@ -47,7 +47,7 @@ import { createWidgetMessages, createLoopReview, widgetMessageView } from "./wid
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
-import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
+import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
@@ -144,9 +144,13 @@ function shellSnapshotExtension(getShellPath) {
     pi.on("session_shutdown", (_event, ctx) => shellSnapshots.forget(ctx.sessionManager.getSessionId()));
   };
 }
-globalThis[Symbol.for("umeko:shell-environment")] = (name, env, config) =>
-  shellSnapshots.environment(name, env.PI_SESSION_ID || runtime?.session.sessionManager.getSessionId(), env,
-    name === "bash" ? config.shell : undefined);
+async function commandShellEnvironment(name, id, env, shellPath) {
+  const snapshot = await shellSnapshots.environment(name, id, env, shellPath);
+  return config?.cowork?.briefing ? briefingEnvironment(config, snapshot) : snapshot;
+}
+globalThis[Symbol.for("umeko:shell-environment")] = (name, env, shellConfig) =>
+  commandShellEnvironment(name, env.PI_SESSION_ID || runtime?.session.sessionManager.getSessionId(), env,
+    name === "bash" ? shellConfig.shell : undefined);
 const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, SUPER_AGENT, UMEKO_TOOL, "background_job"];
 const remoteTools = ["remote_command", "remote_files", "remote_network"];
 const applyPatchEnabled = model => config?.models?.some(row => row.id === model?.id && row.applyPatch === true) === true;
@@ -506,7 +510,7 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
   waitForSandbox: waitForWindowsSandbox,
   getBashConfig,
   getShellPath: ctx => shellSnapshots.shellPath(ctx?.sessionManager?.getSessionId()),
-  getEnvironment: (ctx, shellPath, name) => shellSnapshots.environment(name, ctx?.sessionManager?.getSessionId(), null, shellPath),
+  getEnvironment: (ctx, shellPath, name) => commandShellEnvironment(name, ctx?.sessionManager?.getSessionId(), null, shellPath),
   onBackgroundChange(sessionId, job) {
     if (closing || runtime?.session.sessionManager.getSessionId() !== sessionId) return;
     const { id, command, cwd, status, startedAt, stopping, exitCode, signal, reason, error, sandboxFailure } = job;

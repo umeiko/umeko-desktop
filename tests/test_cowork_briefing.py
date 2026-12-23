@@ -244,6 +244,8 @@ class CoworkBriefingTests(unittest.TestCase):
         role['prompt'] = original
         config = self.runtime_for('briefing')
         self.assertEqual(config['cowork']['briefingWebAgents'], ['researcher'])
+        self.assertTrue(config['cowork']['briefing'])
+        self.assertFalse(self.runtime_for('study')['cowork']['briefing'])
         self.assertIn(BRIEFING_NETWORK_CHECK, config['agent']['instructions'])
         self.assertEqual(role['prompt'], original)
         role['subagents'][0]['enabled'] = False

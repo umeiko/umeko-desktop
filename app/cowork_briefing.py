@@ -16,7 +16,9 @@ BRIEFING_NETWORK_CHECK = (
     'on-topic evidence and readable original text. Only delegate in a later turn after both checks pass. '
     'An HTTP 200, an access notice, a script or a connectivity test alone cannot qualify. '
     'For network failures pause delegation, diagnose the failing URL with web_tools_config and repeat both checks '
-    'after any settings change. If still blocked, use only verified material and report gaps. '
+    'after any settings change. For suspected TLS incompatibility, compare tlsVersion=auto and 1.2 using '
+    'testOnly=true on the same permitted HTTPS testUrl. A 302 alone does not prove TLS failure. '
+    'Respect access restrictions. If still blocked, use only verified material and report gaps. '
     'If nothing is verifiable, explain the failure and stop. Never delegate a connectivity test.'
 )
 

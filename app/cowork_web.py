@@ -26,7 +26,8 @@ from .web_proxy_auth import WindowsProxyTunnels
 _DEFAULTS = {'mode': 'system', 'proxy': '', 'caFile': '', 'username': '', 'credential': '', 'proxyAuth': 'auto'}
 _PROXY_SCHEMES = {'http', 'https', 'socks5', 'socks5h'}
 WINDOWS_AUTH = ('ntlm', 'negotiate')
-_NETWORK_KEYS = {'mode', 'proxy', 'username', 'password', 'clearPassword', 'proxyAuth'}
+_NETWORK_KEYS = {'mode', 'proxy', 'username', 'password', 'clearPassword', 'proxyAuth', 'tlsVersion'}
+_TLS_VERSIONS = ('auto', '1.2')
 _PDF_ROUTES = {'proxy-ip', 'proxy-dns', 'direct'}
 _TOOL_PREFERENCES = {'proxyDns': ('desktop', 'proxy', 'local'), 'search': ('auto', 'web', 'papers')}
 
@@ -145,6 +146,7 @@ class CoworkWeb(QObject):
             raw = {}
         return {key: raw[key] if isinstance(raw.get(key), str) else default for key, default in _DEFAULTS.items()} | {
             'proxyDns': raw.get('proxyDns') is True,
+            'tlsVersion': raw.get('tlsVersion') if raw.get('tlsVersion') in _TLS_VERSIONS else 'auto',
         }
 
     @Property('QVariantMap', notify=preferencesChanged)
@@ -203,11 +205,14 @@ class CoworkWeb(QObject):
             raise ValueError('指定账号请使用手动代理 / Use a manual proxy for explicit credentials')
         if mode == 'direct':
             auth = 'auto'
+        tls_version = raw.get('tlsVersion', saved['tlsVersion'])
+        if tls_version not in _TLS_VERSIONS:
+            raise ValueError('请选择可用的 TLS 版本 / Unsupported TLS version')
         ca_file = validate_ca_file(raw['caFile']) if 'caFile' in raw else saved['caFile']
         keep = (proxy and username and proxy == saved['proxy'] and username == saved['username']
                 and raw.get('clearPassword') is not True)
         return {'mode': mode, 'proxy': proxy, 'caFile': ca_file, 'username': username,
-                'credential': saved['credential'] if keep else '', 'proxyAuth': auth,
+                'credential': saved['credential'] if keep else '', 'proxyAuth': auth, 'tlsVersion': tls_version,
                 'proxyDns': raw.get('proxyDns', saved['proxyDns']) is True}, password
 
     def _read(self):
@@ -306,6 +311,7 @@ class CoworkWeb(QObject):
 
     def _public(self, value, tools):
         return {**tools, 'mode': value['mode'], 'proxy': value['proxy'], 'proxyAuth': value['proxyAuth'],
+                'tlsVersion': value['tlsVersion'],
                 'hasProxyCredentials': bool(value['username']), 'windowsAuth': sys.platform == 'win32',
                 'effectiveProxyDns': self._effective_dns(value, tools), 'revision': self._check_revision(value, tools)}
 
@@ -348,13 +354,14 @@ class CoworkWeb(QObject):
                         password = self._secrets[credential]
                 route = _add_credentials(value['proxy'], value['username'], password)
             result = {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode, 'proxyAuth': auth,
+                      'tlsVersion': value['tlsVersion'],
                       'hasProxyCredentials': bool(route and urlsplit(route).username),
                       'proxyDns': mode != 'direct' and value['proxyDns']}
             if route and auth in WINDOWS_AUTH:
                 if sys.platform != 'win32' or urlsplit(route).scheme not in ('http', 'https'):
                     raise ValueError()
                 result['proxy'] = parse_proxy(route)[0]
-                result['tunnelKey'] = self._tunnels.issue(target, route, auth, value['caFile'])
+                result['tunnelKey'] = self._tunnels.issue(target, route, auth, value['caFile'], value['tlsVersion'])
             elif mode == 'system' and route and token == self.scope and 'pdfRoute' in body:
                 result.update(self._pdf_route_preference(body, target, route, value['caFile']))
             return result

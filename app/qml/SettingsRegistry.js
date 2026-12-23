@@ -134,7 +134,7 @@ var ITEMS = [
       keywords: "external pi 外部 pi login oauth omp cli 实验性",
       tab: 11, target: "desktopExternalPiEnabled" },
     { id: "web-network", title: "联网工具网络设置", titleEn: "Web tool network settings", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "代理 proxy 联网 搜索 网络 认证 域账号 NTLM Negotiate Basic web_tools_config",
+      keywords: "代理 proxy 联网 搜索 网络 认证 域账号 NTLM Negotiate Basic TLS 1.2 网关 web_tools_config",
       tab: 11, target: "openCoworkWebNetwork" },
     { id: "remote-workspace", title: "远程工作区与 SSH 环境", titleEn: "Remote workspace & SSH", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "ssh 远程 服务器 linux 主机 远程引擎 remote engine",

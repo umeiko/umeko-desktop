@@ -59,6 +59,8 @@ python3 "<skill_dir>/scripts/fetch_briefing.py" --config sources.json list-sourc
 
 若遇到 407、通告页、DNS、TLS 或超时，暂停联网委派，由主智能体用 `web_tools_config` 的 `testUrl` 排查失败地址。遵循用户的代理和审批设置，配置变更后重做搜索和正文验证。不要让子智能体试错或在聊天中索取密码。定时任务遇到需要用户确认的步骤时记录原因并停止重试。仍不可用时只采用本期已核实的材料，列出缺失来源和影响。没有可靠内容时报告原因，停止出刊。
 
+怀疑网关与 TLS 1.3 不兼容时，对同一允许访问的 HTTPS 地址、同一路由，依次用 `web_tools_config` 的 `testOnly: true` 和 `tlsVersion: "auto"`、`"1.2"` 做对照。查看 `diagnostic.steps` 里实际协商的 TLS 版本、HTTP 状态和通告。仅在对照有效且用户确认后保存。302 本身无法证明握手失败，遇到明确的访问限制要记录来源缺失。禁止关闭证书验证。早报脚本随新命令继承 TLS 选项，代理仍由 Python 的系统和环境设置决定。
+
 **验证通过后按需并行，每批最多 3 个资料研究员。**
 
 - 主智能体用 `bash` 或 `powershell` 跑 `fetch_briefing.py --config sources.json fetch --hours 48 --limit 10 --out raw_feed.json` 抓取结构化订阅源，时间范围以本期设置为准。启用了一句话智能源时，可同时派出 1–2 个 `researcher` 搜集标题、原始 URL、时间、关键事实与数字。

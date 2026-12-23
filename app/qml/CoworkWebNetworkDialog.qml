@@ -10,7 +10,7 @@ Popup {
     parent: Overlay.overlay; anchors.centerIn: parent
     modal: true; focus: true; padding: 21
     width: Math.min(560, parent.width - 40)
-    height: Math.min(660, parent.height - 46)
+    height: Math.min(720, parent.height - 46)
     background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
     readonly property var modes: ["system", "custom", "direct"]
     readonly property var methods: ["auto", "basic", "ntlm", "negotiate"]
@@ -22,6 +22,7 @@ Popup {
         const custom = mode.currentIndex === 1
         return JSON.stringify({mode:modes[mode.currentIndex], proxy:custom ? address.text : "", caFile:caPath.text,
             proxyAuth:methods[auth.currentIndex], search:searches[search.currentIndex],
+            tlsVersion:tlsVersion.currentIndex === 1 ? "1.2" : "auto",
             username:custom ? username.text : "", password:custom ? password.text : "",
             clearPassword:forget.checked, proxyDns:proxyDns.checked})
     }
@@ -29,6 +30,7 @@ Popup {
         const value = network.settings
         mode.currentIndex = Math.max(0, modes.indexOf(value.mode))
         auth.currentIndex = Math.max(0, methods.indexOf(value.proxyAuth))
+        tlsVersion.currentIndex = value.tlsVersion === "1.2" ? 1 : 0
         search.currentIndex = Math.max(0, searches.indexOf(value.search))
         address.text = value.proxy || ""
         caPath.text = value.caFile || ""
@@ -71,6 +73,10 @@ Popup {
             id: scroll
             Layout.fillWidth: true; Layout.fillHeight: true; contentWidth: availableWidth; clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            onContentHeightChanged: {
+                if (probe.requested && !root.network.testing)
+                    contentItem.contentY = Math.max(0, contentHeight - availableHeight)
+            }
             ColumnLayout {
                 width: scroll.availableWidth - 8
                 spacing: 9
@@ -160,6 +166,25 @@ Popup {
                 Text {
                     visible: proxyDns.visible && proxyDns.checked; Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: I18n.t("代理会收到 HTTPS 域名，并使用它自己的 DNS 解析。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: I18n.t("TLS 版本")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                    }
+                    Item { Layout.fillWidth: true }
+                    Picker {
+                        id: tlsVersion; objectName: "coworkWebTlsVersion"
+                        Layout.preferredWidth: 185
+                        model: [I18n.t("自动协商"), I18n.t("仅 TLS 1.2")]
+                        Accessible.name: I18n.t("TLS 版本")
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: I18n.t("仅在网关不兼容 TLS 1.3 时选用 TLS 1.2。证书校验始终开启。")
                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                 }
                 Text {

@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -260,6 +261,29 @@ def save_config(config_path: Path, cfg: dict[str, Any]) -> None:
     os.replace(tmp_path, config_path)
 
 
+class BriefingRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(validate_http_url(newurl))
+        if target.path.lower().startswith("/proxycontrolwarn/"):
+            raise ValueError("Gateway access notice. Check the source with web_tools_config.")
+        if req.type == "https" and target.scheme != "https":
+            raise ValueError("Refusing an insecure redirect from HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def briefing_opener():
+    version = os.environ.get("UMEKO_BRIEFING_TLS_VERSION", "auto")
+    if version not in ("auto", "1.2"):
+        raise ValueError("Briefing TLS settings unavailable. Check web_tools_config.")
+    handlers = [BriefingRedirect()]
+    if version == "1.2":
+        context = ssl.create_default_context()
+        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.set_alpn_protocols(["http/1.1"])
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers)
+
+
 def http_get(
     url: str,
     timeout: int = DEFAULT_TIMEOUT,
@@ -275,8 +299,8 @@ def http_get(
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(validated, headers=headers, method="GET")
-    # Default urllib opener automatically honors HTTP_PROXY / HTTPS_PROXY / NO_PROXY.
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    # Keep urllib's default system/environment proxy handling.
+    with briefing_opener().open(req, timeout=timeout) as resp:
         final_url = resp.geturl()
         status = getattr(resp, "status", 200)
         data = resp.read(MAX_RESPONSE_BYTES + 1)

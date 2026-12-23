@@ -7,6 +7,7 @@ ColumnLayout {
     required property var network
     property string settingsJson: ""
     property bool requested: false
+    onSettingsJsonChanged: requested = false
     spacing: 8
 
     function reset() { requested = false; url.text = "" }
@@ -27,6 +28,7 @@ ColumnLayout {
             Layout.fillWidth: true; maximumLength: 2048
             placeholderText: "https://example.com"
             Accessible.name: I18n.t("测试网址")
+            onTextChanged: root.requested = false
             onAccepted: if (run.enabled) run.clicked()
         }
         ActionButton {
@@ -52,7 +54,9 @@ ColumnLayout {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 text: root.stageLabel(modelData.stage) + " · " +
-                    (modelData.status === "ok" ? I18n.t("通过") : I18n.t("失败")) +
+                    (modelData.status !== "ok" ? I18n.t("失败")
+                        : modelData.httpStatus >= 300 && modelData.httpStatus < 400 ? I18n.t("重定向") : I18n.t("通过")) +
+                    (modelData.tlsVersion ? " · " + modelData.tlsVersion : "") +
                     (modelData.viaProxy ? " · " + I18n.t("由代理解析") : "") +
                     (modelData.route ? " · " + ({system:I18n.t("系统代理"), custom:I18n.t("手动代理"), direct:I18n.t("直连")})[modelData.route] : "") +
                     (modelData.proxyAuth && modelData.proxyAuth !== "auto" ? " · " + modelData.proxyAuth.toUpperCase() : "") +
@@ -66,7 +70,9 @@ ColumnLayout {
             objectName: "coworkWebProbeResult"
             Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
             text: root.network.result.ok ? I18n.t("连接成功") :
-                root.stageLabel(root.network.result.stage) + " · " + (root.network.result.message || "")
+                root.network.result.code === "NETWORK_NOTICE_HTTP_REDIRECT"
+                    ? I18n.t("网关已将请求重定向到访问提示页。请检查访问策略和代理设置。")
+                    : root.stageLabel(root.network.result.stage) + " · " + (root.network.result.message || "")
             color: root.network.result.ok ? Theme.ink : Theme.danger
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
         }

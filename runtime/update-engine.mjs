@@ -85,13 +85,18 @@ function certificateMessage(error) {
   if (error.code === 'CERT_REVOKED') return '更新服务器证书已被撤销，请联系网络管理员';
   return '无法验证更新服务器证书（已使用系统信任证书），请将内网根证书安装到系统受信任的根证书颁发机构后重试';
 }
-export async function proxyTunnel(proxy, target, signal, timeout, ca, connectHeaders = {}) {
+export function webTlsOptions(version) {
+  return version === '1.2' ? { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' } : {};
+}
+
+export async function proxyTunnel(proxy, target, signal, timeout, ca, connectHeaders = {}, tlsVersion) {
   const port=Number(target.port || (target.protocol === 'http:' ? 80 : 443)), hostname=target.hostname.replace(/^\[|\]$/g,'');
   if (proxy.protocol==='http:' || proxy.protocol==='https:') {
     return new Promise((resolve,reject)=>{
       const headers={...connectHeaders,Host:`${target.hostname}:${port}`};
       if(proxy.username || proxy.password)headers['Proxy-Authorization']='Basic '+Buffer.from(decodeURIComponent(proxy.username)+':'+decodeURIComponent(proxy.password)).toString('base64');
-      const connect=(proxy.protocol==='https:'?https:http).request(proxy,{method:'CONNECT',path:`${target.hostname}:${port}`,headers,signal,agent:false,ca,rejectUnauthorized:true});
+      const connect=(proxy.protocol==='https:'?https:http).request(proxy,{method:'CONNECT',path:`${target.hostname}:${port}`,headers,signal,agent:false,ca,rejectUnauthorized:true,
+        ...webTlsOptions(tlsVersion)});
       const timer=setTimeout(()=>connect.destroy(Object.assign(Error('系统代理连接超时'),{code:'ETIMEDOUT'})),timeout);
       connect.on('error',e=>{clearTimeout(timer);reject(e);});
       connect.on('connect',(res,socket,head)=>{
