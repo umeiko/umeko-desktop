@@ -7,6 +7,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { extractSpillRef, copyReferencedSpills, removeOwnedSpills, removeOwnedArchiveCache } from './session-archive-files.mjs';
 
 const hash = (text, size = 64) => createHash('sha256').update(text).digest('hex').slice(0, size);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -48,7 +49,7 @@ export async function importSession({ source, sessionDir, cwd }) {
   }, flush(done) { try { done(null, decoder.decode()); } catch (error) { done(error); } } });
   const input = createReadStream(source); input.on('error', error => utf8.destroy(error)); input.pipe(utf8);
   const lines = createInterface({ input: utf8, crlfDelay: Infinity });
-  const ids = new Set(), positions = [];
+  const ids = new Set(), positions = [], archiveSpillIds = new Set();
   let line = 0, entries = 0, version, header, previous = null, title = '', firstUser = '';
   const invalid = reason => { throw new Error('第 ' + line + ' 行：' + reason); };
   try {
@@ -102,6 +103,8 @@ export async function importSession({ source, sessionDir, cwd }) {
       if (entry.type === 'thinking_level_change' && !text(entry.thinkingLevel)) invalid('思考强度记录不完整');
       if (entry.type === 'session_info' && typeof entry.name === 'string') title = entry.name;
       ids.add(entry.id); positions.push(entry.id); previous = entry.id; entries++;
+      const spillRef = extractSpillRef(entry);
+      if (spillRef) archiveSpillIds.add(spillRef.spillId);
       await output.write(JSON.stringify(entry) + '\n');
     }
     if (!header || !entries) throw new Error('会话没有可导入的记录');
@@ -109,6 +112,7 @@ export async function importSession({ source, sessionDir, cwd }) {
     if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw new Error('导入期间源文件发生变化，请重试');
     await output.sync(); await output.close();
     await fs.rename(temporary, target);
+    await copySessionSpills(source, target, archiveSpillIds);
     return { id, title: (title || firstUser.slice(0, 28) || '新会话'), file: target, workspace: cwd };
   } catch (error) {
     await output.close().catch(() => {}); await fs.rm(temporary, { force: true }); throw error;
@@ -133,6 +137,29 @@ async function owned(path, root) {
 async function removeTree(path) {
   // Node's rm removes leaf symlinks rather than traversing them.
   await fs.rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+}
+
+async function copySessionSpills(source, target, ids) {
+  try {
+    await copyReferencedSpills(source, target, ids ?? await collectArchiveSpillIds(target));
+  } catch (error) {
+    await removeOwnedSpills(target);
+    await fs.rm(target, { force: true });
+    throw error;
+  }
+}
+
+async function collectArchiveSpillIds(file) {
+  const spillIds = new Set();
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  try {
+    for await (const row of lines) {
+      if (!row.trim()) continue;
+      const reference = extractSpillRef(JSON.parse(row));
+      if (reference) spillIds.add(reference.spillId);
+    }
+  } finally { lines.close(); }
+  return spillIds;
 }
 
 export async function deleteSession({ profile, session }) {
@@ -161,6 +188,12 @@ export async function deleteSession({ profile, session }) {
       }
       try { if (!(await fs.lstat(tree)).isSymbolicLink()) await children(tree); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await owned(tree, root); await owned(file + '.images', root);
+      // Archive sidecars are dependencies of the transcript. Clean them first
+      // so a locked spill/cache keeps the primary JSONL retryable and visible.
+      for (const source of related) {
+        await removeOwnedArchiveCache(profile, source);
+        await removeOwnedSpills(source);
+      }
       // Keep the primary transcript visible/retryable until dependent deletion succeeds.
       await removeTree(tree); await removeTree(file + '.images');
     }
@@ -222,6 +255,7 @@ async function transferSession({ operation, profile, session, cwd }) {
     const output = await fs.open(temporary, 'r+');
     try { await output.sync(); } finally { await output.close(); }
     await fs.rename(temporary, target);
+    if (clone) await copySessionSpills(source, target);
     return { id: header.id, file: target, workspace: header.cwd };
   } finally {
     await fs.rm(temporary, { force: true });

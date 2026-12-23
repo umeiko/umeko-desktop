@@ -67,6 +67,7 @@ import { join, resolve, dirname, basename, delimiter, isAbsolute } from "node:pa
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
 import http from "node:http";
+import { copySessionArchive } from "./session-archive-files.mjs";
 
 // Offline discovery must not turn the interactive extension process offline.
 delete process.env.PI_OFFLINE;
@@ -100,6 +101,7 @@ function configureGatewayFetch(gatewayUrl) {
 }
 const { isRetryableAssistantError, isContextOverflow } = await import("@earendil-works/pi-ai/compat");
 const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
+const { resolvePath: resolvePiPath } = await import(new URL("./utils/paths.js", entry));
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
 const compactionModule = await import(new URL("./core/compaction/index.js", entry));
 const compactionApi = { ...compactionModule, estimateMessagesTokens: messages =>
@@ -1630,9 +1632,21 @@ async function init(input) {
     runtime[method] = async (...args) => {
       if (config.pluginSessionPolicy) throw new Error("Acquire a separate external key to change a plugin session identity");
       clearDangerousApproval();
-      const oldId = runtime.session.sessionManager.getSessionId();
+      const oldManager = runtime.session.sessionManager;
+      const oldId = oldManager.getSessionId();
+      const sourceFile = method === "fork" ? oldManager.getSessionFile() :
+        method === "importFromJsonl" ? resolvePiPath(args[0]) : undefined;
       const result = await original(...args);
       const id = runtime.session.sessionManager.getSessionId();
+      if (!result?.cancelled && (method === "fork" || method === "importFromJsonl")) {
+        const newManager = runtime.session.sessionManager;
+        try {
+          await copySessionArchive(sourceFile, newManager, { fork: method === "fork" });
+        } catch (error) {
+          emit({ type: "status", text: "会话归档复制失败：" + error.message, archiveCopyFailed: true });
+          throw error;
+        }
+      }
       if (oldId !== id) {
         activeBackgroundJobs.clear();
         backgroundOutputReads.clear();
@@ -2338,7 +2352,12 @@ async function execute(input) {
       runtime.session.setSessionName(input.title);
     }
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
-    else if (input.type === "export") emit({ type: "notice", message: "已导出到 " + runtime.session.exportToJsonl(input.path) });
+    else if (input.type === "export") {
+      const sourceFile = runtime.session.sessionManager.getSessionFile();
+      const output = runtime.session.exportToJsonl(input.path);
+      await copySessionArchive(sourceFile, runtime.session.sessionManager, { output, branchOnly: true });
+      emit({ type: "notice", message: "已导出到 " + output });
+    }
     else if (input.type === "import") await runtime.importFromJsonl(input.path);
     else if (input.type === "agent-run") while (!runtime.session.isIdle) await runtime.session.waitForIdle();
     while (!run.cancelled) {
@@ -2634,6 +2653,7 @@ else if (process.argv.includes("--session-action")) {
       if (!file || !existsSync(file)) throw new Error("该会话暂无可导出的内容");
       if (resolve(file).toLowerCase() === resolve(input.outputFile).toLowerCase()) throw new Error("导出位置不能是原始会话文件");
       copyFileSync(file, input.outputFile);
+      await copySessionArchive(file, manager, { output: input.outputFile });
     } else throw new Error("未知会话操作");
     const text = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
     emit({ ok: true, session: { id: manager.getSessionId(), file: manager.getSessionFile(), title: manager.getSessionName() || textOf(text?.message.content).slice(0, 28) || "新会话", workspace: manager.getCwd() } });
