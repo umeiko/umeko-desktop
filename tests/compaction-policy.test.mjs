@@ -223,3 +223,22 @@ test("working block uses approved skill text, current plan and live identifiers 
   assert.match(state,/childA/);assert.match(state,/RETAIN_PLAN/);
   assert.equal(state.split('z').length-1,20000);
 });
+
+test('post-compaction toolUse preserves provider usage and unknown state', async () => {
+  const history = [{type:'message',message:{role:'assistant',content:[{...call('r'),arguments:{path:'file6'}}]}},
+    {type:'message',message:result('r','old')},{type:'compaction',id:'c'}];
+  const session = {agent:{},model:{contextWindow:128000},
+    settingsManager:{getCompactionSettings:()=>({reserveTokens:2000})},
+    sessionManager:{getSessionId:()=>'usage',getCwd:()=>process.cwd(),getBranch:()=>history,
+      buildSessionProjection:()=>({messages:[]})}};
+  const policy = registerPolicy(session,{api:{},config:()=>({})});
+  try {
+    await policy.committed();
+    assert.ok((await session.agent.transformContext([])).some(m=>m.umekoRestore));
+    policy.observe({type:'message_end',message:{role:'assistant',stopReason:'toolUse'}});
+    for (const tokens of [null, 12345]) {
+      const usage = {tokens};
+      assert.equal(policy.usage(usage), usage);
+    }
+  } finally { policy.dispose(); }
+});

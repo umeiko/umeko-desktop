@@ -220,7 +220,7 @@ test('grep and expand are restricted to current branch, support scopes and spill
 
 test('large spill uses bounded fallback and cache rebuild remains lossless', async t => {
   const f = await fixture(t);
-  const huge = JSON.stringify({ header: 'x'.repeat(270_000), tail: 'needle𠮷' }, null, 2);
+  const huge = JSON.stringify({ header: 'x'.repeat(270_000), tail: 'needle𠮷 alpha intervening omega' }, null, 2);
   const id = await writeSpill(f.sessionFile, huge, 'json');
   const entry = tool('huge', null, 'large spill', id);
   await fs.appendFile(f.sessionFile, row([entry]));
@@ -231,13 +231,16 @@ test('large spill uses bounded fallback and cache rebuild remains lossless', asy
   const cache = archiveCacheDir(f.dataDir, f.sessionFile);
   assert.equal(hit.hits[0].line, 3);
   assert.ok(hit.hits[0].partialIndexed);
+  for (const [query, count] of [['alpha omega',1],['alpha absent',0]]) {
+    const result = await index.grep({sessionManager:manager, query});
+    assert.equal(result.hits.length, count);
+  }
+  assert.ok((await fs.readdir(cache)).some(name => name.endsWith('.sqlite')));
   index.close();
-  const db = (await fs.readdir(cache)).find(name => name.endsWith('.sqlite'));
-  await fs.unlink(join(cache, db));
+  assert.deepEqual(await fs.readdir(cache), []);
   const fresh = await newIndex(f.dataDir);
   const rebuilt = await fresh.grep({ sessionManager: SessionManager.open(f.sessionFile), query: 'needle𠮷', scope: 'tool_outputs' });
   assert.equal(rebuilt.ok, true); assert.ok(rebuilt.hits.length > 0);
-  fresh.close();
   const { DatabaseSync } = await import('node:sqlite');
   const path = join(cache, (await fs.readdir(cache)).find(name => name.endsWith('.sqlite')));
   const rebuiltDb = new DatabaseSync(path, {readOnly:true});
@@ -245,7 +248,8 @@ test('large spill uses bounded fallback and cache rebuild remains lossless', asy
     const doc = rebuiltDb.prepare("SELECT spillId, partialIndexed FROM docs WHERE docs MATCH 'header'").get();
     assert.equal(doc.spillId, id);
     assert.equal(doc.partialIndexed, 1);
-  } finally { rebuiltDb.close(); }
+  } finally { rebuiltDb.close(); fresh.close(); }
+  assert.deepEqual(await fs.readdir(cache), []);
 });
 
 test('two archive readers can index and search concurrently without SQLITE_BUSY', async t => {
@@ -344,6 +348,7 @@ test('importSession copies adjacent referenced spills and accepts standalone leg
 test('cloneSession copies every tree-referenced spill and remains readable after source deletion', async t => {
   const f = await createSourceWithSpill(t);
   const imported = await importSession({ source: f.source, sessionDir: f.sessionDir, cwd: f.cwd });
+  await fs.appendFile(imported.file, '\n{broken\n');
   const result = await execute({ operation: 'clone', profile: f.profile, session: imported, cwd: f.cwd });
   const clone = result.session;
   assert.equal(await fs.readFile(join(clone.file + '.spills', f.spill + '.txt'), 'utf8'), 'full spill: 数据库连接 𠮷');
@@ -448,4 +453,41 @@ test('pruneOrphanSpills scans full tree and preserves sibling branch references'
   await pruneOrphanSpills(f.source, entries, new Set([keepA]));
   await assert.rejects(fs.stat(join(f.source + '.spills', stale + '.txt')));
   assert.ok(await fs.stat(join(f.source + '.spills', keepB + '.txt')));
+});
+
+test('external junctions work but owned spill and cache junctions are rejected', async t => {
+  const f = await fixture(t);
+  const alias = join(f.root, 'alias');
+  await fs.symlink(f.folder, alias, 'junction');
+  const sessionFile = join(alias, 'test.jsonl');
+  const spillId = await writeSpill(sessionFile, '𠮷hello');
+  const slice = await readSpillSlice({sessionFile, spillId, byteOffset:0, maxTokens:1});
+  assert.equal(slice.content, '𠮷');
+  assert.equal(slice.nextByteOffset, 4);
+  const data = join(alias, 'profile');
+  assert.equal(files.ensureArchiveCacheDir(data, sessionFile), archiveCacheDir(data, sessionFile));
+  const unsafe = join(alias, 'unsafe.jsonl');
+  await fs.symlink(f.dataDir, unsafe + '.spills', 'junction');
+  assert.equal((await saveSpill({sessionFile:unsafe, text:'unsafe', ext:'txt'})).ok, false);
+  await fs.symlink(f.dataDir, join(alias, 'cache'), 'junction');
+  assert.throws(() => files.ensureArchiveCacheDir(alias, sessionFile));
+});
+
+test('clone rolls back JSONL and read-only temporary spill even if directory cleanup fails', async t => {
+  const f = await createSourceWithSpill(t);
+  const session = await importSession({source:f.source, sessionDir:f.sessionDir, cwd:f.cwd});
+  const rename = fs.rename;
+  let target, temporary;
+  t.mock.method(fs, 'rename', async (src, dst) => {
+    if (!dst.endsWith('.txt')) return rename(src, dst);
+    temporary = src;
+    target = dst.split('.spills')[0];
+    await fs.chmod(src, 0o444);
+    await fs.writeFile(target + '.spills/unowned', 'keep');
+    throw new Error('copy interrupted');
+  });
+  await assert.rejects(execute({operation:'clone',profile:f.profile,session,cwd:f.cwd}), /copy interrupted/);
+  await assert.rejects(fs.access(target), {code:'ENOENT'});
+  await assert.rejects(fs.access(temporary), {code:'ENOENT'});
+  assert.equal(await fs.readFile(target + '.spills/unowned','utf8'), 'keep');
 });

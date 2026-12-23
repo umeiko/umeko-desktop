@@ -66,11 +66,11 @@ export function buildFtsQuery(query, operator = 'AND') {
 
 function openCache(DatabaseSync, dir) {
   const path = join(dir, 'index-' + randomUUID() + '.sqlite');
-  const db = new DatabaseSync(path);
+  let db;
   try {
+    db = new DatabaseSync(path);
     if (!db.prepare("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS enabled").get().enabled) {
-      db.close();
-      fs.unlinkSync(path);
+      disconnect({ db, path });
       return {};
     }
     db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL;" +
@@ -78,14 +78,21 @@ function openCache(DatabaseSync, dir) {
       "totalBytes UNINDEXED, partialIndexed UNINDEXED, tokenize=\"unicode61 tokenchars '_'\")");
     return { db, path };
   } catch (error) {
-    db.close();
+    disconnect({ db, path });
     throw error;
   }
 }
 
 function disconnect(state) {
   try { state?.db?.close(); } catch { /* The cache is disposable. */ }
-  if (state) state.db = undefined;
+  if (!state) return;
+  state.db = undefined;
+  if (state.path) {
+    for (const suffix of ['', '-wal', '-shm']) {
+      try { fs.rmSync(state.path + suffix, { force: true }); } catch { /* Locked cache. */ }
+    }
+    state.path = undefined;
+  }
 }
 
 // Use a streaming decoder so even a partial index never ends with a split codepoint.
@@ -149,7 +156,7 @@ function candidates(state, query, scope) {
       if (ranked.length) {
         const selected = new Set(ranked);
         for (const d of docs) if (d.partialIndexed) selected.add(d);
-        return { docs: [...selected], ranked: new Set(ranked) };
+        return { docs: [...selected] };
       }
     }
   } catch { disconnect(state); }
@@ -166,12 +173,15 @@ function newlines(text) {
   return count;
 }
 
-function locate(doc, file, pattern, budget) {
+function locate(doc, file, pattern, budget, required = []) {
+  let missing = required, first;
   const source = doc.spillId ? chunks(spillPath(file, doc.spillId)) : [doc.row.text];
   let tail = '', bytes = 0, line = 1;
   for (const chunk of source) {
     const text = tail + chunk;
-    const match = pattern.exec(text);
+    if (missing.length) missing = missing.filter(word => !word.test(text));
+    if (first && !missing.length) return first;
+    const match = !first && pattern.exec(text);
     if (match) {
       const before = text.slice(0, match.index);
       const snippetBudget = Math.min(960, budget);
@@ -180,9 +190,10 @@ function locate(doc, file, pattern, budget) {
       if (/[\uDC00-\uDFFF]/.test(text[start])) start++;
       const snippet = utf8Prefix(text.slice(start), snippetBudget);
       const { text: _, spillRef, ...metadata } = doc.row;
-      return { ...metadata, spillId: doc.spillId ?? spillRef?.spillId,
+      first = { ...metadata, spillId: doc.spillId ?? spillRef?.spillId,
         partialIndexed: doc.partialIndexed, line: line + newlines(before),
         byteOffset: bytes + Buffer.byteLength(before), snippet };
+      if (!missing.length) return first;
     }
     // Keep enough overlap for a match and its left context across read boundaries.
     let cut = Math.max(0, text.length - pattern.source.length - 80);
@@ -206,12 +217,6 @@ export function createSessionArchiveIndex({ dataDir } = {}) {
         (!state.path || fs.existsSync(state.path))) return state;
 
     disconnect(state);
-    if (state?.path && state.file === file) {
-      try {
-        const dir = ensureArchiveCacheDir(dataDir, file);
-        if (state.path.startsWith(join(dir, 'index-'))) fs.unlinkSync(state.path);
-      } catch { /* Locked or already removed. */ }
-    }
     state = undefined;
     const next = pending = { manager, key: info.key, file, rows: [], docs: [] };
     if (file && dataDir) {
@@ -269,16 +274,17 @@ export function createSessionArchiveIndex({ dataDir } = {}) {
       if (!query) return { ok: true, hits };
       let budget = tokenBytes(maxTokens, 1200);
       const exact = literal(query);
-      const { docs, ranked } = candidates(snapshot, query, scope);
+      const { docs } = candidates(snapshot, query, scope);
       const words = query.split(/\s+/u);
-      const anyWord = words.length > 1 && ranked
-        ? new RegExp(words.map(word => literal(word).source).join('|'), 'iu') : null;
+      const required = words.map(literal);
+      const anyWord = words.length > 1
+        ? new RegExp(required.map(word => word.source).join('|'), 'iu') : null;
       for (const doc of docs) {
         if (hits.length >= limit || budget <= 0) { truncated = true; break; }
         try {
           let hit = locate(doc, snapshot.file, exact, budget);
-          if (!hit && anyWord && ranked.has(doc))
-            hit = locate(doc, snapshot.file, anyWord, budget);
+          if (!hit && anyWord)
+            hit = locate(doc, snapshot.file, anyWord, budget, required);
           if (hit?.snippet) {
             hits.push(hit);
             budget -= Buffer.byteLength(hit.snippet);

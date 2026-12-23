@@ -54,7 +54,10 @@ def catalog(resources):
         if not isinstance(row,dict) or not isinstance(row.get('name'),str):continue
         row=copy.deepcopy(row)
         owner = mcp_owners.get(row['name']) if row.get('owner') in (None, 'builtin:mcp') else None
-        row['owner']=owner or row.get('owner') or ('native' if row['name'] in CORE + ARCHIVE_TOOLS and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
+        if row['name'] in ARCHIVE_TOOLS and row.get('source') in (
+                '<inline:umeko-session-archive>', 'native', 'builtin:'+row['name']):
+            owner = 'native'
+        row['owner']=owner or row.get('owner') or ('native' if row['name'] in CORE and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
         tools[row['name']]=row
     return list(tools.values())
 

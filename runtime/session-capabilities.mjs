@@ -41,7 +41,7 @@ export function toolSelection(value, tool, nativeEnabled = true) {
 }
 export function excludedSessionTools(value) {
   const profile=effectiveProfile(value), excluded=new Set();
-  for (const name of CORE_TOOLS) if(!toolSelection(value,{name,source:'native'})) excluded.add(name);
+  for (const name of [...CORE_TOOLS, ...ARCHIVE_TOOLS]) if(!toolSelection(value,{name,source:'native'})) excluded.add(name);
   for (const [name, enabled] of Object.entries(profile.tools)) if(!enabled) excluded.add(name);
   return [...excluded];
 }

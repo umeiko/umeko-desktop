@@ -152,6 +152,8 @@ test('Pi spills, replays the wire prefix, recalls compacted rows and reopens JSO
   await f.command({type:'open',path:file});
   await expand();
   assert.equal(JSON.parse(await tool('session_archive_grep',{query:'归档'})).code,'archive_quota_exhausted');
+  await f.command({type:'import',path:file});
+  assert.equal(JSON.parse(await tool('session_archive_grep',{query:'归档'})).code,'archive_quota_exhausted');
   await f.command({type:'prompt', text:'external',imExternal:true});
   assert.ok(!f.calls.at(-1).tools.some(t=>t.function.name.startsWith('session_archive_')));
   await f.command({type:'reload'});

@@ -42,7 +42,12 @@ function canonical(value) {
 
 export function archiveCacheDir(dataDir, sessionFile) {
   const key = createHash("sha256").update(canonical(sessionFile), "utf8").digest("hex").slice(0, 24);
-  return path.join(resolved(dataDir), "cache", "session-archive-v1", key);
+  let directory = resolved(dataDir);
+  for (const segment of ["cache", "session-archive-v1", key]) {
+    directory = path.join(directory, segment);
+    noSymlink(directory);
+  }
+  return directory;
 }
 
 export function spillPath(sessionFile, spillId) {
@@ -87,16 +92,11 @@ function lineAt(starts, byte) {
 }
 function validate(id) { if (typeof id !== "string" || !SPILL_ID_RE.test(id)) throw new Error("spillId 无效"); }
 function noSymlink(target) {
-  let current = resolved(target), root = path.parse(current).root;
-  while (true) {
-    try { if (fs.lstatSync(current).isSymbolicLink()) throw new Error("归档路径包含符号链接"); }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
-    if (current === root) break;
-    current = path.dirname(current);
-  }
+  if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Error("归档路径包含符号链接");
 }
 function ensureDir(directory) {
-  noSymlink(path.dirname(directory));
+  noSymlink(directory);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(directory).isDirectory()) throw new Error("归档目录无效");
 }
@@ -173,8 +173,10 @@ export async function readSpillSlice({
         }
       }
     }
-    const truncated = end - start > budget;
-    end = snapEnd(buffer, Math.min(end, start + budget));
+    const limit = end;
+    end = snapEnd(buffer, Math.min(limit, start + budget));
+    if (end === start && start < limit) end = snapStart(buffer, start + 1);
+    const truncated = end < limit;
     const next = truncated ? end : resume ?? end;
     const hasMore = next < buffer.length;
     return {
@@ -218,7 +220,8 @@ export async function copyReferencedSpills(sourceSessionFile, targetSessionFile,
       await fsp.chmod(target, 0o444);
       copied.push(id);
     } catch (error) {
-      await fsp.rm(temporary, { force: true });
+      await fsp.chmod(temporary, 0o600).catch(() => {});
+      await fsp.rm(temporary, { force: true }).catch(() => {});
       if (error.code !== "ENOENT") throw error;
       missing.push(id);
     }

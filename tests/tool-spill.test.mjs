@@ -256,3 +256,47 @@ test('Pi MCP conversion, agent loop, hook and persisted JSONL keep distinct proj
     'session_archive_expand({spillId:"' + ref(saved).spillId + '",startLine:1})', 'session_archive_grep('])
     assert.ok(top.includes(key), key);
 });
+
+test('MCP prefers complete text and decoded resource files through trusted aliases', t => {
+  const {root} = fixture(t);
+  const alias = join(root, 'alias'), real = join(root, 'real');
+  fs.mkdirSync(join(real, 'temp'), {recursive:true});
+  fs.symlinkSync(real, alias, 'junction');
+  const dir = join(alias, 'temp'), file = join(dir, 'output');
+  const text = 'v'.repeat(20992);
+  fs.writeFileSync(file, text);
+  const recover = (content, fullOutputPath) => resolveFullToolSource(event('x'.repeat(20480) + 'Warning: truncated output'.repeat(24), {
+    toolName:'mcp__test__read', details:{truncated:true, fullOutputPath},
+    structuredContent:{content, structuredContent:{tiny:true}},
+  }), {trustedTempDirs:[dir]});
+  assert.equal(recover(blocks(text)).text, text);
+  const blob = [{type:'resource',resource:{blob:Buffer.from(text).toString('base64')}}];
+  assert.equal(recover(blob, file).text, text);
+  assert.equal(recover(blob, fs.realpathSync.native(file)).text, text);
+  const link = join(dir, 'inside');
+  fs.symlinkSync(join(real, 'temp'), link, 'junction');
+  assert.equal(recover(blob, join(link, 'output')).text, '{"tiny":true}');
+  const linkedFile = join(dir, 'linked');
+  try { fs.symlinkSync(file, linkedFile, 'file'); }
+  catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    // Without SeCreateSymbolicLinkPrivilege simulate only the leaf's lstat bit.
+    fs.writeFileSync(linkedFile, text);
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (path, ...args) => {
+      const stat = lstat(path, ...args);
+      if (path === linkedFile) stat.isSymbolicLink = () => true;
+      return stat;
+    });
+    t.diagnostic('File symlink lstat simulated after EPERM. Directory junctions are real.');
+  }
+  assert.equal(recover(blob, linkedFile).text, '{"tiny":true}');
+});
+
+test('generic previews redact paths without damaging URL, MIME, date or brackets', async t => {
+  assert.equal(shouldExemptTool(event('x',{toolName:null})).exempt, true);
+  const safe = 'https://example.com/v1/items application/json 2026/12/23 [foo/bar]';
+  const preview = stub(await spill(event(safe + ' C:\\Users\\alice\\secret.txt (/Users/alice/secret.txt) ' + big), fixture(t)));
+  assert.ok(preview.includes(safe + ' [path] ([path])'));
+  assert.ok(!preview.includes('alice'));
+});

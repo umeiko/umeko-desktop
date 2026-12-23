@@ -63,7 +63,7 @@ import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { readFileSync, existsSync, statSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
 import { open as openFile, realpath } from "node:fs/promises";
-import { join, resolve, dirname, basename, delimiter, isAbsolute } from "node:path";
+import { relative, join, resolve, dirname, basename, delimiter, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
 import http from "node:http";
@@ -1285,7 +1285,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
-    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",
+    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent","session_archive_grep","session_archive_expand",
       ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedTools],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
@@ -1406,13 +1406,15 @@ async function init(input, testExtensions = []) {
   selectedModel = modelRuntime.getModel("umeko", input.model);
   if (!selectedModel) throw new Error("请选择已配置的模型");
   const restrictedCowork = input.cowork && !input.cowork.fullTools;
-  let importing = false;
+  let importSource;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     let boundSession;
     const archive = !sideWorker && isArchiveEnabled({config: input, session: {sessionManager}})
       ? createSessionArchive({
           config: input, sessionManager, getSession: () => boundSession,
-          getCurrentRun: () => currentRun, freshQuota: importing || sessionStartEvent?.reason === "fork",
+          getCurrentRun: () => currentRun, freshQuota: importSource
+            ? relative(canonicalPath(importSource), canonicalPath(sessionManager.getSessionFile())) !== ""
+            : sessionStartEvent?.reason === "fork",
           onTree: () => { if (boundSession) exposeNativeTools(boundSession); },
         }) : null;
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
@@ -1661,26 +1663,29 @@ async function init(input, testExtensions = []) {
       const sourceFile = method === "fork" ? oldManager.getSessionFile() :
         method === "importFromJsonl" ? resolvePiPath(args[0]) : undefined;
       let result;
-      if (method === "importFromJsonl") importing = true;
+      if (method === "importFromJsonl") importSource = sourceFile;
       try { result = await original(...args); }
-      finally { if (method === "importFromJsonl") importing = false; }
+      finally { if (method === "importFromJsonl") importSource = undefined; }
       const id = runtime.session.sessionManager.getSessionId();
-      if (!result?.cancelled && (method === "fork" || method === "importFromJsonl")) {
-        const newManager = runtime.session.sessionManager;
-        try {
-          await copySessionArchive(sourceFile, newManager, { fork: method === "fork" });
-        } catch (error) {
-          emit({ type: "status", text: "会话归档复制失败：" + error.message, archiveCopyFailed: true });
-          throw error;
+      try {
+        if (!result?.cancelled && (method === "fork" || method === "importFromJsonl")) {
+          const newManager = runtime.session.sessionManager;
+          try {
+            await copySessionArchive(sourceFile, newManager, { fork: method === "fork" });
+          } catch (error) {
+            emit({ type: "status", text: "会话归档复制失败：" + error.message, archiveCopyFailed: true });
+            throw error;
+          }
         }
-      }
-      if (oldId !== id) {
-        activeBackgroundJobs.clear();
-        backgroundOutputReads.clear();
-        steeredBackgroundResults.clear();
-        backgroundResults = [];
-        backgroundResultSession = undefined;
-        publishBackgroundJobs(id);
+      } finally {
+        if (oldId !== id) {
+          activeBackgroundJobs.clear();
+          backgroundOutputReads.clear();
+          steeredBackgroundResults.clear();
+          backgroundResults = [];
+          backgroundResultSession = undefined;
+          publishBackgroundJobs(id);
+        }
       }
       return result;
     };

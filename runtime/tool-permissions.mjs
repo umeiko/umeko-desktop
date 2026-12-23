@@ -530,7 +530,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        // use their names. This prevents a third-party tool from bypassing ask
        // mode merely by claiming readOnlyHint.
        if (ARCHIVE_TOOLS.includes(name)) {
-         if (!isTrustedArchiveTool(pi, name))
+         if (!isTrustedArchiveTool(pi, event.toolName))
            return {block:true,reason:'This archive tool is not registered by Umeko.'};
          return undefined;
        }

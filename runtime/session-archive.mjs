@@ -1,10 +1,10 @@
 import {
   ARCHIVE_GREP, ARCHIVE_EXPAND, ARCHIVE_VERSION, ARCHIVE_DETAILS_KEY, SPILL_ID_RE,
-  waitForArchiveCopy, readSpillSlice, pruneOrphanSpills, extractSpillRef,
+  waitForArchiveCopy, readSpillSlice, pruneOrphanSpills,
 } from "./session-archive-files.mjs";
 import { createSessionArchiveIndex, resolveActiveBranch } from "./session-archive-index.mjs";
 import { handleToolResultSpill } from "./tool-spill.mjs";
-import { effectiveProfile } from "./session-capabilities.mjs";
+import { effectiveProfile, toolSelection } from "./session-capabilities.mjs";
 
 export { ARCHIVE_GREP, ARCHIVE_EXPAND, ARCHIVE_VERSION, ARCHIVE_DETAILS_KEY };
 export const DEFAULT_ARCHIVE_QUOTA = 6;
@@ -19,13 +19,15 @@ const restricted = value => value && (value.cowork || value.globalCoordinator ||
 export function isArchiveEnabled({config, session, currentRun} = {}) {
   return !!config?.dataDir && !!session?.sessionManager?.getSessionFile?.() &&
     !restricted(config) && !restricted(config.agent) && !restricted(session) && !currentRun?.imExternal &&
-    effectiveProfile(config.piCapabilities).base !== "minimal";
+    effectiveProfile(config.piCapabilities).base !== "minimal" &&
+    names.every(name => toolSelection(config.piCapabilities, {name, source:"native"}));
 }
 
 function callCount(entries) {
   const calls = new Set();
   for (const {message, id} of entries) {
     if (message?.role === "toolResult" && names.includes(message.toolName) &&
+        !(message.isError === true && message.details?.archiveExecuted === undefined) &&
         message.details?.archiveExecuted !== false) calls.add(message.toolCallId || id);
   }
   return calls.size;
@@ -84,14 +86,15 @@ export function createSessionArchive({config, sessionManager, getSession = () =>
     } finally { inFlight--; }
   }
   const service = {
-    available, close,
+    available, close, invalidate,
     resolveArchiveRef(message) {
-      const ref = extractSpillRef({type:"message", message});
-      if (ref) return {spillId:ref.spillId};
+      if (!message || names.includes(message.toolName)) return;
       const id = message.toolCallId ?? message.tool_call_id;
       const entry = sessionManager.getBranch().findLast(e => e.message?.role === "toolResult" &&
         (e.message === message || (id && e.message.toolCallId === id) || e.id === message.entryId));
-      if (entry) return {entryId:entry.id, spillId:extractSpillRef(entry)?.spillId};
+      if (!entry) return;
+      const row = resolveActiveBranch(sessionManager).find(r => r.entryId === entry.id);
+      if (row) return {entryId:row.entryId, spillId:row.spillRef?.spillId};
     },
     grep({query, scope="all", limit=8, maxTokens=1200} = {}) {
       return execute(async () => {
@@ -154,7 +157,7 @@ export function createArchiveExtension(service, Type) {
     pi.on("tool_result", event => service.onToolResult(event));
     pi.on("session_tree", () => service.onSessionTree());
     pi.on("session_shutdown", event => service.close(event.reason !== "reload"));
-    pi.on("session_before_switch", () => service.close(false));
+    pi.on("session_before_switch", () => service.invalidate());
   };
   return {name:"umeko-session-archive", hidden:true, replaceable:false, factory};
 }

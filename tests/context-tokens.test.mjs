@@ -70,3 +70,10 @@ test("cleared results point to archive handles and preserve the latest batches",
   assert.equal(output.at(-1).content[0].text.length,9000);
   assert.equal(history[1].content[0].text.length,9000);
 });
+
+test('Pi system sections and added tools count alongside visible content', () => {
+  const sections = {intro:'中文', rules:'rules', empty:null};
+  const toolsAdded = [{name:'read'}];
+  assert.equal(messageTokens({role:'system',content:'',sections,toolsAdded}),
+    4 + textTokens('中文') + textTokens('rules') + textTokens(JSON.stringify(toolsAdded)));
+});

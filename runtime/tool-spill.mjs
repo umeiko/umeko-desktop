@@ -26,6 +26,7 @@ export function shouldExemptTool(event) {
   if (!Array.isArray(event.content) || event.content.some(b => b?.type !== 'text'))
     return { exempt: true, reason: 'media' };
   const name = event.toolName;
+  if (typeof name !== 'string') return { exempt: true, reason: 'unknown' };
   if (managed.has(name) || /skill/i.test(name) || name.startsWith('mcp__umeko_database__'))
     return { exempt: true, reason: 'managed' };
   if (remoteReads.get(name)?.includes(event.input?.action)) return { exempt: true, reason: 'remote' };
@@ -39,18 +40,31 @@ const size = text => Buffer.byteLength(text, 'utf8');
 function trustedOutput(file, roots) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) return;
   const absolute = path.resolve(file);
-  if (!roots.some(root => {
-    const rel = path.relative(root, absolute);
+  const inside = (base, target) => {
+    const rel = path.relative(base, target);
     return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
-  })) return;
+  };
   try {
-    if (path.relative(absolute, fs.realpathSync.native(absolute))) return;
+    const realFile = fs.realpathSync.native(absolute);
+    if (!roots.some(root => {
+      let realRoot;
+      try { realRoot = fs.realpathSync.native(root); } catch { return false; }
+      if (!inside(realRoot, realFile)) return false;
+      const base = [root, realRoot].find(dir => inside(dir, absolute));
+      if (!base) return false;
+      let current = base;
+      for (const part of path.relative(base, absolute).split(path.sep)) {
+        current = path.join(current, part);
+        if (fs.lstatSync(current).isSymbolicLink()) return false;
+      }
+      return true;
+    })) return;
     const stat = fs.lstatSync(absolute);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024 ** 2) return;
     const fd = fs.openSync(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
       const current = fs.fstatSync(fd);
-      if (stat.dev !== current.dev || stat.ino !== current.ino || current.size !== stat.size) return;
+      if (!current.isFile() || current.nlink !== 1 || stat.dev !== current.dev || stat.ino !== current.ino || current.size !== stat.size) return;
       const data = fs.readFileSync(fd);
       if (data.length === stat.size) return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(data);
     } finally { fs.closeSync(fd); }
@@ -67,15 +81,17 @@ export function resolveFullToolSource(event, { trustedTempDirs = [tmpdir()] } = 
   const raw = event.structuredContent;
   if (mcp && object(raw)) {
     const blocks = Array.isArray(raw.content) && raw.content.every(b => b?.type === 'text' && typeof b.text === 'string');
-    if (blocks) {
-      const text = joined(raw.content);
-      if (size(text) > size(visible)) return full(text);
-      if (truncated && text && text !== visible && !object(raw.structuredContent)) return full(text);
+    const text = blocks ? joined(raw.content) : '';
+    if (blocks && raw.content.length && (truncated || size(text) > size(visible))) return full(text);
+    if (!blocks && Array.isArray(raw.content)) {
+      const decoded = trustedOutput(file, trustedTempDirs);
+      if (decoded !== undefined) return full(decoded);
     }
-    const payload = blocks ? raw.structuredContent : raw;
+    const payload = Array.isArray(raw.content) ? raw.structuredContent : raw;
     if (object(payload)) {
-      const text = JSON.stringify(payload);
-      if (truncated || size(text) > size(visible)) return full(text);
+      const serialized = JSON.stringify(payload);
+      if (blocks && raw.content.length ? size(serialized) > size(text) :
+          truncated || size(serialized) > size(visible)) return full(serialized);
     }
   }
   if (event.toolName === 'codemode' || mcp) {
@@ -246,7 +262,7 @@ export function findBranchPriorPage(sessionManager, signature) {
 
 // Keep source paths out of previews too, including JSON-escaped Windows separators.
 function preview(text) {
-  return text.replace(/(?:[A-Za-z]:[\\/]|\\\\|(?<![:/])\/(?!\/))[^\s"',<>]*/g, '[path]');
+  return text.replace(/(?:(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))[^\s"',<>\])}]*/g, '[path]');
 }
 
 export function buildSpillStub(ref, rawText, data, prior) {

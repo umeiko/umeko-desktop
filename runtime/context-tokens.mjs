@@ -52,6 +52,11 @@ export function messageTokens(message, piEstimateTokens) {
   if (!message || typeof message !== "object") return 0;
   let total = 4;
   const role = message.role;
+  if (role === "system") {
+    for (const section of Object.values(message.sections || {}))
+      if (typeof section === "string") total += textTokens(section);
+    if (message.toolsAdded) total += textTokens(JSON.stringify(message.toolsAdded));
+  }
   if (role === "bashExecution") return total + textTokens(message.command) + textTokens(message.output);
   if (role === "compactionSummary" || role === "branchSummary") {
     return total + textTokens(message.summary || message.text || "");

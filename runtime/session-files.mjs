@@ -143,7 +143,7 @@ async function copySessionSpills(source, target, ids) {
   try {
     await copyReferencedSpills(source, target, ids ?? await collectArchiveSpillIds(target));
   } catch (error) {
-    await removeOwnedSpills(target);
+    await removeOwnedSpills(target).catch(() => {});
     await fs.rm(target, { force: true });
     throw error;
   }
@@ -155,7 +155,9 @@ async function collectArchiveSpillIds(file) {
   try {
     for await (const row of lines) {
       if (!row.trim()) continue;
-      const reference = extractSpillRef(JSON.parse(row));
+      let entry;
+      try { entry = JSON.parse(row); } catch { continue; }
+      const reference = extractSpillRef(entry);
       if (reference) spillIds.add(reference.spillId);
     }
   } finally { lines.close(); }

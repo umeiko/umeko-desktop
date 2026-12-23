@@ -206,6 +206,12 @@ test('ask mode accepts only the native model-only tools and invalid queries spen
     on(k,v) { if (k === 'tool_call') handler = v; },
     getAllTools: () => tools.map(tool => ({...tool, sourceInfo:{path}})),
   });
+  assert.deepEqual(await handler({toolName:'SESSION_ARCHIVE_GREP',input:{}},{cwd:f.root}),
+    {block:true,reason:'This archive tool is not registered by Umeko.'});
+  const pending = await saveSpill({sessionFile:f.sessionFile, text:'pending', ext:'txt'});
+  await hooks.get('session_before_switch')();
+  const pendingFile = join(f.sessionFile + '.spills', pending.spillId + '.txt');
+  assert.equal(await fs.readFile(pendingFile, 'utf8'), 'pending');
   for (const tool of tools) {
     assert.equal(tool.exposure, 'model-only');
     assert.equal(tool.annotations.readOnlyHint, true);
@@ -218,7 +224,8 @@ test('ask mode accepts only the native model-only tools and invalid queries spen
   }
   assert.equal((await successfulCall(service, f.sessionManager, 'session_archive_expand')).code, 'invalid_arguments');
   assert.equal(resultObject(await service.grep({query:'x'})).code, 'archive_quota_exhausted');
-  await service.close();
+  await hooks.get('session_shutdown')({reason:'quit'});
+  await assert.rejects(fs.access(pendingFile), {code:'ENOENT'});
 });
 
 test('clone and import keep Pi custom entries but get independent recall budgets', async t => {
@@ -250,4 +257,38 @@ test('child loader drops the parent archive factory during resource reload', asy
   await loader.reload();
   assert.equal(inherited, false);
   assert.ok(!loader.getExtensions().extensions.some(ext=>ext.path==='<inline:umeko-session-archive>'));
+});
+
+test('hidden and archive results never resolve and schema failures do not consume quota', async t => {
+  const f = await archiveFixture(t);
+  const service = makeService(f);
+  const manager = f.sessionManager;
+  for (const toolName of ['session_archive_grep','session_archive_expand']) {
+    const message = {role:'toolResult',toolCallId:toolName,toolName,content:'invalid',isError:true,details:{}};
+    manager.appendMessage(message);
+    assert.equal(service.resolveArchiveRef(message), undefined);
+  }
+  const message = {role:'toolResult',toolCallId:'r',toolName:'read',content:'visible'};
+  const targetId = manager.appendMessage(message);
+  assert.equal(service.resolveArchiveRef(message).entryId, targetId);
+  manager.appendContextEdit(targetId, null);
+  assert.equal(service.resolveArchiveRef(message), undefined);
+  await service.close();
+  const reopened = makeService(f);
+  assert.equal(resultObject(await reopened.grep({query:'visible'})).remainingCalls, 5);
+  await reopened.close();
+});
+
+test('native opt-out and individual archive opt-outs stop spilling', async t => {
+  const {excludedSessionTools, ARCHIVE_TOOLS} = await import('../runtime/session-capabilities.mjs');
+  for (const custom of [{plugins:{native:false}}, ...ARCHIVE_TOOLS.map(name=>({tools:{[name]:false}}))]) {
+    const piCapabilities = {preset:'custom',custom};
+    const f = await archiveFixture(t, {config:{piCapabilities}});
+    if (custom.plugins) for (const name of ARCHIVE_TOOLS)
+      assert.ok(excludedSessionTools(piCapabilities).includes(name));
+    const service = makeService(f);
+    assert.equal(service.available(), false);
+    assert.equal(await service.onToolResult({toolName:'lookup',content:[{type:'text',text:'x'.repeat(20000)}]}), undefined);
+    await service.close();
+  }
 });

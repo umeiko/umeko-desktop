@@ -568,15 +568,8 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
       notes.clear();problem=undefined;
       return details;
     },
-    usage(usage) {
-      // Preserve Pi's unknown state after compaction unless we added material
-      // outside its projection. A later provider count already includes it.
-      if (usage?.tokens==null || !restoreCost || lastUsage) return usage;
-      const window=session.model?.contextWindow;
-      const messages=manager.buildSessionProjection().messages;
-      const tokens=messagesTokens(messages)+restoreCost;
-      return {...usage,tokens,percent:100*tokens/window};
-    },
+    // Restore estimates drive pressure only. Preserve both provider counts and Pi's unknown state.
+    usage(usage) { return usage; },
     early(model) {
       return settings().early!==false && model.contextWindow>=1000000;
     },
