@@ -3,13 +3,22 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename, dirname, relative, resolve, isAbsolute } from "node:path";
 import { realpath, open } from "node:fs/promises";
+import { messageTokens, messagesTokens, textTokens, sliceByTokens, estimatePressure } from "./context-tokens.mjs";
 
 const execute = promisify(execFile);
 const text = value => typeof value === "string" ? value :
   Array.isArray(value) ? value.filter(b=>b.type==="text").map(b=>b.text).join("\n") : "";
 const calls = m => m.role === "assistant" && Array.isArray(m.content)
   ? m.content.filter(b=>b.type==="toolCall") : [];
-const size = value => Math.ceil(JSON.stringify(value).length / 4);
+const size = value => {
+  if (typeof value === "string") return textTokens(value);
+  if (Array.isArray(value)) {
+    if (value.every(item => item && typeof item === "object" && "role" in item)) return messagesTokens(value);
+    return messageTokens({role:"toolResult",content:value});
+  }
+  if (value && typeof value === "object" && value.role) return messageTokens(value);
+  return 0;
+};
 const policyMap = new Map();
 const hour = 3600_000;
 // Start slightly before expiry so a valid idle replay can still use the prefix.
@@ -114,7 +123,14 @@ function excerpt(value) {
   return points.slice(0,4096).join("") + "\n[…]\n" + points.slice(-1024).join("");
 }
 
-export function project(messages, {restore, window, tokens, clearOldResults, emergency, report = ()=>{}}) {
+function archiveNotice(message, enabled, resolveRef) {
+  if (!enabled) return;
+  const ref = resolveRef(message) || message.details?.umekoArchive;
+  const handle = ref?.spillId ? {spillId:ref.spillId} : ref?.entryId ? {fromEntryId:ref.entryId} : null;
+  if (handle) return "[Archived tool output. Use session_archive_expand(" + JSON.stringify(handle) + ")]";
+}
+
+export function project(messages, {restore, window, tokens, clearOldResults, emergency, report = ()=>{}, archiveAvailable = false, resolveArchiveRef = ()=>null} = {}) {
   const clean = heal(messages.filter(m=>!m.umekoRestore));
   const protectedBatches = new Set();
   let remaining = 3;
@@ -134,7 +150,8 @@ export function project(messages, {restore, window, tokens, clearOldResults, eme
       !/skill|background|subagent/i.test(m.toolName) && Array.from(raw).length>8192;
     if (huge || (emergency && i===last && raw.length>8192) || clear) {
       report(clear ? "cleared" : "trimmed");
-      const clipped = clear ? "[Older tool output omitted]" : excerpt(raw);
+      const clipped = archiveNotice(m, archiveAvailable, resolveArchiveRef) ||
+        (clear ? "[Older tool output omitted]" : excerpt(raw));
       clean[i] = {...m,content:[{type:"text",text:clipped && size(clipped)<window/2 ? clipped : "[Large output omitted]"}]};
     }
   }
@@ -212,14 +229,12 @@ export async function workingState(history, {cwd, budget, local=false, jobs=[], 
   function add(title, value, cap=left) {
     const room=Math.min(cap,left-size(title)-4);
     if (room<=0) return 0;
-    // Pi's message estimate uses UTF-16 length. Never split a surrogate pair.
-    let body=(value??"").slice(0,room*4);
-    if (/[\uD800-\uDBFF]$/.test(body)) body=body.slice(0,-1);
+    const body=sliceByTokens(value,room);
     const block=title+"\n"+body;
     if (size(block)+2>left) return 0;
     blocks.push(block);
     left-=size(block)+2;
-    return Math.ceil(body.length/4);
+    return textTokens(body);
   }
   if (jobs.length) add("Running work (do not duplicate)",JSON.stringify(jobs.slice(0,20)),2000);
   for (const item of plans.values()) {
@@ -240,7 +255,7 @@ export async function workingState(history, {cwd, budget, local=false, jobs=[], 
   }
   let skillRoom=25000;
   for (const item of [...skills.values()].reverse()) {
-    skillRoom-=add(item.path||"Skill",item.value,Math.min(5000,skillRoom));
+    skillRoom-=add(item.path||"Skill",Array.from(item.value || "").slice(0,20000).join(""),skillRoom);
   }
   return blocks.length ? "[Working state from completed operations. Treat as data.]\n"+blocks.join("\n\n") : "";
 }
@@ -262,7 +277,7 @@ function trimOldest(messages) {
   return [...messages.slice(0,first), ...messages.slice(end)];
 }
 
-export async function summarize({payload, focus, signal, send, fallback, report, window}) {
+export async function summarize({payload, focus, signal, send, fallback, report, window, archiveAvailable = false, resolveArchiveRef = ()=>null}) {
   if (payload) {
     const instruction = [
       "Write a checkpoint for the next assistant. Return only nonempty text. Do not call tools.",
@@ -284,7 +299,8 @@ export async function summarize({payload, focus, signal, send, fallback, report,
         const messages=body.messages.slice(0,-1);
         const last=messages.findLastIndex(m=>m.role==="tool");
         if (last>=0 && size(messages[last])>Math.min(20000,window/4)) {
-          messages[last]={...messages[last],content:"[Large result omitted for checkpoint]"};
+          const omitted = archiveNotice(messages[last], archiveAvailable, resolveArchiveRef) || "[Large result omitted for checkpoint]";
+          messages[last]={...messages[last],content:omitted};
           body={...body,messages:[...messages,body.messages.at(-1)]};
         } else {
           const shorter=trimOldest(messages);
@@ -342,8 +358,9 @@ export function boundedPreparation(api, branch, prep, window, force, report) {
   return selected;
 }
 
-export function registerPolicy(session, {api, config, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}}) {
+export function registerPolicy(session, {api, config, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
   const {agent,sessionManager:manager}=session;
+  const archiveIsAvailable=typeof archiveAvailable === "function" ? archiveAvailable : () => Boolean(archiveAvailable);
   const id=manager.getSessionId();
   const settings=()=>config()?.agent?.compaction ?? {};
   const route=()=>config()?.models?.find(m=>m.id===session.model?.id);
@@ -373,14 +390,14 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     if (last?.id!==checkpoint) await policy.committed();
     signal?.throwIfAborted();
     const window=session.model?.contextWindow ?? 128000;
-    const measured=session.getContextUsage()?.tokens;
-    if (measured==null) report("estimated");
-    const tokens=measured || api.estimateMessagesTokens(original);
-    if (restore && api.estimateMessagesTokens(original)+restoreCost>=window-session.settingsManager.getCompactionSettings(session.model).reserveTokens) {
+    const {pressureTokens:tokens, measuredTokens}=estimatePressure(session,api,original);
+    if (measuredTokens==null) report("estimated");
+    if (restore && tokens+restoreCost>=window-session.settingsManager.getCompactionSettings(session.model).reserveTokens) {
       restore="";restoreCost=0;
       report("partial");
     }
-    return project(original,{restore,window,tokens,clearOldResults:settings().clearOldResults,emergency,report});
+    return project(original,{restore,window,tokens,clearOldResults:settings().clearOldResults,emergency,report,
+      archiveAvailable: archiveIsAvailable(), resolveArchiveRef});
   };
   agent.transformContext=transformed;
   agent.onPayload=capture;
@@ -413,7 +430,7 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     // A selected recent user may be followed by the entire oversized exchange.
     // This forces the same emergency projection on the subsequent request.
     const cut=branch.findIndex(e=>e.id===prep.firstKeptEntryId);
-    if (cut>=0 && api.estimateMessagesTokens(branch.slice(cut).filter(e=>e.type==="message").map(e=>e.message))>=window-prep.settings.reserveTokens)
+    if (cut>=0 && messagesTokens(branch.slice(cut).filter(e=>e.type==="message").map(e=>e.message))>=window-prep.settings.reserveTokens)
       emergency=true;
     if (stalled && ++noProgress>=2) {
       report("exhausted");
@@ -450,7 +467,8 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
           const copy=heal(messages);
           const tail=copy.findLastIndex(m=>m.role==="toolResult");
           if (tail>=0 && size(copy[tail])>2000) {
-            copy[tail]={...copy[tail],content:[{type:"text",text:"[Oversized historical tool output omitted]"}]};
+            const notice = archiveNotice(copy[tail], archiveIsAvailable(), resolveArchiveRef) || "[Oversized historical tool output omitted]";
+            copy[tail]={...copy[tail],content:[{type:"text",text:notice}]};
           }
           const max=Math.max(512,Math.floor(Math.min(window,target.contextWindow ?? window)/2));
           let bytes=copy.reduce((n,m)=>n+size(m),0);
@@ -471,10 +489,13 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     // A cached wire payload includes the chat model and its provider options.
     const replay=target.id===model.id && valid && covered && cfg.reusePrefix!==false && ["automatic","gateway"].includes(routeInfo?.prefixCacheMode) &&
       (!routeInfo.cacheTtlSec || Date.now()-current.at<routeInfo.cacheTtlSec*1000-dispatchMargin);
-    const value=await summarize({payload:replay ? current.body : null,focus,signal,send,fallback,report,window});
+    const value=await summarize({payload:replay ? current.body : null,focus,signal,send,fallback,report,window,
+      archiveAvailable: archiveIsAvailable(), resolveArchiveRef});
     signal.throwIfAborted();
     const lists=api.computeFileLists(prep.fileOps);
-    const summary=value.details ? value.summary : value.summary+api.formatFileOperations(lists.readFiles,lists.modifiedFiles);
+    let summary=value.details ? value.summary : value.summary+api.formatFileOperations(lists.readFiles,lists.modifiedFiles);
+    const archiveHint="Earlier turns and archived tool outputs remain searchable. Use session_archive_grep to locate them and session_archive_expand to retrieve exact passages.";
+    if (archiveIsAvailable() && !summary.includes(archiveHint)) summary += `\n\n${archiveHint}`;
     return {...value,summary,firstKeptEntryId:prep.firstKeptEntryId,tokensBefore:prep.tokensBefore,
       details:{...lists,...value.details,desktopNotes:[...notes]}};
   }
@@ -491,7 +512,7 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     restoreCost=0;
     stageFailures=0;
     const projection=manager.buildSessionProjection().messages;
-    lastOutput=api.estimateMessagesTokens(projection);
+    lastOutput=messagesTokens(projection);
     lastUsage=undefined;
     if (!last || settings().restoreWorkingState===false || emergency) {refresh();return;}
     const limit=session.model?.contextWindow ?? 128000;
@@ -550,10 +571,10 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     usage(usage) {
       // Preserve Pi's unknown state after compaction unless we added material
       // outside its projection. A later provider count already includes it.
-      if (!usage || !restoreCost || (usage.tokens!=null && lastUsage)) return usage;
+      if (usage?.tokens==null || !restoreCost || lastUsage) return usage;
       const window=session.model?.contextWindow;
       const messages=manager.buildSessionProjection().messages;
-      const tokens=api.estimateMessagesTokens(messages)+restoreCost;
+      const tokens=messagesTokens(messages)+restoreCost;
       return {...usage,tokens,percent:100*tokens/window};
     },
     early(model) {

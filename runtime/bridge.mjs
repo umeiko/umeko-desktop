@@ -67,7 +67,9 @@ import { join, resolve, dirname, basename, delimiter, isAbsolute } from "node:pa
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
 import http from "node:http";
-import { copySessionArchive } from "./session-archive-files.mjs";
+import { copySessionArchive, spillPath } from "./session-archive-files.mjs";
+import { ARCHIVE_GREP, ARCHIVE_EXPAND, createArchiveExtension, createSessionArchive,
+  getSessionArchive, isArchiveEnabled } from "./session-archive.mjs";
 
 // Offline discovery must not turn the interactive extension process offline.
 delete process.env.PI_OFFLINE;
@@ -104,8 +106,7 @@ const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { resolvePath: resolvePiPath } = await import(new URL("./utils/paths.js", entry));
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
 const compactionModule = await import(new URL("./core/compaction/index.js", entry));
-const compactionApi = { ...compactionModule, estimateMessagesTokens: messages =>
-  messages.reduce((sum,message)=>sum+compactionModule.estimateTokens(message),0) };
+const compactionApi = compactionModule;
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -780,6 +781,8 @@ async function bindSession(session) {
   session.agent.onPayload = configurePayload;
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    archiveAvailable: () => archiveToolsActive(session),
+    resolveArchiveRef: message => getSessionArchive(session.sessionManager)?.resolveArchiveRef(message),
     summaryModel: () => {
       const pin = config.compactionModel;
       if (!pin || sideWorker || config.pluginSessionPolicy || config.globalCoordinator) return session.model;
@@ -1072,10 +1075,20 @@ function enableGroupChatTool(session) {
   };
 }
 
+function archiveToolsActive(session) {
+  const names = session.getActiveToolNames();
+  return !!getSessionArchive(session.sessionManager)?.available() &&
+    names.includes(ARCHIVE_GREP) && names.includes(ARCHIVE_EXPAND);
+}
+
 function exposeNativeTools(session) {
   // Use Pi's registry, schemas and execution. Deferred/codemode tools remain reachable
   // through the native discovery tools; explicitly hidden tools stay hidden.
   const blocked = new Set([...desktopBlockedTools(), ...blockedToolNames(config?.blockedTools), ...inactiveCoworkDelegation(config)]);
+  if (!getSessionArchive(session.sessionManager)?.available()) {
+    blocked.add(ARCHIVE_GREP);
+    blocked.add(ARCHIVE_EXPAND);
+  }
   if (isExternalImTurn()) {
     for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER]) blocked.add(name);
     for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
@@ -1307,7 +1320,7 @@ function isolatePluginContext(input) {
   input.widgetPrompts = [];
 }
 
-async function init(input) {
+async function init(input, testExtensions = []) {
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
@@ -1393,7 +1406,15 @@ async function init(input) {
   selectedModel = modelRuntime.getModel("umeko", input.model);
   if (!selectedModel) throw new Error("请选择已配置的模型");
   const restrictedCowork = input.cowork && !input.cowork.fullTools;
+  let importing = false;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+    let boundSession;
+    const archive = !sideWorker && isArchiveEnabled({config: input, session: {sessionManager}})
+      ? createSessionArchive({
+          config: input, sessionManager, getSession: () => boundSession,
+          getCurrentRun: () => currentRun, freshQuota: importing || sessionStartEvent?.reason === "fork",
+          onTree: () => { if (boundSession) exposeNativeTools(boundSession); },
+        }) : null;
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
     // Load normal Pi settings/resources without importing auth.json or models.json.
     if (remoteProject) await remoteProject.load();
@@ -1477,6 +1498,8 @@ async function init(input) {
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
+          ...(archive ? [createArchiveExtension(archive, Type)] : []),
+          ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
             name: SPEC_MAIN_CHAT, label: "Inspect main chat", parameters: Type.Object({}),
             description: "Read the latest main chat user questions, tool calls, and visible assistant output.",
@@ -1597,6 +1620,7 @@ async function init(input) {
     const unavailable = [...blockedToolNames(input.blockedTools), ...excludedSessionTools(input.piCapabilities), ...inactiveCoworkDelegation(input)];
     const result = await Pi.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: selectedModel,
       excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || restrictedCowork ? [] : unavailable)])] });
+    boundSession = result.session;
     await promptController.attach(result.session, services.resourceLoader);
     promptControllers.set(result.session, promptController);
     if (input.globalCoordinator) coordinatorResources.set(result.session, coordinatorSkills);
@@ -1636,7 +1660,10 @@ async function init(input) {
       const oldId = oldManager.getSessionId();
       const sourceFile = method === "fork" ? oldManager.getSessionFile() :
         method === "importFromJsonl" ? resolvePiPath(args[0]) : undefined;
-      const result = await original(...args);
+      let result;
+      if (method === "importFromJsonl") importing = true;
+      try { result = await original(...args); }
+      finally { if (method === "importFromJsonl") importing = false; }
       const id = runtime.session.sessionManager.getSessionId();
       if (!result?.cancelled && (method === "fork" || method === "importFromJsonl")) {
         const newManager = runtime.session.sessionManager;
@@ -2431,27 +2458,60 @@ async function shutdown() {
 
 async function selfTest() {
   const temp = mkdtempSync(join(tmpdir(), "umeko-pi-"));
-  let calls = 0;
+  let calls = 0, spillId, failure;
+  const needle = "归档检索原文";
+  const dataset = JSON.stringify(Array.from({length: 800}, (_, id) =>
+    ({id, value: id === 400 ? needle : "测试记录"})));
+  const fixture = {name: "archive-self-test", hidden: true, replaceable: false, factory: pi =>
+    pi.registerTool({name: "archive_fixture", label: "Fixture", description: "Return test rows",
+      exposure: "model-only", parameters: Type.Object({}), annotations: {readOnlyHint: true},
+      execute: async () => ({content: [{type: "text", text: dataset}]})})};
+  const {DatabaseSync} = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE VIRTUAL TABLE sample USING fts5(body)");
+    db.prepare("INSERT INTO sample VALUES (?)").run("归 档 检 索");
+    if (!db.prepare("SELECT 1 FROM sample WHERE sample MATCH ?").get('"归 档"'))
+      throw new Error("Chinese FTS5 search failed");
+  } finally { db.close(); }
   const web = http.createServer((_req, res) => res.end("extension-network-ok"));
   const server = http.createServer(async (req, res) => {
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     const tools = (body.tools || []).map(t => t.function.name);
-    if (!nativeTools.every(name => tools.includes(name))) throw new Error("Missing native tools: " + nativeTools.filter(name => !tools.includes(name)).join(", "));
-    const message = ++calls === 1 ? { role: "assistant", content: null, tool_calls: [{ id: "native-write", type: "function",
-      function: { name: "write", arguments: JSON.stringify({ path: "proof.txt", content: "native-pi" }) } }] } : { role: "assistant", content: "passed" };
+    const missing = [...nativeTools, ARCHIVE_GREP, ARCHIVE_EXPAND, "archive_fixture"].filter(name => !tools.includes(name));
+    if (missing.length) failure ??= "Missing native tools: " + missing.join(", ");
+    const last = JSON.stringify(body.messages.at(-1));
+    calls++;
+    let action;
+    if (calls === 1) action = ["write", {path: "proof.txt", content: "native-pi"}];
+    if (calls === 2) action = ["archive_fixture", {}];
+    if (calls === 3) {
+      spillId = last.match(/sp_[a-f0-9]{32}/)?.[0];
+      if (!spillId || !last.includes("[Archived tool output]") || raw.includes(needle) ||
+          last.includes(".spills") || last.includes("umeko-pi-")) failure ??= "Archive stub failed";
+      action = [ARCHIVE_GREP, {query: needle, scope: "tool_outputs"}];
+    }
+    if ([4,5,7].includes(calls) && (!last.includes(needle) || body.messages.at(-1).role !== "tool"))
+      failure ??= "Archive recall failed at request " + calls + " " + last.slice(0, 200);
+    if (calls === 4 || calls === 6) action = [ARCHIVE_EXPAND, {spillId, query: needle}];
+    const message = action && !failure ? {role: "assistant", content: null, tool_calls: [{
+      id: "native-" + calls, type: "function", function: {name: action[0], arguments: JSON.stringify(action[1])}
+    }]} : {role: "assistant", content: "passed"};
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const common = { id: "test", object: "chat.completion.chunk", created: 1, model: body.model };
     const delta = { ...message, ...(message.tool_calls ? { tool_calls: message.tool_calls.map((c, index) => ({ ...c, index })) } : {}) };
-    res.end(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: calls === 1 ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
+    res.end(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   await new Promise(done => web.listen(0, "127.0.0.1", done));
   try {
     await init({ gateway: `http://127.0.0.1:${server.address().port}/`, token: "test-only", workspace: temp, defaultCwd: temp,
-      agentDir: join(temp, "agent"), sessionDir: join(temp, "sessions"), models: [{ id: "test" }], model: "test", agent: {} });
+      dataDir: join(temp, "data"), agentDir: join(temp, "agent"), sessionDir: join(temp, "sessions"),
+      models: [{ id: "test" }], model: "test", agent: {} }, [fixture]);
     await runtime.session.prompt("Write proof.txt");
-    if (calls !== 2 || readFileSync(join(temp, "proof.txt"), "utf8") !== "native-pi") throw new Error("Native Pi tool loop failed");
+    if (failure || calls !== 5 || readFileSync(join(temp, "proof.txt"), "utf8") !== "native-pi")
+      throw new Error(failure || "Native Pi tool loop failed at " + calls);
     const readTool = createReadToolDefinition(temp);
     const page = await readTool.execute("read-self-test", { path: "proof.txt", charLimit: 6 });
     if (page.details?.lineSlice?.nextCharOffset !== 6 || !page.structuredContent.startsWith("native\n")) {
@@ -2459,6 +2519,10 @@ async function selfTest() {
     }
     const file = runtime.session.sessionManager.getSessionFile();
     if (!file || !Pi.SessionManager.open(file).getEntries().some(e => e.type === "message" && e.message.role === "toolResult")) throw new Error("Native session persistence failed");
+    if (readFileSync(spillPath(file, spillId), "utf8") !== dataset) throw new Error("Archive persistence failed");
+    await runtime.switchSession(file);
+    await runtime.session.prompt("Recall after reopening");
+    if (failure || calls !== 7) throw new Error(failure || "Archive reopen failed");
     const response = await fetch(`http://127.0.0.1:${web.address().port}/`);
     if (await response.text() !== "extension-network-ok" || process.env.PI_OFFLINE !== undefined)
       throw new Error("Extension networking is unexpectedly offline");

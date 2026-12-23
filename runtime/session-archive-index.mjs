@@ -264,6 +264,7 @@ export function createSessionArchiveIndex({ dataDir } = {}) {
   function grep({ sessionManager, query, scope = 'all', limit = 8, maxTokens = 1200 }) {
     return onBranch(sessionManager, snapshot => {
       const hits = [];
+      let truncated = false, partial = false;
       query = query.trim();
       if (!query) return { ok: true, hits };
       let budget = tokenBytes(maxTokens, 1200);
@@ -273,7 +274,7 @@ export function createSessionArchiveIndex({ dataDir } = {}) {
       const anyWord = words.length > 1 && ranked
         ? new RegExp(words.map(word => literal(word).source).join('|'), 'iu') : null;
       for (const doc of docs) {
-        if (hits.length >= limit || budget <= 0) break;
+        if (hits.length >= limit || budget <= 0) { truncated = true; break; }
         try {
           let hit = locate(doc, snapshot.file, exact, budget);
           if (!hit && anyWord && ranked.has(doc))
@@ -284,9 +285,10 @@ export function createSessionArchiveIndex({ dataDir } = {}) {
           }
         } catch (error) {
           if (!doc.spillId) throw error;
+          partial = true;
         }
       }
-      return { ok: true, hits };
+      return { ok: true, hits, truncated, partial };
     });
   }
 

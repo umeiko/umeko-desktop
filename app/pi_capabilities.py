@@ -19,6 +19,7 @@ def from_legacy(value, blocked=()):
 
 CORE = ('read','bash','powershell','edit','write','grep','find','ls')
 MINIMAL = ('read','bash','edit','write')
+ARCHIVE_TOOLS = ('session_archive_grep','session_archive_expand')
 PRESETS = ('full','standard','minimal','custom')
 
 def normalize(value):
@@ -46,13 +47,14 @@ def tool_enabled(value,tool,default=True):
 
 def catalog(resources):
     tools={name:{'name':name,'description':'','owner':'native','source':'builtin:'+name} for name in CORE}
+    tools.update({name:{'name':name,'description':'','owner':'native','source':'builtin:'+name} for name in ARCHIVE_TOOLS})
     mcp_owners = {tool['name']: 'mcp:' + server['name']
                   for server in resources.get('mcp', []) for tool in server.get('tools', [])}
     for row in resources.get('toolCatalog',resources.get('allTools',[])):
         if not isinstance(row,dict) or not isinstance(row.get('name'),str):continue
         row=copy.deepcopy(row)
         owner = mcp_owners.get(row['name']) if row.get('owner') in (None, 'builtin:mcp') else None
-        row['owner']=owner or row.get('owner') or ('native' if row['name'] in CORE and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
+        row['owner']=owner or row.get('owner') or ('native' if row['name'] in CORE + ARCHIVE_TOOLS and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
         tools[row['name']]=row
     return list(tools.values())
 
