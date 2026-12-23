@@ -327,6 +327,23 @@ Column {
             Caption {
                 text: I18n.t("首次建库会多次调用嵌入模型。对话文本会发送至所选模型，使用付费 API 可能产生费用。")
             }
+            RowLayout {
+                Layout.fillWidth: true
+                Title { text: I18n.t("保存未脱敏原文") }
+                Toggle {
+                    objectName: "quoteMemKeepPrivacyData"
+                    Accessible.name: I18n.t("保存未脱敏原文")
+                    checked: root.saved.keepPrivacyData
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.saved.keepPrivacyData)
+                        root.memory.save({keepPrivacyData: value})
+                    }
+                }
+            }
+            Caption {
+                text: I18n.t("开启后，本地记忆库会保留密码、密钥、邮箱和手机号等原文，跨项目召回时可能显示。关闭后隐藏已保存的敏感值，不会删除它们。")
+            }
             Caption {
                 visible: !!root.status.error
                 color: Theme.danger

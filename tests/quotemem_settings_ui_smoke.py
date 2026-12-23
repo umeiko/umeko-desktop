@@ -61,6 +61,13 @@ try:
     window.setProperty('page', 'settings')
     window.setProperty('settingsTab', 14)
     QTest.qWait(650)
+    privacy = find('quoteMemKeepPrivacyData')
+    assert not privacy.property('checked')
+    for keep in (True, False):
+        click('quoteMemKeepPrivacyData')
+        assert privacy.property('checked') is keep
+        assert backend.store.data['quoteMem']['keepPrivacyData'] is keep
+        assert not backend.quoteMem.settings['enabled']
     console = find('quoteMemServiceAction')
     assert console.isVisible() and not console.isEnabled()
     assert console.property('text') == '打开 QuoteMem 管理页'

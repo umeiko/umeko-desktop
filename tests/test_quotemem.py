@@ -299,6 +299,20 @@ class MemoryWorkspaceTests(unittest.TestCase):
         self.assertNotIn('secret detail', str(caught.exception))
         return seen, str(caught.exception)
 
+    def test_privacy_data_requires_explicit_opt_in(self):
+        for saved, expected in (({}, 'off'), ({'keepPrivacyData': 'true'}, 'off'),
+                                ({'keepPrivacyData': True}, 'keep'), ({'keepPrivacyData': False}, 'off')):
+            with self.subTest(saved=saved):
+                self.config['keepPrivacyData'] = normalize(saved)['keepPrivacyData']
+                self.assertEqual(self.root / store_name(self.config), self.data)
+                with patch.object(quotemem_service, '_launch_service', side_effect=InterruptedError) as launch:
+                    with self.assertRaises(InterruptedError):
+                        quotemem_service.supervise(None, self.root, self.config, {},
+                            {'quotemem-service': {'engine': 'fixture'}}, threading.Event(), self.fail)
+                args = launch.call_args.args[1]
+                self.assertEqual(args.count('--privacy-data'), 1)
+                self.assertEqual(args[args.index('--privacy-data') + 1], expected)
+
     def test_service_creates_its_own_private_store(self):
         seen, _ = self.supervise_failure('workspace_unsafe')
         self.assertEqual(seen, [False])

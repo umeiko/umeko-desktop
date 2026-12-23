@@ -169,6 +169,8 @@ var strings = {
   "撤销清除": "Undo",
   "清除密钥": "Clear key",
   "启用长期记忆": "Enable long-term memory",
+  "保存未脱敏原文": "Keep unredacted text",
+  "开启后，本地记忆库会保留密码、密钥、邮箱和手机号等原文，跨项目召回时可能显示。关闭后隐藏已保存的敏感值，不会删除它们。": "Local memory will retain passwords, keys, email addresses and phone numbers as written. Recall may show them across projects. Turning this off hides previously saved sensitive values without deleting them.",
   "在普通桌面对话中自动记录和召回。不同项目共用记忆。关闭功能或删除聊天不会删除已保存的记忆。": "Automatically save and recall memories in regular desktop chats across projects. Turning memory off or deleting a chat keeps saved memories.",
   "打开 QuoteMem 管理页": "Open QuoteMem console",
   "在浏览器中查看和管理记忆": "View and manage memories in your browser",

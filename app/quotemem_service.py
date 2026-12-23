@@ -25,7 +25,7 @@ ENGINE = 'quotemem-embedding-engine'
 WEIGHTS = 'quotemem-embedding-qwen06'
 CHAT_ID = 'umeko-quotemem-chat'
 EMBED_ID = 'umeko-quotemem-embedding'
-DEFAULTS = dict(enabled=False, chatSource='provider', embedSource='default',
+DEFAULTS = dict(enabled=False, keepPrivacyData=False, chatSource='provider', embedSource='default',
                 chatProviderId='', chatModelId='', embedProviderId='', embedModelId='',
                 chatUrl='', chatModel='', embedUrl='', embedModel='', dimensions=1024,
                 sendDimensions=True, chatKeySet=False, embedKeySet=False)
@@ -353,7 +353,8 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
         env = environment(config, credentials, data, base, token)
         dims = selection['dimensions'] if selection else (1024 if embed else config['dimensions'])
         args = [paths[SERVICE]['engine'], '-I', '-B', '-X', 'utf8', '-m', 'quotemem',
-                'serve', '--port', '0', '--embedding-dimensions', str(dims), '--privacy-data', 'off']
+                'serve', '--port', '0', '--embedding-dimensions', str(dims),
+                '--privacy-data', 'keep' if config.get('keepPrivacyData') is True else 'off']
         can_repair = os.name == 'nt' and data.is_dir()
         process, reader, errors = _launch_service(stack, args, env)
         deadline = time.monotonic() + 300
