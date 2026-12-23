@@ -20,6 +20,20 @@ Rectangle {
 
     function tr(zh, en) { return backend.language === "en" ? en : zh }
 
+    Loader {
+        id: sharingDialog
+        active: false
+        function begin(identifier) {
+            active = true
+            item.begin(identifier)
+        }
+        sourceComponent: CoworkShareDialog {
+            service: root.service.sharing
+            onUseRequested: typeId => root.createRequested(typeId)
+            onClosed: Qt.callLater(() => { if (sharingDialog.item && !sharingDialog.item.visible) sharingDialog.active = false })
+        }
+    }
+
     readonly property var instances: service.instances || []
     readonly property var catalog: service.catalog || []
     readonly property int emptyInstanceCount: {
@@ -141,14 +155,26 @@ Rectangle {
                             }
                         }
 
-                        ActionButton {
-                            objectName: "coworkHomeNewType"
+                        GridLayout {
                             Layout.alignment: heroLayout.columns === 2 ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
-                            primary: true
-                            glyph: "plus"
-                            text: root.tr("新建 Coworker", "New coworker")
-                            implicitHeight: Theme.control(38)
-                            onClicked: root.editTypeRequested("")
+                            columns: heroCard.width >= Theme.control(344) ? 2 : 1
+                            columnSpacing: 8
+                            ActionButton {
+                                objectName: "coworkHomeInstall"
+                                glyph: "download"
+                                text: root.tr("安装", "Install")
+                                hint: root.tr("从 Git 或本地文件安装 Coworker", "Install a Coworker from Git or a local file")
+                                implicitHeight: Theme.control(38)
+                                onClicked: sharingDialog.begin("")
+                            }
+                            ActionButton {
+                                objectName: "coworkHomeNewType"
+                                primary: true
+                                glyph: "plus"
+                                text: root.tr("新建 Coworker", "New coworker")
+                                implicitHeight: Theme.control(38)
+                                onClicked: root.editTypeRequested("")
+                            }
                         }
                     }
                 }
@@ -421,7 +447,7 @@ Rectangle {
                                 required property var modelData
                                 tone: typeIcon.colors
                                 trigger: cardAction
-                                editHovered: editTypeButton.hovered || editTypeButton.visualFocus || deleteTypeButton.hovered
+                                editHovered: editTypeButton.hovered || editTypeButton.visualFocus || deleteTypeButton.hovered || exportTypeButton.hovered
                                 readonly property int activeInstances: root.instanceCounts[modelData.id] || 0
                                 objectName: "coworkCard_" + modelData.id
                                 Layout.fillWidth: true
@@ -524,32 +550,46 @@ Rectangle {
                                             }
                                         }
 
-                                        ActionButton {
-                                            id: deleteTypeButton
-                                            objectName: "coworkCardDelete_" + typeCard.modelData.id
-                                            visible: !!typeCard.modelData.custom
-                                            z: 2
-                                            glyph: "trash"; quiet: true
-                                            glyphColor: hovered ? Theme.danger : Theme.muted
-                                            implicitWidth: 30; implicitHeight: 30
-                                            opacity: typeCard.cardHovered ? 1 : 0.72
-                                            hint: root.tr("删除自定义 Coworker", "Delete custom Coworker")
-                                            Accessible.name: hint
-                                            onClicked: deleteTypePopup.ask(typeCard.modelData)
-                                        }
-                                        ActionButton {
-                                            id: editTypeButton
-                                            objectName: "coworkCardEdit_" + typeCard.modelData.id
-                                            z: 2
-                                            glyph: "settings"
-                                            quiet: true
-                                            implicitWidth: 30
-                                            implicitHeight: 30
-                                            opacity: typeCard.cardHovered ? 1 : 0.45
-                                            hint: root.tr("配置 Coworker", "Configure Coworker")
-                                            Accessible.name: hint
-                                            onClicked: root.editTypeRequested(typeCard.modelData.id)
-                                            Behavior on opacity { NumberAnimation { duration: 140 } }
+                                        RowLayout {
+                                            spacing: 0
+                                            ActionButton {
+                                                id: exportTypeButton
+                                                objectName: "coworkCardExport_" + typeCard.modelData.id
+                                                visible: !!typeCard.modelData.custom
+                                                glyph: "share-template"; quiet: true
+                                                implicitWidth: 28; implicitHeight: 30
+                                                opacity: typeCard.cardHovered ? 1 : 0.72
+                                                hint: root.tr("导出 Coworker", "Export Coworker")
+                                                Accessible.name: hint
+                                                onClicked: sharingDialog.begin(typeCard.modelData.id)
+                                            }
+                                            ActionButton {
+                                                id: deleteTypeButton
+                                                objectName: "coworkCardDelete_" + typeCard.modelData.id
+                                                visible: !!typeCard.modelData.custom
+                                                z: 2
+                                                glyph: "trash"; quiet: true
+                                                glyphColor: hovered ? Theme.danger : Theme.muted
+                                                implicitWidth: 30; implicitHeight: 30
+                                                opacity: typeCard.cardHovered ? 1 : 0.72
+                                                hint: root.tr("删除自定义 Coworker", "Delete custom Coworker")
+                                                Accessible.name: hint
+                                                onClicked: deleteTypePopup.ask(typeCard.modelData)
+                                            }
+                                            ActionButton {
+                                                id: editTypeButton
+                                                objectName: "coworkCardEdit_" + typeCard.modelData.id
+                                                z: 2
+                                                glyph: "settings"
+                                                quiet: true
+                                                implicitWidth: 30
+                                                implicitHeight: 30
+                                                opacity: typeCard.cardHovered ? 1 : 0.45
+                                                hint: root.tr("配置 Coworker", "Configure Coworker")
+                                                Accessible.name: hint
+                                                onClicked: root.editTypeRequested(typeCard.modelData.id)
+                                                Behavior on opacity { NumberAnimation { duration: 140 } }
+                                            }
                                         }
                                     }
 

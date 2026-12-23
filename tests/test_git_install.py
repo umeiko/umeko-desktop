@@ -350,6 +350,24 @@ class GitFetchTests(unittest.TestCase):
 
         return patch.object(git_install, "_environment", side_effect=test_environment)
 
+    def test_coworker_in_tagged_subdirectory(self):
+        from app.cowork_sharing import _from_git
+
+        source = ROOT / "examples/coworkers/weekly.coworker.json"
+        (self.work / "nested" / source.name).write_bytes(source.read_bytes())
+        _git("-C", str(self.work), "add", "nested")
+        _git("-C", str(self.work), "commit", "-qm", "community template")
+        _git("-C", str(self.work), "tag", "weekly-v1")
+        _git("-C", str(self.work), "push", "-q", "origin", "weekly-v1")
+        commit = _git("-C", str(self.work), "rev-parse", "HEAD").strip()
+        url = "ssh://git@umeko-test/source.git"
+        with self._local_transport():
+            package, origin = _from_git(url + "#weekly-v1:nested", threading.Event())
+            self.assertEqual(package["role"]["name"], "周报助手")
+            self.assertIn(commit[:12], origin)
+            with self.assertRaisesRegex(ValueError, "No Coworker file"):
+                _from_git(url + "#main:nested", threading.Event())
+
     def test_skin_fetch_reports_real_git_percentages(self):
         (self.work / "catalog.json").write_text("{}", encoding="utf-8")
         _git("-C", str(self.work), "add", "catalog.json")

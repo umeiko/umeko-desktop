@@ -24,6 +24,7 @@ from .cowork_documents import (DOCUMENT_ROLES, DOCUMENT_SKILLS, FRONTEND_SLIDES_
                                translation_ready, translation_setup_prompt)
 from .cowork_study import CoworkStudy, folder, study_folder
 from .cowork_web import CoworkWeb
+from .cowork_sharing import CoworkSharing
 from .generation import generation_config
 from .npm_config import npm_environment
 from .pi_capabilities import CORE, catalog
@@ -115,6 +116,7 @@ class Cowork(QObject):
         self._agent_skill_import = None
         self._resource_error = ''
         self._error = ''
+        self._sharing = CoworkSharing(self)
         self._web = CoworkWeb(self)
         self._load()
         self._load_sidebar_state()
@@ -382,6 +384,10 @@ class Cowork(QObject):
         self._launch_type = ''
         self.launchChanged.emit()
         return self.b.send(text)
+
+    @Property(QObject, constant=True)
+    def sharing(self):
+        return self._sharing
 
     @Property(QObject, constant=True)
     def webNetwork(self):
@@ -1978,7 +1984,7 @@ class Cowork(QObject):
 
         self.b._job('cowork-skill-migration', work)
 
-    def _category_profile(self, identifier, values, *, loading=False):
+    def _category_profile(self, identifier, values, *, loading=False, imported_skills=()):
         builtin = self.defaults.get(identifier)
 
         def field(key, limit, required=False):
@@ -2022,7 +2028,7 @@ class Cowork(QObject):
             values = {**values, 'skills': [LEGACY_SKILLS.get(value, value) if isinstance(value, str) else value
                                           for value in values['skills']]}
         allowed_skills = ({row['id'] for row in self._skills if row['valid'] and row['sourceGroup'] == 'custom'}
-                          | set(current.get('skills', [])) | set(SKILL_LABELS) | self._bundled_skill_ids)
+                          | set(current.get('skills', [])) | set(SKILL_LABELS) | self._bundled_skill_ids | set(imported_skills))
         if identifier == 'study':
             allowed_skills.update(SHARED_STUDY_SKILLS)
         skills = selection('skills', lambda value: isinstance(value, str) and len(value) <= 4096 and
@@ -2413,5 +2419,6 @@ class Cowork(QObject):
             self.refresh_rows()
 
     def close(self):
+        self._sharing.cancel()
         self._skill_job = self._import_job = ''
         self._study.close()
