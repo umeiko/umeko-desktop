@@ -179,10 +179,9 @@ def test():
                 for name in ('codemode', 'tool_search')
             ]
             click('openCoworkButton')
-            # Every feature is listed before any instance exists, all empty.
+            # The full catalog remains on the workbench, not in the session list.
             assert cowork.active and not cowork.activeRole
-            assert [row['id'] for row in cowork.rows] == ['cowork-type:' + row['id'] for row in cowork.catalog]
-            assert all(row['empty'] and row['count'] == 0 for row in cowork.rows)
+            assert cowork.rows == []
             assert find('coworkHome').isVisible() and not find('promptInput').isVisible()
             assert find('coworkHomeNewType').isEnabled()
             assert find('coworkCard_study').isVisible() and find('coworkCard_office').isVisible()
@@ -206,7 +205,7 @@ def test():
                 assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
                 send.assert_not_called()
                 assert 'Windows x64' in notify.call_args.args[0]
-            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', backend._view.id, 'cowork-type:office']
+            assert [row['id'] for row in cowork.rows] == ['cowork-type:study', backend._view.id]
             assert cowork.role['workspace'] == str(workspace)
             # A newly created Coworker instance materializes a persisted initial session.
             assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '学习助手')
@@ -358,10 +357,10 @@ def test():
             assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', backend._view.id]
             assert cowork.rows[1]['instanceId'] == other and cowork.rows[1]['instanceLabel'] == 'folder-b'
             assert cowork.rows[2]['instanceId'] == identifier and cowork.rows[2]['instanceLabel'] == 'folder-a'
-            assert cowork.rows[3]['id'] == 'cowork-type:office'
+            assert len(cowork.rows) == 3
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             click('toggleCoworkType_study')
-            assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', 'cowork-type:office']
+            assert [row['id'] for row in cowork.rows] == ['cowork-type:study']
             click('toggleCoworkType_study')
             current = backend._view
             backend.setDraft('Keep this draft')
@@ -426,9 +425,7 @@ def test():
             assert not cowork.activeRole
             assert not find('coworkInstanceTitle') or not find('coworkInstanceTitle').isVisible()
             custom_type = next(row['id'] for row in cowork.templates if row['label'] == '资料归纳')
-            # A new custom feature is listed at once, empty and marked by its first character.
-            custom_row = next(row for row in cowork.rows if row['id'] == 'cowork-type:' + custom_type)
-            assert custom_row['empty'] and custom_row['letter'] == '资' and cowork.rows[-1] is custom_row
+            assert not any(row['typeId'] == custom_type for row in cowork.rows)
             wait(lambda: find('coworkHome') and find('coworkHome').isVisible(), 'return to cowork overview')
             assert find('coworkInstanceCard_' + identifier).isVisible()
             assert find('coworkInstanceIcon_' + identifier).property('artwork') == 'cowork-study'
@@ -439,6 +436,10 @@ def test():
             click('coworkCard_' + custom_type)
             assert find('coworkInstanceTitle').property('text') == '资料归纳'
             click('coworkInstanceCancel')
+            assert not find('coworkCardDelete_study').isVisible()
+            click('coworkCardDelete_' + custom_type)
+            click('confirmDeleteTypeButton')
+            wait(lambda: custom_type not in cowork.categories, 'delete unused custom role')
             scroller.setProperty('contentY', 0)
             click('coworkInstanceCard_' + identifier)
             wait(lambda: cowork.activeRole == identifier, 'open instance from overview')

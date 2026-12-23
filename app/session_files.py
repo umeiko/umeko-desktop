@@ -318,8 +318,12 @@ class SessionFiles(QObject):
         project = next((p for p in b.store.data['projects'] if p['id'] == project_id), None)
         key = self._workspace(project['path']) if project else None
         records = [r for r in b._pool.records.values() if r.id in ids or
-                   (cowork_id and r.cowork == cowork_id) or
+                   (cowork_id and r.cowork == cowork_id and not getattr(r, 'cowork_builder', '')) or
                    key is not None and not r.cowork and self._workspace(r.workspace) == key]
+        # The shared builder belongs to the role. Keep its history and draft when an instance is removed.
+        if cowork_id and any(getattr(r, 'cowork_builder', '') and r.cowork == cowork_id and b._pool.protected(r)
+                             for r in b._pool.records.values()):
+            reject('此实例或搭建会话仍有任务运行，请先停止任务'); return
         if any(b._pool.protected(r, side=False) for r in records) or ids & b._management_jobs:
             reject('此会话或项目仍有任务运行，请先停止任务'); return
         self._busy = True

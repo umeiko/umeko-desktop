@@ -30,6 +30,7 @@ class SessionPreview(QObject):
         # Background indexing yields to the conversation being opened.
         self.busy_until = 0.0
         self.direct_token = 0
+        self._builder = None
         self.epoch = 0
         self.warm = OrderedDict()
         self.speculative = OrderedDict()
@@ -51,6 +52,7 @@ class SessionPreview(QObject):
         self.epoch += 1
         self.request = 0
         self.pending = self.prepared = None
+        self._builder = None
 
     @Slot(str)
     def prefetch(self, session_id):
@@ -98,13 +100,14 @@ class SessionPreview(QObject):
             self.prefetch_timer.start(0)
 
     @Slot(str, int)
-    def prepare(self, session_id, token, recent=True):
+    def prepare(self, session_id, token, recent=True, *, builder=None):
         """Read a session for display. recent allows a long unindexed
         transcript to appear from its latest messages first."""
         self.cancel()
+        self._builder = builder
         self.request = token
         self.busy_until = time.monotonic() + OPENING_SECONDS
-        saved = next((row for row in self.controller._sessions if row['id'] == session_id), None)
+        saved = builder[0] if builder else next((row for row in self.controller._sessions if row['id'] == session_id), None)
         if not saved:
             self.ready.emit(token, False)
             return
@@ -203,11 +206,17 @@ class SessionPreview(QObject):
         result = self.prepared
         if not result or token != self.request or result['token'] != token:
             return False
-        saved = next((row for row in self.controller._sessions if row['id'] == result['saved']['id']), None)
+        builder = self._builder
+        saved = builder[0] if builder else next((row for row in self.controller._sessions if row['id'] == result['saved']['id']), None)
         if not saved:
             return False
         self.busy_until = time.monotonic() + OPENING_SECONDS
         record = self.controller._pool.find(saved['id'])
+        if builder and (self.controller._view.cowork != saved['cowork']
+                        or self.controller.cowork.profiles.get(saved['cowork'], {}).get('typeId') != builder[1]
+                        or (record and record.cowork_builder != builder[1])):
+            self.cancel()
+            return False
         if record and record.busy:
             snapshot = result.get('snapshot')
             if not record.loaded and snapshot is not None:
@@ -240,8 +249,11 @@ class SessionPreview(QObject):
             # still pinned could immediately evict this prepared selection.
             self.controller._pool.records[record.key] = record
             record.history_pending, record.history_wanted = None, False
+        if builder:
+            record.cowork_builder = builder[1]
+            record.cowork = saved['cowork']
         self.cancel()
-        if read_only or record.history_only:
+        if builder or read_only or record.history_only:
             self.controller._activate(record)
         else:
             self.controller.openSession(saved['id'])
@@ -250,9 +262,9 @@ class SessionPreview(QObject):
     def activate_read_only(self, token):
         return self.activate(token, read_only=True)
 
-    def open_direct(self, session_id):
+    def open_direct(self, session_id, *, builder=None):
         self.direct_token -= 1
-        self.prepare(session_id, self.direct_token)
+        self.prepare(session_id, self.direct_token, builder=builder)
         # A warm result is ready synchronously and never visits _completed.
         if self.prepared is not None:
             self.activate(self.direct_token)

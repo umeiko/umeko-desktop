@@ -15,6 +15,17 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `cowork.list`（仅 python） | 无 | 无 | 否 |
+| `cowork.get`（仅 python） | `id: string` | 无 | 否 |
+| `cowork.create`（仅 python） | `config: json` | 无 | 否 |
+| `cowork.update`（仅 python） | `id: string`, `config: json` | 无 | 否 |
+| `cowork.tools.list`（仅 python） | `id: string` | 无 | 否 |
+| `cowork.mcp.add`（仅 python） | `id: string`, `config: json` | 无 | 是 |
+| `cowork.mcp.list`（仅 python） | `id: string` | 无 | 是 |
+| `cowork.skills.list`（仅 python） | `id: string` | 无 | 是 |
+| `cowork.skills.save`（仅 python） | `id: string`, `config: json` | 无 | 否 |
+| `cowork.actions.upsert`（仅 python） | `id: string`, `config: json` | 无 | 否 |
+| `cowork.actions.remove`（仅 python） | `id: string`, `actionId: string` | 无 | 否 |
 | `localCapabilities.list`（仅 python） | 无 | 无 | 否 |
 | `localCapabilities.get`（仅 python） | `id: string` | 无 | 否 |
 | `localCapabilities.download`（仅 python） | `id: string` | 无 | 是 |

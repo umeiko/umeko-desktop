@@ -287,7 +287,7 @@ class PiControllerMixin:
         self.database.handle_event(record, event)
 
     def _index_record(self, record):
-        if record.global_agent: return
+        if record.global_agent or getattr(record, 'cowork_builder', ''): return
         row = next((s for s in self._sessions if s["id"] == record.id), None)
         values = {"id": record.id, "file": record.file, "workspace": record.workspace, "title": record.title,
             "model": record.model, "provider": record.provider}

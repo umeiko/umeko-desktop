@@ -8,6 +8,7 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 
 - [委派子代理：选择不同模型、正确调用名称、并行任务](delegate-subagents.md)
 - [工具协议、批量与排队](control.md)
+- [协同办公与 Coworker 搭建、侧栏动作和表单](cowork.md)
 - [添加供应商、模型和网络](providers.md)
 - [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)

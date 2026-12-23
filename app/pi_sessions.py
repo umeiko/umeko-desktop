@@ -55,6 +55,8 @@ class SessionState:
     history_only: bool = False
     history_only: bool = False
     cowork: str = ""
+    # Only assigned by the private builder session opener. Never imported from session metadata.
+    cowork_builder: str = ""
     external_pi: bool = False
     external_models: list = field(default_factory=list)
     external_thinking_levels: list = field(default_factory=list)

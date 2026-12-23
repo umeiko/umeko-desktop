@@ -27,7 +27,8 @@ Item {
     // A nested POSIX path is ordinary prompt text, including when submitted with Enter.
     readonly property bool slashInput: /^\//.test(prompt.text) && !/^\/[^\s/]+\//.test(prompt.text)
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
-    readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
+    readonly property bool buildingCoworker: backend.cowork.builderMode
+    readonly property bool wantsSuggestion: visible && enabled && !launchMode && !buildingCoworker && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
         && !voiceButton.activeHere
         && !prompt.inputMethodComposing && backend.desktopSettings.composerSuggestions === true
@@ -141,6 +142,7 @@ Item {
                 pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
                 placeholderText: root.suggestedQuestion ? ""
+                    : root.buildingCoworker ? (backend.language === "en" ? "Describe how to change this Coworker…" : "搭建模式 · 描述你想添加的动作、表单或角色要求…")
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
                     : backend.workspacePath ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")

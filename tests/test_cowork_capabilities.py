@@ -49,7 +49,9 @@ class CoworkCapabilitiesTests(unittest.TestCase):
 
     def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
         folders = set()
-        for role in ('ocr', 'knowledge', 'media', 'data', 'briefing'):
+        custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
+        self.assertTrue(custom)
+        for role in ('ocr', 'knowledge', 'media', 'data', 'briefing', custom):
             config = self.config(role)
             runtime = config['cowork']
             folder = self.root / runtime['artifactFolder']
@@ -59,10 +61,79 @@ class CoworkCapabilitiesTests(unittest.TestCase):
             self.assertIn(json.dumps(str(folder / 'output'), ensure_ascii=False), config['agent']['instructions'])
             self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
             self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
-        custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
-        self.assertTrue(custom)
-        self.assertFalse(self.config(custom)['cowork']['artifactFolder'])
-        self.assertNotIn('studyFolder', self.cowork.profiles[custom])
+        self.assertIn('studyFolder', self.cowork.profiles[custom])
+
+    def test_custom_builder_permissions_atomic_updates_and_persistence(self):
+        cowork, b = self.cowork, self.backend
+
+        def call(operation, **args):
+            return b._umeko_control.execute({'operation': 'cowork.' + operation, 'arguments': args}, b._view)
+
+        role = call('create', config={'name': 'Review', 'description': 'Technical review'})['id']
+        other = call('create', config={'name': 'Other'})['id']
+        self.assertFalse(call('update', id='study', config={'name': 'Override'})['ok'])
+        self.assertTrue(cowork.deleteType('study'))
+        self.assertIn('study', cowork.categories)
+        self.assertTrue(call('update', id=role, config={'widget': {'sourcesTitle': 'Sources'}})['ok'])
+        self.assertFalse(cowork.saveInstance('', role, 'first', str(self.root)))
+        first = b._view.cowork
+        usage = b._view
+        self.assertFalse(call('update', id=role, config={'prompt': 'No'})['ok'])
+        self.assertTrue(cowork.setBuilderMode(True))
+        self.assertNotEqual(b._view.id, usage.id)
+        self.assertNotEqual(b._view.file, usage.file)
+        self.assertNotEqual(b._view.workspace, usage.workspace)
+        self.assertFalse(usage.cowork_builder)
+        self.assertEqual([row['id'] for row in call('list')['types']], [role])
+        self.assertFalse(call('get', id=other)['ok'])
+        self.assertFalse(call('create', config={'name': 'No'})['ok'])
+        self.assertTrue(call('update', id=role, config={'tools': ['read']})['ok'])
+        self.assertTrue(cowork.allows_desktop_control(b._view))
+        self.assertNotIn('cowork', cowork.runtime_config(b._view, b.store.data['agent']))
+        self.assertFalse(call('update', id=other, config={'name': 'No'})['ok'])
+        self.assertTrue(call('actions.upsert', id=role, config={'id': 'collect', 'label': '查找数据'})['ok'])
+        self.assertTrue(call('actions.remove', id=role, actionId='report')['ok'])
+        original = call('get', id=role)['config']
+        widget = original['widget']
+        self.assertEqual(widget['sourcesTitle'], 'Sources')
+        self.assertEqual([row['label'] for row in widget['actions']], ['查找数据'])
+        self.assertTrue(widget['actions'][0]['fields'][0]['required'])
+        for invalid in ({'id': '../bad'}, {'output': '../file'}, {'icon': '/bad'}, {'qml': 'no'},
+                        {'fields': [{'type': 'select', 'id': 'ok', 'label': 'empty', 'options': []}]},
+                        {'fields': [{'id': 'same', 'label': 'A'}, {'id': 'same', 'label': 'B'}]}):
+            result = call('actions.upsert', id=role, config={'id': 'collect', **invalid})
+            self.assertFalse(result['ok'], invalid)
+            self.assertEqual(call('get', id=role)['config'], original)
+        record = b._view
+        self.assertFalse(cowork.saveInstance('', role, 'second', str(self.root)))
+        second = b._view
+        self.assertFalse(cowork.builderMode)
+        self.assertFalse(cowork.allows_desktop_control(b._view))
+        self.assertEqual(cowork.runtime_config(b._view, b.store.data['agent'])['cowork']['allowedTools'], ['read'])
+        self.assertTrue(cowork.setBuilderMode(True))
+        self.assertIs(record, b._view)
+        self.assertTrue(cowork.allows_desktop_control(b._view))
+        self.assertTrue(cowork.setBuilderMode(False))
+        self.assertIs(second, b._view)
+        self.assertNotEqual(first, b._view.cowork)
+        self.assertNotEqual(cowork.profiles[first]['studyFolder'], cowork.profiles[b._view.cowork]['studyFolder'])
+        self.assertEqual(cowork.study.workspaceRole['widget']['actions'][0]['label'], '查找数据')
+        self.assertIn('builder mode is ON', cowork.runtime_config(record, b.store.data['agent'])['agent']['instructions'])
+        self.assertNotIn('builder mode is ON', cowork.runtime_config(usage, b.store.data['agent'])['agent']['instructions'])
+        self.assertTrue(cowork.allows_desktop_control(record))
+        self.assertFalse(cowork.allows_desktop_control(usage))
+        details = cowork.typeDetails(role)
+        details.pop('widget')
+        self.assertEqual(cowork.saveType(json.dumps({**details, 'name': 'Renamed'})), role)
+        saved = next(item for item in json.loads(cowork.registry.read_text(encoding='utf-8'))['types'] if item['id'] == role)
+        self.assertEqual(cowork._read_category(saved)['widget'], widget)
+        self.assertTrue(cowork.deleteType(role))
+        self.assertIn(role, cowork.categories)
+        with patch.object(cowork, '_save', side_effect=OSError):
+            self.assertTrue(cowork.deleteType(other))
+        self.assertIn(other, cowork.categories)
+        self.assertFalse(cowork.deleteType(other))
+        self.assertNotIn(other, cowork.categories)
 
     def test_sources_are_independent_of_recipe_and_active_session(self):
         cowork = self.cowork

@@ -174,7 +174,7 @@ class UmekoControl(QObject):
         self._observe(identifier, ('worker', name))
 
     def _job_finished(self, name, result):
-        if name.startswith(('pi-admin:', 'local-capabilities:')):
+        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:')):
             return  # Wait until the owning controller applies the result.
         self._worker_finished(name, result)
 
@@ -363,7 +363,7 @@ class UmekoControl(QObject):
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
                     'agents':'global-agents.md','sessions':'sessions.md','command_rules':'command-rules.md',
-                    'local-capabilities':'local-capabilities.md', 'database':'database.md'}
+                    'local-capabilities':'local-capabilities.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
             topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -371,7 +371,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','generation','settings','themes','local-capabilities','database'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','generation','settings','themes','local-capabilities','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -495,6 +495,23 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if spec.get('target') == 'cowork':
+            from .cowork_builder import manage
+            if not spec.get('async'):
+                return manage(b.cowork, operation, args, caller)
+            identifier = self._new_job(operation, 'running')
+            previous, self._dispatching = self._dispatching, identifier
+            try:
+                result = manage(b.cowork, operation, args, caller)
+                if self.jobs[identifier]['pending']:
+                    return {'status': 'accepted', 'jobId': identifier}
+                self._finish(identifier, {'ok': True, **result})
+                return result
+            except Exception as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            finally:
+                self._dispatching = previous
         if spec.get('target') == 'local-capabilities':
             manager = b.localCapabilities
             action = operation.split('.', 1)[1]

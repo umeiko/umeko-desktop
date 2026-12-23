@@ -255,7 +255,7 @@ def run(output=None):
             assert view.property('groupedCowork')
             features = [item['typeId'] for item in cowork.rows if item['kind'] == 'coworkType']
             assert features == ['study', 'office', 'ocr', 'knowledge', 'media', 'data', fixture.weekly,
-                                'papers', 'briefing', fixture.legal], features
+                                'papers'], features
             for type_id in ('ocr', 'media', fixture.weekly):
                 assert row('cowork-type:' + type_id).property('visible')
             assert visible('coworkFeatureRunning_ocr')
@@ -477,15 +477,9 @@ def run(output=None):
             find('projectList').forceActiveFocus()
             resize(1320, 860)
 
-            # Feature menu with 0 instances: no instance section.
-            scroll_into_view('cowork-type:' + fixture.legal)
-            click('sidebarRow_cowork-type:' + fixture.legal, Qt.RightButton)
-            menu_open('coworkTypeContextMenu')
-            for name in ('coworkTypeNewSession', 'coworkTypeNewInstance', 'coworkTypeConfigure'):
-                assert visible(name), name
-            assert not visible('coworkTypeInstancesHeader')
-            assert not [item for item in items() if item.objectName().startswith('coworkInstanceItem_') and not item.objectName().endswith(('Indicator', 'Label')) and item.isVisible()]
-            close_menus()
+            # A type without instances is only available from the workbench.
+            assert not visible('sidebarRow_cowork-type:' + fixture.legal)
+            assert fixture.legal in [item['id'] for item in cowork.catalog]
 
             # One instance, through the more button: rename confirmation.
             scroll_into_view('cowork-type:office')
@@ -891,7 +885,7 @@ def run(output=None):
             close_menus()
             assert not [notice for notice in notices if 'Main.qml' in notice or 'SidebarMenus.qml' in notice
                         or 'CoworkLauncher.qml' in notice or 'TaskStatus.qml' in notice or 'ConversationSearch.qml' in notice], notices[-20:]
-            print('COWORK_SIDEBAR_UI_OK: grouped default, feature summaries, menus for 0/1/many instances, rename and delete '
+            print('COWORK_SIDEBAR_UI_OK: grouped default, feature summaries, hidden unused roles, menus, rename and delete '
                   'confirmations, archive menu, stable scroll, folder drop, no Cowork drag, content search and coding rows')
         finally:
             window.hide()

@@ -137,6 +137,7 @@ smokes=(
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
+  tests/cowork_builder_ui_smoke.py
   tests/cowork_sidebar_ui_smoke.py
   tests/multimodal_ui_smoke.py
   tests/steering_status_ui_smoke.py

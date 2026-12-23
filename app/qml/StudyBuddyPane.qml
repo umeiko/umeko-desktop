@@ -11,6 +11,10 @@ FocusScope {
     readonly property var study: backend.cowork.study
     readonly property string workspaceType: study.workspaceType
     readonly property string roleTitle: study.workspaceRole.title || ""
+    readonly property bool customMode: !!study.workspaceRole.custom
+    readonly property bool building: backend.cowork.builderMode
+    readonly property var widget: study.workspaceRole.widget || ({})
+    onBuildingChanged: if (building) actionsHidden = false
     readonly property string workspacePath: study.workspacePath
     readonly property var sources: study.sources
     readonly property bool briefingMode: workspaceType === "briefing"
@@ -78,11 +82,11 @@ FocusScope {
     property string route: "home"
     property bool actionsHidden: false
     readonly property bool canCollapseActions: workspaceType === "office" || workspaceType === "papers"
-    readonly property bool actionsCollapsed: !actions.length || (canCollapseActions && actionsHidden)
+    readonly property bool actionsCollapsed: (!customMode && !actions.length) || (canCollapseActions && actionsHidden)
     property var current: ({})
     readonly property bool filesBusy: study.importing || !!study.refreshing || !!study.generating
     signal attachFileRequested(string path)
-    readonly property var actions: workspaceType === "office" ? [
+    readonly property var actions: customMode ? (widget.actions || []) : workspaceType === "office" ? [
         {id: "word", label: tr("生成 Word", "Create Word"), icon: "study-word"},
         {id: "excel", label: tr("生成 Excel", "Create Excel"), icon: "study-excel"},
         {id: "powerpoint", label: tr("生成 PowerPoint", "Create PowerPoint"), icon: "study-powerpoint"},
@@ -631,6 +635,7 @@ FocusScope {
             CoworkIcon {
                 visible: root.route === "home"
                 typeId: root.workspaceType
+                typeName: root.roleTitle
                 tone: root.study.workspaceRole.tone || "blue"
                 Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: Theme.control(32)
             }
@@ -662,6 +667,26 @@ FocusScope {
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
             Item { Layout.fillWidth: true; visible: root.route === "home" }
+            RowLayout {
+                visible: root.route === "home" && root.customMode
+                spacing: 2
+                Text {
+                    text: root.tr("搭建模式", "Build")
+                    color: root.building ? Theme.accent : Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.Medium
+                }
+                Switch {
+                    objectName: "coworkBuilderToggle"
+                    Accessible.name: root.tr("搭建模式", "Builder mode")
+                    palette.highlight: Theme.accent
+                    checked: root.building
+                    enabled: !backend.historyOnly
+                    onToggled: {
+                        backend.cowork.setBuilderMode(checked)
+                        checked = Qt.binding(() => root.building)
+                    }
+                }
+            }
             RowLayout {
                 id: collapsedTools
                 visible: root.route === "home" && root.actionsCollapsed
@@ -695,7 +720,7 @@ FocusScope {
             ActionButton {
                 id: settingsButton
                 objectName: "studySettings"
-                visible: root.route === "home"
+                visible: root.route === "home" && !root.building
                 glyph: "settings"; quiet: true
                 Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: width
                 hint: root.tr("工作区设置", "Workspace settings")
@@ -739,7 +764,8 @@ FocusScope {
                 id: actionsArea
                 objectName: "studyActionsSection"
                 visible: !root.actionsCollapsed
-                SplitView.preferredHeight: root.workspaceType === "papers" ? contentHeight
+                SplitView.preferredHeight: root.customMode ? Math.min(contentHeight, split.height * .45)
+                                           : root.workspaceType === "papers" ? contentHeight
                                            : root.briefingMode ? Math.max(Theme.control(172), contentHeight)
                                            : Theme.control(width >= 460 ? 138 : 178)
                 SplitView.minimumHeight: root.canCollapseActions ? 0 : Math.min(Theme.control(104), split.height * .35)
@@ -753,8 +779,9 @@ FocusScope {
                         id: actionsHeader
                         Layout.fillWidth: true
                         Text {
-                            text: root.briefingMode ? root.tr("制作早报", "Create briefing")
-                                  : root.workspaceType === "study" ? root.tr("生成", "Create") : root.tr("操作", "Actions")
+                            text: root.widget.actionsTitle || (root.briefingMode ? root.tr("制作早报", "Create briefing")
+                                  : root.workspaceType === "study" ? root.tr("生成", "Create") : root.tr("操作", "Actions"))
+                            textFormat: Text.PlainText; elide: Text.ElideRight; Layout.minimumWidth: 0
                             color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold
                         }
@@ -790,21 +817,45 @@ FocusScope {
                             onClicked: root.study.cancelBriefingVideo()
                         }
                     }
+                    Rectangle {
+                        objectName: "coworkBuilderHint"
+                        visible: root.customMode && (root.building || !root.actions.length)
+                        Layout.fillWidth: true; implicitHeight: builderHint.implicitHeight + 20
+                        radius: 9; color: Theme.accentBg
+                        Text {
+                            id: builderHint
+                            x: 12; y: 10; width: parent.width - 24
+                            text: root.building
+                                ? root.tr("这是独立的搭建会话，沿用编程模式的工具和审批设置。可在对话里添加动作、调整工具或配置 MCP 和 Skill。修改对所有实例生效，关闭开关可回到原会话。",
+                                          "This separate builder chat uses Coding tools and approvals. Ask to edit actions, tools, MCP servers or Skills for all instances. Switch off to return to your chat.")
+                                : root.tr("打开搭建模式，在对话里添加第一个动作。", "Enable builder mode to add your first action in chat.")
+                            color: Theme.accent; wrapMode: Text.Wrap; lineHeight: 1.35
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                        }
+                    }
                     GridLayout {
                         Layout.fillWidth: true
-                        columns: root.briefingMode ? 2 : (root.width >= 460 ? 3 : 2)
+                        columns: root.customMode ? (root.width < 310 ? 1 : 2) : root.briefingMode ? 2 : (root.width >= 460 ? 3 : 2)
                         rowSpacing: 7; columnSpacing: 8
                         Repeater {
                             model: root.actions
                             delegate: ActionButton {
+                                id: actionButton
                                 required property var modelData
                                 objectName: "studyGenerate_" + modelData.id
-                                Layout.columnSpan: modelData.id === "video_briefing" ? 2 : 1
+                                Layout.columnSpan: root.briefingMode && modelData.id === "video_briefing" ? 2 : 1
                                 Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 70
                                 Layout.preferredHeight: Theme.control(36)
-                                glyph: modelData.icon; glyphColor: "transparent"; text: modelData.label
+                                glyph: modelData.icon; glyphColor: "transparent"
+                                text: root.customMode ? actionLabel.elidedText : modelData.label
+                                hint: root.customMode ? modelData.label : ""
+                                TextMetrics {
+                                    id: actionLabel
+                                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                    text: actionButton.modelData.label; elide: Text.ElideRight; elideWidth: Math.max(12, actionButton.width - 48)
+                                }
                                 enabled: !!root.workspacePath && !backend.historyOnly
-                                onClicked: setup.begin(modelData, root.sources)
+                                onClicked: root.customMode ? customSetup.begin(modelData) : setup.begin(modelData, root.sources)
                             }
                         }
                     }
@@ -863,7 +914,8 @@ FocusScope {
                             text: root.briefingMode
                                   ? root.tr("信息源 (" + root.enabledBriefingCount + "/" + root.briefingSources.length + ")",
                                             "Sources (" + root.enabledBriefingCount + "/" + root.briefingSources.length + ")")
-                                  : root.tr("参考资料", "References")
+                                  : root.widget.sourcesTitle || root.tr("参考资料", "References")
+                            textFormat: Text.PlainText; elide: Text.ElideRight; Layout.minimumWidth: 0
                             color: Theme.ink
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
                         }
@@ -1152,7 +1204,8 @@ FocusScope {
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true
-                            text: root.tr("产物", "Artifacts"); color: Theme.ink
+                            text: root.widget.artifactsTitle || root.tr("产物", "Artifacts"); color: Theme.ink
+                            textFormat: Text.PlainText; elide: Text.ElideRight; Layout.minimumWidth: 0
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
                         }
                         ActionButton {
@@ -1186,7 +1239,7 @@ FocusScope {
                                 required property var modelData
                                 readonly property bool menuTarget: fileMenu.selecting && fileMenu.folder === "output"
                                                                    && fileMenu.target.id === modelData.id
-                                readonly property var format: root.actions.find(item => item.id === modelData.kind)
+                                readonly property var format: root.customMode ? null : root.actions.find(item => item.id === modelData.kind)
                                 readonly property int suffixIndex: modelData.name.lastIndexOf(".")
                                 readonly property string typeLabel: format ? format.label : suffixIndex > 0
                                                                     ? modelData.name.slice(suffixIndex + 1).toUpperCase() : root.tr("文件", "File")
@@ -1266,6 +1319,7 @@ FocusScope {
     }
 
     StudySetup { id: setup; study: root.study }
+    CoworkActionSetup { id: customSetup; study: root.study }
     Component {
         id: assetsPage
         Item {

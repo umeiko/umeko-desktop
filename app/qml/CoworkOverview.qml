@@ -421,7 +421,7 @@ Rectangle {
                                 required property var modelData
                                 tone: typeIcon.colors
                                 trigger: cardAction
-                                editHovered: editTypeButton.hovered || editTypeButton.visualFocus
+                                editHovered: editTypeButton.hovered || editTypeButton.visualFocus || deleteTypeButton.hovered
                                 readonly property int activeInstances: root.instanceCounts[modelData.id] || 0
                                 objectName: "coworkCard_" + modelData.id
                                 Layout.fillWidth: true
@@ -524,6 +524,19 @@ Rectangle {
                                             }
                                         }
 
+                                        ActionButton {
+                                            id: deleteTypeButton
+                                            objectName: "coworkCardDelete_" + typeCard.modelData.id
+                                            visible: !!typeCard.modelData.custom
+                                            z: 2
+                                            glyph: "trash"; quiet: true
+                                            glyphColor: hovered ? Theme.danger : Theme.muted
+                                            implicitWidth: 30; implicitHeight: 30
+                                            opacity: typeCard.cardHovered ? 1 : 0.72
+                                            hint: root.tr("删除自定义 Coworker", "Delete custom Coworker")
+                                            Accessible.name: hint
+                                            onClicked: deleteTypePopup.ask(typeCard.modelData)
+                                        }
                                         ActionButton {
                                             id: editTypeButton
                                             objectName: "coworkCardEdit_" + typeCard.modelData.id
@@ -661,6 +674,89 @@ Rectangle {
             destructive: true
             enabled: !backend.sessionFiles.busy
             onTriggered: if (instanceContextMenu.targetInstance) root.deleteInstanceRequested(instanceContextMenu.targetInstance.id, instanceContextMenu.targetInstance.name)
+        }
+    }
+
+    Popup {
+        id: deleteTypePopup
+        property string typeId
+        property string typeName
+        property string problem
+        readonly property var used: root.instances.filter(row => row.typeId === typeId && row.sessionCount > 0)
+        function ask(row) {
+            typeId = row.id
+            typeName = row.name
+            problem = ""
+            open()
+        }
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(430, parent.width - 40)
+        padding: 22; modal: true; focus: true
+        background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text {
+                Layout.fillWidth: true
+                text: root.tr("删除「%1」？", "Delete “%1”?").arg(deleteTypePopup.typeName)
+                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16); font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; lineHeight: 1.45
+                text: deleteTypePopup.used.length
+                      ? root.tr("下列实例仍有会话。请先确认是否需要保留这些会话，再分别删除实例。工作目录中的文件会保留。",
+                                "These instances still have chats. Review them before removing each instance. Files on disk will be kept.")
+                      : root.tr("将永久删除角色配置、动作卡片和空实例。工作目录中的资料与产物会保留。",
+                              "Permanently remove this role, action cards and empty instances. References and artifacts on disk will be kept.")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+            }
+            ListView {
+                visible: count > 0
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(4, count) * Theme.control(42)
+                model: deleteTypePopup.used; clip: true
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    required property var modelData
+                    width: ListView.view.width - 8; height: Theme.control(42)
+                    Text {
+                        Layout.fillWidth: true; elide: Text.ElideMiddle
+                        text: modelData.name + " · " + modelData.folder; textFormat: Text.PlainText
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); color: Theme.ink
+                    }
+                    ActionButton {
+                        text: root.tr("查看", "Open"); quiet: true
+                        onClicked: { deleteTypePopup.close(); root.openInstanceRequested(modelData.id) }
+                    }
+                    ActionButton {
+                        text: root.tr("删除实例", "Remove instance"); destructive: true; quiet: true
+                        onClicked: {
+                            deleteTypePopup.close()
+                            root.deleteInstanceRequested(modelData.id, modelData.name)
+                        }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                objectName: "coworkDeleteProblem"
+                text: deleteTypePopup.problem; visible: !!text
+                color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton { text: root.tr("取消", "Cancel"); quiet: true; onClicked: deleteTypePopup.close() }
+                ActionButton {
+                    objectName: "confirmDeleteTypeButton"
+                    visible: !deleteTypePopup.used.length
+                    text: root.tr("确认删除", "Delete"); destructive: true
+                    onClicked: {
+                        deleteTypePopup.problem = root.service.deleteType(deleteTypePopup.typeId)
+                        if (!deleteTypePopup.problem) deleteTypePopup.close()
+                    }
+                }
+            }
         }
     }
 

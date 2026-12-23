@@ -52,9 +52,8 @@ def check_skill_path(roots, identifier):
         raise ValueError('Skill 不存在或不可用，请先用 self_status 查看可选项')
 
 
-@contextmanager
-def create_skill(roots, name, description, content):
-    """Only publish a new, plain Pi Skill. Never overwrite, run scripts or accept a path."""
+def skill_document(name, description, content):
+    """Encode a plain Pi Skill with validated name, description and Markdown body."""
     if (not re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*', name) or len(name) > 64
             or re.fullmatch('con|prn|aux|nul|com[1-9]|lpt[1-9]', name)):
         raise ValueError('Skill 名称只能包含小写字母、数字和单个连字符，且不能是系统保留名')
@@ -65,6 +64,13 @@ def create_skill(roots, name, description, content):
     data = (header + content + '\n').encode('utf-8')
     if len(data) > 64 * 1024:
         raise ValueError('SKILL.md 不能超过 64 KiB')
+    return data
+
+
+@contextmanager
+def create_skill(roots, name, description, content):
+    """Only publish a new, plain Pi Skill. Never overwrite, run scripts or accept a path."""
+    data = skill_document(name, description, content)
     # Canonicalize the trusted profile prefix (e.g. macOS /var -> /private/var)
     # but let the importer check the agent and skills directories themselves.
     root = Path(roots['imported']).parent.parent.resolve() / 'agent' / 'skills'

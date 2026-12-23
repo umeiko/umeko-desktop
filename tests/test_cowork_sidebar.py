@@ -66,7 +66,7 @@ class CoworkSidebarTests(unittest.TestCase):
     def kinds(rows, type_id):
         return [(row['kind'], row.get('title')) for row in rows if row.get('typeId') == type_id and row['kind'] != 'coworkType']
 
-    def test_every_feature_is_listed_with_filled_features_first(self):
+    def test_only_instantiated_features_are_listed_with_filled_features_first(self):
         controller = self.start()
         cowork = controller.cowork
         custom = cowork.saveType(json.dumps({**cowork.typeDetails(''), 'name': '周报助手'}))
@@ -76,10 +76,15 @@ class CoworkSidebarTests(unittest.TestCase):
         self.session(controller, data, '预算表核对')
         self.session(controller, office, '季度汇报 PPT')
         cowork.refresh_rows()
+        self.assertEqual([row['typeId'] for row in cowork.rows if row['kind'] == 'coworkType'], ['office', 'data'])
+        self.assertIn(custom, [row['id'] for row in cowork.catalog])
+        for role in ('study', 'papers', custom):
+            self.instance(cowork, role, role, self.folder(role))
+        cowork.refresh_rows()
         features = [row for row in cowork.rows if row['kind'] == 'coworkType']
         order = [row['typeId'] for row in features]
         # Features with conversations keep the catalog order, then the rest.
-        self.assertEqual(order, ['office', 'data', 'study', 'papers', 'ocr', 'knowledge', 'media', 'briefing', custom])
+        self.assertEqual(order, ['office', 'data', 'study', 'papers', custom])
         by_id = {row['typeId']: row for row in features}
         self.assertEqual((by_id['office']['count'], by_id['office']['empty']), (1, False))
         self.assertEqual((by_id['papers']['count'], by_id['papers']['empty']), (0, True))

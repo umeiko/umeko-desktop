@@ -17,11 +17,12 @@ from .cowork_briefing import BRIEFING_NETWORK_CHECK
 from .cowork_catalog import BUILTINS, CONTEXT_GUIDANCE, CONTEXTS, LEGACY_SKILLS, SKILL_LABELS, SUBAGENT_POOL, TOOL_LABELS
 from .cowork_catalog import (COWORK_TOOLS, DELEGATION_TOOLS, FRONTEND_SLIDES_TOOLS, PUBLIC_TOOLS,
                              STUDY_EXECUTION_TOOLS, STUDY_ONLY_TOOLS, STUDY_PROJECT_TOOLS)
-from .cowork_catalog import LEGACY_QUICK_OCR_PROMPTS, QUICK_OCR_PROMPT, TOOL_OWNERS, WORKSPACE_ROLES
+from .cowork_catalog import LEGACY_QUICK_OCR_PROMPTS, QUICK_OCR_PROMPT, TOOL_OWNERS
+from .cowork_builder import builder_guidance, default_widget, validate_widget
 from .cowork_documents import (DOCUMENT_ROLES, DOCUMENT_SKILLS, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
                                TRANSLATOR_VERSION, translation_guidance, translation_paths,
                                translation_ready, translation_setup_prompt)
-from .cowork_study import CoworkStudy, study_folder
+from .cowork_study import CoworkStudy, folder, study_folder
 from .cowork_web import CoworkWeb
 from .generation import generation_config
 from .npm_config import npm_environment
@@ -53,10 +54,12 @@ ROLE_INCOMPATIBLE = {
 
 class Cowork(QObject):
     changed = Signal()
+    builderChanged = Signal()
     rowsChanged = Signal()
     instancesChanged = Signal()
     typesChanged = Signal()
     resourcesChanged = Signal()
+    resourceJobFinished = Signal(str, object)
     launchChanged = Signal()
     sidebarViewChanged = Signal()
     createRequested = Signal(str, str)
@@ -95,6 +98,7 @@ class Cowork(QObject):
         self._rows_model = SidebarModel(self)
         self._recent_model = SidebarModel(self)
         self._drafts = {}
+        self._builder_origin = None
         self._visible_drafts = {}
         self._skills = []
         self._skill_context = None
@@ -209,11 +213,9 @@ class Cowork(QObject):
     @staticmethod
     def _instance(identifier, type_id, name, workspace, study_directory=''):
         row = {'id': identifier, 'typeId': type_id, 'name': name, 'workspace': workspace}
-        if type_id in WORKSPACE_ROLES:
-            default = study_folder(name[0], identifier)
-            row['studyFolder'] = study_directory if (
-                isinstance(study_directory, str) and study_folder(study_directory.rsplit('-', 1)[0], identifier) == study_directory
-            ) else default
+        row['studyFolder'] = study_directory if (
+            isinstance(study_directory, str) and study_folder(study_directory.rsplit('-', 1)[0], identifier) == study_directory
+        ) else study_folder(name[0], identifier)
         return row
 
     def _read_instance(self, values):
@@ -305,6 +307,9 @@ class Cowork(QObject):
                                          'studyWebTools': True, 'studyProjects': True, 'studyExecutionTools': True,
                                          'publicCapabilities': True, 'nativeQuickOcr': True, 'localOcrTool': True},
                                         ensure_ascii=False, indent=2), encoding='utf-8')
+        if temporary.stat().st_size > 12 * 1024 * 1024:
+            temporary.unlink(missing_ok=True)
+            raise OSError('Coworker 配置总大小超过 12 MiB / Coworker configuration exceeds 12 MiB')
         temporary.replace(self.registry)
 
     def _local(self, pair):
@@ -555,7 +560,7 @@ class Cowork(QObject):
     def refresh_rows(self):
         """Build the Cowork sidebar rows for the feature view and the time view.
 
-        ``rows`` lists every feature with its conversations (also used by the
+        ``rows`` lists instantiated features with their conversations (also used by the
         archive view); ``recent`` is the flat list sorted by activity.
         """
         self._refresh_instances()
@@ -564,7 +569,7 @@ class Cowork(QObject):
         saved_ids = set()
         archived_view = getattr(self.b, '_show_archived', False)
         metadata = self.b.store.data['sessionMeta']
-        active = self.b._view
+        active = self.usage_view
         instance_counts = {}
         for role in self.profiles.values():
             instance_counts[role['typeId']] = instance_counts.get(role['typeId'], 0) + 1
@@ -615,6 +620,8 @@ class Cowork(QObject):
                 drafts.setdefault(role['typeId'], []).append(self._group_row(row, labels))
         filled, empty = [], []
         for type_id, category in self.categories.items():
+            if type_id not in instance_counts:
+                continue
             sessions = grouped.get(type_id, [])
             if archived_view and not sessions:
                 continue
@@ -706,7 +713,7 @@ class Cowork(QObject):
         return self.categories.get(role.get('typeId'), {}).get('imagePathsOnly', False)
 
     def uses_main_tools(self, record):
-        return self.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES
+        return bool(getattr(record, 'cowork_builder', '')) or self.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES
 
     def allows_ocr_assets(self, record, selector=''):
         skills = {'quick-ocr': {'local-image-ocr'}, 'complex-ocr': {'complex-document-ocr'}}
@@ -727,19 +734,85 @@ class Cowork(QObject):
         category = self.categories.get(self.profiles.get(record.cowork, {}).get('typeId'), {})
         if not self.b.desktopSettings['coworkEnabled'] or not category or name in self._disabled_tools(record):
             return False
-        return category['id'] in DOCUMENT_ROLES or name in category['tools']
+        return self.uses_main_tools(record) or name in category['tools']
 
     def _disabled_tools(self, record):
+        if getattr(record, 'cowork_builder', ''):
+            return record.blocked_tools
         return list(dict.fromkeys([*record.blocked_tools, *self._category(record).get('disabledInheritedTools', ())]))
 
     def revision(self, identifier):
         return self._revisions.get(self.profiles.get(identifier, {}).get('typeId'), 0)
 
+    @Property(bool, notify=builderChanged)
+    def builderMode(self):
+        return bool(getattr(self.b._view, 'cowork_builder', ''))
+
+    @property
+    def usage_view(self):
+        return self._builder_origin if self.builderMode and self._builder_origin else self.b._view
+
+    def _open_builder(self, origin, category):
+        # One persistent authoring node per type, outside the instance/session index.
+        identifier = category['id']
+        directory = folder(folder(self.root, 'builders'), identifier)
+        workspace = str(folder(directory, 'workspace'))
+        path = folder(directory, 'sessions') / 'builder.jsonl'
+        session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork-builder:' + identifier))
+        record = self.b._pool.find(session_id)
+        if (path.resolve() != path or (record and record.cowork_builder != identifier)
+                or any(row['id'] == session_id for row in self.b._sessions)):
+            raise ValueError('Conflicting builder session')
+        title = self._local(('搭建 · ', 'Build · ')) + self._local(category['name'])
+        entry = dict(id=session_id, file=str(path), title=title, workspace=workspace, cowork=origin.cowork)
+        if not record and not path.exists():
+            self._write_initial_session(path, session_id, workspace, title)
+            record = self.b._saved_pi_record(entry, read_transcript=False)
+            record.cowork_builder = identifier
+            record.loaded = True
+        self._builder_origin = origin
+        if record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source()):
+            record.cowork, record.title = origin.cowork, title
+            self.b._activate(record)
+        else:
+            self.b.sessionPreview.open_direct(session_id, builder=(entry, identifier))
+
+    @Slot(bool, result=bool)
+    def setBuilderMode(self, enabled):
+        record = self.b._view
+        if enabled == self.builderMode:
+            return True
+        if enabled:
+            category = self.categories.get(self.profiles.get(record.cowork, {}).get('typeId'), {})
+            if (record.history_only or record.id in self.b.sessionFiles.pending
+                    or not self.b.desktopSettings['coworkEnabled'] or not category.get('custom')):
+                return False
+            try:
+                self._open_builder(record, category)
+            except (OSError, ValueError, RuntimeError):
+                self.b.toast.emit(self._local(('无法打开独立搭建会话，请检查目录权限', 'Could not open the builder session. Check folder permissions.')))
+                return False
+        else:
+            origin = self._builder_origin
+            if not origin or origin.cowork != record.cowork or (
+                    origin.id and not any(row['id'] == origin.id for row in self.b._sessions)):
+                self.openRole(record.cowork)
+            elif origin.id:
+                self.b.openSession(origin.id)
+            else:
+                self.b._activate(origin)
+        return True
+
     def view_changed(self, previous):
+        mode_changed = self.builderMode != bool(getattr(previous, 'cowork_builder', ''))
+        if not self.builderMode:
+            self._builder_origin = None
+        if mode_changed:
+            self.builderChanged.emit()
         was_active = bool(previous.cowork) or previous is self._empty_view
         if self.active and not was_active:
             self._standard_view = previous
-        if was_active != self.active or previous.cowork != self.activeRole:
+        if mode_changed or was_active != self.active or previous.cowork != self.activeRole:
             self.changed.emit()
         # Controller._activate emits chatChanged immediately afterwards.
         # Its sidebar slot rebuilds the destination once, including on Home.
@@ -764,7 +837,7 @@ class Cowork(QObject):
     @Slot()
     def leave(self):
         if self.active:
-            self._last_cowork_view = self.b._view
+            self._last_cowork_view = self.usage_view
             record = self._standard_view or self.b._new_view()
             if record.id and not record.loaded:
                 self.b.openSession(record.id)
@@ -879,14 +952,19 @@ class Cowork(QObject):
             return str(error)
         if not existing:
             self._create_initial_session(identifier, workspace, name)
-        elif workspace != existing['workspace'] and self.activeRole == identifier and not self.b._view.busy:
-            previous = self.b._view
+        elif workspace != existing['workspace'] and self.activeRole == identifier and not self.usage_view.busy:
+            previous = self.usage_view
             if not previous.id:
                 self._drafts.pop((identifier, previous.workspace), None)
-                self.newTask(identifier, '')
-                self.b.setDraft(previous.draft)
-                self.b._view.attachments = previous.attachments[:]
-                self.b.attachmentsChanged.emit()
+                if self.builderMode:
+                    previous.workspace = workspace
+                    previous.stale = True
+                    self._drafts[(identifier, workspace)] = previous
+                else:
+                    self.newTask(identifier, '')
+                    self.b.setDraft(previous.draft)
+                    self.b._view.attachments = previous.attachments[:]
+                    self.b.attachmentsChanged.emit()
             elif not previous.messages:
                 self._rebind_empty_session_workspace(previous, workspace)
         self.changed.emit()
@@ -922,6 +1000,15 @@ class Cowork(QObject):
                 pass
         self.b.chatChanged.emit()
 
+    @staticmethod
+    def _write_initial_session(path, session_id, workspace, title):
+        now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        header = {'type': 'session', 'version': 3, 'id': session_id, 'timestamp': now, 'cwd': workspace}
+        info = {'type': 'session_info', 'id': uuid.uuid4().hex[:8], 'parentId': None, 'timestamp': now, 'name': title}
+        with path.open('x', encoding='utf-8') as stream:
+            for row in (header, info):
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+
     def _create_initial_session(self, identifier, workspace, title):
         """Materialize a valid Pi v3 session file so a new Coworker instance
         immediately exists as a real, persistent conversation in the sidebar."""
@@ -941,12 +1028,7 @@ class Cowork(QObject):
             now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
             stamp = now.replace(':', '-').replace('.', '-')
             path = session_dir / f'{stamp}_{session_id}.jsonl'
-            header = {'type': 'session', 'version': 3, 'id': session_id, 'timestamp': now, 'cwd': resolved}
-            info = {'type': 'session_info', 'id': uuid.uuid4().hex[:8], 'parentId': None, 'timestamp': now, 'name': title}
-            path.write_text(
-                json.dumps(header, ensure_ascii=False) + '\n' + json.dumps(info, ensure_ascii=False) + '\n',
-                encoding='utf-8',
-            )
+            self._write_initial_session(path, session_id, resolved, title)
             entry = {
                 'id': session_id,
                 'file': str(path),
@@ -989,6 +1071,48 @@ class Cowork(QObject):
             if target:
                 self.openRole(target)
         self.refresh_rows()
+
+    @Slot(str, result=str)
+    def deleteType(self, identifier):
+        if not self.b.desktopSettings['coworkEnabled'] or not self.categories.get(identifier, {}).get('custom'):
+            return self._local(('只能删除自定义 Coworker', 'Only custom Coworkers can be deleted'))
+        if self.b.sessionFiles.busy or self._import_job or self._mcp_job == 'cowork-mcp:' + identifier:
+            return self._local(('正在处理文件，请稍后重试', 'Files are busy. Try again shortly.'))
+        instances = {key for key, role in self.profiles.items() if role['typeId'] == identifier}
+        records = (*self.b._pool.records.values(), *self._drafts.values(), self.b._view)
+        builders = [r for r in self.b._pool.records.values() if getattr(r, 'cowork_builder', '') == identifier]
+        if any(self.b._pool.protected(r) for r in builders):
+            return self._local(('搭建会话仍有任务运行，请先结束任务。', 'Finish the builder task before deleting this role.'))
+        try:
+            if (any(s.get('cowork') in instances for s in self.b._sessions)
+                    or any(r.cowork in instances and (r.file or r.draft or r.attachments or self.b._pool.protected(r))
+                           for r in records if not getattr(r, 'cowork_builder', ''))
+                    or any(any(self.session_directory(key).glob('*.jsonl')) for key in instances)):
+                return self._local(('仍有会话、草稿或任务。请先在工作台上方处理该角色的实例，再删除角色。',
+                                    'Chats, drafts or tasks remain. Manage the instances at the top of the workbench first.'))
+            previous = self.categories, self.profiles
+            self.categories = {key: row for key, row in self.categories.items() if key != identifier}
+            self.profiles = {key: row for key, row in self.profiles.items() if key not in instances}
+            try:
+                self._save()
+            except OSError:
+                self.categories, self.profiles = previous
+                raise
+        except OSError:
+            return self._local(('无法更新 Coworker 配置，请检查目录权限', 'Could not update the Coworker registry'))
+        self._drafts = {key: value for key, value in self._drafts.items() if key[0] not in instances}
+        if self.activeRole in instances:
+            self.showOverview()
+        for record in builders:
+            self.b._pool._clear_body(record)
+            self.b._pool.records.pop(record.key, None)
+        self._set_collapsed(identifier, False)
+        self._expanded_types.discard(identifier)
+        self._revisions.pop(identifier, None)
+        self.typesChanged.emit()
+        self.refresh_rows()
+        self.changed.emit()
+        return ''
 
     @Slot(str)
     def discardDraft(self, identifier):
@@ -1364,7 +1488,9 @@ class Cowork(QObject):
             selected.add('read')
         active = set(record.resources.get('tools', [])) if 'allTools' in record.resources and not record.stale else None
         tools = self._tool_rows(record, category['id'])
-        if category['id'] in DOCUMENT_ROLES:
+        if getattr(record, 'cowork_builder', ''):
+            selected = set(active if active is not None else PUBLIC_TOOLS)
+        elif category['id'] in DOCUMENT_ROLES:
             selected.update(active if active is not None else CORE)
         selected.difference_update(self._disabled_tools(record))
         owners = category.get('toolOwners', {})
@@ -1706,6 +1832,17 @@ class Cowork(QObject):
         return ''
 
     def _complete_resource_job(self, name, result):
+        if not name.startswith(('cowork-mcp:', 'cowork-skills:', 'cowork-skill-migration')):
+            return
+        try:
+            self._apply_resource_job(name, result)
+        except Exception as error:
+            self.resourceJobFinished.emit(name, {'ok': False, 'value': str(error)})
+            raise
+        # jobs.get must not advertise a tool until the role can actually select it.
+        self.resourceJobFinished.emit(name, result)
+
+    def _apply_resource_job(self, name, result):
         if name.startswith('cowork-mcp:') and name == self._mcp_job:
             self._mcp_job = ''
             identifier = name.split(':', 1)[1]
@@ -1929,6 +2066,15 @@ class Cowork(QObject):
                       for key, default in (('icon', 'spark'), ('tone', 'blue'), ('starters', []))}
         hidden = selection('hiddenSubagents', lambda value: isinstance(value, str) and value in BUILTIN_SUBAGENTS, 3)
         subagents = self._subagent_profiles(values.get('subagents', []), identifier, loading)
+        if not builtin:
+            widget = values.get('widget', current.get('widget'))
+            defaults = default_widget(self.b.language.startswith('zh'))
+            try:
+                appearance['widget'] = validate_widget(widget if widget is not None else defaults)
+            except ValueError:
+                if not loading:
+                    raise
+                appearance['widget'] = validate_widget(defaults)
         return {**(builtin or appearance), 'id': identifier,
                 'name': localized('name', name), 'description': localized('description', description),
                 'prompt': field('prompt', 8000, True), 'context': context,
@@ -2042,7 +2188,7 @@ class Cowork(QObject):
 
     def _invalidate_categories(self, identifiers):
         for record in tuple(self.b._pool.records.values()):
-            if self.profiles.get(record.cowork, {}).get('typeId') in identifiers:
+            if not getattr(record, 'cowork_builder', '') and self.profiles.get(record.cowork, {}).get('typeId') in identifiers:
                 if not self.b._pool.protected(record):
                     self.b._pool.retire(record)
                 record.stale = True
@@ -2138,6 +2284,14 @@ class Cowork(QObject):
 
     def runtime_config(self, record, agent):
         row = self._category(record)
+        if getattr(record, 'cowork_builder', ''):
+            # Leave the ordinary Coding payload intact. Supplying even an unrestricted
+            # cowork object would replace Coding skills, subagents and MCP routing.
+            config = dict(sessionDir=str(Path(record.file).parent),
+                          agent={**agent, 'instructions': (agent.get('instructions') or '') + builder_guidance(record.cowork_builder)})
+            if not agent.get('safeMode'):
+                config['webToolScope'] = self._web.coding_scope
+            return config
         full_tools = row['id'] in DOCUMENT_ROLES
         disabled_tools = self._disabled_tools(record)
         skills_enabled = self.b.desktopPlugins.skills_enabled(record)

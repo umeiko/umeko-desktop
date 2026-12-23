@@ -695,6 +695,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        self._cowork.resourceJobFinished.connect(self._umeko_control._worker_finished)
         from .composer_assist import ComposerAssist
         self._composer_assist = ComposerAssist(self)
         from .conversation_titles import ConversationTitles
@@ -2102,6 +2103,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(str, notify=chatChanged)
     def sessionTitle(self):
+        if getattr(self._view, 'cowork_builder', ''):
+            return self._view.title
         return next((s["title"] for s in self._sessions if s["id"] == self._view.id), self._view.initial_title or "")
 
     @Property(bool, notify=chatChanged)
