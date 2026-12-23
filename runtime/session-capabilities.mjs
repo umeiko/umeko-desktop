@@ -1,6 +1,9 @@
 // A per-conversation loadout. Native Pi settings on disk remain unchanged.
 export const CORE_TOOLS = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls'];
 export const MINIMAL_TOOLS = ['read', 'bash', 'edit', 'write'];
+// Native read-only recall tools. They intentionally remain outside
+// CORE_TOOLS because the archive service is unavailable in minimal sessions.
+export const ARCHIVE_TOOLS = ['session_archive_grep', 'session_archive_expand'];
 const presets = new Set(['full', 'standard', 'minimal', 'custom']);
 export function capabilityProfile(value = {}) {
   const preset = presets.has(value?.preset) ? value.preset : 'full';
@@ -24,6 +27,8 @@ export function pluginSelection(value, source, nativeEnabled = true) {
 }
 export function sourceOf(tool) {
   const source=tool.sourceInfo?.path || tool.source;
+  if (ARCHIVE_TOOLS.includes(tool.name) && (source === '<inline:umeko-session-archive>' ||
+      source === 'native' || source === 'builtin:' + tool.name)) return 'native';
   if (CORE_TOOLS.includes(tool.name) && (source==='builtin:'+tool.name || source==='native' || (!source && tool.sourceInfo?.kind==='builtin'))) return 'native';
   if (tool.name.startsWith('mcp__')) return tool.owner || 'builtin:mcp';
   return tool.owner || tool.sourceInfo?.path || tool.source || 'Pi';
@@ -36,7 +41,7 @@ export function toolSelection(value, tool, nativeEnabled = true) {
 }
 export function excludedSessionTools(value) {
   const profile=effectiveProfile(value), excluded=new Set();
-  for (const name of CORE_TOOLS) if(!toolSelection(value,{name,source:'native'})) excluded.add(name);
+  for (const name of [...CORE_TOOLS, ...ARCHIVE_TOOLS]) if(!toolSelection(value,{name,source:'native'})) excluded.add(name);
   for (const [name, enabled] of Object.entries(profile.tools)) if(!enabled) excluded.add(name);
   return [...excluded];
 }

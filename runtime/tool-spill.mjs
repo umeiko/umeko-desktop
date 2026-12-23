@@ -1,0 +1,347 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { ARCHIVE_DETAILS_KEY, ARCHIVE_VERSION, ARCHIVE_EXPAND, ARCHIVE_GREP,
+  extractSpillRef, saveSpill, utf8Prefix } from './session-archive-files.mjs';
+import { resolveActiveBranch } from './session-archive-index.mjs';
+
+export const STRUCTURED_MIN_BYTES = 8192, GENERIC_MIN_TOKENS = 4096, GENERIC_PREVIEW_TOKENS = 1024;
+export const STRUCTURED_HEAD_SAMPLES = 3, STRUCTURED_TAIL_SAMPLES = 2;
+export const SAMPLE_MAX_CHARS = 360, MAX_SCHEMA_FIELDS = 24;
+export const STRUCTURED_STUB_MAX_TOKENS = 1200, REPEAT_PAGE_STUB_MAX_TOKENS = 256;
+
+const managed = new Set([ARCHIVE_EXPAND, ARCHIVE_GREP, 'read', 'bash', 'powershell', 'background_job',
+  'subagent', 'get_subagent_result', 'steer_subagent', 'submit_to_chatbox', 'apply_patch',
+  'image_gen', 'voice_gen', 'video_gen', 'analyze_image', 'analyze_audio', 'analyze_video',
+  'audio_recognition', 'umeko_desktop', 'super_agent', 'tool_search']);
+const remoteReads = new Map([
+  ['remote_files', ['read', 'read_file', 'slice', 'page']],
+  ['remote_command', ['read', 'read_output', 'poll', 'logs']],
+]);
+
+export function shouldExemptTool(event) {
+  if (event.parentToolCallId !== undefined) return { exempt: true, reason: 'nested' };
+  if (event.isError === true) return { exempt: true, reason: 'error' };
+  if (!Array.isArray(event.content) || event.content.some(b => b?.type !== 'text'))
+    return { exempt: true, reason: 'media' };
+  const name = event.toolName;
+  if (typeof name !== 'string') return { exempt: true, reason: 'unknown' };
+  if (managed.has(name) || /skill/i.test(name) || name.startsWith('mcp__umeko_database__'))
+    return { exempt: true, reason: 'managed' };
+  if (remoteReads.get(name)?.includes(event.input?.action)) return { exempt: true, reason: 'remote' };
+  return { exempt: false };
+}
+
+const object = value => value !== null && typeof value === 'object';
+const joined = blocks => blocks.map(b => b.text).join('\n');
+const size = text => Buffer.byteLength(text, 'utf8');
+
+function trustedOutput(file, roots) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return;
+  const absolute = path.resolve(file);
+  const inside = (base, target) => {
+    const rel = path.relative(base, target);
+    return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+  };
+  try {
+    const realFile = fs.realpathSync.native(absolute);
+    if (!roots.some(root => {
+      let realRoot;
+      try { realRoot = fs.realpathSync.native(root); } catch { return false; }
+      if (!inside(realRoot, realFile)) return false;
+      const base = [root, realRoot].find(dir => inside(dir, absolute));
+      if (!base) return false;
+      let current = base;
+      for (const part of path.relative(base, absolute).split(path.sep)) {
+        current = path.join(current, part);
+        if (fs.lstatSync(current).isSymbolicLink()) return false;
+      }
+      return true;
+    })) return;
+    const stat = fs.lstatSync(absolute);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024 ** 2) return;
+    const fd = fs.openSync(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fs.fstatSync(fd);
+      if (!current.isFile() || current.nlink !== 1 || stat.dev !== current.dev || stat.ino !== current.ino || current.size !== stat.size) return;
+      const data = fs.readFileSync(fd);
+      if (data.length === stat.size) return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(data);
+    } finally { fs.closeSync(fd); }
+  } catch { /* Missing, inaccessible, or invalid UTF-8. Keep Pi's original result. */ }
+}
+
+export function resolveFullToolSource(event, { trustedTempDirs = [tmpdir()] } = {}) {
+  const visible = joined(event.content);
+  const file = event.details?.fullOutputPath;
+  const mcp = event.toolName.startsWith('mcp__');
+  const truncated = event.details?.truncated === true || file !== undefined ||
+    ((mcp || event.toolName === 'codemode') && visible.includes('Warning: truncated output'));
+  const full = text => ({ recoverable: true, upstreamTruncated: truncated, text });
+  const raw = event.structuredContent;
+  if (mcp && object(raw)) {
+    const blocks = Array.isArray(raw.content) && raw.content.every(b => b?.type === 'text' && typeof b.text === 'string');
+    const text = blocks ? joined(raw.content) : '';
+    if (blocks && raw.content.length && (truncated || size(text) > size(visible))) return full(text);
+    if (!blocks && Array.isArray(raw.content)) {
+      const decoded = trustedOutput(file, trustedTempDirs);
+      if (decoded !== undefined) return full(decoded);
+    }
+    const payload = Array.isArray(raw.content) ? raw.structuredContent : raw;
+    if (object(payload)) {
+      const serialized = JSON.stringify(payload);
+      if (blocks && raw.content.length ? size(serialized) > size(text) :
+          truncated || size(serialized) > size(visible)) return full(serialized);
+    }
+  }
+  if (event.toolName === 'codemode' || mcp) {
+    const text = trustedOutput(file, trustedTempDirs);
+    if (text !== undefined) return full(text);
+  }
+  return truncated ? { recoverable: false, upstreamTruncated: true } : full(visible);
+}
+
+// A closing quote may only be followed by a separator, newline or EOF.
+function delimited(text, sep) {
+  const rows = [];
+  let row = [], cell = '', quoted = false, closed = false;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === undefined) return;
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else { quoted = false; closed = true; }
+    } else if (c === sep || c === '\r' || c === '\n' || c === undefined) {
+      row.push(cell);
+      cell = '';
+      closed = false;
+      if (c !== sep) {
+        if (row.length > 1 || row[0]) rows.push(row);
+        row = [];
+        if (c === '\r' && text[i + 1] === '\n') i++;
+      }
+    } else if (closed) return;
+    else if (c === '"') {
+      if (cell) return;
+      quoted = true;
+    } else cell += c;
+  }
+  return rows;
+}
+
+function pipeRow(line) {
+  const cells = [''];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\' && line[i + 1] === '|') cells[cells.length - 1] += line[++i];
+    else if (line[i] === '|') cells.push('');
+    else cells[cells.length - 1] += line[i];
+  }
+  if (line.startsWith('|')) cells.shift();
+  if (line.endsWith('|') && cells.at(-1) === '') cells.pop();
+  return cells.map(s => s.trim());
+}
+
+function schema(rows, header) {
+  const fields = new Map();
+  function add(name, value) {
+    if (!fields.has(name) && fields.size >= MAX_SCHEMA_FIELDS) return;
+    const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    fields.set(name, fields.has(name) && fields.get(name) !== type ? 'mixed' : type);
+  }
+  for (const row of rows) {
+    if (header) header.slice(0, MAX_SCHEMA_FIELDS).forEach((name, i) => add(name, row[i]));
+    else if (object(row) && !Array.isArray(row)) {
+      for (const [key, value] of Object.entries(row)) add(key, value);
+    } else add('value', row);
+  }
+  return Array.from(fields, ([name, type]) => ({ name, type }));
+}
+
+function dataset(format, ext, rows, header) {
+  const samples = rows.slice(0, STRUCTURED_HEAD_SAMPLES)
+    .concat(rows.slice(Math.max(STRUCTURED_HEAD_SAMPLES, rows.length - STRUCTURED_TAIL_SAMPLES)));
+  return { format, ext, rows: rows.length, fields: schema(rows, header),
+    samples: samples.map(row => [...utf8Prefix(JSON.stringify(row), SAMPLE_MAX_CHARS * 4)]
+      .slice(0, SAMPLE_MAX_CHARS).join('')), pageComplete: true, datasetComplete: true };
+}
+
+function envelope(parsed) {
+  const arrays = [], scalars = [], pending = [[parsed, '']];
+  while (pending.length) {
+    const [obj, prefix] = pending.pop();
+    for (const [key, value] of Object.entries(obj)) {
+      const name = prefix + key;
+      if (Array.isArray(value)) arrays.push({ name, value, bytes: size(JSON.stringify(value)) });
+      else if (object(value)) pending.push([value, name + '.']);
+      else scalars.push([name, value]);
+    }
+  }
+  const [best, next] = arrays.sort((a, b) => b.bytes - a.bytes);
+  const totalBytes = size(JSON.stringify(parsed));
+  if (!best || best.bytes < totalBytes * .5 ||
+      (next && next.bytes >= totalBytes * .35 && next.bytes >= best.bytes * .7)) return null;
+  const data = dataset('json-envelope', 'json', best.value);
+  data.wrapperKey = best.name;
+  data.metadata = Object.fromEntries(scalars);
+  const aliases = {
+    page: ['page'], pageSize: ['pageSize', 'per_page', 'limit'], total: ['total', 'totalCount', 'total_count'],
+    totalPages: ['totalPages', 'total_pages'], hasMore: ['hasMore', 'has_more'], nextCursor: ['nextCursor', 'next_cursor'],
+  };
+  for (const [key, names] of Object.entries(aliases)) {
+    const pair = scalars.find(([name]) => names.includes(name.split('.').at(-1)));
+    if (pair) data[key] = pair[1];
+  }
+  const { page, pageSize, total, totalPages, hasMore, nextCursor } = data;
+  const seen = (Number(page ?? 1) - 1) * Number(pageSize ?? data.rows) + data.rows;
+  data.datasetComplete = !(hasMore === true || hasMore === 'true' || nextCursor ||
+    Number(page ?? 1) < Number(totalPages) ||
+    (totalPages == null && hasMore == null && seen < Number(total)));
+  return data;
+}
+
+export function detectDataset(rawText, { minBytes = STRUCTURED_MIN_BYTES } = {}) {
+  if (size(rawText) < minBytes) return null;
+  const trimmed = rawText.trim();
+  const body = trimmed.startsWith('=== STDOUT ===') ? trimmed.replace(/^=== STDOUT ===\r?\n/, '').split(/\r?\n=== STDERR ===(?:\r?\n|$)/, 1)[0].trim() : trimmed;
+  const text = body.match(/^```[^\n]*\n([\s\S]*?)\r?\n```$/)?.[1]?.trim() ?? body;
+  if (/^[\[{]/.test(text)) {
+    try {
+      const value = JSON.parse(text);
+      return Array.isArray(value) ? dataset('json-array', 'json', value) : envelope(value);
+    } catch {
+      try {
+        const rows = text.split(/\r?\n/).filter(s => s.trim()).map(s => JSON.parse(s));
+        if (rows.length >= 2 && rows.every(object)) return dataset('jsonl', 'jsonl', rows);
+      } catch { /* A broken JSON stream must never be reinterpreted as CSV. */ }
+      return null;
+    }
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines[0].includes('|') && (text.startsWith('|') || lines[1]?.includes('---'))) {
+    const [header, separator, ...rows] = lines.map(s => pipeRow(s.trim()));
+    if (header.length < 2 || separator?.length !== header.length ||
+        !separator.every(s => /^:?-{3,}:?$/.test(s)) || rows.length < 2 ||
+        !rows.every(r => r.length === header.length)) return null;
+    return dataset('markdown-table', 'md', rows, header);
+  }
+  for (const [sep, format] of [['\t', 'tsv'], [',', 'csv']]) {
+    if (!text.includes(sep)) continue;
+    const [header, ...rows] = delimited(text, sep) ?? [];
+    if (!(header?.length >= 2)) continue;
+    const valid = rows.filter(r => r.length === header.length);
+    if (valid.length >= 2 && valid.length >= rows.length * .85)
+      return { ...dataset(format, format, valid, header), rows: rows.length };
+  }
+  return null;
+}
+
+const paging = new Set(['page', 'pageNumber', 'page_number', 'offset', 'cursor', 'after', 'before',
+  'pageToken', 'page_token', 'nextCursor', 'next_cursor', 'skip', 'startIndex', 'start_index']);
+
+function stable(value) {
+  if (Array.isArray(value)) return value.map(stable);
+  if (!object(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
+}
+
+export function computePageSignature({ toolName, input }, { format, wrapperKey, fields }) {
+  // Nested filters (including fields named "page") are part of the query.
+  const args = Object.fromEntries(Object.entries(input ?? {}).filter(([key]) => !paging.has(key)));
+  const normalizedNonPaginationInput = stable(args);
+  const fieldsWithTypes = [...fields].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return createHash('sha256').update(JSON.stringify({
+    toolName, format, wrapperKey, fieldsWithTypes, normalizedNonPaginationInput,
+  })).digest('hex');
+}
+
+export function findBranchPriorPage(sessionManager, signature) {
+  if (!sessionManager || !signature) return;
+  return resolveActiveBranch(sessionManager).findLast(row => row.spillRef?.pageSignature === signature);
+}
+
+// Keep source paths out of previews too, including JSON-escaped Windows separators.
+function preview(text) {
+  return text.replace(/(?:(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))[^\s"',<>\])}]*/g, '[path]');
+}
+
+export function buildSpillStub(ref, rawText, data, prior) {
+  const { spillId, format, bytes, rows, page, totalPages } = ref;
+  const pageInfo = page == null ? '' : ' Page: ' + preview(utf8Prefix(String(page), 12)) +
+    (totalPages == null ? '' : '/' + preview(utf8Prefix(String(totalPages), 12)));
+  const header = [
+    '[Archived tool output]', 'Handle: ' + spillId, 'Format: ' + format, 'Size: ' + bytes + ' bytes',
+    data ? 'Records: ' + rows + pageInfo : 'Lines: ' + (1 + (rawText.match(/\n/g)?.length ?? 0)),
+    ARCHIVE_EXPAND + '({spillId:"' + spillId + '",startLine:1})',
+    ARCHIVE_GREP + '({query:"..."})',
+  ].join('\n') + '\n';
+  if (!data) {
+    const marker = '\n…\n';
+    const budget = GENERIC_PREVIEW_TOKENS * 3.5 - size(header + marker);
+    const head = Math.floor(budget * .65);
+    const buffer = Buffer.from(rawText);
+    let pos = buffer.length - (budget - head);
+    while ((buffer[pos] & 192) === 128) pos++;
+    return header + utf8Prefix(preview(utf8Prefix(rawText, head)), head) + marker +
+      utf8Prefix(preview(buffer.toString('utf8', pos)), budget - head);
+  }
+  const status = 'pageComplete: true, datasetComplete: ' + data.datasetComplete +
+    (ref.hasMore == null ? '' : ', hasMore: ' + ref.hasMore);
+  if (prior) {
+    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => utf8Prefix(f.name, 16)).join(', ') : '';
+    return utf8Prefix(header + status + '\nPrior entry: ' + preview(prior.entryId) +
+      ' Handle: ' + prior.spillRef.spillId + preview(names), REPEAT_PAGE_STUB_MAX_TOKENS * 3.5);
+  }
+  const fields = data.fields.map(f => utf8Prefix(f.name, 48) + ':' + f.type).join(', ');
+  const meta = data.metadata ? '\nEnvelope: ' + utf8Prefix(JSON.stringify(data.metadata), 512) : '';
+  return utf8Prefix(header + status + preview('\nFields: ' + fields + meta +
+    '\nSamples:\n' + data.samples.join('\n')), STRUCTURED_STUB_MAX_TOKENS * 3.5);
+}
+
+function mergeDetails(details, ref) {
+  const plain = object(details) && [Object.prototype, null].includes(Object.getPrototypeOf(details));
+  const result = plain ? { ...details } : details === undefined ? {} : { originalDetails: details };
+  delete result.fullOutputPath;
+  delete result.structuredContent;
+  result[ARCHIVE_DETAILS_KEY] = ref;
+  return result;
+}
+
+export async function handleToolResultSpill(event, ctx) {
+  if (shouldExemptTool(event).exempt || !ctx.enabled || !ctx.sessionFile) return;
+  if (extractSpillRef({ type: 'message', message: { role: 'toolResult', details: event.details } })) return;
+  const { sessionFile, sessionManager, activeSpillIds } = ctx;
+  let spillId;
+  try {
+    const source = resolveFullToolSource(event, ctx);
+    if (!source.recoverable) return;
+    const { text } = source;
+    const bytes = size(text);
+    const data = detectDataset(text);
+    if (!data && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
+    const pageSignature = data && computePageSignature(event, data);
+    const prior = findBranchPriorPage(sessionManager, pageSignature);
+    spillId = 'sp_' + randomUUID().replaceAll('-', '');
+    const ref = { version: ARCHIVE_VERSION, spillId, format: data?.format ?? 'text', ext: data?.ext ?? 'txt', bytes };
+    if (data) {
+      ref.pageSignature = pageSignature;
+      for (const key of ['rows', 'wrapperKey', 'page', 'pageSize', 'total', 'totalPages', 'hasMore',
+        'nextCursor', 'pageComplete', 'datasetComplete']) {
+        const value = data[key];
+        if (value !== undefined) ref[key] = typeof value === 'string' ? preview(utf8Prefix(value, 128)) : value;
+      }
+    }
+    const result = {
+      content: [{ type: 'text', text: buildSpillStub(ref, text, data, prior) }],
+      details: mergeDetails(event.details, ref), structuredContent: event.structuredContent,
+      isError: event.isError, usage: event.usage,
+    };
+    activeSpillIds?.add(spillId);
+    if ((await saveSpill({ sessionFile, spillId, text, ext: ref.ext })).ok) return result;
+  } catch { /* A spill is optional. Never replace the result if archiving fails. */ }
+  finally { if (spillId) activeSpillIds?.delete(spillId); }
+}
+
+export function createToolSpillHandler(options) {
+  return (event, ctx) => handleToolResultSpill(event, typeof options === 'function' ? options(ctx) : options);
+}

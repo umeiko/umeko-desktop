@@ -146,6 +146,10 @@ jobs:
             tests/side-chat-bridge.test.mjs \
             tests/system-prompt.test.mjs \
             tests/session-files.test.mjs \
+            tests/context-tokens.test.mjs \
+            tests/session-archive-foundation.test.mjs \
+            tests/tool-spill.test.mjs \
+            tests/session-archive-integration.test.mjs \
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \

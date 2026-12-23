@@ -43,6 +43,19 @@ import { randomUUID } from 'node:crypto';
 import {APPLY_PATCH, preparePatchPermission} from './apply-patch.mjs';
 import {POWERSHELL_DISABLED} from './windows-sandbox.mjs';
 
+import { ARCHIVE_TOOLS } from './session-capabilities.mjs';
+
+// Tool names are not an authority boundary. A third-party extension can use
+// the same name, so the read-only fast path is limited to the bridge-owned
+// extension source recorded by Pi.
+export function isTrustedArchiveTool(pi, name) {
+  if (!ARCHIVE_TOOLS.includes(name)) return false;
+  const tools = typeof pi?.getAllTools === 'function' ? pi.getAllTools() : [];
+  const tool = tools.find(row => row?.name === name);
+  return tool?.sourceInfo?.path === '<inline:umeko-session-archive>' &&
+    tool.annotations?.readOnlyHint === true && tool.exposure === 'model-only';
+}
+
 // Upstream command-position guard, retained as the common rule entry guard.
 const AT_CMD = String.raw`(?:^|(?<!\\)[;&|({\x60!]|\$\(|-c\s+["'])\s*(?:(?:sudo|doas|env|nohup|time|exec|nice|xargs|command|builtin|then|do|else)\s+(?:-\S+\s+)*)*`;
 const SEG = String.raw`[^;&|\n]*`;
@@ -513,6 +526,14 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
        const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
        if (denied) return denied;
+       // Archive tools are read-only, but only the bridge-owned extension may
+       // use their names. This prevents a third-party tool from bypassing ask
+       // mode merely by claiming readOnlyHint.
+       if (ARCHIVE_TOOLS.includes(name)) {
+         if (!isTrustedArchiveTool(pi, event.toolName))
+           return {block:true,reason:'This archive tool is not registered by Umeko.'};
+         return undefined;
+       }
        // The internal Database tools are already scoped by the host's
        // ConversationGrants and should never display a second approval prompt.
        if(name.startsWith('mcp__umeko_database__')) return undefined;

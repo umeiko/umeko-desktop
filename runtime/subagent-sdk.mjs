@@ -28,7 +28,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
       options = { ...options, ...remoteResourceLoaderOptions(remote,
         { globalContextFile: localGlobalContextFile(options.agentDir), base: options }) };
     }
-    const factories = scoped.extensionFactories || options.extensionFactories || [];
+    // Archive handles are scoped to the parent SessionManager. A child must
+    // never inherit the parent's extension or gain a path to its spills.
+    const factories = (scoped.extensionFactories || options.extensionFactories || [])
+      .filter(item => item?.name !== "umeko-session-archive");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
       ...[globalThis[Symbol.for("umeko:compaction")]?.extension].filter(Boolean),
@@ -75,7 +78,7 @@ export async function createAgentSession(options) {
   }
   const canDeliver = !profile && visibility?.canDeliverChatbox?.();
   const tools = canDeliver && Array.isArray(options.tools) ? [...new Set([...options.tools, CHATBOX_TOOL])] : options.tools;
-  const result = await nativeCreateAgentSession({...options, tools, excludeTools: [...(options?.excludeTools || []),
+  const result = await nativeCreateAgentSession({...options, tools, excludeTools: ["session_archive_grep", "session_archive_expand", ...(options?.excludeTools || []),
     ...(canDeliver === false && !profile ? [CHATBOX_TOOL] : []),
     ...(visibility?.getDesktopBlockedTools?.() || []), ...(profile ? [] : (visibility?.getBlockedTools() || []))]});
   if (profile) {

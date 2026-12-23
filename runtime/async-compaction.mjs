@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { estimatePressure, messagesTokens } from "./context-tokens.mjs";
 
 const DEFAULT_RESERVE_TOKENS = 16384;
 const DEFAULT_KEEP_RECENT_TOKENS = 20000;
@@ -102,7 +103,6 @@ export function createAsyncCompactionController({
   const {
     prepareCompaction,
     compact,
-    estimateMessagesTokens,
     estimateProjectedContextTokens,
   } = compactionApi;
 
@@ -129,20 +129,15 @@ export function createAsyncCompactionController({
   }
 
   function estimateCurrentTokens(branch) {
-    const usage = getPolicy()?.usage(session.getContextUsage?.()) ?? session.getContextUsage?.();
-    if (usage && typeof usage.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0) {
-      return usage.tokens;
+    const estimate = estimatePressure(session, compactionApi, session.agent?.state?.messages);
+    const usage = getPolicy()?.usage(estimate.displayUsage) ?? estimate.displayUsage;
+    if (!compactionApi.estimateTokens || !session.sessionManager.buildSessionProjection) {
+      // Older adapters may only expose an aggregate estimate.
+      if (usage?.tokens > 0) return usage.tokens;
+      const projection = session.sessionManager.buildSessionProjection?.();
+      if (projection) return estimateProjectedContextTokens?.(projection, branch)?.tokens ?? estimate.pressureTokens;
     }
-    if (typeof estimateProjectedContextTokens === "function") {
-      try {
-        const projection = session.sessionManager.buildSessionProjection();
-        const est = estimateProjectedContextTokens(projection, branch);
-        if (est && typeof est.tokens === "number" && Number.isFinite(est.tokens)) {
-          return est.tokens;
-        }
-      } catch {}
-    }
-    return 0;
+    return estimate.pressureTokens;
   }
 
   function clearLiveNotice(eventId, state, error = "") {
@@ -222,9 +217,10 @@ export function createAsyncCompactionController({
     }
 
     const branch = manager.getBranch();
-    if (item.staged && typeof estimateMessagesTokens==="function") {
+    if (item.staged) {
       const added=branch.slice(branch.findIndex(e=>e.id===item.snapshotLeafId)+1).filter(e=>e.type==="message");
-      if (estimateMessagesTokens(added.map(e=>e.message))>item.threshold*.4) {
+      const delta = messagesTokens(added.map(e=>e.message), compactionApi.estimateTokens);
+      if (delta>item.threshold*.4) {
         clearLiveNotice(item.eventId,"cancelled");
         return false;
       }
@@ -246,10 +242,7 @@ export function createAsyncCompactionController({
     }
 
     getPolicy()?.committed();
-    const projection = manager.buildSessionProjection();
-    const estimatedTokensAfter = typeof estimateMessagesTokens === "function"
-      ? estimateMessagesTokens(projection.messages)
-      : null;
+    const estimatedTokensAfter = estimatePressure(session, compactionApi, session.agent?.state?.messages).pressureTokens;
 
     const receiptData = {
       version: 2,
