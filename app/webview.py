@@ -17,12 +17,26 @@ class WebBackdrop(QObject):
 
     def __init__(self, window, view):
         super().__init__(view)
+        self._painted = False
         window.installEventFilter(self)
+        # Qt may attach a host that has already been shown. A WebView2
+        # child covering it can also suppress the first native Expose.
+        if window.isVisible():
+            self._paint(window)
 
     def eventFilter(self, window, event):
-        if event.type() != QEvent.Expose or not window.isExposed() or window.size().isEmpty():
-            return False
+        kind = event.type()
+        if kind == QEvent.Hide:
+            self._painted = False
+        elif kind == QEvent.Expose and window.isExposed():
+            self._paint(window)
+        elif not self._painted and kind in (QEvent.Show, QEvent.Resize) and window.isVisible():
+            self._paint(window)
+        return False
 
+    def _paint(self, window):
+        if window.size().isEmpty():
+            return
         # The native child can be exposed before the first loadingChanged
         # signal. Qt Quick rectangles behind it cannot paint its client area.
         # Do not retain a window-sized buffer for every inactive browser tab.
@@ -38,7 +52,7 @@ class WebBackdrop(QObject):
         finally:
             store.endPaint()
         store.flush(area)
-        return False
+        self._painted = True
 
 
 def component_directory():

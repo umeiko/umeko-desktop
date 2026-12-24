@@ -6,10 +6,11 @@ WebView {
     id: view
     objectName: "embeddedWebView"
     readonly property color backdrop: Theme.surface
-    Component.onCompleted: {
-        if (Qt.platform.os === "windows" && view.window)
-            backend.installWebBackdrop(view.window, view)
-    }
+    // WindowContainer may publish its native host after component completion.
+    property bool surfaceReady: false
+    Component.onCompleted: surfaceReady = true
+    readonly property var backdropHost: surfaceReady && Qt.platform.os === "windows" ? view.window : null
+    onBackdropHostChanged: if (backdropHost) backend.installWebBackdrop(backdropHost, view)
     property string errorMessage: ""
     property bool followLinksInPlace: false
     property bool openLinksInTabs: false
