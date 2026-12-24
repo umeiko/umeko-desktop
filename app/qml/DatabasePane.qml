@@ -35,6 +35,19 @@ Item {
         const inaccessibleLabel = citation?.accessible === false ? I18n.t("该引用来源当前不可访问") : ""
         return [title, section, verbatimLabel, inaccessibleLabel].filter(Boolean).join(" · ")
     }
+    function showCitationPages(citation) {
+        if (!citation || citation.page_start === undefined || citation.page_start === null)
+            return false
+        if (citation.accessible === false)
+            return false
+        const fmt = String(citation.format || "").trim().toLowerCase()
+        if (fmt)
+            return fmt === "pdf"
+        const names = [citation.path, citation.display_name, citation.source_name, citation.title]
+            .filter(v => typeof v === "string" && v.trim())
+            .map(v => v.trim().toLowerCase())
+        return names.some(v => v.endsWith(".pdf"))
+    }
     FileDialog {
         id: filePicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
         nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
@@ -199,24 +212,12 @@ Item {
                                         Column { id: citationColumn; width: parent.width - 12; x: 6; y: 5; spacing: 2
                                             Text { objectName: "databaseCitationHeader"; width: parent.width; text: root.citationHeader(modelData); textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.font(9); wrapMode: Text.Wrap }
                                             Text { id: quoteText; width: parent.width; text: modelData.quote || modelData.text || ""; color: Theme.ink; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap; textFormat: Text.PlainText; maximumLineCount: expanded ? 2147483647 : 3; elide: Text.ElideRight }
-                                            Text { visible: modelData.page_start !== undefined && modelData.page_start !== null; text: modelData.page_end !== undefined && modelData.page_end !== null && modelData.page_end !== modelData.page_start ? I18n.t("第 %1–%2 页").arg(modelData.page_start).arg(modelData.page_end) : I18n.t("第 %1 页").arg(modelData.page_start); color: Theme.muted; font.pixelSize: Theme.font(9) }
+                                            Text { visible: root.showCitationPages(modelData); text: modelData.page_end !== undefined && modelData.page_end !== null && modelData.page_end !== modelData.page_start ? I18n.t("第 %1–%2 页").arg(modelData.page_start).arg(modelData.page_end) : I18n.t("第 %1 页").arg(modelData.page_start); color: Theme.muted; font.pixelSize: Theme.font(9) }
                                         }
                                         MouseArea { anchors.fill: parent; onClicked: parent.expanded = !parent.expanded }
                                     } }
                                 }
                                 Text { Layout.fillWidth: true; textFormat: Text.PlainText; visible: (modelData.applied_rules || []).length > 0; text: I18n.t("本次参考的业务规则") + "  " + (modelData.applied_rules || []).map(item => (item.title || item.name || item.content || item) + (item.scope ? " · " + ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[item.scope] || item.scope) : "")).join("；"); color: Theme.muted; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap }
-                                Repeater {
-                                    property var trace: modelData
-                                    id: proposals
-                                    model: ["rule", "description"].filter(k => root.proposalPending(trace, k + "_proposal"))
-                                    delegate: DatabaseProposalCard {
-                                        required property string modelData
-                                        proposal: proposals.trace
-                                        proposalKind: modelData
-                                        manager: root.manager
-                                        Layout.fillWidth: true
-                                    }
-                                }
                                 Text { visible: !!modelData.error; text: modelData.error || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger; font.pixelSize: Theme.font(11) }
                                 TextArea {
                                     visible: !pureDocument && !!modelData.sql; Layout.fillWidth: true; text: modelData.sql || ""; readOnly: true; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true
@@ -241,6 +242,18 @@ Item {
                                     ActionButton { objectName: "databaseTraceCopySql"; visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: backend.database.copySql(modelData.sql) }
                                     ActionButton { objectName: "databaseTraceOpenCsv"; visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: root.previewCsv(modelData.csv_path || modelData.csv) }
                                     ActionButton { objectName: "databaseTraceOpenFolder"; visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("所在文件夹"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, true) }
+                                }
+                                Repeater {
+                                    property var trace: modelData
+                                    id: proposals
+                                    model: ["rule", "description"].filter(k => root.proposalPending(trace, k + "_proposal"))
+                                    delegate: DatabaseProposalCard {
+                                        required property string modelData
+                                        proposal: proposals.trace
+                                        proposalKind: modelData
+                                        manager: root.manager
+                                        Layout.fillWidth: true
+                                    }
                                 }
                             }
                         }

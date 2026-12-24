@@ -442,15 +442,28 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             type="database_trace", phase="end", id="pure-doc",
             result={"status": "ok", "mode": "documents",
                     "answer_preview": "退货规则要求保留原始凭证。",
-                    "used_sources": [{"name": "退货规则.docx"}],
-                    "citations": [{"title": "退货规则.docx", "quote": "原始凭证须保留。",
-                                   "verbatim": True, "page_start": 2,
-                                   "accessible": True}],
+                    "used_sources": [{"name": "退货规则.docx"}, {"name": "财务政策.pdf"}],
+                    "citations": [{"title": "退货规则", "display_name": "退货规则.docx",
+                                   "path": "/tmp/doc_1.docx", "quote": "原始凭证须保留。",
+                                   "verbatim": True, "page_start": 2, "accessible": True},
+                                  {"title": "财务政策", "display_name": "财务政策.pdf",
+                                   "path": "/tmp/doc_2.pdf", "quote": "报销周期为 15 日。",
+                                   "verbatim": True, "page_start": 3, "accessible": True}],
                     "applied_rules": [{"title": "退货规则", "scope": "project"}]}))
         self._wait(lambda: self._find("databaseTraceCard_pure-doc"), "pure document history card")
         pure_card = self._find("databaseTraceCard_pure-doc")
-        self.assertTrue(any("退货规则.docx" in value for value in self._all_text(pure_card)))
-        self.assertTrue(any("退货规则" in value for value in self._all_text(pure_card)))
+        pure_visible_texts = []
+        stack = [pure_card]
+        while stack:
+            node = stack.pop()
+            if node.isVisible():
+                txt = node.property("text")
+                if isinstance(txt, str) and txt:
+                    pure_visible_texts.append(txt)
+                stack.extend(node.childItems())
+        self.assertTrue(any("退货规则.docx" in value for value in pure_visible_texts))
+        self.assertTrue(any("第 3 页" in value for value in pure_visible_texts), pure_visible_texts)
+        self.assertFalse(any("第 2 页" in value for value in pure_visible_texts), pure_visible_texts)
         pure_meta = pure_card.findChild(QObject, "databaseTraceMeta")
         pure_actions = pure_card.findChild(QObject, "databaseTraceActions")
         self.assertFalse(pure_meta.isVisible())
@@ -478,8 +491,27 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             type="database_trace", phase="end", id="mixed", timestamp=2000000000000,
             result=dict(mode="mixed", sql="SELECT 1", row_count=1, csv_path=str(profile / "sales.csv"),
                         citations=[dict(display_name="notes.md", quote="one", accessible=False)],
+                        rule_proposal=dict(desc="按销售额降序排列。", triggers=["排序"]),
                         status="success")))
         self._wait(lambda: self._find("databaseTraceCard_mixed"), "mixed history")
+        mixed_card = self._find("databaseTraceCard_mixed")
+        def find_in(root_item, name):
+            stack = [root_item]
+            while stack:
+                node = stack.pop()
+                if node.objectName() == name:
+                    return node
+                stack.extend(node.childItems())
+            return None
+        self._wait(lambda: find_in(mixed_card, "databaseProposalCard") is not None, "mixed proposal card")
+        mixed_actions = find_in(mixed_card, "databaseTraceActions")
+        mixed_proposal = find_in(mixed_card, "databaseProposalCard")
+        self.assertIsNotNone(mixed_actions)
+        self.assertIsNotNone(mixed_proposal)
+        self.assertTrue(mixed_actions.isVisible() and mixed_proposal.isVisible())
+        act_rect = mixed_actions.mapRectToItem(mixed_card, mixed_actions.boundingRect())
+        prop_rect = mixed_proposal.mapRectToItem(mixed_card, mixed_proposal.boundingRect())
+        self.assertGreaterEqual(prop_rect.top(), act_rect.bottom() - 0.5, (act_rect, prop_rect))
         # Narrow English Query log card must never overlap row/duration meta with action buttons.
         prev_w = window.width()
         b.setLanguage("en")
