@@ -331,8 +331,6 @@ class ImageProvidersMixin:
         from .generation import capabilities
         try:
             instructions = validate_image_prompt_instructions(raw)
-            if self._models_busy():
-                raise ValueError('请等待当前任务结束后修改多模态设置')
             with self.providerPlugins.lock:
                 previous = self.store.data['providers']
                 provider = next((p for p in previous if p['id'] == identifier and 'image' in capabilities(p)), None)
@@ -351,7 +349,7 @@ class ImageProvidersMixin:
             self.toast.emit(str(error))
             return False
         if self.store.data['multimodal']['image']['providerId'] == identifier:
-            self._restart_pi()
+            self._notify_deferred_apply(self._restart_pi())
         self.changed.emit()
         return True
 
@@ -439,8 +437,8 @@ class ImageProvidersMixin:
         try:
             if not isinstance(key, str):
                 raise ValueError('多模态供应商配置无效 / Invalid multimodal provider settings')
-            if self._models_busy():
-                raise ValueError('请等待当前任务结束后修改多模态设置')
+            if existing and self._models_busy(existing['id']):
+                raise ValueError('该供应商仍有多模态请求运行')
             key = key.strip() or (existing or {}).get('key', '')
             if not key or len(key) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in key):
                 raise ValueError('请输入有效的 API Key / Enter a valid API Key')
@@ -488,9 +486,12 @@ class ImageProvidersMixin:
         self.gateway.compatibility.clear_provider(provider['id'])
         if existing and existing['id'] != provider['id']:
             self.gateway.compatibility.clear_provider(existing['id'])
-        self._restart_pi()
+        deferred = self._restart_pi()
         self.changed.emit()
-        self.toast.emit(MULTIMODAL_SAVED_TOAST[kind])
+        if deferred:
+            self._notify_deferred_apply(deferred)
+        else:
+            self.toast.emit(MULTIMODAL_SAVED_TOAST[kind])
         return True
 
     @Slot(str, result=bool)
@@ -524,6 +525,9 @@ class ImageProvidersMixin:
             self.toast.emit(str(error))
             return False
         self.gateway.compatibility.clear_provider(provider['id'])
-        self._restart_pi()
+        contexts = getattr(self.gateway, 'generation_contexts', None)
+        if contexts is not None:
+            contexts.revoke_provider(provider['id'])
+        self._notify_deferred_apply(self._restart_pi())
         self.changed.emit()
         return True

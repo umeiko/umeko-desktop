@@ -37,7 +37,7 @@
     "localCapabilities.setRoot": {"target":"local-capabilities","async":true,"editions":["python"],"description":"切换到用户指定的本机资产目录。空字符串恢复默认目录。保留原目录文件。","args":[["path","string"]]},
     "plugins.installBundled": {"target":"plugins","method":"installBundled","editions":["python"],"description":"按插件 ID 安装 Umeko 随包提供的 Provider。","args":[["plugin","string"]]},
     "generation.get": {"read":true,"args":[]},
-    "generation.configure": {"target":"backend","method":"saveMultimodalSettings","idle":"models","args":[["config","json"]]},
+    "generation.configure": {"target":"backend","method":"saveMultimodalSettings","args":[["config","json"]]},
     "providers.save": {"target":"backend","method":"saveProvider","idle":"provider","args":[["id","string",""],["name","string"],["api","string"],["baseUrl","string"],["key","string",""],["models","json"]]},
     "providers.addCommon": {"target":"backend","method":"addCommonProvider","args":[["preset","string"],["key","string"],["alias","string",""],["region","string","cn"]]},
     "providers.remove": {"target":"backend","method":"removeProvider","idle":"provider","exists":"provider","args":[["id","string"]]},

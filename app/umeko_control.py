@@ -447,9 +447,9 @@ class UmekoControl(QObject):
                                'microphones': voice_input.audioInputDevices},
             }
         if operation == 'generation.speechVoice':
-            if set(args) != {'config'}:
+            if set(args) - {'config', 'generationContextId'} or 'config' not in args:
                 raise ValueError('Speech voice configuration expects a config object')
-            return b.configure_speech_voice(args['config'])
+            return b.configure_speech_voice(args['config'], args.get('generationContextId') or None)
         if operation == 'settings.windowsSandbox':
             if args: raise ValueError('settings.windowsSandbox takes no arguments')
             return b.windowsSandbox.tool_state()

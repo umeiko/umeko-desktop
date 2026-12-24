@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import base64
+import copy
 import ctypes
 import io
 import math
@@ -722,7 +723,12 @@ class VoiceInputController(QObject):
             return
         self.stopMicTest()
         self._destination = destination
-        self._ensure_mic_permission(lambda: self._start_session(mode, provider, model, dict(settings)))
+        # Freeze the provider identity, model and ASR options before the
+        # microphone starts.  Settings edits during this recording must only
+        # affect the next recording.
+        frozen_provider = {key: provider.get(key) for key in ("id", "api", "baseUrl", "pluginId", "name")}
+        frozen_settings = copy.deepcopy(settings)
+        self._ensure_mic_permission(lambda: self._start_session(mode, frozen_provider, model, frozen_settings))
 
     def _start_session(self, mode: str, provider: dict, model: str, settings: dict):
         if self._closed or self._listening or self._processing:
@@ -775,7 +781,7 @@ class VoiceInputController(QObject):
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(session_id, provider, model, settings, audio_queue, cancel_event),
+            args=(session_id, (provider, model, settings), audio_queue, cancel_event),
             daemon=True,
         )
         self._worker_thread = worker
@@ -806,8 +812,8 @@ class VoiceInputController(QObject):
             except Exception:
                 pass
 
-    def _run_worker(self, session_id: str, provider: dict, model: str, settings: dict,
-                    audio_queue: queue.Queue, cancel_event: threading.Event):
+    def _run_worker(self, session_id: str, selected, audio_queue: queue.Queue, cancel_event: threading.Event):
+        provider, model, settings = selected
         try:
             with request_scope(cancel_event):
                 if provider.get("api") == "plugin" and self.c.gateway.plugins is not None:
@@ -815,9 +821,9 @@ class VoiceInputController(QObject):
                         if stream is not None:
                             final_text = self._run_streaming_session(session_id, stream, audio_queue, cancel_event)
                         else:
-                            final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+                            final_text = self._run_chunked_session(session_id, audio_queue, cancel_event, selected)
                 else:
-                    final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+                    final_text = self._run_chunked_session(session_id, audio_queue, cancel_event, selected)
             if cancel_event.is_set() or self._closed:
                 return
             final_text = (final_text or "").strip()
@@ -864,7 +870,8 @@ class VoiceInputController(QObject):
                     pass
             raise
 
-    def _run_chunked_session(self, session_id: str, audio_queue: queue.Queue, cancel_event: threading.Event) -> str:
+    def _run_chunked_session(self, session_id: str, audio_queue: queue.Queue,
+                             cancel_event: threading.Event, selected) -> str:
         committed: list[str] = []
         segment = bytearray()
         voiced = False
@@ -880,7 +887,7 @@ class VoiceInputController(QObject):
             nonlocal partial_in_flight, partial_text
             try:
                 with request_scope(cancel_event):
-                    res = transcribe(self.c.gateway, wav_data)
+                    res = transcribe(self.c.gateway, wav_data, selected=selected)
                 text = res.get("text", "").strip()
                 with partial_lock:
                     if gen == partial_generation and text and not cancel_event.is_set():
@@ -907,7 +914,7 @@ class VoiceInputController(QObject):
             with partial_lock:
                 partial_generation += 1
                 partial_text = ""
-            res = transcribe(self.c.gateway, wav_data)
+            res = transcribe(self.c.gateway, wav_data, selected=selected)
             text = res.get("text", "").strip()
             if text:
                 committed.append(text)
@@ -950,7 +957,7 @@ class VoiceInputController(QObject):
         # Flush remaining audio tail (even if quiet, as long as >150 ms captured)
         if len(segment) >= int(TARGET_SAMPLE_RATE * 0.15) * 2 and (voiced or not committed):
             wav_data = wav_bytes_from_pcm16(bytes(segment), TARGET_SAMPLE_RATE)
-            res = transcribe(self.c.gateway, wav_data)
+            res = transcribe(self.c.gateway, wav_data, selected=selected)
             tail = res.get("text", "").strip()
             if tail:
                 committed.append(tail)

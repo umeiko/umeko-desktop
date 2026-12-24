@@ -210,14 +210,15 @@ class SettingsOperationTests(unittest.TestCase):
         caller = self.b._view
         caller.busy = True
         patch = {'config': {'image': {'count': 2, 'format': 'png'}}}
-        ticket = self.execute('generation.configure', patch, caller=caller)
-        self.assertEqual(ticket.get('status'), 'queued', ticket)
-        self.assertEqual(self.execute('settings.get')['config']['multimodal']['image']['count'], 1)
-
-        caller.busy = False
-        self.control._drain()
-        job, = self.execute('jobs.get', {'id': ticket['jobId']}, caller=caller)['jobs']
-        self.assertEqual(job['status'], 'done', job)
+        registry = self.b.gateway.generation_contexts
+        token = registry.create(caller.key, self.b.store.data['multimodal'])
+        try:
+            self.applied('generation.configure', patch, caller=caller)
+            self.assertTrue(caller.busy)
+            self.assertEqual(registry.resolve(token, 'image')['count'], 1)
+        finally:
+            caller.busy = False
+            registry.release(token)
         saved = self.execute('settings.get')['config']['multimodal']
         self.assertEqual(saved['image']['count'], 2)
         self.assertEqual(saved['image']['format'], 'png')

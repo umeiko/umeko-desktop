@@ -19,7 +19,7 @@ class LocalCapabilityControlTests(unittest.TestCase):
             'localCapabilities.uninstallProvider',
             'localCapabilities.deploy',
         )
-        self.assertEqual(operations['generation.configure']['idle'], 'models')
+        self.assertNotEqual(operations['generation.configure'].get('idle'), 'models')
         self.assertEqual(operations['providers.save']['idle'], 'provider')
         self.assertEqual(operations['providers.remove']['idle'], 'provider')
         for name in names:

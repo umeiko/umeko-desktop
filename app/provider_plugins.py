@@ -715,6 +715,11 @@ class ProviderPlugins(QObject):
         self.changed.emit()
         self.c.changed.emit()
 
+    def _revoke_generation_context(self, provider_id):
+        contexts = getattr(getattr(self.c, 'gateway', None), 'generation_contexts', None)
+        if contexts is not None:
+            contexts.revoke_provider(provider_id)
+
     def _card_fields(self, provider_id):
         # Import remains inert. Only an already activated provider supplies fields.
         client = self.clients.get(provider_id)
@@ -1436,6 +1441,7 @@ class ProviderPlugins(QObject):
                 self._client_locks.pop(provider_id, None)
                 self.status.pop(provider_id, None)
                 self.leases.pop(provider_id, None)
+                self._revoke_generation_context(provider_id)
                 self._notify(save=False)
         except (RuntimeError, OSError) as exc: self.c.toast.emit(str(exc))
 
@@ -1477,6 +1483,7 @@ class ProviderPlugins(QObject):
                         self._client_locks.pop(identifier, None)
                         self.status.pop(identifier, None)
                         self.leases.pop(identifier, None)
+                        self._revoke_generation_context(identifier)
                 self._clean_retired(retired)
                 self._notify(save=False)
             self.c.toast.emit("插件已卸载，可以重新安装")

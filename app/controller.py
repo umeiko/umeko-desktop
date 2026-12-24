@@ -1071,11 +1071,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _models_busy(self, provider_id=None):
         """Compatibility entry point for chat and migration callers.
 
-        Multimodal account IDs intentionally do not participate in this
-        provider-level predicate.  Their occupancy is tracked by the provider
-        plugin and local-capability managers.
+        Plugin leases are checked separately by the plugin manager.
         """
-        return self._any_model_task_busy() if provider_id is None else self._chat_provider_busy(provider_id)
+        if provider_id is None:
+            return self._any_model_task_busy()
+        gateway = getattr(self, 'gateway', None)
+        return self._chat_provider_busy(provider_id) or (
+            gateway is not None and gateway.provider_in_flight(provider_id))
 
     @Property("QVariantList", notify=changed)
     def requestHeaders(self):
@@ -3755,6 +3757,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.store.data["providers"] = [p for p in self.store.data["providers"] if p["id"] != provider_id]
         self._provider_plugins.repair_selection()
         self.store.save()
+        contexts = getattr(self.gateway, 'generation_contexts', None)
+        if contexts is not None:
+            contexts.revoke_provider(provider_id)
         self._restart_pi()
         self.changed.emit()
 

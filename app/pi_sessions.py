@@ -153,6 +153,34 @@ class SessionState:
     subagents: dict = field(default_factory=dict)
     subagents_active: bool = False
     side_running: bool = False
+    # Opaque task-scoped multimodal configuration snapshot.  The value is
+    # intentionally only an identifier.  Snapshot data and credentials stay
+    # in the Python gateway registry and never enter the Pi command payload.
+    generation_context_id: str = ""
+    generation_children: dict = field(default_factory=dict)
+
+    def update_generation_children(self, registry, *, done=False):
+        """Retain a command only for children it started, through final reporting."""
+        from .subagents import ACTIVE
+        remaining = {('agent', key) for key, row in self.subagents.items() if row.get('status') in ACTIVE}
+        remaining.update(('job', job['id']) for job in self.background_jobs)
+        for token, children in list(self.generation_children.items()):
+            # Finished jobs can still trigger a model turn to report their results.
+            active = children & remaining
+            remaining -= children
+            if self.background_job_reporting:
+                active.update(child for child in children if child[0] == 'job')
+            if active:
+                self.generation_children[token] = active
+            else:
+                registry.release(token)
+                del self.generation_children[token]
+        if done and self.generation_context_id:
+            if remaining or self.background_job_reporting:
+                self.generation_children[self.generation_context_id] = remaining or {('job', None)}
+            else:
+                registry.release(self.generation_context_id)
+            self.generation_context_id = ""
 
     @property
     def background_jobs_active(self):
@@ -190,6 +218,22 @@ class PiSessionPool(QObject):
         self._spool_timer.setInterval(25)
         self._spool_timer.timeout.connect(self._pump_spools)
         self._spools = OrderedDict()
+
+    def _generation_contexts(self):
+        """Return the controller-owned snapshot registry, when available.
+
+        Keeping this lookup lazy avoids coupling the process pool to Gateway's
+        construction order and keeps the pool usable in the existing tests.
+        """
+        controller = self.parent()
+        gateway = getattr(controller, "gateway", None)
+        return getattr(gateway, "generation_contexts", None)
+
+    def _release_generation_contexts(self, record):
+        registry = self._generation_contexts()
+        if registry is not None:
+            registry.release_session(record.key)
+            record.generation_children.clear()
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -460,6 +504,7 @@ class PiSessionPool(QObject):
             self.subagent_admission.owner_exited(process)
             self._admission_broken.discard(process)
             record.process = None
+            self._release_generation_contexts(record)
             record.crashed = True
             self._cleanup_spool(process)
             self.event.emit(record, {"type": "exit", "message": "Pi 内核启动失败，请检查 Node.js 和内核设置"})
@@ -482,6 +527,8 @@ class PiSessionPool(QObject):
     def _finish_record(self, record, process, message=""):
         from .database import release
         if record.process is process:
+            self._release_generation_contexts(record)
+            record.generation_context_id = ""
             release(record)
             self._cancel_catalogs(record)
             record.process, record.buffer = None, b""
@@ -495,6 +542,8 @@ class PiSessionPool(QObject):
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
         from .database import release
+        self._release_generation_contexts(record)
+        record.generation_context_id = ""
         release(record)
         process = record.process
         record.crashed = False
@@ -575,11 +624,14 @@ class PiSessionPool(QObject):
             total -= released
 
     def invalidate(self):
+        deferred = 0
         for record in self.records.values():
             if self.protected(record):
                 record.stale = True
+                deferred += 1
             else:
                 self.retire(record)
+        return deferred
 
     def close(self):
         if self.closing:
@@ -614,3 +666,4 @@ class PiSessionPool(QObject):
             self._command_host_directory.cleanup()
         for record in self.records.values():
             record.process = None
+            self._release_generation_contexts(record)

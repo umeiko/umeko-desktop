@@ -1098,6 +1098,8 @@ var strings = {
   "视频提示词会发送给所选供应商，生成前逐次确认。": "Video prompts are sent to the selected provider, with confirmation before each call.",
   "独立的识图模型设置预留于此，方案仍在 #49 讨论。": "Reserved for a separate image-understanding model; the design is under discussion in #49.",
   "多模态设置已保存": "Multimodal settings saved",
+  "配置已保存，运行中的任务结束后将使用新设置。": "Settings saved. Running tasks will keep their current setup; new settings apply on the next task.",
+  "当前任务使用的本地能力或供应商已移除，请重新安装或在下一次任务中使用新配置。": "The local capability or provider used by this task has been removed. Reinstall it or run a new task with the updated settings.",
   "请等待当前任务结束后修改多模态设置": "Wait for the current task to finish before changing multimodal settings",
   "请选择支持该生成功能的供应商": "Select a provider supporting this generation type",
   "请输入模型 ID": "Enter a model ID",

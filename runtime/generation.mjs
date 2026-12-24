@@ -193,7 +193,7 @@ async function readRemoteAudio(remoteFs, raw, ctx, signal) {
   return {audio, extension};
 }
 
-export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}, getRemoteFs = currentRemoteSessionFs} = {}) {
+export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}, getRemoteFs = currentRemoteSessionFs, getGenerationContextId} = {}) {
   return pi => {
     const audioSelection = generationSelection(getConfig(), "transcription");
     // Server paths written by unfinished calls, so parallel calls never pick the same name.
@@ -239,9 +239,12 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             await input.close();
           }
           }
+          const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+          const body = {filename: "audio" + extension, audio: audio.toString("base64")};
+          if (generationContextId) body.generationContextId = generationContextId;
           const response = await fetchImpl(new URL("umeko/recognize-audio", config.gateway), {
             method: "POST", headers: {"Authorization": `Bearer ${config.token}`, "Content-Type": "application/json"},
-            body: JSON.stringify({filename: "audio" + extension, audio: audio.toString("base64")}), signal,
+            body: JSON.stringify(body), signal,
           });
           const result = await response.json();
           if (!response.ok) throw new Error(result.error?.message || `Audio recognition failed (HTTP ${response.status})`);
@@ -304,7 +307,11 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           if (kind === "speech" && params.config !== undefined) {
             if (Object.keys(params).length !== 1) throw new Error("Use config without synthesis arguments");
             if (!requestVoiceConfig) throw new Error("Speech voice configuration requires Umeko Desktop");
-            const result = await requestVoiceConfig(params.config, signal);
+            // The desktop keeps provider credentials and the immutable task
+            // snapshot in Python.  Only the opaque context identity crosses
+            // this boundary so an in-turn voice change can update that task.
+            const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+            const result = await requestVoiceConfig(params.config, signal, generationContextId);
             if (!result.ok) throw new Error(result.error || "Speech voice configuration failed");
             return {content: [{type: "text", text: JSON.stringify(result)}]};
           }
@@ -367,9 +374,12 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           if (kind === "image" || kind === "speech") {
             onUpdate?.({content: [], details: {generationPending: true}});
           }
+          const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+          const body = {kind, ...overrides};
+          if (generationContextId) body.generationContextId = generationContextId;
           const response = await fetchImpl(new URL("umeko/generate", config.gateway), {
             method: "POST", headers: {"Authorization": `Bearer ${config.token}`, "Content-Type": "application/json"},
-            body: JSON.stringify({kind, ...overrides}), signal,
+            body: JSON.stringify(body), signal,
           });
           if (!response.ok) {
             const error = await response.json().catch(() => ({}));
