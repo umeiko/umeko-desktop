@@ -890,6 +890,8 @@ class PiControllerMixin:
             record.background_job_reporting = event.get("reporting") is True
             if record.generation_children:
                 record.update_generation_children(self.gateway.generation_contexts)
+            if was_active != record.background_jobs_active:
+                self._local_activity_changed()
             if visible and changed:
                 self.backgroundJobsChanged.emit()
             if was_active and not record.background_jobs_active and record.process and not self._pool.protected(record):
@@ -965,6 +967,8 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             if record.generation_children:
                 record.update_generation_children(self.gateway.generation_contexts)
+            if was_active != record.subagents_active:
+                self._local_activity_changed()
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
@@ -1392,6 +1396,7 @@ class PiControllerMixin:
                 self.changed.emit()
             transcript = True
         elif kind in ("done", "exit"):
+            adopting = kind == "done" and event.get("adopting") is True
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
             # Pi alone writes JSONL. Resolve an unfinished live transition here;
@@ -1428,7 +1433,7 @@ class PiControllerMixin:
                     contexts.release_session(record.key)
                     record.generation_children.clear()
                     record.generation_context_id = ""
-                else:
+                elif not adopting:
                     record.update_generation_children(contexts, done=True)
             record.prompt_started = None
             if record.queue:
@@ -1476,15 +1481,17 @@ class PiControllerMixin:
             if visible:
                 self.approvalChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
+            # An adopting bridge still owns this process, including stale sessions.
+            if not adopting and archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)
-            elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
+            elif not adopting and (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
                 self._pool.retire(record)
                 if record.mcp_reload_pending:
                     record.mcp_reload_pending = False
                     if visible and record.model and not self._closing:
                         QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
-            self._pool.trim()
+            if not adopting:
+                self._pool.trim()
         else:
             return
         if transcript:

@@ -422,6 +422,65 @@ class LocalCapabilityOccupancyTests(unittest.TestCase):
                 result = self.blocker("remove", identifier)
                 self.assertTrue(result["blocked"])
 
+    def test_migrate_blocks_running_legacy_and_closes_loaded_before_copy(self):
+        self.host.store.data['providers'].append(dict(id='legacy', pluginId=TTS))
+        source = Path(self.temp.name) / 'voice'
+        source.touch()
+        self.manager._rows['tts-engine'].update(state='missing', source={'bytes': 1},
+                                               legacyPaths={'voice': str(source)})
+        plugins = self.host.providerPlugins
+        plugins.local_activity.side_effect = lambda key: 'running' if key == 'legacy' else ''
+        with self.assertRaises(ValueError):
+            self.manager.enqueue('migrate', 'tts-engine')
+        plugins.local_activity.side_effect = lambda key: 'loaded' if key == 'legacy' else ''
+        self.host._job = Mock()
+        self.manager._catalog_snapshot = Mock(return_value={})
+        def copy(*args, **kwargs):
+            plugins.close_paused_clients.assert_called_once_with(paused)
+            return {}
+        self.manager._request = Mock(side_effect=copy)
+        self.manager.enqueue('migrate', 'tts-engine')
+        paused = plugins.pause_local.call_args.args[0]
+        self.assertIn('legacy', paused)
+        self.host._job.call_args.args[1]()
+        self.manager._request.assert_called_once()
+
+    def test_import_pauses_provider(self):
+        source = Path(self.temp.name) / 'archive'
+        source.touch()
+        self.host._job = Mock()
+        self.manager.enqueue('import', 'tts-engine', str(source))
+        self.assertIn('tts', self.host.providerPlugins.pause_local.call_args.args[0])
+
+    def test_clone_occupies_other_voice_via_account(self):
+        key = 'tts-narrator-female'
+        self.manager._rows[key] = _row(key, 'speech-output', kind='weights')
+        self.host.voiceCloning.occupancy_reason.side_effect = lambda cap, asset: (
+            'voice_cloning_running' if asset == 'tts' else '')
+        self.host.providerPlugins._account_in_use.return_value = True
+        result = self.blocker('remove', key)
+        self.assertEqual(result['reason'], 'voice_cloning_running')
+        self.assertIs(result['canStop'], False)
+        self.assertEqual(result['message'], '正在克隆音色，完成后可操作。')
+
+    def test_move_interrupts_shared_legacy_account(self):
+        self.host.store.data['providers'].append(dict(id='legacy', pluginId=TTS))
+        plugins = self.host.providerPlugins
+        plugins.local_activity.side_effect = lambda key: {'legacy':'running', 'tts':'loaded'}.get(key, '')
+        self.assertEqual(self.manager.activity['providers']['speech-output'], 'running')
+        with patch.object(self.manager, '_advance_migration'):
+            self.manager.moveRoot(str(Path(self.temp.name) / 'new'), True)
+        self.assertIn('legacy', plugins.interrupt_local.call_args.args[0])
+
+    def test_move_retries_racing_lease(self):
+        self.manager._migration = dict(state='waiting', target=self.temp.name)
+        self.manager._migration_timer = Mock()
+        self.host.providerPlugins.busy = {}
+        self.host.providerPlugins.leases = {}
+        self.manager._start = Mock(side_effect=ValueError('lease'))
+        self.manager._advance_migration()
+        self.manager._migration_timer.start.assert_called_once_with(500)
+
     def test_loaded_provider_is_allowed_and_can_be_closed_before_delete(self):
         self.host.providerPlugins.local_activity.side_effect = lambda identifier: {
             "tts": "loaded"}.get(identifier, "")

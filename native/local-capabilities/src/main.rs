@@ -103,10 +103,16 @@ fn windows_delete_probe(path: &Path) -> bool {
     let Ok(entries) = fs::read_dir(path) else { return false };
     for entry in entries.flatten() {
         let child = entry.path();
-        let child_dir = fs::symlink_metadata(&child)
-            .map(|meta| meta.is_dir() && !is_redirected(&meta))
-            .unwrap_or(false);
-        if probe_one(&child) == Some(true) || (child_dir && windows_delete_probe(&child)) {
+        let Ok(meta) = fs::symlink_metadata(&child) else { continue };
+        if is_redirected(&meta) {
+            continue;
+        }
+        let locked = if meta.is_dir() {
+            windows_delete_probe(&child)
+        } else {
+            probe_one(&child) == Some(true)
+        };
+        if locked {
             return true;
         }
     }
@@ -209,8 +215,14 @@ fn move_to_trash(source: &Path, staging: &Path, name: &str) -> Result<PathBuf> {
         ));
     }
     let destination = staging.join(name);
-    if let Err(error) = fs::rename(source, &destination) {
+    let mut retries = if cfg!(windows) { 4 } else { 0 };
+    while let Err(error) = fs::rename(source, &destination) {
         if classify_move_error(source, &error) == "in_use" {
+            if retries > 0 {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
             return Err(native_error("in_use", "文件正在被当前任务使用，结束后可删除。"));
         }
         return Err(error)
@@ -294,7 +306,7 @@ fn retire_asset_directory(
             staging.file_name().unwrap_or_default().to_string_lossy()
         ));
     if File::create(&marker).is_err() {
-        return Ok(true);
+        return Ok(cleanup(&staging).is_err());
     }
     match cleanup(&staging) {
         Ok(()) => {

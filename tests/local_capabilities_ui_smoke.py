@@ -262,6 +262,29 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         action('confirmDeleteLocalAsset', enabled=True)
         QMetaObject.invokeMethod(window.findChild(QObject, 'confirmLocalAssetRemoval'), 'close')
         QTest.qWait(240)
+        record = backend._view
+        occupied = 'Database 正在被相关对话使用，请先结束对应任务。'
+        button = 'deleteLocalAsset_' + data[0]
+        record.data_lease = (None, 'fixture', None)
+        try:
+            db.changed.emit()
+            action(button, occupied)
+            record.busy = False
+            for active in (False, True, False):
+                record.side_running = active
+                backend._side_chat.changed.emit()
+                action(button, occupied if active else '', enabled=not active)
+            for active in (True, False):
+                backend._handle_pi_event(record, dict(type='background_jobs', jobs=[{'id': 'job'}] if active else []))
+                action(button, occupied if active else '', enabled=not active)
+            for status in ('running', 'completed'):
+                backend._handle_pi_event(record, dict(type='subagents', agents=[dict(id='child', status=status)]))
+                action(button, occupied if status == 'running' else '', enabled=status != 'running')
+        finally:
+            record.data_lease = None
+            record.side_running = False
+            record.busy = True
+            db.changed.emit()
         memory = backend.quoteMem
         with patch.object(memory, '_thread', Mock()), patch.object(memory, '_uses_engine', False):
             memory.changed.emit()
@@ -298,6 +321,18 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
                         'deleteLocalAsset_sovits-clone')
             for name in controls:
                 action(name, enabled=True)
+            with patch.dict(manager._rows, {'sovits-clone': dict(manager._rows['sovits-clone'], state='missing')}):
+                manager.assetsChanged.emit()
+                manager.changed.emit()
+                QTest.qWait(100)
+                action('migrateLocalAsset_sovits-clone', '复制并校验旧版文件到当前资产库，完成后自动清理旧版文件', True)
+                with patch.dict(manager.runtime_occupancy, {'speech-output': lambda _: 'speech_running'}):
+                    manager.activityChanged.emit()
+                    action('migrateLocalAsset_sovits-clone', '正在生成语音，完成后可操作。')
+            manager.assetsChanged.emit()
+            manager.changed.emit()
+            manager.activityChanged.emit()
+            QTest.qWait(100)
             activate('deleteLegacyAsset_sovits-clone')
             action('confirmDeleteLocalAsset', enabled=True)
             QMetaObject.invokeMethod(window.findChild(QObject, 'confirmLocalAssetRemoval'), 'close')
@@ -338,8 +373,9 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
             picker.activated.emit(1)
             QTest.qWait(150)
             assert backend.store.data['multimodal']['speech']['model'] == 'test-voice', notices
-            # A custom speech provider has no usable tool until a voice is selected.
-            assert deferred not in notices
+            # Provider selection changes the snapshot even before a voice enables the tool.
+            assert notices.count(deferred) == 1, notices
+            notices.clear()
             assert backend.saveMultimodalSettings('{"speech":{"voice":"studio"}}')
             assert notices.count(deferred) == 1, notices
             picker.activated.emit(1)
@@ -357,6 +393,16 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
             action('voiceCloneInstall', enabled=True)
             speech.update(state='installed', removable=True, providerId='tts')
             manager.changed.emit()
+            with patch.dict(manager._rows, {'sovits-clone': dict(manager._rows['sovits-clone'], state='missing')}), \
+                    patch.dict(manager.runtime_occupancy, {'speech-output': lambda _: 'speech_running'}):
+                manager.assetsChanged.emit()
+                manager.changed.emit()
+                manager.activityChanged.emit()
+                QTest.qWait(100)
+                action('voiceCloneInstall', enabled=True)
+            manager.assetsChanged.emit()
+            manager.changed.emit()
+            manager.activityChanged.emit()
             backend.voiceCloning._source = 'fixture.wav'
             backend.voiceCloning.changed.emit()
             action('voiceCloneNext', enabled=True)

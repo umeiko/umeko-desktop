@@ -108,8 +108,8 @@ PidPopup {
                     }
                     ActionButton {
                         objectName: "voiceCloneInstall"
-                        hint: I18n.t(root.blocker?.message || "")
-                        enabled: !root.blocker?.blocked && !!root.provider?.available && !root.manager.busy
+                        hint: root.installed ? "" : I18n.t(root.blocker?.message || "")
+                        enabled: (root.installed || !root.blocker?.blocked) && !!root.provider?.available && !root.manager.busy
                         text: root.manager.busy ? (root.fraction > 0 ? I18n.t("正在下载  ") + Math.floor(root.fraction * 100) + "%" : I18n.t("正在准备资源…")) : (root.installed ? I18n.t("下载克隆权重") : I18n.t("安装并启用")) +
                               "  ·  " + Math.ceil((root.installed ? root.asset?.source?.bytes : root.provider?.downloadBytes) / 1048576 || 0) + " MB"
                         onClicked: root.manager.perform(root.installed ? "download" : "installProvider",

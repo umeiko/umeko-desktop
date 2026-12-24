@@ -77,7 +77,7 @@ class LocalProviderDeployment:
             declared = set(record.get('generationCapabilities') or ())
             if declared and kind not in declared and capability not in declared:
                 continue
-            if not record.get('localCapability') and operation not in ('removeLegacy', 'installProvider', 'deploy'):
+            if not record.get('localCapability') and operation not in ('removeLegacy', 'migrate', 'installProvider', 'deploy'):
                 # Only explicit, public path overrides prove independence. Missing
                 # credentials can fall back to the library on every invocation.
                 paths = record.get('credentials') or record.get('localPaths') or {}

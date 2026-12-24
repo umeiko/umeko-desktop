@@ -143,16 +143,58 @@ def _image(sources, package, state, secrets, target):
 
 
 _cleanup_lock = Lock()
-_pending_cleanup = set()
+_pending_cleanup = {}
+
+
+def _pending_paths(index):
+    try:
+        paths = json.loads(index.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(paths, list):
+        return set()
+    return {Path(raw) for raw in paths if isinstance(raw, str) and '\0' not in raw}
+
+
+def _valid_stage(stage):
+    try:
+        return (stage.is_absolute() and '..' not in stage.parts
+                and stage.name.startswith('.umeko-legacy-trash-') and stage.is_dir()
+                and not any(_redirected(path) for path in (stage, *stage.parents)))
+    except (OSError, ValueError):
+        return False
+
+
+def _save_pending(index, paths):
+    if not paths:
+        index.unlink(missing_ok=True)
+        return
+    index.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=index.parent, delete=False, mode='w', encoding='utf-8') as stream:
+        temp = Path(stream.name)
+        json.dump(sorted(map(str, paths)), stream)
+    try:
+        os.replace(temp, index)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _sweep_pending(profile):
+    index = Path(profile) / 'legacy-trash-pending.json'
+    with _cleanup_lock:
+        candidates = _pending_paths(index) | _pending_cleanup.pop(index, set())
+        candidates.update(_pending_cleanup.pop(None, set()))
+        remaining = {stage for stage in candidates if _valid_stage(stage) and _cleanup_staged(stage)}
+        if remaining:
+            _pending_cleanup[index] = remaining
+        if candidates or index.exists():
+            with suppress(OSError):
+                _save_pending(index, remaining)
 
 
 def scan_generation_assets(profile, plugins, accounts, snapshot):
     """Report paths the installed providers already know how to open."""
-    with _cleanup_lock:
-        pending = tuple(_pending_cleanup)
-        _pending_cleanup.clear()
-    for stage in pending:
-        _cleanup_staged(stage)
+    _sweep_pending(profile)
     sources = {}
     platform = snapshot['platform']
     target = platform.replace('-x64', '-x86_64')
@@ -259,8 +301,6 @@ def _cleanup_staged(stage: Path) -> bool:
     except OSError:
         # The files have already left the live user directory. Keep the trash
         # for a later opportunistic cleanup rather than restoring half a batch.
-        with _cleanup_lock:
-            _pending_cleanup.add(stage)
         return True
     return False
 
@@ -319,6 +359,13 @@ def remove_legacy_asset(asset_id: str, legacy_paths: dict, *, profile: Path | No
         raise ValueError('找不到旧版文件，请刷新后重试')
     stage = _stage_owned_files(owned)
     cleanup_pending = _cleanup_staged(stage)
+    if cleanup_pending:
+        with _cleanup_lock:
+            index = Path(profile) / 'legacy-trash-pending.json' if profile is not None else None
+            _pending_cleanup.setdefault(index, set()).add(stage)
+            if index is not None:
+                with suppress(OSError):
+                    _save_pending(index, _pending_paths(index) | {stage})
     removed = len(owned)
     for path in owned:
         parent = path.parent

@@ -41,6 +41,54 @@ class GenerationContextTests(unittest.TestCase):
     def create(self):
         return self.registry.create(self.record.key, self.settings)
 
+    def test_adoption_keeps_frozen_model_lists_until_terminal_done(self):
+        provider = self.data['providers'][0]
+        provider['generationModelLists'] = {'image': ['example']}
+        r = self.record
+        r.phase = 'running'
+        r.generation_context_id = token = self.create()
+        provider['generationModelLists']['image'].append('later')
+        self.c._handle_pi_event(r, dict(type='done', action='prompt', adopting=True))
+        self.assertEqual(r.generation_context_id, token)
+        self.c._handle_pi_event(r, dict(type='agent_run'))
+        self.assertTrue(r.busy)
+        frozen = self.registry.request_data(token, 'image')['providers'][0]
+        self.assertEqual(frozen['generationModelLists'], {'image': ['example']})
+        self.c._handle_pi_event(r, dict(type='done', action='agent-run'))
+        with self.assertRaises(ValueError):
+            self.registry.resolve(token, 'image')
+
+    def test_exit_during_adoption_releases_context(self):
+        r = self.record
+        r.ready = True
+        r.stale = True
+        r.generation_context_id = token = self.create()
+        self.c._handle_pi_event(r, dict(type='done', action='prompt', adopting=True))
+        self.assertEqual(self.registry.resolve(token, 'image')['providerId'], 'A')
+        self.c._handle_pi_event(r, dict(type='exit'))
+        with self.assertRaises(ValueError):
+            self.registry.resolve(token, 'image')
+
+    def test_live_occupancy_signals(self):
+        r = self.record
+        activity = self.c.localCapabilities
+        changes = []
+        activity.activityChanged.connect(lambda: changes.append(activity._tasks()))
+        self.c._local_activity_changed()
+        changes.clear()
+        r.data_lease = (None, 'test', None)
+        try:
+            for active in (True, False):
+                r.side_running = active
+                self.c._side_chat.changed.emit()
+            for active in (True, False):
+                self.c._handle_pi_event(r, dict(type='background_jobs', jobs=[], reporting=active))
+            for status in ('running', 'completed'):
+                self.c._handle_pi_event(r, dict(type='subagents', agents=[dict(id='child', status=status)]))
+            self.assertEqual(changes, [True, False] * 3)
+        finally:
+            r.data_lease = None
+
     def test_reused_command_and_background_lifetime(self):
         r = self.record
         r.phase = 'running'

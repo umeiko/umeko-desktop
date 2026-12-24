@@ -466,7 +466,7 @@ class UmekoControl(QObject):
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
-                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
+                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
         if operation == 'batch':
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')

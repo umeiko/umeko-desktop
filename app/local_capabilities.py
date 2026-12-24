@@ -47,7 +47,7 @@ MESSAGES = {
     'image_running': '正在生成图片，完成后可操作。',
     'provider_managing': '供应商正在登录或刷新，请稍后操作。',
     'provider_stopping': '正在释放本地能力，请稍后操作。',
-    'provider_running': '此能力正在使用，请等待调用结束或点击「停止能力占用」。',
+    'provider_running': '此能力正在使用，请等待调用结束。',
     'video_rendering': '正在生成演示视频，完成后可删除。',
     'ocr_running': '正在识别文档，完成后可删除。',
     'pdf_translating': '正在翻译 PDF，完成后可删除。',
@@ -554,10 +554,9 @@ class LocalCapabilities(QObject):
         if reason := self._reason(capability, asset, operation):
             return result(reason)
         voice = getattr(self.b, 'voiceInput', None)
-        if capability in ('speech-output', 'speech-qwen3'):
-            cloning = getattr(self.b, 'voiceCloning', None)
-            if cloning and (reason := cloning.occupancy_reason(capability, asset or None)):
-                return result(reason)
+        cloning = getattr(self.b, 'voiceCloning', None) if capability in ('speech-output', 'speech-qwen3') else None
+        if cloning and (reason := cloning.occupancy_reason(capability, asset or None)):
+            return result(reason)
         for account in self._affected(capability, asset or None, operation):
             # VoiceInput sets the frozen id before becoming active and
             # returns an empty id outside the recording/transcription session.
@@ -572,6 +571,8 @@ class LocalCapabilities(QObject):
                 reason = {'speech': 'speech_running', 'image': 'image_running',
                           'transcription': 'voice_input_running'}[PROVIDERS[capability].kind]
                 return result(reason, account)
+            if cloning and (reason := cloning.occupancy_reason(capability, account)):
+                return result(reason)
             if self.b.providerPlugins._account_in_use(account):
                 return result('provider_running')
         return result()
@@ -590,7 +591,11 @@ class LocalCapabilities(QObject):
             operations[op] = {key: self.operation_blocker(op, key) for key in PROVIDERS}
         for op in ('moveRoot', 'setRoot'):
             operations[op] = self.operation_blocker(op)
-        return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
+        operations['migrate'] = operations['removeLegacy']
+        priority = ('', 'loaded', 'stopping', 'managing', 'running')
+        providers = {cap: max((self._activity(key) for key in self._affected(cap)),
+                              default='', key=priority.index) for cap in PROVIDERS}
+        return {'providers': providers,
                 'tasks': self._tasks(),
                 'assetBlockers': assets, 'packageBlockers': packages, 'operationBlockers': operations}
 
@@ -710,7 +715,8 @@ class LocalCapabilities(QObject):
                 item.pop('legacyPaths', None)
             rows[identifier] = item
         if rows != self._rows:
-            self._rows = rows
+            with self._lease_lock:
+                self._rows = rows
             self.assetsChanged.emit()
             self.changed.emit()
 
@@ -930,7 +936,8 @@ class LocalCapabilities(QObject):
 
     def _apply_startup_speech(self, capability, deployment, identifier):
         name = 'local-capabilities:' + uuid4().hex
-        self._pending = (name, capability, 'installProvider')
+        with self._lease_lock:
+            self._pending = (name, capability, 'installProvider')
         self._pending_automatic = True
         self.downloadsChanged.emit()
         self.changed.emit()
@@ -972,7 +979,7 @@ class LocalCapabilities(QObject):
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         if operation == 'updatePackage':
             operation = 'update'
-        if operation in (*REMOVALS, 'update', 'deploy', 'installProvider', 'import'):
+        if operation in (*REMOVALS, 'update', 'deploy', 'installProvider', 'import', 'migrate'):
             blocker = self.operation_blocker(operation, identifier)
             if blocker['blocked']:
                 raise ValueError(blocker['message'])
@@ -1022,7 +1029,8 @@ class LocalCapabilities(QObject):
                     raise ValueError('找不到旧版文件，请刷新后重试')
                 return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
 
-            return self._start(identifier, migrate, operation=operation)
+            return self._start(identifier, migrate, operation=operation,
+                               pause=self._affected(row['capability'], identifier, operation))
         if operation == 'import' and identifier == 'data-qa':
             files = self._import_files.pop(identifier, [])
             if not files:
@@ -1068,7 +1076,9 @@ class LocalCapabilities(QObject):
                 raise ValueError('请选择要加载的资产文件 / Select a local asset file')
             arguments['path'] = str(local)
         return self._start(identifier, lambda root: {'asset': self._request(root, operation, **arguments)},
-                           operation=operation)
+                           operation=operation,
+                           pause=self._affected(self._capability(identifier), identifier, operation)
+                           if operation == 'import' else ())
 
     def _cancel_startup_speech(self, capability):
         if self._waiting_speech.pop(capability, None):
@@ -1216,7 +1226,8 @@ class LocalCapabilities(QObject):
         if self.busy or self._migration.get('state') == 'waiting':
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         target = local_path(path) if path else self.default_root
-        self._migration = {}
+        with self._lease_lock:
+            self._migration = {}
         self.migrationChanged.emit()
 
         finish = self._data_retirement()
@@ -1247,10 +1258,11 @@ class LocalCapabilities(QObject):
             self._error = ''
             if interrupt:
                 validate_library_target(self._root, target)
-                self._interrupt(tuple(key for key in self._managed_accounts().values()
+                self._interrupt(tuple(key for key in self._root_accounts()
                                       if self._activity(key) == 'running'))
             self._finish_data = self._data_retirement()
-            self._migration = {'target': str(target), 'source': self.root}
+            with self._lease_lock:
+                self._migration = {'target': str(target), 'source': self.root}
             self._migration_progress('waiting', 0)
             self._advance_migration()
         except (ValueError, OSError, RuntimeError) as exc:
@@ -1261,7 +1273,8 @@ class LocalCapabilities(QObject):
     def cancelPendingMove(self):
         if self._migration.get('state') == 'waiting':
             self._migration_timer.stop()
-            self._migration = {}
+            with self._lease_lock:
+                self._migration = {}
             self.migrationChanged.emit()
 
     def _advance_migration(self):
@@ -1306,7 +1319,7 @@ class LocalCapabilities(QObject):
                 self._migration_progress('scanning', 0)
             else:
                 self._migration_progress('failed', 0)
-        except RuntimeError:
+        except (RuntimeError, ValueError):
             self._migration_timer.start(500)
 
     @Slot(str)

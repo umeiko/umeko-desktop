@@ -22,6 +22,8 @@ class UmekoControlTests(unittest.TestCase):
         control = UmekoControl.__new__(UmekoControl)
         control.b = SimpleNamespace(localCapabilities=manager)
         caller = SimpleNamespace(key='caller-a', cowork='')
+        control.operations = {}
+        self.assertIn('sessions.get', control._execute('operations.list', {}, caller, False)['reads'])
         request = {'operation': 'localCapabilities.acquireRuntimeLease',
                    'arguments': {'capability': 'quick-ocr'}}
         self.assertTrue(control.allows_runtime_lease_request(caller, request))

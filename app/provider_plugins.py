@@ -365,15 +365,17 @@ class ProviderPlugins(QObject):
             self.refreshReady.emit(identifier)
 
     def pause_local(self, identifiers, owner=None):
+        identifiers = tuple(identifiers)
         if owner is None:
             owner = self._legacy_pause_owner
         with self.lock:
             if any(self._account_in_use(key, owner=owner) for key in identifiers):
-                raise ProviderError("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
+                raise ProviderError("此能力正在使用，请等待调用结束。")
             for key in identifiers:
                 previous = self._pause_owners.get(key)
                 if previous is not None and previous != owner:
                     raise ProviderError("本地能力正在停用，请稍后重试")
+            for key in identifiers:
                 self._paused_local.add(key)
                 self._pause_owners[key] = owner
         self.packageActivityChanged.emit()

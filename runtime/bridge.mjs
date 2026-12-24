@@ -2475,9 +2475,11 @@ async function executeInContext(input) {
       run.imDirectReply = false;
       if (runtime) exposeNativeTools(runtime.session);
     }
-    executing = false; adoptedRun = false; emit({ type: "done", action: input.type });
+    executing = false; adoptedRun = false;
+    const adopting = Boolean(runtime && !closing && runtime.session.isStreaming);
+    emit({ type: "done", action: input.type, ...(adopting ? { adopting: true } : {}) });
     // A run Pi started while this action was finishing still needs tracking.
-    if (runtime && !closing && runtime.session.isStreaming) adoptAgentRun(runtime.session);
+    if (adopting) adoptAgentRun(runtime.session);
     scheduleBackgroundResults();
   }
 }

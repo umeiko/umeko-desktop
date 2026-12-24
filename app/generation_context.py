@@ -8,7 +8,7 @@ from .multimodal_settings import normalize
 
 SNAPSHOT_PROVIDER_REMOVED = '当前任务使用的本地能力或供应商已移除，请重新安装或在下一次任务中使用新配置。'
 _IDENTITY = ('api', 'baseUrl', 'pluginId')
-_METADATA = _IDENTITY + ('models', 'imageProtocol', 'presetId', 'imagePromptInstructions',
+_METADATA = _IDENTITY + ('models', 'generationModelLists', 'imageProtocol', 'presetId', 'imagePromptInstructions',
                          'generationCapabilities', 'generationModels', 'imageModels', 'speechVoices', 'speechVoiceLists')
 
 

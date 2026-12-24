@@ -270,6 +270,11 @@ class PreferencesMixin:
             return False
         if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
             self._notify_deferred_apply(self._restart_pi())
+        elif any(old[kind].get(key) != field
+                 for kind, row in value.items() for key, field in row.items()
+                 if kind != 'transcription' or (key not in ('microphoneId', 'voiceInputEnabled')
+                                                 and not key.startswith('correction'))):
+            self._notify_deferred_apply(sum(1 for r in self._pool.records.values() if self._pool.protected(r)))
         if hasattr(self, '_voice_input') and self._voice_input is not None:
             self._voice_input.settings_changed()
         self.changed.emit()

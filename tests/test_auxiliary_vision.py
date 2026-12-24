@@ -22,6 +22,18 @@ class AuxiliaryVisionTests(unittest.TestCase):
         self.b.store.data['providers']=[{'id':'p','name':'Fixture','api':'internal','models':[
             {'alias':'text','upstream':'text','vision':False,'visionAuto':False},
             {'alias':'eyes','upstream':'vision-upstream-model','vision':True,'visionAuto':False}]}]
+    def test_deferred_vision_notice(self):
+        messages = []
+        self.b.toast.connect(messages.append)
+        self.assertTrue(self.b.saveAuxiliaryVision(json.dumps({'providerId':'p','model':'eyes'})))
+        self.assertEqual(messages, [])
+        self.b._view.phase = 'running'
+        try:
+            self.assertTrue(self.b.saveAuxiliaryVision('{"autoAnalyze":false}'))
+            self.assertEqual(messages, ['配置已保存，运行中的任务结束后将使用新设置。'])
+        finally:
+            self.b._view.phase = 'idle'
+
     def test_selection_and_independent_switches_persist(self):
         self.assertEqual([row['model'] for row in self.b.auxiliaryVisionModels],['eyes'])
         self.assertTrue(self.b.saveAuxiliaryVision(json.dumps({'providerId':'p','model':'eyes'})))

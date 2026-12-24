@@ -90,6 +90,16 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertEqual(controller.store.data['multimodal'], before)
                 # A task keeps its immutable provider/model selection while
                 # the live preference can be edited for the next task.
+                notices = []
+                controller.toast.connect(notices.append)
+                for phase, expected in [('running', 1), ('idle', 0)]:
+                    controller._view.phase = phase
+                    for kind, key, field in [('image', 'size', '1024x1024'), ('speech', 'speed', 1.25),
+                                             ('speech', 'voice', 'new-voice')]:
+                        notices.clear()
+                        value = field if expected else before[kind][key]
+                        self.assertTrue(controller.saveMultimodalSettings(json.dumps({kind: {key: value}})))
+                        self.assertEqual(notices, ['配置已保存，运行中的任务结束后将使用新设置。'] * expected, key)
                 old_context = controller.gateway.generation_contexts.create('another-chat-account', before)
                 controller._view.phase = 'running'
                 controller._view.provider = 'another-chat-account'

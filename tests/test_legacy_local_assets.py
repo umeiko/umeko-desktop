@@ -689,6 +689,23 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 result = remove_legacy_asset('tts-narrator-female', {'voice': str(voice)}, profile=profile)
             self.assertTrue(result['cleanupPending'])
             self.assertFalse(voice.exists())
+            import json
+            from app import legacy_local_assets as legacy
+            index = profile / 'legacy-trash-pending.json'
+            stage, = map(Path, json.loads(index.read_text()))
+            legacy._pending_cleanup.clear()
+            keep = profile / 'keep'
+            keep.mkdir()
+            redirected = profile / '.umeko-legacy-trash-link'
+            paths = [str(stage), str(keep), str(redirected)]
+            index.write_text(json.dumps(paths))
+            redirected.mkdir()
+            original = legacy._redirected
+            with patch.object(legacy, '_redirected', lambda p: p == redirected or original(p)):
+                legacy.scan_generation_assets(profile, None, [], {'platform': 'windows-x64', 'assets': []})
+            self.assertFalse(stage.exists())
+            self.assertFalse(index.exists())
+            self.assertTrue(keep.exists() and redirected.exists())
 
     def test_remote_engine_paths_reports_installed_platforms(self):
         class Host(QObject):

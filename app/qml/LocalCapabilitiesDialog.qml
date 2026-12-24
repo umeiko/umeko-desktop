@@ -1047,9 +1047,10 @@ PidPopup {
                         ActionButton {
                             objectName: "migrateLocalAsset_" + row.asset.id
                             text: I18n.t("迁移")
-                            hint: I18n.t("复制并校验旧版文件到当前资产库，完成后自动清理旧版文件")
+                            readonly property var blocker: root.guard("removeLegacy", row.asset.id)
+                            hint: blocker.blocked ? blocker.hint : I18n.t("复制并校验旧版文件到当前资产库，完成后自动清理旧版文件")
                             visible: !!row.asset.legacyPaths && !!row.asset.source && !row.ready
-                            enabled: !root.manager.busy
+                            enabled: !root.manager.busy && !blocker?.blocked
                             onClicked: root.manager.perform("migrate", row.asset.id, "")
                         }
                         ActionButton {
@@ -1115,7 +1116,11 @@ PidPopup {
                             }
                         }
                     }
-                    RemovalHint { button: deleteLegacyAsset }
+                    RemovalHint {
+                        button: deleteLegacyAsset
+                        visible: deleteLegacyAsset.visible && text.length > 0 &&
+                                 (!deleteAsset.visible || deleteLegacyAsset.hint !== deleteAsset.hint)
+                    }
                     RemovalHint { button: deleteAsset; objectName: "deleteAssetReason_" + row.asset.id }
                 }
             }
