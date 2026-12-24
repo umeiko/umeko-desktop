@@ -163,10 +163,11 @@ export async function webToolPreferences(config, changes = {}, signal, revision)
 }
 
 // A running briefing can outlive a settings edit. Pass only the current TLS
-// preference to its stdlib fetcher, never the desktop token or proxy credentials.
-export async function briefingEnvironment({gateway, token, cowork}, env) {
+// preference and local Skill session ID, never the desktop token or proxy credentials.
+export async function briefingEnvironment({gateway, token, cowork}, env, mainSession) {
   const settings = await webToolPreferences({gateway, token, scope:cowork.webScope}).catch(() => null);
-  return {...env, UMEKO_BRIEFING_TLS_VERSION:settings ? settings.tlsVersion || "auto" : "unavailable"};
+  return {...env, UMEKO_BRIEFING_TLS_VERSION:settings ? settings.tlsVersion || "auto" : "unavailable",
+    ...(mainSession && cowork.briefingSession ? {UMEKO_BRIEFING_SESSION:cowork.briefingSession} : {})};
 }
 
 export function webDnsRoute(route, dnsMode, url) {
@@ -714,43 +715,45 @@ export async function searchCoworkWeb({query, context = "", scope = "auto"}, opt
 
 // Observe only completed parent turns. A subagent call batched with the
 // probes must wait until the parent has actually received their results.
-function briefingNetworkCheck(pi, agents, loadPreferences) {
-  let searched = false, fetched = false;
-  function reset() { searched = fetched = false; }
+function briefingNetworkCheck(pi, agents, allowed, loadPreferences) {
+  const probes = ["web_search", "web_fetch"].filter(name => allowed.has(name));
+  if (!probes.length) return;
+  // Gate on completed attempts, not availability or the quality of the evidence.
+  // A failed search must not strand researchers who can read feeds or use curl.
+  const attempted = new Set();
+  function reset() { attempted.clear(); }
   pi.on("agent_start", reset);
   pi.on("message_start", ({message}) => { if (message.role === "user") reset(); });
   pi.on("turn_end", ({toolResults}) => {
     for (const {toolName, isError, content} of toolResults) {
-      if (!["web_search", "web_fetch", "web_tools_config"].includes(toolName)) continue;
-      let result;
-      try { if (!isError) result = JSON.parse(content[0].text); } catch { /* no usable evidence */ }
-      if (toolName === "web_tools_config") {
-        if (!result || result.persisted || result.diagnostic?.ok === false) {
-          reset();
-          return;
-        }
-      } else if (toolName === "web_search") {
-        searched = Array.isArray(result?.results) && result.results.some(row => row?.url && row.title);
-      } else {
-        fetched = !!result?.text?.trim();
+      if (probes.includes(toolName)) attempted.add(toolName);
+      if (toolName === "web_tools_config" && !isError) {
+        let persisted;
+        try { persisted = JSON.parse(content[0].text).persisted; } catch { /* no confirmed change */ }
+        if (persisted) return reset();
       }
     }
   });
   pi.on("tool_call", async ({toolName, input}) => {
     if (toolName !== "subagent" || !agents.includes(input?.subagent_type)) return;
-    if (searched && fetched) {
-      // A settings edit in the desktop or another session invalidates both checks.
-      try { await loadPreferences(); } catch { reset(); }
+    if (attempted.size === probes.length) {
+      // A confirmed revision change invalidates the attempts. A route-service
+      // failure is itself a reason to use the fallback, not to retry forever.
+      try { await loadPreferences(); } catch { /* keep completed attempts */ }
     }
-    if (!searched || !fetched) return {
+    const missing = probes.filter(name => !attempted.has(name));
+    if (missing.length) return {
       block:true,
-      reason:"Before delegating briefing research, run web_search and web_fetch yourself and review relevant results and readable article text. Diagnose failures with web_tools_config, then retry both checks. If unavailable, report gaps without delegating.",
+      reason:"Before delegating briefing research, try " + missing.join(" and ") +
+        " yourself and review the results in a later turn. If search fails, fetch a configured source. " +
+        "Empty results and errors count as attempts. Share failures and available sources so researchers can use curl where permitted.",
     };
   });
   return reset;
 }
 
 export function coworkTools(pi, allowedTools, options = {}) {
+  const allowed = new Set(allowedTools);
   const desktopRoute = desktopWebRoute(options);
   let preferences = {proxyDns:"desktop", search:"auto"};
   let preferenceLoad;
@@ -763,7 +766,7 @@ export function coworkTools(pi, allowedTools, options = {}) {
   };
   const savePreferences = async (changes, signal, revision) => {
     const next = await webToolPreferences(options, changes, signal, revision);
-    if (next.revision !== preferences.revision) resetBriefingChecks?.();
+    if (preferences.revision !== undefined && next.revision !== preferences.revision) resetBriefingChecks?.();
     preferences = next;
   };
   const loadPreferences = async () => {
@@ -776,7 +779,7 @@ export function coworkTools(pi, allowedTools, options = {}) {
     return preferences;
   };
   const resetBriefingChecks = options.briefingWebAgents?.length
-    ? briefingNetworkCheck(pi, options.briefingWebAgents, loadPreferences) : undefined;
+    ? briefingNetworkCheck(pi, options.briefingWebAgents, allowed, loadPreferences) : undefined;
   const routeFor = (dnsMode, probeSettings, revision) => async (url, signal, pdf) => {
     const route = await desktopRoute(url, signal, probeSettings ? {probeSettings, revision} : pdf);
     return webDnsRoute(route, dnsMode, url);
@@ -790,7 +793,6 @@ export function coworkTools(pi, allowedTools, options = {}) {
   });
   const scopeType = Type.Union(["auto", "web", "papers"].map(scope => Type.Literal(scope)));
   const urlType = Type.String({minLength: 1, maxLength: 2048});
-  const allowed = new Set(allowedTools);
   // Pi emits message_end before persisting the assistant message and dispatching
   // its tool calls. Only this execution needs the original proxy credentials.
   const privateCalls = new Map();
@@ -817,7 +819,7 @@ export function coworkTools(pi, allowedTools, options = {}) {
   }
   const tools = [
     ["web_search", "网页搜索",
-      "Find relevant web sources or papers. Use scope=papers and English topic keywords for academic searches. Give an acronym its subject in context. Read cited sources with web_fetch.",
+      "Find relevant web sources or papers. Use scope=papers and English topic keywords for academic searches. Give an acronym its subject in context. Verify cited sources against the original text.",
       Type.Object({query: Type.String({minLength: 1, maxLength: 400}),
         context: Type.Optional(Type.String({maxLength: 400})), scope: Type.Optional(scopeType)}),
       async ({scope, ...args}, signal, ctx) => searchCoworkWeb({

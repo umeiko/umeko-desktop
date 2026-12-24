@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { coworkTools, desktopWebRoute, downloadCoworkPage, downloadResearchPdf, probeCoworkWeb, searchCoworkWeb } from "../runtime/cowork-tools.mjs";
+import { briefingEnvironment, coworkTools, desktopWebRoute, downloadCoworkPage, downloadResearchPdf, probeCoworkWeb, searchCoworkWeb } from "../runtime/cowork-tools.mjs";
 import { createPiWebNetwork } from "../runtime/pi-web-network.mjs";
 
 const fixture = new URL("fixtures/cowork-tls/", import.meta.url);
@@ -30,6 +30,19 @@ async function listen(t, server) {
   }));
   return server.address().port;
 }
+
+test("briefing uses a session-scoped Skill without exposing desktop credentials or adding tools", async t => {
+  const port = await listen(t, http.createServer((req, res) => res.end('{"ok":true}')));
+  const options = {gateway:`http://127.0.0.1:${port}/`, token:"private", cowork:{briefingSession:"session", webScope:"web"}};
+  const env = await briefingEnvironment(options, {PATH:"fixture"}, true);
+  assert.equal((await briefingEnvironment(options, {}, false)).UMEKO_BRIEFING_SESSION, undefined);
+  assert.equal(env.UMEKO_BRIEFING_SESSION, "session");
+  assert.ok(!Object.values(env).includes("private") && !Object.values(env).includes("web"));
+  const names = [];
+  coworkTools({on() {}, registerTool(tool) { names.push(tool.name); }},
+    ["prepare_briefing_video", "render_briefing_video"], options);
+  assert.ok(!names.some(name => name.endsWith("_briefing_video")));
+});
 
 test("Pi web access shares live DNS, authentication and CA settings without changing the model client", async t => {
   const tunnels = [];
@@ -363,11 +376,12 @@ test("the authenticated desktop route helper passes settings without returning s
   assert.equal(JSON.stringify(configured).includes("fixture-password"), false);
 });
 
-test("briefing waits for the parent's search and article before delegating web work", async t => {
+test("briefing requires completed parent probes, not two successful web services", async t => {
   let revision = "a";
+  let offline = false;
   const port = await listen(t, http.createServer(async (req, res) => {
     for await (const _ of req) { /* drain */ }
-    res.end(JSON.stringify({ok:true, toolPreferences:{proxyDns:"desktop", search:"auto", revision}}));
+    res.end(JSON.stringify({ok:!offline, toolPreferences:{proxyDns:"desktop", search:"auto", revision}}));
   }));
   const callbacks = new Map(), tools = new Map();
   const pi = {
@@ -393,12 +407,26 @@ test("briefing waits for the parent's search and article before delegating web w
   assert.equal(await delegate("reviewer"), undefined);
   assert.equal(await emit("tool_call", {toolName:"get_subagent_result"}), undefined);
   await tools.get("web_tools_config").execute("inspect", {});
-  await finish(outcome("web_tools_config", {diagnostic:{ok:true}}), outcome("web_search", {results:[]}), article);
-  assert.equal((await delegate()).block, true);
+  await finish(outcome("web_tools_config", {diagnostic:{ok:true}}), outcome("web_search", {results:[]}));
+  assert.match((await delegate()).reason, /web_fetch/);
+  await finish(article);
+  assert.equal(await delegate(), undefined, "empty search with readable source");
+  await emit("message_start", {message:{role:"user"}});
+  await finish(article);
+  assert.match((await delegate()).reason, /web_search/);
   await finish(search, outcome("web_fetch", {text:"HTTP 407"}, true));
-  assert.equal((await delegate()).block, true);
+  assert.equal(await delegate(), undefined, "fetch error allows a permitted alternative");
   await finish(outcome("web_fetch", {text:"  "}));
-  assert.equal((await delegate()).block, true);
+  assert.equal(await delegate(), undefined);
+  await emit("agent_start");
+  await finish(outcome("web_search", {}, true), outcome("web_fetch", {}, true));
+  await finish(outcome("web_tools_config", {diagnostic:{ok:false}, persisted:false}));
+  assert.equal(await delegate(), undefined, "failed diagnostics must not cause an endless retry");
+  offline = true;
+  await finish(outcome("web_tools_config", {}, true));
+  assert.equal(await delegate(), undefined, "desktop preference lookup unavailable");
+  offline = false;
+  await finish(search);
   await finish(article);
   assert.equal(await delegate(), undefined);
   assert.equal(await delegate(), undefined, "parallel researchers share the completed checks");
@@ -411,6 +439,24 @@ test("briefing waits for the parent's search and article before delegating web w
   await finish(search, article);
   await emit("agent_start");
   assert.equal((await delegate()).block, true, "a new edition must verify the network again");
+});
+
+test("disabled parent tools do not become impossible briefing prerequisites", async () => {
+  for (const probes of [[], ["web_search"], ["web_fetch"]]) {
+    const handlers = [];
+    coworkTools({on:(event, fn) => handlers.push([event, fn]), registerTool() {}},
+      ["subagent", ...probes], {briefingWebAgents:["researcher"]});
+    async function emit(name, payload) {
+      for (const [event, fn] of handlers) {
+        if (event === name && (await fn(payload))?.block) return true;
+      }
+      return false;
+    }
+    const blocked = () => emit("tool_call", {toolName:"subagent", input:{subagent_type:"researcher"}});
+    assert.equal(await blocked(), probes.length > 0);
+    await emit("turn_end", {toolResults:probes.map(toolName => ({toolName, isError:true}))});
+    assert.equal(await blocked(), false);
+  }
 });
 
 test("technical searches rank the original paper and reject unrelated acronym matches", async () => {

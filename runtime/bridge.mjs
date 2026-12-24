@@ -149,7 +149,8 @@ function shellSnapshotExtension(getShellPath) {
 }
 async function commandShellEnvironment(name, id, env, shellPath) {
   const snapshot = await shellSnapshots.environment(name, id, env, shellPath);
-  return config?.cowork?.briefing ? briefingEnvironment(config, snapshot) : snapshot;
+  return config?.cowork?.briefing
+    ? briefingEnvironment(config, snapshot, id === runtime?.session.sessionManager.getSessionId()) : snapshot;
 }
 globalThis[Symbol.for("umeko:shell-environment")] = (name, env, shellConfig) =>
   commandShellEnvironment(name, env.PI_SESSION_ID || runtime?.session.sessionManager.getSessionId(), env,
@@ -345,8 +346,12 @@ function runCommandSession(request) {
     return undefined;
   }
   const owner = sessionId === session?.sessionManager.getSessionId() ? currentRun : undefined;
+  // A video script belongs to this turn. Detaching it on the usual short yield
+  // can end the conversation (and its local render session) before verification.
+  const briefingVideo = env.UMEKO_BRIEFING_SESSION &&
+    /[/\\]morning-briefing[/\\]scripts[/\\]video\.mjs['"]?\s+(?:prepare|render)\s+[a-f0-9]{32}\s*$/i.test(request.command);
   return backgroundJobs.foreground({ ...request, workspace: config?.workspace || config?.defaultCwd,
-    sessionId, owner, waitForExit: !request.toolCallId });
+    sessionId, owner, waitForExit: !request.toolCallId || briefingVideo });
 }
 
 globalThis[Symbol.for("umeko:bash-job")] = runCommandSession;

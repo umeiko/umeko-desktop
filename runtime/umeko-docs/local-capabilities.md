@@ -23,7 +23,9 @@
 - 手动卸载语音供应商或删除其必需组件后，Umeko 会暂停该能力的启动自动部署，直到你再次安装或启用对应供应商。
 - [远程工作区](remote-environments.md)开启时，桌面端会在后台逐个下载并校验不同目标服务器的引擎（`remote-engine`）。已就绪或手动删除的组件会跳过。下载失败可在引擎详情重试，或等下次启动时自动重试。
 - Umeko Local TTS 默认准备女声旁白。其他音色按需下载，点击「部署」后可在供应商里选用。已有可用音色时会保留当前选择。
-- HTML 演示模板随 Umeko 提供。Linux x64 的内嵌网页预览可安装 Qt WebEngine，重启应用后加载。视频渲染的 HyperFrames 是 Windows x64 的可选下载，运行时还需要本机 Chrome 或 Edge 与 FFmpeg。
+- HTML 演示模板随 Umeko 提供。Linux x64 的内嵌网页预览可安装 Qt WebEngine，重启应用后加载。Windows x64 的「视频早报」需要本机 Chrome 或 Edge 和已部署的本地播音员。制作时自动准备 HyperFrames，优先使用本地能力中的 FFmpeg 或系统已有的 ffmpeg 与 ffprobe，缺少任一程序时自动下载完整组件。无需修改系统 PATH 或重启。离线时可在「演示视频」中分别导入对应版本的原始 ZIP。
+- 每日早报的「视频早报」由当前主会话按 `morning-briefing` Skill 指引，通过 PowerShell 或 Bash 运行 `scripts/video.mjs`。先执行本期 `prepare` 命令部署并验证组件，收到 `ready` 后写稿。再执行 `render` 命令跟进配音、字幕、渲染与音视频校验。脚本有误时按段号修正再渲染，取消后停止，收到 `completed` 后交付 MP4。普通图文早报不执行视频命令。
+- 视频早报的配乐由智能体按本期内容和用户偏好自行选择和准备。详见 `morning-briefing` 的选曲建议。可在视频脚本中用 `music.path` 指定工作区 `briefing_media/` 下的音频。FFmpeg 在本地完成混音和人声避让，音乐不可用时保留纯播报。
 - 历史版本已配置的 PDF 翻译、HyperFrames 和供应商自定义路径可继续使用。也可用 `localCapabilities.import` 把官方原始发布文件纳入统一目录。下载和导入使用同一校验。
 - 对已有的 Haidass 生图、Umeko Local TTS 和 Haidass ASR，管理器会显示已有账号和可迁移的资产路径。手动下载或导入新版时，组件写入当前资产目录。点击旧版组件旁的「迁移」，即可校验本机文件并复制到当前资产库。迁移保留原文件和供应商配置。若文件和当前版本不匹配，仍可下载新版。
 
@@ -60,7 +62,7 @@
 | `quick-ocr` | 获取 `quick-ocr-engine.paths.engine` 和 `quick-ocr-models.paths.models`，调用 Quick OCR |
 | `complex-ocr` | 获取引擎、主模型和视觉投影三个资产。官方引擎支持 Windows x64（AVX2、FMA、F16C）及 Apple Silicon |
 | `pdf-translate` | 获取引擎、版面权重及官方 Skill，使用返回的引擎和模型路径完成 extract、翻译和 render |
-| `presentation-video` | 学习助手的 `study_install_skill` 通过同一组件获取 HyperFrames，返回 CLI、Skill 和缓存路径 |
+| `presentation-video` | `hyperframes` 渲染器和 `ffmpeg` 视频工具（含 ffprobe）。可按资产 ID 单独准备。学习助手的 `study_install_skill` 返回 HyperFrames 的 CLI、Skill 和缓存路径 |
 | `html-preview` | Linux x64 的可选 Qt WebEngine，安装后重启 Umeko |
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |

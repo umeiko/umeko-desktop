@@ -7,6 +7,12 @@ PidPopup {
     id: root
     objectName: "localCapabilitiesDialog"
     FileDialog {
+        id: videoArchive
+        property string assetId: ""
+        nameFilters: ["ZIP (*.zip)"]
+        onAccepted: root.manager.perform("import", assetId, selectedFile.toString())
+    }
+    FileDialog {
         id: dataFiles
         fileMode: FileDialog.OpenFiles
         nameFilters: ["ZIP (*.zip)", I18n.t("所有文件 (*)")]
@@ -693,12 +699,14 @@ PidPopup {
         RemovalHint { button: uninstallProvider; objectName: "uninstallProviderReason" }
         Text {
             Layout.fillWidth: true
-            visible: root.packageId === "data-qa"
+            visible: root.packageId === "data-qa" || root.packageId === "presentation-video"
             color: Theme.muted
             font.pixelSize: Theme.font(12)
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: I18n.t("没有网络时，可在其他电脑下载引擎与向量模型压缩包并拷到本机，点击「从本地文件导入」同时选中两个文件即可（改名或顺序不同均不影响）。")
+            text: root.packageId === "presentation-video"
+                ? I18n.t("视频早报会自动准备缺少的组件。若系统已有 ffmpeg 和 ffprobe，可直接使用，无需在此重复下载。")
+                : I18n.t("没有网络时，可在其他电脑下载引擎与向量模型压缩包并拷到本机，点击「从本地文件导入」同时选中两个文件即可（改名或顺序不同均不影响）。")
         }
         ListView {
             id: listing
@@ -980,12 +988,23 @@ PidPopup {
                             onClicked: root.manager.perform("deploy", row.asset.id, "")
                         }
                         ActionButton {
+                            objectName: "importVideoAsset_" + row.asset.id
+                            visible: row.asset.capability === "presentation-video" && !!row.asset.source && !row.ready
+                            enabled: !root.downloadPending(row.asset.id) && !root.downloadPending(row.asset.capability)
+                            text: I18n.t("从本地文件导入…")
+                            onClicked: {
+                                videoArchive.assetId = row.asset.id
+                                videoArchive.open()
+                            }
+                        }
+                        ActionButton {
                             objectName: "downloadAsset_" + row.asset.id
                             text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
-                            visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
+                            visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine"
+                                || row.asset.capability === "presentation-video" || !!row.asset.legacyPaths)
                                 && !!row.asset.source && !row.ready
-                            enabled: !root.downloadPending(row.asset.id)
+                            enabled: !root.downloadPending(row.asset.id) && !root.downloadPending(row.asset.capability)
                             onClicked: root.manager.perform("download", row.asset.id, "")
                         }
                         ActionButton {

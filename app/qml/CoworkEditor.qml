@@ -17,7 +17,7 @@ Popup {
     property var studyResourceIds: []
     property var subagentOverrides: []
     property var hiddenSubagents: []
-    readonly property var subagentPool: service.subagentTemplates.filter(row => !hiddenSubagents.includes(row.id))
+    readonly property var subagentPool: service.defaultSubagents(root.typeId).filter(row => !hiddenSubagents.includes(row.id))
         .map(row => subagentOverrides.find(item => item.id === row.id) || Object.assign({}, row, {enabled:false}))
         .concat(subagentOverrides.filter(row => row.id.startsWith("child-")))
     property bool saveFailed: false

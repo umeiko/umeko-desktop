@@ -6,72 +6,134 @@
 <script src="assets/gsap.min.js"></script>
 <style>
 * { box-sizing: border-box; margin: 0 }
-body { font-family: "Segoe UI",sans-serif; color: #102845 }
-#daily { position: relative; width: 1280px; height: 720px; background: #f7f6f0; overflow: hidden }
-header { position: absolute; inset: 50px 72px auto; display: flex; align-items: center; height: 44px; gap: 16px }
-.brand { width: 50px; height: 40px; border-radius: 14px 14px 14px 0; background: #235ae8; display: flex;
-         align-items: center; justify-content: center; gap: 10px; clip-path: polygon(0 0,100% 0,100% 100%,28% 100%,0 66%) }
-.brand::before, .brand::after { content: ""; background: white; width: 5px; height: 12px; border-radius: 3px }
-b { font-size: 26px; letter-spacing: 3px }
-time { margin-left: auto; font: 23px Consolas,monospace; letter-spacing: 2px }
-.rule { position: absolute; top: 119px; left: 72px; width: 1136px; height: 3px; background: #ced7df }
-#progress { height: 100%; background: #235ae8; transform-origin: left }
-section { position: absolute; inset: 0 }
-.story { position: absolute; left: 76px; top: 177px; width: 634px }
-.index { color: #235ae8; font: bold 30px Consolas,monospace; margin-bottom: 22px }
-.index span { font-size: 20px; color: #4e6174 }
-h1 { font-size: 68px; font-weight: 750; line-height: 1.14; max-height: 272px; text-wrap: balance; overflow-wrap: anywhere }
-.art, .sky { position: absolute; right: 72px; top: 164px; width: 448px; height: 350px; border-radius: 24px; overflow: hidden }
-.art img { width: 100%; height: 100%; object-fit: contain; background: #e8edf4 }
-.sky { background: linear-gradient(#8abefb, #ffe4ba 62%) }
-.sun { position: absolute; width: 170px; height: 170px; left: 139px; top: 63px; border-radius: 50%;
-       background: #ff7035; box-shadow: 0 0 0 32px #fffbdf38, 0 0 0 64px #fffbdf30, 0 0 0 96px #fffbdf26 }
-.sea { position: absolute; inset: 62% 0 0; background: linear-gradient(#507eda, #143478) }
-.light { position: absolute; left: 30%; width: 40%; height: 100%; background: repeating-linear-gradient(#ffeeac 0 3px, transparent 3px 10px);
-         clip-path: polygon(0 0,100% 0,62% 100%,38% 100%) }
-.shores { position: absolute; bottom: -1px; left: -20px; width: 500px; height: 125px }
-.caption { position: absolute; inset: auto 0 0; height: 162px; color: #fff; background: #102845;
-           display: flex; align-items: center; justify-content: center }
-p { width: 1064px; max-height: 126px; font-size: 35px; font-weight: 500; line-height: 1.32;
-    text-align: center; text-wrap: balance; overflow-wrap: anywhere }
+body { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #fafaf7 }
+#daily { position: relative; width: 1280px; height: 720px; overflow: hidden; background: #10131a;
+         --lime: #ceff5d; --blue: #2049db; --ink: #10131a; --paper: #f6f5ed }
+header { position: absolute; z-index: 2; inset: 0 0 auto; height: 72px; padding: 0 54px;
+         display: flex; align-items: center; gap: 14px; font-size: 24px; letter-spacing: 2px }
+.brand { display: flex; justify-content: center; gap: 8px; align-items: center; width: 38px;
+         height: 32px; border-radius: 10px 10px 10px 0; background: var(--lime) }
+.brand:before, .brand:after { content: ""; width: 4px; height: 12px; border-radius: 5px; background: var(--ink) }
+b { font-weight: 850 }
+b span { font-weight: 400 }
+time { margin-left: auto; font: 21px Consolas, monospace; letter-spacing: 1px }
+.rule { position: absolute; bottom: 0; height: 5px; width: 100%; background: #39404c; z-index: 3 }
+#progress { height: 100%; background: var(--lime); transform-origin: left }
+section { position: absolute; inset: 0; --accent: var(--lime); --base: var(--ink) }
+.paper, .reverse { --base: var(--paper); --accent: var(--blue); color: var(--ink) }
+.ink, .graphic:nth-of-type(even) { --base: var(--blue) }
+.art { position: absolute; inset: 72px 0 118px 44%; overflow: hidden; background: #1e2532 }
+.shot { position: absolute; inset: 0; overflow: hidden; background: #1e2532 }
+.shot img { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+.framed img { object-fit: contain }
+.framed .haze { object-fit: cover; filter: blur(20px) brightness(.55); transform: scale(1.2) }
+.lead .art { left: 0 }
+.lead .art:after { content: ""; position: absolute; inset: 0;
+                   background: linear-gradient(90deg,#060b17ef,#060b17bb 31%,#060b1700 75%) }
+.reverse .art { left: 0; right: 44% }
+.story { position: absolute; top: 72px; left: 0; width: 44%; height: 530px; padding: 44px 50px 70px 54px;
+         display: flex; flex-direction: column; justify-content: center; background: var(--base); gap: 22px }
+.lead .story { background: transparent; width: 58% }
+.reverse .story { left: 56% }
+.index { display: flex; align-items: center; gap: 12px; color: var(--accent); font: bold 35px Consolas, monospace }
+.index:before { content: ""; width: 44px; height: 5px; background: var(--accent) }
+.index span { font-size: 21px; color: currentColor; opacity: .8 }
+h1 { font-size: 68px; line-height: 1.18; font-weight: 800; max-height: 252px; letter-spacing: -1px;
+     text-wrap: balance; overflow-wrap: anywhere }
+.lead h1 { font-size: 82px }
+.focus { align-self: flex-start; color: var(--base); background: var(--accent); font-size: 26px; line-height: 1.25;
+         font-weight: 650; padding: 7px 14px 9px; max-width: 100%; max-height: 84px; overflow-wrap: anywhere }
+.source { position: absolute; bottom: 147px; left: 54px; font: 18px Consolas, monospace; max-width: 450px;
+          overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .84 }
+.reverse .source { left: calc(56% + 54px) }
+.caption { position: absolute; inset: auto 0 5px; height: 113px; color: white; display: grid; place-items: center }
+p { width: 1130px; max-height: 94px; font-size: 34px; font-weight: 550; line-height: 1.32;
+    text-align: center; text-wrap: balance; overflow-wrap: anywhere; grid-area: 1/1 }
+p + p { opacity: 0 }
+.graphic .art { display: grid; place-items: center; background: var(--accent); color: var(--base) }
+.graphic:nth-of-type(3n) .art { background: #ff9969 }
+.orbit { position: absolute; width: 500px; height: 500px; display: grid; place-items: center }
+.orbit i { grid-area: 1/1; width: 660px; height: 360px; border-radius: 50%; border: 3px solid currentColor }
+.orbit i:before { content: ""; display: block; margin: -10px auto; width: 20px; height: 20px;
+                  border-radius: 50%; background: currentColor }
+.orbit i:nth-child(2) { transform: rotate(60deg) }
+.orbit i:nth-child(3) { transform: rotate(120deg) }
+strong { font: 900 230px/1 "Segoe UI", sans-serif; letter-spacing: -14px }
 </style>
 </head>
 <body>
 <div id="daily" data-composition-id="daily" data-start="0" data-duration="$duration"
      data-width="1280" data-height="720" data-fps="$fps">
-  <header><div class="brand"></div><b>UMEKO DAILY</b><time>$date</time></header>
+  <header><div class="brand"></div><b>UMEKO <span>DAILY</span></b><time>$date</time></header>
   <div class="rule"><div id="progress"></div></div>
-  <div class="sky" aria-hidden="true">
-    <div class="sun"></div>
-    <div class="sea"><div class="light"></div></div>
-    <svg class="shores" viewBox="0 0 500 125" data-layout-allow-overflow>
-      <path fill="#2a4992" d="M0 5 Q65 58 129 55 T238 94 L0 118Z"/>
-      <path fill="#163670" d="M500 25 Q429 21 386 67 T214 115 L500 128Z"/>
-      <path fill="#102845" d="M0 72 Q85 62 170 103 T500 65 V125 H0Z"/>
-    </svg>
-  </div>
   $scenes
   <audio id="narration" class="clip" src="assets/narration.wav" data-track-index="2"
          data-start="0" data-duration="$duration"></audio>
 </div>
 <script>
+// All motion follows the export timeline, including random-access worker seeks.
 const tl = gsap.timeline({ paused: true });
-tl.fromTo("#progress", { scaleX: 0 }, { scaleX: 1, duration: $duration, ease: "none" }, 0);
-tl.fromTo(".sun", { y: 55 }, { y: -42, duration: $duration, ease: "sine.inOut" }, 0);
-tl.to(".shores", { x: -28, duration: $duration, ease: "none" }, 0);
-for (const scene of document.querySelectorAll("section")) {
+tl.fromTo("#progress", {scaleX:0}, {scaleX:1, duration:$duration, ease:"none"}, 0);
+function fit(node) {
+    let size = parseInt(getComputedStyle(node).fontSize);
+    while (size > 16 && (node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1)) {
+        size -= 2;
+        node.style.fontSize = size + "px";
+    }
+}
+for (const [i, scene] of Array.from(document.querySelectorAll("section")).entries()) {
     const start = Number(scene.dataset.start);
     const duration = Number(scene.dataset.duration);
-    for (const text of scene.querySelectorAll("h1,p")) {
-        let size = parseInt(getComputedStyle(text).fontSize);
-        while (size > 18 && (text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1)) {
-            size -= 2;
-            text.style.fontSize = size + "px";
+    const intro = Math.min(.55, duration * .23);
+    const reverse = scene.classList.contains("reverse");
+    for (const text of scene.querySelectorAll("h1, .focus, p")) fit(text);
+    const cues = Array.from(scene.querySelectorAll("p"));
+    const length = cues.reduce((n, cue) => n + cue.textContent.length, 0);
+    let elapsed = 0;
+    cues.forEach((cue, k) => {
+        const at = start + duration * elapsed / length;
+        if (k) {
+            tl.set(cues[k-1], {opacity:0}, at);
+            tl.fromTo(cue, {opacity:0, y:6}, {opacity:1, y:0, duration:.12}, at);
         }
+        elapsed += cue.textContent.length;
+    });
+    const story = scene.querySelector("h1");
+    tl.from(story, {y:32, opacity:.3, duration:intro, ease:"power3.out"}, start);
+    tl.from(scene.querySelector(".index"), {x:reverse ? 50 : -50, duration:intro, ease:"power2.out"}, start);
+    const focus = scene.querySelector(".focus");
+    if (focus) {
+        tl.fromTo(focus, {clipPath:"inset(0 100% 0 0)"}, {clipPath:"inset(0 0% 0 0)",
+                  duration:intro, ease:"power2.inOut"}, start + duration * .24);
     }
-    tl.from(scene.querySelector(".story"), { y: 24, opacity: 0.15, duration: Math.min(.44, duration), ease: "power3.out" }, start);
-    const image = scene.querySelector("img");
-    if (image) tl.from(image, { scale: 1.06, duration, ease: "sine.out" }, start);
+    const orbit = scene.querySelector(".orbit");
+    if (orbit) {
+        tl.to(orbit, {rotation:i % 2 ? -95 : 95, duration, ease:"none"}, start);
+        tl.from(scene.querySelector("strong"), {scale:.6, duration:intro, ease:"power3.out"}, start);
+    }
+    const shots = scene.querySelectorAll(".shot");
+    shots.forEach((shot, j) => {
+        const image = shot.querySelector("img");
+        const span = duration / shots.length;
+        const at = start + j * span;
+        const push = (i + j) % 2 === 0;
+        if (shot.classList.contains("framed")) {
+            const fill = image.cloneNode();
+            fill.className = "haze";
+            shot.prepend(fill);
+            tl.fromTo(image, {scale:.9}, {scale:1, duration:span, ease:"sine.inOut"}, at);
+        } else {
+            tl.fromTo(image, {scale:push ? 1.05 : 1.22, xPercent:push ? -2 : 5},
+                {scale:push ? 1.22 : 1.05, xPercent:push ? 5 : -2, duration:span, ease:"sine.inOut"}, at);
+        }
+        if (j) tl.from(shot, {opacity:0, duration:.42, ease:"sine.inOut"}, at);
+    });
+    // Reveal a new frame while keeping the narration and the title readable from the cut.
+    if (i && shots.length) {
+        const edge = reverse ? "0 0 0 60%" : "0 60% 0 0";
+        tl.fromTo(scene.querySelector(".art"), {clipPath:"inset(" + edge + ")"},
+                  {clipPath:"inset(0 0% 0 0%)", duration:intro, ease:"power3.out"}, start);
+    }
 }
 window.__timelines = window.__timelines || {};
 window.__timelines.daily = tl;

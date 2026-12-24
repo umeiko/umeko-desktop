@@ -17,6 +17,7 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import email.utils
+import hashlib
 import html
 import json
 import math
@@ -1307,7 +1308,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             "kind": "prompt",
             "status": "ok",
             "count": 0,
-            "note": "Handled by AI researcher subagents via web_search/web_fetch",
+            "note": "Researchers can use available web tools, official feeds or curl to verify original sources.",
         })
 
     if fetch_sources:
@@ -1458,6 +1459,89 @@ def _extract_og_image(article_url: str, timeout: int = 8) -> str:
     return ""
 
 
+def _video_images(data, script, assets, timeout, force):
+    """Resolve selected story images in the Skill, never in the desktop renderer."""
+    rows = data["segments"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 20 or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("Expected 1–20 video segments")
+    if assets.name != "briefing_media" or assets.is_symlink() or assets.resolve() != assets:
+        raise ValueError("Use the workspace briefing_media directory for video images")
+    assets.mkdir(exist_ok=True, parents=True)
+
+    def local(value):
+        if not isinstance(value, str) or not value or len(value) >= 512 or Path(value).is_absolute():
+            return ""
+        try:
+            path = (assets.parent / value).resolve()
+            if path.is_relative_to(assets) and path.is_file() and path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+                return path.relative_to(assets.parent).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return ""
+
+    def download(url):
+        raw, _, _ = http_get(url, timeout=timeout, accept="image/jpeg,image/png,image/webp")
+        if len(raw) < 128 or len(raw) >= MAX_RESPONSE_BYTES:
+            return ""
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext = ".png"
+        elif raw.startswith(b"\xff\xd8\xff"):
+            ext = ".jpg"
+        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            ext = ".webp"
+        else:
+            return ""  # Never save a login HTML page as a JPEG.
+        path = assets / ("video-" + hashlib.sha256(raw).hexdigest()[:24] + ext)
+        try:
+            with path.open("xb") as file:
+                file.write(raw)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file():
+                return ""
+        return path.relative_to(assets.parent).as_posix()
+
+    def resolve(segment):
+        extra = segment.get("images")
+        values = [segment.get("image"), *(extra[:3] if isinstance(extra, list) else [])]
+        pictures = list(dict.fromkeys(p for p in map(local, values) if p))
+        if pictures and not force:
+            return pictures[:3]
+        direct = [segment.get("imageUrl"), *values]
+        found = []
+        for url in dict.fromkeys(filter(None, map(safe_url_or_empty, direct))):
+            try:
+                if (image := download(url)) and image not in found:
+                    found.append(image)
+            except (OSError, ValueError):
+                pass
+            if len(found) == 3:
+                break
+        if not found and (article := safe_url_or_empty(segment.get("url"))):
+            try:
+                url = _extract_og_image(article, timeout=timeout)
+                if url and (image := download(url)):
+                    found.append(image)
+            except (OSError, ValueError):
+                pass
+        return found or pictures[:3]
+
+    missing, repeated, seen = [], [], set()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for index, (row, pictures) in enumerate(zip(rows, pool.map(resolve, rows)), 1):
+            if not pictures:
+                missing.append(index)
+                continue
+            if all(p in seen for p in pictures):
+                repeated.append(index)
+            seen.update(pictures)
+            row["image"] = pictures[0]
+            row["images"] = pictures
+    script.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"status": "ok", "total": len(rows), "illustrated": len(rows) - len(missing),
+                      "uniqueImages": len(seen), "missingSegments": missing, "repeatedSegments": repeated}))
+    return 0
+
+
 def _download_thumbnail(img_url: str, dst_stem: Path, timeout: int = 10) -> str:
     raw, _, _ = http_get(img_url, timeout=timeout, accept="image/webp,image/png,image/jpeg,image/*;q=0.8")
     if not raw or len(raw) < 128:
@@ -1483,9 +1567,15 @@ def _download_thumbnail(img_url: str, dst_stem: Path, timeout: int = 10) -> str:
 def cmd_enrich_images(args: argparse.Namespace) -> int:
     in_path = Path(args.input).expanduser().resolve()
     out_path = Path(args.output or args.input).expanduser().resolve()
+    data = json.loads(in_path.read_text(encoding="utf-8-sig"))
+    if "segments" in data:
+        root = in_path.parent
+        if root.parent.name == ".requests":
+            root = root.parent.parent
+        assets = Path(args.assets_dir).expanduser().absolute() if args.assets_dir else root / "briefing_media"
+        return _video_images(data, out_path, assets, args.timeout, args.force)
     assets_dir = Path(args.assets_dir).expanduser().resolve() if args.assets_dir else (out_path.parent / "briefing_media")
     assets_dir.mkdir(parents=True, exist_ok=True)
-    data = json.loads(in_path.read_text(encoding="utf-8"))
     stories: list[dict[str, Any]] = []
     if isinstance(data.get("lead_story"), dict):
         stories.append(data["lead_story"])
@@ -1599,8 +1689,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--out", default="raw_feed.json", help="Output JSON path (default: raw_feed.json)")
     p_fetch.set_defaults(func=cmd_fetch)
 
-    p_img = sub.add_parser("enrich-images", help="Fetch og:image / GitHub social cards for curated edition.json")
-    p_img.add_argument("--input", required=True, help="Input edition.json path")
+    p_img = sub.add_parser("enrich-images", help="Find source images for an edition or a video script")
+    p_img.add_argument("--input", required=True, help="Input edition.json or video-script.json path")
     p_img.add_argument("--output", default="", help="Output edition.json path (defaults to in-place)")
     p_img.add_argument("--assets-dir", default="", help="Directory to store downloaded thumbnails")
     p_img.add_argument("--timeout", type=int, default=10, help="Per-image timeout seconds")

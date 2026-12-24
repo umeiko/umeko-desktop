@@ -492,7 +492,7 @@ class LocalCapabilities(QObject):
             self.assetsChanged.emit()
             self.changed.emit()
 
-    def prepare(self, selector, root=None, route=None, *, publish=True, report=None, pins=None):
+    def prepare(self, selector, root=None, route=None, *, publish=True, report=None, pins=None, cancel=None):
         """Prepare one capability for the existing synchronous Study tool or the job worker."""
         with self._lock:
             if root is None and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating'):
@@ -528,11 +528,15 @@ class LocalCapabilities(QObject):
             prepared = []
             preferred_routes = {}
             for row in rows:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError('Local capability preparation cancelled')
                 if row['state'] in READY:
                     prepared.append(row)
                     continue
                 identifier = row['id']
                 options = dict(connection)
+                if cancel is not None:
+                    options['cancel'] = cancel
                 if report and row['capability'] == 'data-qa':
                     if self._cancel_transfer and self._cancel_transfer.is_set():
                         raise ValueError('已暂停，下次会从中断的位置继续下载。')
@@ -1092,7 +1096,8 @@ class LocalCapabilities(QObject):
     @Slot(str, 'QVariantMap')
     @Slot(str, object)
     def _complete(self, name, result):
-        if not name.startswith('local-capabilities:'):
+        # A queued result may arrive after shutdown. Do not restart discovery for a closed profile.
+        if not name.startswith('local-capabilities:') or self.b._closing:
             return
         _diagnostic(f'completion_received token={name}')
         if not self._pending or name != self._pending[0]:

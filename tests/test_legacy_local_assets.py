@@ -324,6 +324,17 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                     sleep(0.02)
             self.assertTrue(all(path.exists() for path in closed))
 
+    def test_late_catalog_result_does_not_start_a_scan_after_shutdown(self):
+        with TemporaryDirectory() as directory:
+            manager = self.remote_manager(directory)
+            name = 'local-capabilities:closed'
+            manager._pending = (name, '', 'refresh')
+            manager.b._closing = True
+            with patch.object(manager, '_apply_catalog') as apply, patch.object(manager, '_scan_legacy_assets') as scan:
+                manager._complete(name, {'ok': True, 'value': {'snapshot': {'root': directory}}})
+                apply.assert_not_called()
+                scan.assert_not_called()
+
     def test_blocked_legacy_scan_does_not_block_catalog_or_later_refresh(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         from app.controller import Controller

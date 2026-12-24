@@ -6,16 +6,18 @@ import re
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import wave
 import xml.etree.ElementTree as ET
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QProcess, QProcessEnvironment
+from PySide6.QtTest import QTest
 
-from app.briefing_video import SAMPLE_RATE, _render_project, _write_project, render_video
+from app.briefing_video import (SAMPLE_RATE, _captions, _mix_music, _render_project, _write_project,
+                                local_video_tools, read_script, render_video)
 from app.controller import Controller
 from app.cowork_briefing import BRIEFING_ACTIONS, BRIEFING_NETWORK_CHECK, build_scheduled_wake_message
-from app.cowork_catalog import BUILTINS, SKILL_LABELS, STUDY_ONLY_TOOLS, WORKSPACE_ROLES
+from app.cowork_catalog import BUILTINS, SKILL_LABELS, STUDY_ONLY_TOOLS, SUBAGENT_POOL, WORKSPACE_ROLES
 from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,11 +63,12 @@ class CoworkBriefingTests(unittest.TestCase):
         choice = next(row for row in study.briefingVideoOptions()['voices'] if row['id'] == 'narrator_male')
         preferences = dict(backend.store.data['multimodal']['speech'])
 
-        def render(script, destination, workspace, tools, synthesize, cancelled, *,
+        def render(script, destination, workspace, synthesize, cancelled, *,
                    max_seconds, language, prepare, template, progress):
             self.assertEqual(language, 'ja')
             self.assertEqual(template, TEMPLATE)
-            self.assertEqual(prepare()['launcher'], 'managed-launcher')
+            package, tools = prepare()
+            self.assertEqual(package['launcher'], 'managed-launcher')
             self.assertEqual(tools, TOOLS)
             self.assertEqual(script.name, 'video-script.json')
             self.assertTrue(script.is_relative_to(workspace / '.requests'))
@@ -73,7 +76,7 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertEqual(destination.suffix, '.mp4')
             self.assertEqual(max_seconds, 60)
             self.assertEqual(synthesize('本日のニュースです。'), b'audio')
-            return destination
+            return {'path': str(destination), 'verifiedTracks': ['audio', 'video']}
 
         paths = dict(launcher='managed-launcher', skill='skill', cliSkill='cli', registrySkill='registry')
         with patch('app.cowork_study.local_video_tools', return_value=TOOLS), \
@@ -97,12 +100,73 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertIn('language `ja`', request)
             self.assertIn('30–60 seconds', request)
             self.assertIn('HyperFrames', request)
+            self.assertIn('"url":"verified original article URL"', request)
+            self.assertIn('Choose whether music suits this edition', request)
+            self.assertLess(request.index('enrich-images --input'), request.index("video.mjs' render"))
+            request_id = next(self.root.rglob('早报制作要求.md')).parent.name
+            self.assertIn('morning-briefing', send.call_args.args[0])
+            self.assertLess(request.index(f"video.mjs' prepare {request_id}"), request.index(f"video.mjs' render {request_id}"))
             self.assertNotIn('render_html.py', request)
             self.assertNotIn('submit_to_chatbox', request)
-            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            self.assertFalse(study.renderingBriefingVideo)
+
+            def video_jobs():
+                return [call.args for call in job.call_args_list if call.args[0].startswith('briefing-video:')]
+
+            self.assertFalse(video_jobs())
+
+            session = study.briefing_session(record)
+
+            def command(action='render', scope=session):
+                process = QProcess()
+                environment = QProcessEnvironment.systemEnvironment()
+                environment.insert('UMEKO_BRIEFING_SESSION', scope)
+                process.setProcessEnvironment(environment)
+                process.start('node', [str(TEMPLATE.parents[1] / 'scripts/video.mjs'), action, request_id])
+                self.assertTrue(process.waitForStarted(), process.errorString())
+                for _ in range(500):
+                    QTest.qWait(10)
+                    if study.renderingBriefingVideo or process.state() == QProcess.NotRunning:
+                        break
+                return process
+
+            def result(process, code=0):
+                for _ in range(500):
+                    QTest.qWait(10)
+                    if process.state() == QProcess.NotRunning:
+                        break
+                self.assertEqual(process.state(), QProcess.NotRunning)
+                self.assertEqual(process.exitCode(), code, bytes(process.readAllStandardError()))
+                lines = bytes(process.readAllStandardOutput()).splitlines()
+                return json.loads(lines[-1]) if lines else None
+
+            self.assertIsNone(result(command('prepare', '0' * 24), 1))
+            self.assertFalse(video_jobs())
+            with patch('app.cowork_study.encoder_versions', return_value={'ffmpeg': '9.1', 'ffprobe': '9.1'}) as check:
+                deployment = command('prepare')
+                self.assertTrue(study.renderingBriefingVideo)
+                self.assertEqual(result(command(), 1)['status'], 'failed')
+                name, deploy = video_jobs()[-1]
+                study._on_briefing_video(name, {'ok': True, 'value': deploy()})
+                check.assert_called_once()
+                ready = result(deployment)
+                self.assertEqual(ready['status'], 'ready')
+                self.assertEqual(ready['versions']['ffprobe'], '9.1')
+                self.assertFalse(study.renderingBriefingVideo)
+                self.assertTrue(study.generating)
+                speech.assert_not_called()
+                refresh.assert_not_called()
+                prepare.reset_mock()
+            first = command()
+            self.assertTrue(study.renderingBriefingVideo)
+            study._on_briefing_video(video_jobs()[-1][0], {'ok': False, 'value': 'Invalid caption'})
+            failure = result(first, 1)
+            self.assertEqual(failure['status'], 'failed')
+            self.assertEqual(failure['message'], 'Invalid caption')
+            corrected = command()
             self.assertTrue(study.renderingBriefingVideo)
             prepare.assert_not_called()
-            name, work = job.call_args.args
+            name, work = video_jobs()[-1]
             destination = work()
             prepare.assert_called_once()
             self.assertEqual(prepare.call_args.args, ('hyperframes',))
@@ -110,10 +174,85 @@ class CoworkBriefingTests(unittest.TestCase):
                                            {'voice': 'narrator_male', 'format': 'wav', 'language': 'japanese'})
             study._on_briefing_video(name, {'ok': True, 'value': destination})
             self.assertFalse(study.renderingBriefingVideo)
+            outcome = result(corrected)
+            self.assertEqual(outcome['status'], 'completed')
+            self.assertEqual(outcome['path'], destination['path'])
+            self.assertEqual(result(command()), outcome)
+            self.assertEqual(len(video_jobs()), 3)
+            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            self.assertIsNone(result(command(), 1))
             self.assertEqual(refresh.call_count, 2)
         self.assertEqual(backend.store.data['multimodal']['speech'], preferences)
 
-    def test_video_duration_limit_keeps_only_complete_narration_segments(self):
+    def test_missing_ffprobe_prepares_the_pair_before_narration_and_reports_progress(self):
+        study = self.cowork.study
+        phases = []
+        cancel = Event()
+        pair = {'ffmpeg': 'managed/ffmpeg.exe', 'ffprobe': 'managed/ffprobe.exe'}
+
+        def prepare(identifier, **kwargs):
+            self.assertIs(kwargs['cancel'], cancel)
+            if identifier == 'ffmpeg':
+                kwargs['report']({'ffmpeg': {'bytes': 10, 'total': 40}})
+                return {'assets': [{'paths': pair}]}
+            self.assertEqual(identifier, 'hyperframes')
+            return {'assets': [{'paths': dict(launcher='launcher', skill='skill', cliSkill='cli', registrySkill='reg')}]}
+
+        with patch('app.cowork_study.local_video_tools', return_value={**TOOLS, 'ffprobe': None}), \
+             patch.object(self.backend.localCapabilities, 'prepare', side_effect=prepare) as fetch:
+            self.assertFalse(study.briefingVideoOptions()['hasEncoder'])
+            package, tools = study._ensure_video_runtime(cancel, phases.append)
+            self.assertEqual(package['launcher'], 'launcher')
+            self.assertEqual(tools, {**pair, 'browser': 'chrome'})
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], ['ffmpeg', 'hyperframes'])
+            self.assertEqual(phases, ['ffmpeg:0', 'ffmpeg:25', 'prepare'])
+
+    def test_managed_encoder_is_available_to_hyperframes_without_changing_system_path(self):
+        folder = self.root / 'video tools'
+        folder.mkdir()
+        paths = {name: str(folder / (name + '.exe')) for name in ('ffmpeg', 'ffprobe')}
+        for path in paths.values():
+            Path(path).touch()
+        with patch('app.briefing_video.shutil.which', return_value=None):
+            tools = local_video_tools(paths)
+        self.assertEqual(tools['ffmpeg'], paths['ffmpeg'])
+        tools['browser'] = 'chrome'
+        existing = os.environ.get('PATH')
+        probe = b'{"streams":[{"codec_type":"video","duration":"2"},{"codec_type":"audio","duration":"2"}]}'
+        with patch('app.briefing_video.node_environment', return_value={'PATH': 'original'}), \
+             patch('app.briefing_video.node_executable', return_value='node'), \
+             patch('app.briefing_video._run', side_effect=[b'', probe]) as run:
+            _render_project(self.root, {'launcher': 'launcher', 'cacheDir': 'cache'}, tools, 2, Event())
+        self.assertEqual(run.call_args_list[0].kwargs['env']['PATH'], str(folder) + os.pathsep + 'original')
+        self.assertEqual(run.call_args_list[1].args[0][0], paths['ffprobe'])
+        self.assertEqual(os.environ.get('PATH'), existing)
+
+    def test_video_requires_agent_render_call_and_respects_cancellation(self):
+        study = self.cowork.study
+        record = self.backend._view
+        record.cowork = 'briefing'
+        self.cowork.profiles['briefing'] = self.cowork._instance('briefing', 'briefing', ('早报', 'Briefing'), str(self.root))
+        with patch.object(study, '_start_briefing_video') as start, patch.object(study, '_refresh_after_turn'):
+            turn = {'record': record, 'kind': 'video_briefing', 'video': {'cancelled': Event()}}
+            study._document_turns['briefing'] = turn
+            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            start.assert_not_called()
+            self.assertFalse(study._document_turns)
+            turn.update(rendering=True, channel=Mock())
+            study._document_turns['briefing'] = turn
+            self.cowork._open_role = 'briefing'
+            study.cancelBriefingVideo()
+            self.assertTrue(turn['video']['cancelled'].is_set())
+            study._video_command('briefing', 'render')
+            turn['channel'].finish.assert_called_once_with({'status': 'cancelled'})
+            start.assert_not_called()
+            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            study._on_agent_event(record, {'type': 'exit'})
+            turn['channel'].stop.assert_called_once()
+            study._on_briefing_video('briefing-video:briefing', {'ok': False, 'value': 'Interrupted'})
+            self.assertFalse(study._document_turns)
+
+    def test_video_duration_error_identifies_segment_then_accepts_revised_script(self):
         (self.root / 'output').mkdir()
         destination = self.root / 'output' / 'briefing.mp4'
         script = self.root / 'video-script.json'
@@ -146,10 +285,19 @@ class CoworkBriefingTests(unittest.TestCase):
         phases = []
         with patch('app.briefing_video._run', side_effect=run), patch('app.briefing_video.node_executable', return_value='node'), \
              patch('app.briefing_video.node_environment', return_value={}):
-            render_video(script, destination, self.root, TOOLS, lambda _caption: b'audio', Event(),
-                         max_seconds=60, language='en', template=TEMPLATE, progress=phases.append,
-                         prepare=lambda: {'launcher': str(launcher), 'cacheDir': str(self.root / 'cache')})
-            self.assertEqual(phases, ['speech', 'render'])
+            def render():
+                return render_video(script, destination, self.root, lambda _caption: b'audio', Event(),
+                                    max_seconds=60, language='en', template=TEMPLATE, progress=phases.append,
+                                    prepare=lambda: ({'launcher': str(launcher), 'cacheDir': str(self.root / 'cache')}, TOOLS))
+            with self.assertRaisesRegex(ValueError, 'Segment 2.*70.0s.*60s'):
+                render()
+            self.assertFalse(destination.exists())
+            script.write_text(json.dumps({'segments': [{'headline': 'Headline one', 'caption': 'First sentence.'}]}))
+            phases.clear()
+            result = render()
+            self.assertEqual(result['durationSeconds'], 35)
+            self.assertEqual(result['verifiedTracks'], ['video', 'audio'])
+            self.assertEqual(phases, ['prepare', 'speech', 'render'])
             self.assertEqual(destination.read_bytes(), b'test video')
             self.assertEqual(list((self.root / 'cache').glob('briefing-*')), [])
 
@@ -161,6 +309,52 @@ class CoworkBriefingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'audio'):
                 _render_project(self.root, package, TOOLS, 8, Event())
 
+    def test_music_is_local_optional_and_does_not_replace_the_narration_on_failure(self):
+        stage = self.root / 'stage'
+        (stage / 'assets').mkdir(parents=True)
+        narration = stage / 'assets/narration.wav'
+        narration.write_bytes(b'original')
+        (self.root / 'briefing_media').mkdir()
+        (self.root / 'outside.wav').write_bytes(b'outside')
+        (self.root / 'briefing_media/invalid.mp3').write_bytes(b'invalid')
+        stop = Event()
+        with patch('app.briefing_video._run', side_effect=ValueError('decode failed')) as run:
+            for path in ('https://example.org/a.mp3', '../outside.wav', 'briefing_media/../outside.wav',
+                         'briefing_media/absent.wav', str(self.root / 'outside.wav')):
+                self.assertEqual(_mix_music(stage, self.root, {'path': path}, 'ffmpeg', 5, stop)['status'], 'skipped')
+            run.assert_not_called()
+            self.assertEqual(_mix_music(stage, self.root, 'briefing_media/invalid.mp3', 'ffmpeg', 5, stop)['status'], 'skipped')
+            run.side_effect = InterruptedError('Cancelled')
+            with self.assertRaises(InterruptedError):
+                _mix_music(stage, self.root, 'briefing_media/invalid.mp3', 'ffmpeg', 5, stop)
+        self.assertEqual(narration.read_bytes(), b'original')
+
+    def test_music_uses_the_selected_file_and_the_narration_clock(self):
+        stage = self.root / 'stage'
+        (stage / 'assets').mkdir(parents=True)
+        (self.root / 'briefing_media').mkdir()
+        path = 'briefing_media/本期选曲.ogg'
+        (self.root / path).write_bytes(b'input')
+        script = self.root / 'video-script.json'
+        script.write_text(json.dumps({'music': {'path': path, 'source': 'https://example.org/source'},
+                                      'segments': [{'headline': 'One', 'caption': 'Hello.'}]}), encoding='utf8')
+        _, music = read_script(script)
+
+        def mix(args, directory, cancel, timeout):
+            self.assertEqual((directory / 'music.audio').read_bytes(), b'input')
+            self.assertNotIn('https:', ' '.join(args))
+            self.assertIn('sidechaincompress', args[args.index('-filter_complex') + 1])
+            self.assertEqual(args[args.index('-t') + 1], '3.04')
+            with wave.open(str(directory / 'mixed.wav'), 'wb') as audio:
+                audio.setparams((2, 2, 48000, 0, 'NONE', ''))
+                audio.writeframes(bytes(4 * round(3.04 * 48000)))
+
+        with patch('app.briefing_video._run', side_effect=mix):
+            report = _mix_music(stage, self.root, music, 'ffmpeg', 3.04, Event())
+        self.assertEqual(report, {'status': 'mixed', 'file': '本期选曲.ogg'})
+        with wave.open(str(stage / 'assets/narration.wav'), 'rb') as track:
+            self.assertEqual(track.getnframes() / track.getframerate(), 3.04)
+
     def test_video_escapes_source_text_and_uses_frame_aligned_local_media(self):
         from PySide6.QtGui import QImage
         (self.root / 'vendor').mkdir()
@@ -171,12 +365,26 @@ class CoworkBriefingTests(unittest.TestCase):
         image.fill(0)
         self.assertTrue(image.save(str(self.root / 'briefing_media/news.png')))
         self.assertTrue(image.save(str(self.root / 'private.png')))
-        scenes = [(('<script>invalid()</script>', 'Cats & dogs', 'briefing_media/news.png'), 26),
-                  (('Next', 'Another sentence', 'briefing_media/../private.png'), 50)]
-        duration = _write_project(self.root, TEMPLATE, self.root, scenes, 'en', self.root / 'scripts/plugin-cli.mjs')
+        script = self.root / 'video-script.json'
+        script.write_text(json.dumps({'segments': [
+            {'headline': '<script>invalid()</script>', 'caption': 'Cats & dogs', 'image': 'briefing_media/news.png',
+             'focus': '<script>focus()</script>', 'url': 'https://www.example.org/secret?token=no'},
+            {'headline': 'Next', 'caption': 'Another sentence', 'images': ['briefing_media/../private.png',
+             'https://example.org/external.jpg']},
+        ]}), encoding='utf-8')
+        rows, music = read_script(script)
+        self.assertIsNone(music)
+        scenes = list(zip(rows, [26, 50]))
+        duration, stats = _write_project(self.root, TEMPLATE, self.root, scenes, 'en', self.root / 'scripts/plugin-cli.mjs')
         self.assertEqual(duration, 3.04)
+        self.assertEqual(stats, {'illustratedSegments': 1, 'uniqueImages': 1, 'missingSegments': [2]})
         page = (self.root / 'index.html').read_text(encoding='utf-8')
         self.assertIn('&lt;script&gt;invalid()&lt;/script&gt;', page)
+        self.assertIn('&lt;script&gt;focus()&lt;/script&gt;', page)
+        self.assertIn('example.org', page)
+        self.assertNotIn('token=no', page)
+        self.assertNotIn('external.jpg', page)
+        self.assertIn('clip graphic', page)
         self.assertIn('Cats &amp; dogs', page)
         self.assertIn('data-start="1.04" data-duration="2.00"', page)
         self.assertIn('src="assets/1.png"', page)
@@ -192,9 +400,78 @@ class CoworkBriefingTests(unittest.TestCase):
                 stop.set()
             script.write_text(json.dumps({'segments': segments}), encoding='utf-8')
             with self.assertRaises(InterruptedError if segments else ValueError):
-                render_video(script, destination, self.root, TOOLS, None, stop, max_seconds=60, language='en',
+                render_video(script, destination, self.root, None, stop, max_seconds=60, language='en',
                              template=TEMPLATE, progress=None, prepare=lambda: self.fail('Unexpected install'))
             self.assertFalse(destination.exists())
+
+    def test_skill_enriches_video_sources_and_reports_missing_or_duplicate_images(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import runpy
+        from types import SimpleNamespace
+        from PySide6.QtGui import QImage
+
+        script = self.root / '.requests' / 'edition' / 'video-script.json'
+        script.parent.mkdir(parents=True)
+        rows = [{'url': 'https://example.org/article'}, {'imageUrl': 'https://example.org/photo.png'},
+                {'imageUrl': 'https://example.org/notice'}, {'url': 'https://example.org/offline'},
+                {'image': 'briefing_media/kept.png'}, {'image': '../private.png'}]
+        script.write_text(json.dumps({'segments': rows}), encoding='utf8')
+        folder = self.root / 'briefing_media'
+        folder.mkdir()
+        image = QImage(400, 250, QImage.Format_RGB32)
+        image.fill(0xff0000)
+        self.assertTrue(image.save(str(folder / 'kept.png')))
+        png = (folder / 'kept.png').read_bytes()
+
+        def get(url, **kwargs):
+            if url.endswith('offline'):
+                raise TimeoutError('Gateway timeout')
+            if url.endswith('article'):
+                return b'<meta property="og:image" content="/photo.png">', url, 200
+            if url.endswith('notice'):
+                return b'<html>blocked</html>' * 30, url, 200
+            return png, url, 200
+
+        enrich = runpy.run_path(str(TEMPLATE.parents[1] / 'scripts/fetch_briefing.py'))['cmd_enrich_images']
+        output = StringIO()
+        with patch.dict(enrich.__globals__, http_get=get), redirect_stdout(output):
+            self.assertEqual(enrich(SimpleNamespace(input=script, output='', assets_dir='', timeout=2, force=False)), 0)
+        self.assertEqual(json.loads(output.getvalue()), {'status': 'ok', 'total': 6, 'illustrated': 3,
+                         'uniqueImages': 2, 'missingSegments': [3, 4, 6], 'repeatedSegments': [2]})
+        saved = json.loads(script.read_text(encoding='utf8'))['segments']
+        self.assertEqual(saved[0]['image'], saved[1]['image'])
+        self.assertEqual(saved[4]['image'], rows[4]['image'])
+        self.assertTrue(saved[0]['image'].startswith('briefing_media/video-'))
+        self.assertEqual((self.root / saved[0]['image']).read_bytes(), png)
+        self.assertEqual(len(list(folder.iterdir())), 2)
+
+    def test_long_segments_switch_images_and_captions_without_changing_text(self):
+        from PySide6.QtGui import QImage
+        (self.root / 'vendor').mkdir()
+        (self.root / 'vendor/gsap.min.js').write_bytes(b'gsap')
+        (self.root / 'assets').mkdir()
+        (self.root / 'briefing_media').mkdir()
+        photos = []
+        for i in range(4):
+            image = QImage(160, 90, QImage.Format_RGB32)
+            image.fill(0xff0000 + i)
+            photos.append(f'briefing_media/{i}.png')
+            self.assertTrue(image.save(str(self.root / photos[-1])))
+        text = '一条测试新闻的前半句，后半句介绍一组数据和一条需要完整展示的重要结论。'
+        self.assertEqual(''.join(_captions(text, 150)), text)
+        script = self.root / 'video-script.json'
+        script.write_text(json.dumps({'segments': [{'headline': 'Data', 'caption': text, 'fit': 'contain',
+                                                    'image': photos[0], 'images': photos}]}), encoding='utf8')
+        rows, _ = read_script(script)
+        row = rows[0]
+        self.assertEqual(row.images, tuple(photos[:3]))
+        _, stats = _write_project(self.root, TEMPLATE, self.root, [(row, 150)], 'zh', self.root / 'scripts/plugin-cli.mjs')
+        self.assertEqual(stats['uniqueImages'], 3)
+        page = (self.root / 'index.html').read_text(encoding='utf8')
+        self.assertEqual(page.count('class="shot framed"'), 3)
+        self.assertGreater(page.count('<p>'), 1)
+        self.assertNotIn('assets/4.png', page)
 
     def runtime_for(self, role):
         record = self.backend._view
@@ -231,6 +508,10 @@ class CoworkBriefingTests(unittest.TestCase):
         self.assertTrue((folder / 'reference').is_dir() and (folder / 'output').is_dir())
         self.assertIn(json.dumps(str(folder / 'output'), ensure_ascii=False), config['agent']['instructions'])
         self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
+        self.assertRegex(runtime['briefingSession'], '^[0-9a-f]{24}$')
+        for name in ('prepare_briefing_video', 'render_briefing_video'):
+            self.assertNotIn(name, runtime['allowedTools'])
+            self.assertTrue(all(name not in row['tools'] for row in runtime['subagents']))
         self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
         skill_paths = runtime['skillPaths']
         expected_skill = ROOT / 'cowork-skills/morning-briefing/SKILL.md'
@@ -257,6 +538,49 @@ class CoworkBriefingTests(unittest.TestCase):
                 self.assertLess(wake.index('web_search'), wake.index('web_fetch'))
                 self.assertLess(wake.index('web_fetch'), wake.index('researcher'))
                 self.assertIn('web_tools_config', wake)
+                self.assertIn('curl.exe', wake)
+
+    def test_only_briefing_researcher_gets_native_shell_fallback(self):
+        shells = {'bash', 'powershell'}
+        for role in ('briefing', 'study', 'office', 'ocr'):
+            for child in self.runtime_for(role)['cowork']['subagents']:
+                if role == 'briefing' and child['id'] == 'researcher':
+                    self.assertTrue(shells <= set(child['tools']))
+                    self.assertIn('curl.exe', child['prompt'])
+                else:
+                    self.assertFalse(shells.intersection(child['tools']))
+        self.backend._view.blocked_tools = ['powershell']
+        children = self.runtime_for('briefing')['cowork']['subagents']
+        self.assertNotIn('powershell', next(c for c in children if c['id'] == 'researcher')['tools'])
+
+    def test_saved_briefing_upgrades_stock_tools_once_and_keeps_user_choices(self):
+        c = self.cowork
+        legacy = next(row for row in SUBAGENT_POOL if row['id'] == 'researcher')
+        role = c.typeDetails('briefing')
+        role['subagents'] = [{**c.defaultSubagents('study')[0], 'model': 'user-model'}]
+        self.assertEqual(role['subagents'][0]['id'], 'researcher')
+        role['prompt'] = 'My instructions. Verify web_search and web_fetch yourself before calling subagent. Once verified, proceed.'
+        c.root.mkdir(parents=True, exist_ok=True)
+        def load_old():
+            c.registry.write_text(json.dumps({'types': [role], 'instances': [], 'publicCapabilities': True}), encoding='utf-8')
+            c._load()
+            return c.typeDetails('briefing')['subagents'][0]
+
+        child = load_old()
+        self.assertEqual(child['model'], 'user-model')
+        self.assertIn('curl.exe', child['prompt'])
+        self.assertTrue({'bash', 'powershell'} <= set(child['tools']))
+        self.assertTrue(c.categories['briefing']['prompt'].startswith('My instructions.'))
+        self.assertNotIn('Once verified', c.categories['briefing']['prompt'])
+        child.update(tools=legacy['tools'], prompt=legacy['prompt'])
+        c._save()
+        c._load()
+        self.assertEqual(c.typeDetails('briefing')['subagents'][0]['tools'], legacy['tools'])
+        role['subagents'][0]['tools'] = ['read', 'web_fetch']
+        self.assertEqual(load_old()['tools'], ['read', 'web_fetch'])
+        role['subagents'][0].update(tools=legacy['tools'], prompt='Use my sources only.')
+        self.assertEqual(load_old()['prompt'], 'Use my sources only.')
+        self.assertEqual(c.typeDetails('briefing')['subagents'][0]['tools'], legacy['tools'])
 
     def test_strict_role_and_coding_isolation(self):
         self.assertFalse((ROOT / 'bundled-skills/morning-briefing').exists())
@@ -524,6 +848,8 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertIn('promptSources', req_text)
             self.assertIn('Umeko DAILY', req_text)
             self.assertNotIn('video-script.json', req_text)
+            self.assertNotIn('video.mjs', req_text)
+            self.assertNotIn('Choose whether music suits this edition', req_text)
             self.assertIn('render_html.py', req_text)
 
         # Scheduled tasks widget shortcut + scheduling prompt generation

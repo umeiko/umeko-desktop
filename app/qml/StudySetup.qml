@@ -25,6 +25,10 @@ Popup {
     readonly property bool briefingAction: videoBriefing || ["daily_broadsheet", "deep_briefing", "quick_flash", "oss_radar"].includes(kind)
     readonly property bool deepBriefing: kind === "deep_briefing"
     property var briefingVideo: ({})
+    readonly property string missingRenderTools: [
+        briefingVideo.installed ? "" : "HyperFrames",
+        briefingVideo.hasEncoder ? "" : tr("FFmpeg（约 119 MB）", "FFmpeg (~119 MB)")
+    ].filter(Boolean).join(tr(" 和 ", " and "))
     readonly property var briefingVoices: (briefingVideo.voices || []).map(row => ({
         value: row.key, label: (backend.language === "en" ? row.name : row.nameZh || row.name) + " · " + row.providerName
     }))
@@ -44,15 +48,26 @@ Popup {
     focus: true
     padding: 20
     width: Math.min(620, parent.width - 48)
-    height: Math.min(note ? 478 : quiz ? 605 : videoBriefing ? 532 : 470, parent.height - 50)
+    height: Math.min(note ? 478 : quiz ? 605 : videoBriefing ? 582 : 470, parent.height - 50)
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - height) / 2)
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { color: Theme.surface; border.color: attachmentDrop.containsDrag ? Theme.accent : Theme.line; radius: 14 }
     Overlay.modal: Rectangle { color: Qt.alpha(Theme.ink, 0.25) }
     onWorkspacePathChanged: if (opened) close()
+    Connections {
+        target: backend.localCapabilities
+        enabled: setup.opened && setup.videoBriefing
+        function onAssetsChanged() { setup.refreshVideo() }
+        function onOperationFinished() { setup.refreshVideo() }
+    }
 
     function tr(zh, en) { return backend.language === "en" ? en : zh }
+    function refreshVideo() {
+        const selectedVoice = briefingNarrator.currentValue
+        briefingVideo = study.briefingVideoOptions()
+        briefingNarrator.currentIndex = Math.max(0, briefingVoices.findIndex(row => row.value === selectedVoice))
+    }
     function begin(action, references) {
         kind = action.id
         heading = action.label
@@ -315,22 +330,33 @@ Popup {
                             title: setup.tr("播音员", "Narrator")
                             model: setup.briefingVoices
                         }
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            color: Theme.muted
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                            text: !setup.briefingVideo.supported
-                                ? setup.tr("HyperFrames 视频早报目前支持 Windows x64。", "HyperFrames video briefings require Windows x64.")
-                                : !setup.briefingVoices.length
-                                ? setup.tr("请先在本地能力中部署 Umeko TTS 音色。", "Install an Umeko TTS voice in Local Capabilities first.")
-                                : !setup.briefingVideo.hasEncoder
-                                ? setup.tr("请将 FFmpeg 和 ffprobe 加入 PATH 后重新打开 Umeko。", "Add FFmpeg and ffprobe to your PATH and restart Umeko.")
-                                : !setup.briefingVideo.hasBrowser
-                                ? setup.tr("HyperFrames 需要本机安装 Chrome 或 Edge。", "HyperFrames requires a local Chrome or Edge installation.")
-                                : !setup.briefingVideo.installed
-                                ? setup.tr("首次制作会通过本地能力管理下载 HyperFrames，导出带配音和字幕的 MP4。", "Local Capabilities will download HyperFrames on first use to render an MP4 with narration and captions.")
-                                : setup.tr("使用本地 HyperFrames 渲染，带配音和字幕的 MP4 将保存到产物。", "HyperFrames renders locally and saves the narrated, captioned MP4 to Artifacts.")
+                            Text {
+                                objectName: "briefingVideoStatus"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: Theme.muted
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                text: !setup.briefingVideo.supported
+                                    ? setup.tr("视频早报目前支持 Windows x64。", "Video briefings require Windows x64.")
+                                    : !setup.briefingVoices.length
+                                    ? setup.tr("请先安装一个本地语音合成引擎并部署音色。", "Install a local speech engine and deploy a voice first.")
+                                    : !setup.briefingVideo.hasBrowser
+                                    ? setup.tr("请先安装 Chrome 或 Edge，供 HyperFrames 渲染视频。", "Install Chrome or Edge for HyperFrames to render video.")
+                                    : !setup.briefingSelected.length && !setup.selected.length && !setup.attachmentUrls.length && !topic.text.trim()
+                                    ? setup.tr("请至少选择一个信息源、添加资料或填写主题。", "Choose a source, add a reference or enter a topic.")
+                                    : setup.missingRenderTools
+                                    ? setup.tr("开始制作后，智能体会自动部署 %1，无需手动安装或重启。", "Your agent will set up %1 when you start. No manual install or restart needed.").arg(setup.missingRenderTools)
+                                    : setup.tr("本地渲染已就绪。带配音和字幕的 MP4 将保存到产物。", "Ready to render. The narrated, captioned MP4 will appear in Artifacts.")
+                            }
+                            ActionButton {
+                                objectName: "briefingVideoManage"
+                                visible: !!setup.briefingVideo.supported
+                                quiet: true
+                                text: !setup.briefingVoices.length ? setup.tr("配置播音员", "Set up voice") : setup.tr("管理组件", "Manage tools")
+                                onClicked: Window.window.openLocalCapabilities(setup.briefingVoices.length ? "presentation-video" : "speech-output")
+                            }
                         }
                     }
                     CheckBox {
@@ -485,7 +511,7 @@ Popup {
                                  || setup.acceptsAttachments && setup.attachmentUrls.length > 0 || setup.requiresSetup)
                              && (!setup.research || topic.text.trim().length > 0)
                              && (!setup.deepBriefing || topic.text.trim().length > 0)
-                             && (!setup.videoBriefing || setup.briefingVideo.supported && setup.briefingVideo.hasEncoder
+                             && (!setup.videoBriefing || setup.briefingVideo.supported
                                  && setup.briefingVideo.hasBrowser && !!briefingNarrator.currentValue)
                              && (!setup.quiz || setup.questionTypes.length > 0)
                     onClicked: setup.submit()

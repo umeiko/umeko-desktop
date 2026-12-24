@@ -1,10 +1,12 @@
 """Render a Morning Briefing video with locally installed Umeko voices."""
 
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import date
 from html import escape
 import json
 import os
+import re
 import shutil
 import subprocess
 import wave
@@ -12,9 +14,11 @@ from pathlib import Path
 from string import Template
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
+from urllib.parse import urlsplit
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtNetwork import QLocalServer
 from umeko_provider_sdk import request_scope
 
 from .local_provider_deployment import PROVIDERS
@@ -29,15 +33,87 @@ SAMPLE_RATE = 24000
 FPS = 25
 
 
-def local_video_tools():
+class VideoSession(QLocalServer):
+    """One local Skill command at a time, only during the requesting video turn."""
+
+    command = Signal(str)
+
+    def __init__(self, parent, session, request, cancelled):
+        super().__init__(parent)
+        self._active = None
+        self._cancelled = cancelled
+        self.setSocketOptions(QLocalServer.UserAccessOption)
+        self.newConnection.connect(self._accept)
+        if not self.listen(f'umeko-video-{session}-{request}'):
+            self.deleteLater()
+            raise OSError(self.errorString())
+
+    def _accept(self):
+        client = self.nextPendingConnection()
+        client.setReadBufferSize(32)
+        client.disconnected.connect(client.deleteLater)
+        timer = QTimer(client)
+        timer.setSingleShot(True)
+        timer.timeout.connect(client.abort)
+        timer.start(5000)
+
+        def disconnected():
+            if self._active is client:
+                self._active = None
+                self._cancelled.set()
+
+        def read():
+            if not client.canReadLine():
+                return
+            timer.stop()
+            client.readyRead.disconnect(read)
+            line = bytes(client.readLine())
+            if self._active or line not in (b'prepare\n', b'render\n') or not self.isListening():
+                self._send(client, {'status': 'failed', 'message': 'Busy or invalid video command'})
+                return
+            self._active = client
+            self.command.emit(line.strip().decode('ascii'))
+
+        client.disconnected.connect(disconnected)
+        client.readyRead.connect(read)
+        read()
+
+    @staticmethod
+    def _send(client, data):
+        client.write((json.dumps(data, ensure_ascii=False) + '\n').encode())
+        if 'status' in data:
+            # Let Node consume the final line before closing a Windows pipe.
+            QTimer.singleShot(5000, client, client.abort)
+
+    def progress(self, phase):
+        if self._active:
+            self._send(self._active, {'phase': phase})
+
+    def finish(self, result):
+        client, self._active = self._active, None
+        if client:
+            self._send(client, result)
+
+    def stop(self):
+        self.close()
+        self.finish({'status': 'cancelled'})
+        self.deleteLater()
+
+
+def local_video_tools(managed=None):
     candidates = [os.environ.get('HYPERFRAMES_BROWSER_PATH'), os.environ.get('PUPPETEER_EXECUTABLE_PATH')]
     for key in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
         if root := os.environ.get(key):
             candidates.extend((Path(root) / 'Google/Chrome/Application/chrome.exe',
                                Path(root) / 'Microsoft/Edge/Application/msedge.exe'))
     browser = next((str(p) for p in candidates if p and Path(p).is_absolute() and Path(p).is_file()), None)
-    return {'ffmpeg': shutil.which('ffmpeg'), 'ffprobe': shutil.which('ffprobe'),
-            'browser': browser or shutil.which('chrome') or shutil.which('msedge')}
+    # Keep the two executables together. A partial installation cannot render and verify a video.
+    pair = ('ffmpeg', 'ffprobe')
+    if managed and all(managed.get(key) and Path(managed[key]).is_file() for key in pair):
+        tools = {key: managed[key] for key in pair}
+    else:
+        tools = {key: shutil.which(key) for key in pair}
+    return {**tools, 'browser': browser or shutil.which('chrome') or shutil.which('msedge')}
 
 
 def narrators(data):
@@ -61,6 +137,16 @@ def narrators(data):
     return sorted(choices, key=lambda row: not row['default'])
 
 
+@dataclass(frozen=True)
+class Segment:
+    headline: str
+    caption: str
+    images: tuple[str, ...] = ()
+    focus: str = ''
+    source: str = ''
+    contain: bool = False
+
+
 def read_script(path):
     if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 64 * 1024:
         raise ValueError('Invalid briefing video script')
@@ -71,31 +157,52 @@ def read_script(path):
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_SEGMENTS:
         raise ValueError(f'The briefing video script needs 1–{MAX_SEGMENTS} segments')
 
-    def text(row, key, limit):
+    def text(row, index, key, limit):
         value = row.get(key)
         if not isinstance(value, str) or not (value := ' '.join(value.split())) or len(value) > limit:
-            raise ValueError(f'Invalid briefing video {key} (maximum {limit} characters)')
+            raise ValueError(f'Segment {index}: {key} must be nonempty text of at most {limit} characters')
         return value
 
     segments = []
-    for row in rows:
+    for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
-            raise ValueError('Invalid briefing video segment')
-        image = row.get('image', '')
-        segments.append((text(row, 'headline', 100), text(row, 'caption', MAX_CAPTION),
-                         image if isinstance(image, str) and len(image) < 512 else ''))
-    return segments
+            raise ValueError(f'Segment {index} must be an object with headline and caption')
+        headline = text(row, index, 'headline', 100)
+        focus = row.get('focus')
+        focus = ' '.join(focus.split()) if isinstance(focus, str) else ''
+        source = ''
+        if isinstance(row.get('url'), str):
+            with suppress(ValueError):
+                url = urlsplit(row['url'])
+                if url.scheme in ('https', 'http') and url.hostname:
+                    source = url.hostname.removeprefix('www.')[:60]
+        paths = row.get('images')
+        paths = [row.get('image'), *(paths if isinstance(paths, list) else [])]
+        images = tuple(dict.fromkeys(p for p in paths if isinstance(p, str) and 0 < len(p) < 512))[:3]
+        segments.append(Segment(headline, text(row, index, 'caption', MAX_CAPTION), images,
+                                focus if len(focus) <= 48 and focus != headline else '', source,
+                                row.get('fit') == 'contain'))
+    return segments, data.get('music')
 
 
-def _cover(workspace, relative):
-    if not relative or Path(relative).is_absolute() or '..' in Path(relative).parts:
-        return QImage()
+def _media_file(workspace, relative, limit):
+    if (not isinstance(relative, str) or not 0 < len(relative) < 512 or ':' in relative
+            or Path(relative).anchor or '..' in Path(relative).parts):
+        return None
     base = workspace / 'briefing_media'
     try:
         path = (workspace / relative).resolve(strict=True)
-        if base.resolve() != base or not path.is_relative_to(base) or path.stat().st_size > 12 * 1024**2:
-            return QImage()
+        if (base.resolve() == base and path.is_relative_to(base) and path.is_file()
+                and 0 < path.stat().st_size <= limit):
+            return path
     except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def _cover(workspace, relative):
+    path = _media_file(workspace, relative, 12 * 1024**2)
+    if not path:
         return QImage()
     reader = QImageReader(str(path))
     if bytes(reader.format()).lower() not in (b'png', b'jpg', b'jpeg', b'webp'):
@@ -103,7 +210,8 @@ def _cover(workspace, relative):
     size = reader.size()
     if not size.isValid() or size.width() * size.height() > 20_000_000:
         return QImage()
-    reader.setScaledSize(size.scaled(900, 600, Qt.KeepAspectRatio))
+    if size.width() > 1500 or size.height() > 1000:
+        reader.setScaledSize(size.scaled(1500, 1000, Qt.KeepAspectRatio))
     reader.setAutoTransform(True)
     return reader.read()
 
@@ -141,36 +249,138 @@ def _run(command, directory, cancelled, timeout, *, env=None):
                 child.kill()
 
 
-def _write_project(stage, template, workspace, scenes, language, launcher):
+def encoder_versions(tools, cancelled):
+    """Confirm both CLIs actually start before spending time on a video script."""
+    versions = {}
+    for name in ('ffmpeg', 'ffprobe'):
+        executable = Path(tools[name])
+        output = _run([str(executable), '-version'], executable.parent, cancelled, 10)
+        fields = output.split(None, 3)
+        if len(fields) < 3 or fields[:2] != [name.encode(), b'version']:
+            raise ValueError(f'Could not verify the installed {name} executable')
+        versions[name] = fields[2][:80].decode('ascii', 'replace')
+    return versions
+
+
+def _captions(text, frames):
+    """Prefer clause boundaries. The voice provider gives a duration, not word timestamps."""
+    units = sum(1 if c.isascii() else 2 for c in text)
+    count = min((units + 55) // 56, max(1, round(frames / (1.5 * FPS))))
+    clauses = [m.end() for m in re.finditer(r'[，、；。！？]|[,;.!?]\s+', text)]
+    words = [m.end() for m in re.finditer(r'\s+|[\u3040-\u9fff](?![，、；。！？])', text)]
+    start = 0
+    while count > 1:
+        width = (len(text) - start) / count
+        target = start + width
+        cut = None
+        for choices in (clauses, words):
+            nearby = [i for i in choices if abs(i - target) < width * .45]
+            if nearby:
+                cut = min(nearby, key=lambda i: abs(i - target))
+                break
+        if cut is None:
+            break
+        yield text[start:cut]
+        start, count = cut, count - 1
+    yield text[start:]
+
+
+def _write_project(stage, template, workspace, scenes, language, launcher, *, cancelled=None):
     assets = stage / 'assets'
     shutil.copyfile(Path(launcher).parents[1] / 'vendor/gsap.min.js', assets / 'gsap.min.js')
     # No model-supplied markup, executable files, remote URLs or file paths
     # enter the project. Even local covers are decoded and re-encoded.
-    clips = []
+    clips, missing, used = [], [], {}
     start = 0
-    for index, ((headline, caption, image), frames) in enumerate(scenes, 1):
-        cover = _cover(workspace, image)
-        picture = ''
-        if not cover.isNull() and cover.save(str(assets / f'{index}.png')):
-            picture = f'<img src="assets/{index}.png" alt="">'
+    for index, (row, frames) in enumerate(scenes, 1):
+        photos = []
+        for image in row.images:
+            if cancelled and cancelled.is_set():
+                raise InterruptedError('Briefing video cancelled')
+            if image not in used:
+                cover = _cover(workspace, image)
+                filename = f'{len(used) + 1}.png'
+                if cover.isNull() or not cover.save(str(assets / filename)):
+                    continue
+                used[image] = (filename, cover.width() / cover.height())
+            photos.append(used[image])
+            if len(photos) >= max(1, frames // (2 * FPS)):
+                break
+        if photos:
+            layout = ('lead', 'paper', 'reverse', 'ink')[(index - 1) % 4]
+            if layout == 'lead' and (row.contain or min(ratio for _, ratio in photos) < 1.3):
+                layout = 'ink'
+            visual = ''
+            for filename, ratio in photos:
+                framed = row.contain or ratio < .8 or (ratio > 2.2 and layout != 'lead')
+                kind = 'shot framed' if framed else 'shot'
+                visual += f'<div class="{kind}"><img src="assets/{filename}" alt=""></div>'
+        else:
+            missing.append(index)
+            layout = 'graphic'
+            visual = f'<div class="orbit"><i></i><i></i><i></i></div><strong>{index:02}</strong>'
+        focus = f'<div class="focus">{escape(row.focus)}</div>' if row.focus else ''
+        captions = ''.join(f'<p>{escape(part)}</p>' for part in _captions(row.caption, frames))
         clips.append(
-            f'<section id="scene-{index}" class="clip" data-start="{start / FPS:.2f}" '
+            f'<section id="scene-{index}" class="clip {layout}" data-start="{start / FPS:.2f}" '
             f'data-duration="{frames / FPS:.2f}" data-track-index="1">'
+            f'<div class="art">{visual}</div>'
             f'<div class="story"><div class="index">{index:02} <span>/ {len(scenes):02}</span></div>'
-            f'<h1>{escape(headline)}</h1></div>'
-            f'<div class="art">{picture}</div>'
-            f'<div class="caption"><p>{escape(caption)}</p></div></section>')
+            f'<h1>{escape(row.headline)}</h1>{focus}</div>'
+            f'<div class="source">{escape(row.source)}</div>'
+            f'<div class="caption">{captions}</div></section>')
         start += frames
     duration = start / FPS
     page = Template(template.read_text(encoding='utf-8')).substitute(
         lang=language, duration=f'{duration:.2f}', fps=FPS, date=date.today().strftime('%Y.%m.%d'),
         scenes='\n'.join(clips))
     (stage / 'index.html').write_text(page, encoding='utf-8')
-    return duration
+    return duration, {'illustratedSegments': len(scenes) - len(missing), 'uniqueImages': len(used),
+                      'missingSegments': missing}
+
+
+def _mix_music(stage, workspace, music, ffmpeg, duration, cancelled):
+    """Mix a local selection from the Skill. Preserve the original track on any failure."""
+    path = _media_file(workspace, music.get('path') if isinstance(music, dict) else music, 96 * 1024**2)
+    if not path or path.suffix.lower() not in ('.wav', '.mp3', '.ogg', '.opus', '.flac', '.m4a'):
+        return {'status': 'skipped', 'reason': 'Missing or unsupported audio under briefing_media/'}
+    fade = min(1.2, duration / 3)
+    # The narration is the clock. A sidechain lowers the bed only during speech.
+    graph = (
+        '[0:a:0]aresample=48000,asplit=2[voice][key];'
+        f'[1:a:0]atrim=duration={duration:.2f},asetpts=PTS-STARTPTS,'
+        'loudnorm=I=-26:LRA=9:TP=-4,aresample=48000,'
+        f'afade=t=in:d={min(.45, fade):.3f},afade=t=out:st={duration-fade:.3f}:d={fade:.3f}[bed];'
+        '[bed][key]sidechaincompress=threshold=0.025:ratio=5:attack=20:release=420[ducked];'
+        '[voice][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94:level=0:latency=1[out]'
+    )
+    try:
+        # Never feed a script-provided URL, playlist or command line to the decoder.
+        shutil.copyfile(path, stage / 'music.audio')
+        _run([ffmpeg, '-v', 'error', '-nostdin', '-i', 'assets/narration.wav',
+              '-protocol_whitelist', 'file', '-format_whitelist', 'wav,mp3,ogg,flac,mov',
+              '-stream_loop', '-1', '-i', 'music.audio', '-filter_complex', graph, '-map', '[out]',
+              '-t', f'{duration:.2f}', '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', 'mixed.wav'],
+             stage, cancelled, max(30, duration))
+        with wave.open(str(stage / 'mixed.wav'), 'rb') as track:
+            if abs(track.getnframes() / track.getframerate() - duration) > 1 / FPS:
+                raise ValueError('Incomplete mix')
+        if cancelled.is_set():
+            raise InterruptedError('Briefing video cancelled')
+        os.replace(stage / 'mixed.wav', stage / 'assets/narration.wav')
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, EOFError, wave.Error):
+        return {'status': 'skipped', 'reason': 'Music mix failed. Kept the original narration.'}
+    return {'status': 'mixed', 'file': path.name}
 
 
 def _render_project(stage, package, tools, duration, cancelled):
     env = node_environment()
+    # HyperFrames itself spawns ffmpeg/ffprobe by name. Scope discovery to this child process.
+    bins = dict.fromkeys(str(Path(tools[key]).parent) for key in ('ffmpeg', 'ffprobe')
+                         if Path(tools[key]).is_absolute())
+    env['PATH'] = os.pathsep.join(filter(None, [*bins, env.get('PATH')]))
     env.pop('HYPERFRAMES_OFFLINE_RUNTIME_DIR', None)
     env.update(HYPERFRAMES_OFFLINE_CACHE_DIR=package['cacheDir'], HYPERFRAMES_NO_TELEMETRY='1',
                HYPERFRAMES_BROWSER_PATH=tools['browser'], PUPPETEER_EXECUTABLE_PATH=tools['browser'])
@@ -185,15 +395,18 @@ def _render_project(stage, package, tools, duration, cancelled):
             raise ValueError(f'HyperFrames returned a missing or incomplete {kind} track')
 
 
-def render_video(script, destination, workspace, tools, synthesize, cancelled, *, max_seconds, language,
+def render_video(script, destination, workspace, synthesize, cancelled, *, max_seconds, language,
                  prepare, template, progress):
     if (not script.is_relative_to(workspace) or destination.parent != workspace / 'output'
             or destination.resolve() != destination or destination.exists()):
         raise ValueError('Invalid briefing video output')
-    rows = read_script(script)
+    rows, music = read_script(script)
     if cancelled.is_set():
         raise InterruptedError('Briefing video cancelled')
-    package = prepare()
+    progress('prepare')
+    package, tools = prepare()
+    if cancelled.is_set():
+        raise InterruptedError('Briefing video cancelled')
     cache = Path(package['cacheDir'])
     cache.mkdir(parents=True, exist_ok=True)
     progress('speech')
@@ -205,12 +418,10 @@ def render_video(script, destination, workspace, tools, synthesize, cancelled, *
             track.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', ''))
             samples = 0
             samples_per_frame = SAMPLE_RATE // FPS
-            for row in rows:
+            for index, row in enumerate(rows, 1):
                 if cancelled.is_set():
                     raise InterruptedError('Briefing video cancelled')
-                if samples >= max_seconds * SAMPLE_RATE:
-                    break
-                media = synthesize(row[1])
+                media = synthesize(row.caption)
                 if not isinstance(media, bytes) or not 0 < len(media) <= 16 * 1024**2:
                     raise ValueError('The Umeko voice returned invalid audio')
                 (stage / 'clip.audio').write_bytes(media)
@@ -218,19 +429,23 @@ def render_video(script, destination, workspace, tools, synthesize, cancelled, *
                             '-i', 'clip.audio', '-t', '46', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
                             '-f', 's16le', '-'], stage, cancelled, 45)
                 if not 0 < len(pcm) <= 45 * SAMPLE_RATE * 2 or len(pcm) % 2:
-                    raise ValueError('The Umeko narration clip is empty or longer than 45 seconds')
+                    raise ValueError(f'Segment {index}: narration is empty or longer than 45 seconds')
                 # Round each scene to a video frame and pad its audio by the same amount.
                 frames = (len(pcm) // 2 + samples_per_frame - 1) // samples_per_frame
                 length = frames * samples_per_frame
-                if samples + length > max_seconds * SAMPLE_RATE:
-                    break  # Keep both the spoken sentence and its caption intact.
                 samples += length
+                if samples > max_seconds * SAMPLE_RATE or (samples == max_seconds * SAMPLE_RATE and index < len(rows)):
+                    raise ValueError(f'Segment {index} brings narration to {samples / SAMPLE_RATE:.1f}s '
+                                     f'(limit {max_seconds}s). Shorten the script and render again.')
                 track.writeframes(pcm.ljust(length * 2, b'\0'))
                 scenes.append((row, frames))
-        if not scenes:
-            raise ValueError('No complete narration segment fits the selected duration')
+        mix = {}
+        if music:
+            progress('music')
+            mix['music'] = _mix_music(stage, workspace, music, tools['ffmpeg'], samples / SAMPLE_RATE, cancelled)
         progress('render')
-        duration = _write_project(stage, template, workspace, scenes, language, package['launcher'])
+        duration, coverage = _write_project(stage, template, workspace, scenes, language, package['launcher'],
+                                            cancelled=cancelled)
         _render_project(stage, package, tools, duration, cancelled)
         if cancelled.is_set():
             raise InterruptedError('Briefing video cancelled')
@@ -243,4 +458,5 @@ def render_video(script, destination, workspace, tools, synthesize, cancelled, *
             if cancelled.is_set():
                 raise InterruptedError('Briefing video cancelled')
             os.replace(temp, destination)
-    return destination
+    return {'path': str(destination), 'durationSeconds': duration, 'segments': len(scenes),
+            'verifiedTracks': ['video', 'audio'], **coverage, **mix}

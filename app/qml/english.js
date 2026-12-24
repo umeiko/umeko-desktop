@@ -457,6 +457,7 @@ var strings = {
   "使用 BF16 权重在本机生成图片": "Generate images locally using BF16 weights",
   "制作 HTML 演示文稿": "Create HTML slide decks",
   "使用 HyperFrames 渲染演示视频": "Render presentation videos with HyperFrames",
+  "视频早报会自动准备缺少的组件。若系统已有 ffmpeg 和 ffprobe，可直接使用，无需在此重复下载。": "Video briefings prepare missing tools automatically. If ffmpeg and ffprobe are already on your PATH, you can skip the FFmpeg download here.",
   "在应用内预览网页和 HTML 文件": "Preview websites and HTML files inside the app",
   "管理不同服务器平台的工作区引擎": "Manage remote workspace engines for each server platform",
   "没有匹配的能力或组件": "No matching capabilities or components",

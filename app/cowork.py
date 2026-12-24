@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
-from .cowork_briefing import BRIEFING_NETWORK_CHECK
+from .cowork_briefing import BRIEFING_NETWORK_CHECK, BRIEFING_RESEARCHER_PROMPT
 from .cowork_catalog import BUILTINS, CONTEXT_GUIDANCE, CONTEXTS, LEGACY_SKILLS, SKILL_LABELS, SUBAGENT_POOL, TOOL_LABELS
 from .cowork_catalog import (COWORK_TOOLS, DELEGATION_TOOLS, FRONTEND_SLIDES_TOOLS, PUBLIC_TOOLS,
                              STUDY_EXECUTION_TOOLS, STUDY_ONLY_TOOLS, STUDY_PROJECT_TOOLS)
@@ -82,7 +82,7 @@ class Cowork(QObject):
             self._bundled_skill_ids = set()
         self.defaults = {row['id']: {**row, 'tools': list(dict.fromkeys((*row['tools'], *PUBLIC_TOOLS))),
                                     'skills': [*row['skills'], PUBLIC_CREATOR_SKILL],
-                                    'subagents': self._default_subagents()} for row in BUILTINS}
+                                    'subagents': self.defaultSubagents(row['id'])} for row in BUILTINS}
         self.categories = dict(self.defaults)
         self.profiles = {}
         self._revisions = {}
@@ -189,7 +189,19 @@ class Cowork(QObject):
                     self.categories[identifier] = {**row,
                         'tools': list(dict.fromkeys([*row['tools'], *public]))[:128],
                         'skills': list(dict.fromkeys([*row['skills'], PUBLIC_CREATOR_SKILL]))[:32],
-                        'subagents': row['subagents'] or ([] if row['hiddenSubagents'] else self._default_subagents())}
+                        'subagents': row['subagents'] or ([] if row['hiddenSubagents'] else self.defaultSubagents(identifier))}
+            briefing = self.categories['briefing']
+            if briefing is not self.defaults['briefing'] and saved.get('briefingShellResearch') is not True:
+                # Upgrade only the old stock researcher. Keep custom tool lists, opt-outs and models.
+                legacy = next(item for item in SUBAGENT_POOL if item['id'] == 'researcher')
+                for child in briefing['subagents']:
+                    if (child['id'] == 'researcher' and child['prompt'] == legacy['prompt']
+                            and set(child['tools']) == set(legacy['tools'])):
+                        child['tools'] = [*child['tools'], 'bash', 'powershell']
+                        child['prompt'] = BRIEFING_RESEARCHER_PROMPT
+                briefing['prompt'] = briefing['prompt'].replace(
+                    'Verify web_search and web_fetch yourself before calling subagent. Once verified, ',
+                    'Try the enabled web tools before calling subagent. After reviewing the attempts, ')
             # The first Cowork preview wrote conversations directly under a built-in ID.
             if 'types' not in saved:
                 legacy_ids = {row['cowork'] for row in self.b._sessions if row.get('cowork')} | set(saved.get('sessions', {}))
@@ -307,7 +319,8 @@ class Cowork(QObject):
         temporary = self.registry.with_suffix('.tmp')
         temporary.write_text(json.dumps({'types': types, 'instances': instances, 'studyPdfOcr': True,
                                          'studyWebTools': True, 'studyProjects': True, 'studyExecutionTools': True,
-                                         'publicCapabilities': True, 'nativeQuickOcr': True, 'localOcrTool': True},
+                                         'publicCapabilities': True, 'nativeQuickOcr': True, 'localOcrTool': True,
+                                         'briefingShellResearch': True},
                                         ensure_ascii=False, indent=2), encoding='utf-8')
         if temporary.stat().st_size > 12 * 1024 * 1024:
             temporary.unlink(missing_ok=True)
@@ -487,7 +500,7 @@ class Cowork(QObject):
         if not row:
             return {'name': self._local(('我的 Coworker', 'My coworker')),
                     'tools': [*PUBLIC_TOOLS, AUXILIARY_VISION_TOOL], 'skills': [PUBLIC_CREATOR_SKILL],
-                    'subagents': self._default_subagents(), 'context': 'files',
+                    'subagents': self.defaultSubagents(''), 'context': 'files',
                     'prompt': 'Help the user complete tasks in the selected working folder.'}
         return {**row, 'name': self._local(row['name']), 'description': self._local(row['description']),
                 'tools': self._effective_selection(row, 'tools'), 'skills': self._effective_selection(row, 'skills'),
@@ -527,8 +540,15 @@ class Cowork(QObject):
         return [{**row, 'name': self._local(row['name']), 'description': self._local(row['description'])}
                 for row in SUBAGENT_POOL]
 
-    def _default_subagents(self):
-        return [{**row, 'enabled': True, 'model': '', 'character': ''} for row in self.subagentTemplates]
+    @Slot(str, result='QVariantList')
+    def defaultSubagents(self, identifier):
+        profiles = [{**row, 'tools': list(row['tools']), 'enabled': True, 'model': '', 'character': ''}
+                    for row in self.subagentTemplates]
+        if identifier == 'briefing':
+            researcher = next(row for row in profiles if row['id'] == 'researcher')
+            researcher['tools'].extend(('bash', 'powershell'))
+            researcher['prompt'] = BRIEFING_RESEARCHER_PROMPT
+        return profiles
 
     @Property('QVariantList', notify=resourcesChanged)
     def subagentToolOptions(self):
@@ -2330,6 +2350,9 @@ class Cowork(QObject):
                     "Report tool failures honestly. Respond in the user's language.\n\n" + row['prompt'])
         if row['id'] == 'briefing':
             # Older saved prompts and scheduled messages may still ask for immediate fan-out.
+            guidance = guidance.replace(
+                'For a Video briefing studio request, write only the requested narration script with local images where available. '
+                'Umeko handles local narration, captions and HyperFrames rendering. ', '')
             guidance += '\n\n' + BRIEFING_NETWORK_CHECK
         if row['id'] == 'ocr' and row['prompt'] != QUICK_OCR_PROMPT:
             guidance += '\n\n' + QUICK_OCR_PROMPT
@@ -2377,11 +2400,12 @@ class Cowork(QObject):
                 guidance += (f'\n\n{FRONTEND_SLIDES_GUIDANCE} Save a complete '
                              'index.html with its local dependencies inside a <name>.umeko-slides directory in the output folder.')
         subagents = [{**child, 'prompt': CONTEXT_GUIDANCE[child['context']] + '\n\n' + child['prompt'],
-                      'tools': [name for name in child['tools'] if name not in unavailable],
+                      'tools': [name for name in child['tools'] if name not in unavailable and not (
+                          row['id'] == 'briefing' and name in ('bash', 'powershell') and name in disabled_tools)],
                       'skillPaths': self._resolve_skill_paths(record, child['skills']) if skills_enabled else []}
                      for child in self._enabled_subagents(row)]
         web_agents = [child['id'] for child in subagents if row['id'] == 'briefing'
-                      and {'web_search', 'web_fetch'}.intersection(child['tools'])]
+                      and (child['id'] == 'researcher' or {'web_search', 'web_fetch'}.intersection(child['tools']))]
         mcp_owners = {owner for group in (owners, *(child.get('toolOwners', {}) for child in subagents)) for owner in group.values()}
         mcp_dir = self._mcp_directory(row['id']) if any(MCP_OWNER.fullmatch(owner) for owner in mcp_owners) else None
         environment = {}
@@ -2394,6 +2418,7 @@ class Cowork(QObject):
                             'artifactFolder': workspace.name if workspace and not full_tools else '',
                             'presentationMcp': presentation_mcp,
                             'studyScope': study_scope,
+                            'briefingSession': self._study.briefing_session(record) if row['id'] == 'briefing' else '',
                             'studyPdfWorker': self._study.pdf_worker_command() if study_reference else [],
                             'webScope': self._web.scope, 'briefingWebAgents': web_agents,
                             'briefing': row['id'] == 'briefing'},

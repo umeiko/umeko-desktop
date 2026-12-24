@@ -802,8 +802,12 @@ FocusScope {
                             Layout.maximumWidth: Math.max(0, actionsHeader.width - Theme.control(148))
                             elide: Text.ElideRight
                             text: !root.study.renderingBriefingVideo ? root.tr("正在生成…", "Generating…")
-                                : root.study.briefingVideoPhase === "prepare" ? root.tr("正在准备 HyperFrames…", "Preparing HyperFrames…")
+                                : root.study.briefingVideoPhase === "validate" ? root.tr("正在检查脚本…", "Checking script…")
+                                : root.study.briefingVideoPhase.startsWith("ffmpeg:") ? "FFmpeg " + root.study.briefingVideoPhase.split(":")[1] + "%"
+                                : root.study.briefingVideoPhase === "prepare" ? root.tr("正在准备视频组件…", "Preparing video tools…")
+                                : root.study.briefingVideoPhase === "verify" ? root.tr("正在验证 FFmpeg…", "Verifying FFmpeg…")
                                 : root.study.briefingVideoPhase === "speech" ? root.tr("正在配音…", "Narrating…")
+                                : root.study.briefingVideoPhase === "music" ? root.tr("正在混合背景音乐…", "Mixing background music…")
                                 : root.tr("HyperFrames 渲染中…", "Rendering with HyperFrames…")
                             color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)

@@ -406,6 +406,29 @@
       }
     },
     {
+      "id": "ffmpeg",
+      "capability": "presentation-video",
+      "version": "9.1.0",
+      "kind": "engines",
+      "names": [
+        "FFmpeg 视频编解码（含 ffprobe）",
+        "FFmpeg video tools (includes ffprobe)"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+          "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+          "bytes": 119467219,
+          "format": "zip",
+          "prefix": "ffmpeg-9.1-essentials_build",
+          "paths": {
+            "ffmpeg": "bin/ffmpeg.exe",
+            "ffprobe": "bin/ffprobe.exe"
+          }
+        }
+      }
+    },
+    {
       "id": "frontend-slides",
       "capability": "html-slides",
       "version": "1.0.0",

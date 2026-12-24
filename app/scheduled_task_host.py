@@ -112,6 +112,9 @@ class ScheduledTaskHost:
             if target == 'main' or caller.global_agent:
                 if not caller.busy and (sum(record.busy for record in self.m.global_agents.records.values()) >= 4 if caller.global_agent else sum(record.busy and not record.global_agent for record in self.b._pool.records.values()) >= 8):
                     raise ValueError('原生会话并发已满 / Native session capacity is full')
+                if getattr(caller, 'cowork', '') and self.b.cowork.profiles.get(caller.cowork, {}).get('typeId') == 'briefing':
+                    from .cowork_briefing import current_briefing_wake
+                    text = current_briefing_wake(text)
                 notification = {'id': key, 'requestId': '', 'widgetId': 'scheduled-tasks', 'name': '定时任务 / Scheduled Tasks',
                                 'message': text, 'wake': True, 'data': {'timerRunId': key}}
                 if caller.busy and caller.process and caller.ready:

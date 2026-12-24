@@ -39,6 +39,22 @@ class ScheduledTaskHostTests(unittest.TestCase):
     def trigger(self, key='c'*32, target='main'):
         return self.request('trigger', {'run_id':key, 'target':target, 'text':'Check progress'})
 
+    def test_old_briefing_timer_checks_are_updated_at_delivery_without_rewriting_custom_text(self):
+        from app.cowork_briefing import (BRIEFING_NETWORK_CHECK, BRIEFING_NETWORK_CHECK_ZH,
+                                         _OLD_CHECK_EN, _OLD_CHECK_ZH, current_briefing_wake)
+        self.record.cowork = 'briefing'
+        self.b.cowork = SimpleNamespace(profiles={'briefing': {'typeId': 'briefing'}})
+        for key, prefix, old, new in (
+            ('e', '[Scheduled Umeko DAILY] ', _OLD_CHECK_EN + ' After verification, run ', BRIEFING_NETWORK_CHECK + ' Run '),
+            ('f', '【定时出刊 · Umeko DAILY】', _OLD_CHECK_ZH + '验证通过后运行 ', BRIEFING_NETWORK_CHECK_ZH + '运行 '),
+        ):
+            tail = '`fetch_briefing.py --config sources.json` Keep my custom instructions.'
+            self.request('trigger', {'run_id': key * 32, 'target': 'main', 'text': prefix + old + tail})
+            delivered = self.commands[-1][1]['notification']['message']
+            self.assertEqual(delivered, prefix + new + tail)
+            self.assertEqual(current_briefing_wake(delivered), delivered)
+            self.assertEqual(current_briefing_wake(old + tail), old + tail)
+
     def test_native_receipt_is_not_model_completion_and_duplicate_is_not_resent(self):
         self.assertEqual(self.trigger()['state'], 'queued')
         self.trigger()
