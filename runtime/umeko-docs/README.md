@@ -46,4 +46,4 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 
 优先使用项目已有虚拟环境的 Python 路径；项目没有指定解释器且已安装 Windows Python Launcher 时，可用 `py -3`，例如 `py -3 -m unittest discover -s tests -v`。裸 `python` 可能命中 Microsoft Store 的应用执行别名并提示 “Python was not found”，此时改用 `py -3` 或虚拟环境路径即可。可用 `py -3 -c "import sys; print(sys.executable)"` 查看启动器实际选择的解释器。项目命令使用项目自己的 Python 环境，与 Umeko 自带的 Python 运行时分开。
 
-[数据库](database.md) · `help(topic="database")`
+[数据库](database.md) · `help(topic="database")` · 用表格和参考文档问答，管理共享资料、业务规则与查询记录。已启用时可直接使用 `widget_database`。

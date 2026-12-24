@@ -42,7 +42,7 @@ class SourceOperations:
             getattr(self, '_starter_deadlines', {}).pop(grant, None)
             self.b.private_server.data_grants.revoke(grant)
 
-    def mutate(self, action, scope, scope_id, value):
+    def mutate(self, action, scope, scope_id, value, *, completion=None):
         try:
             engine, weights = self._engine_paths()
             key = self._scope_key(scope, scope_id, create=True)
@@ -65,6 +65,8 @@ class SourceOperations:
             workdir = Path(getattr(self._current(), 'workspace', '') or self.b.store.default_workspace).resolve()
             workspace = self.scope_id(workdir)
         except (ValueError, OSError, RuntimeError) as exc:
+            if completion:
+                completion(None, exc)
             self.b.toast.emit(str(exc))
             return
 
@@ -95,6 +97,8 @@ class SourceOperations:
             self._writes -= 1
             if epoch != self._daemon_epoch:
                 self._start_end()
+                if completion:
+                    completion(None, RuntimeError("Database engine changed"))
                 return
             self._start_end(error if not self.daemon.live() else None)
             if error:
@@ -105,14 +109,23 @@ class SourceOperations:
                     'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
                     'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
                 }
-                self.b.toast.emit(messages.get(code, '数据库服务请求失败'))
+                message = messages.get(code, '数据库服务请求失败')
+                self.b.toast.emit(message)
+                if completion:
+                    completion(None, ValueError(message))
                 return
+            if action == 'add':
+                self.remember_source(scope, key, 'table', result.get('source_id'), local)
+            elif action == 'delete':
+                self.remember_source(scope, key, 'table', value)
             if grant:
                 self._build_grants[grant] = (scope, key, result.get('source_id') or value)
             self._rows.setdefault((scope, key), [])
             self._refresh(scope, key)
             self.timer.start()
             self.changed.emit()
+            if completion:
+                completion(result, None)
         self._submit(work, done)
 
     def finish_builds(self, scope, key, rows):

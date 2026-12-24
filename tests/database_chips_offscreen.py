@@ -7,7 +7,7 @@ window and backend state as the routing test.
 
 from unittest.mock import patch
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtTest import QTest
 
 
@@ -23,33 +23,22 @@ def _find_descendant(item, object_name):
     return item.findChild(QObject, object_name)
 
 
-def check_database_chips(case, backend, row, switch):
-    """Check the widened Database menu and the spreadsheet usage pill.
-
-    ``case`` is an instance of ``DatabaseWidgetOffscreenTests``.  The helper
-    closes the plugin menu while the composer chip is exercised, then opens it
-    again and returns the refreshed ``(row, switch)`` pair for the caller.
-    """
-
+def check_database_chips(case, backend, row):
+    """Check the Database menu and usage button, returning the reopened menu row."""
     english = backend.language == "en"
     menu = case._find("desktopPluginSessionMenu")
     case.assertIsNotNone(menu)
-    case.assertGreaterEqual(float(menu.property("width")), 300.0)
     quick_list = case._find("desktopPluginQuickList")
     case.assertIsNotNone(quick_list)
     case.assertGreaterEqual(int(quick_list.property("count")), 1)
     case.assertIsNotNone(row)
-    case.assertIsNotNone(switch)
-    case.assertGreaterEqual(float(row.property("width")), 280.0)
-    left = switch.mapToItem(row, switch.boundingRect().topLeft()).x()
+    case.assertIsNone(_find_descendant(row, "databaseSessionSwitch"))
     content = _find_descendant(row, "databaseMenuContent")
-    case.assertLessEqual(content.x() + content.width(), left)
-    case.assertGreaterEqual(left, -0.5)
-    case.assertLessEqual(switch.mapToItem(row, switch.boundingRect().topRight()).x(), float(row.property("width")) + 0.5)
+    case.assertLessEqual(content.x() + content.width(), row.width())
     case.assertIn("1 ready" if english else "1 项可用", case._all_text(row))
 
     # The composer is behind the popup.  Close it before adding a fixture
-    # spreadsheet and restore it after the pill transition is checked.
+    # spreadsheet and restore it after the button transition is checked.
     menu.close()
     QTest.qWait(450)
     path = backend.store.directory / "database-chip.csv"
@@ -65,36 +54,46 @@ def check_database_chips(case, backend, row, switch):
     QTest.qWait(180)
     row_attachments = case._find("composerAttachments")
     case.assertIsNotNone(row_attachments)
-    pill = _find_descendant(row_attachments, "databaseAttachmentUsagePill")
-    case.assertIsNotNone(pill)
-    case.assertTrue(bool(pill.property("visible")))
-    case.assertIn("Database" if english else "数据库", case._all_text(pill))
-    case._click(pill)
+    button = _find_descendant(row_attachments, "databaseAttachmentUsageButton")
+    case.assertIsNotNone(button)
+    case.assertTrue(bool(button.property("visible")))
+    icon = _find_descendant(row_attachments, "databaseAttachmentIcon")
+    case.assertTrue(icon.isVisible())
+    case.assertEqual(icon.property("assetName"), "file-database")
+    marked_width = button.parentItem().width()
+    case.assertNotIn("Database" if english else "数据库", case._all_text(button))
+    case._click(button)
     QTest.qWait(300)
-    usage_menu = pill.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
+    usage_menu = button.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
     case.assertIsNotNone(usage_menu)
     ordinary = case._find("useOrdinaryAttachment")
     case.assertIsNotNone(ordinary)
+    case.assertTrue(case._find("useDatabaseAttachment").property("checked"))
     case._click(ordinary)
     QTest.qWait(120)
     case.assertEqual(attachment.get("databaseUsage"), "ordinary")
-    pill = _find_descendant(row_attachments, "databaseAttachmentUsagePill")
-    case.assertIn("Ordinary file" if english else "普通附件", case._all_text(pill))
+    button = _find_descendant(row_attachments, "databaseAttachmentUsageButton")
+    case.assertNotIn("Ordinary file" if english else "普通附件", case._all_text(button))
+    case.assertFalse(_find_descendant(row_attachments, "databaseAttachmentIcon").isVisible())
+    case.assertLess(button.parentItem().width(), marked_width)
 
     # Toggle back to make this helper verify both menu entries while restoring
     # the default state for subsequent checks.  Mock native preflight so UI
     # smoke shards without a compiled helper or on long temp roots still check
     # the QML menu -> controller -> preflight wiring deterministically.
     with patch.object(backend.database, "preflight") as preflight:
-        case._click(pill)
+        QTest.mouseClick(case.window, Qt.RightButton, Qt.NoModifier,
+                         button.mapToScene(button.boundingRect().center()).toPoint())
         QTest.qWait(300)
-        usage_menu = pill.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
+        usage_menu = button.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
         database = case._find("useDatabaseAttachment")
-        case.assertIsNotNone(database)
+        case.assertTrue(case._find("useOrdinaryAttachment").property("checked"))
+        case.assertTrue(database.isVisible())
         case._click(database)
         QTest.qWait(120)
         preflight.assert_called_once()
         case.assertEqual(attachment.get("databaseUsage"), "database")
+        case.assertTrue(_find_descendant(row_attachments, "databaseAttachmentIcon").isVisible())
     backend._view.attachments = []
     backend.attachmentsChanged.emit()
     QTest.qWait(120)
@@ -102,10 +101,8 @@ def check_database_chips(case, backend, row, switch):
     case._click(case._find("desktopPluginMenuButton"))
     case._wait(lambda: case._find("openDesktopPlugin_database") is not None, "native menu row after chip check")
     new_row = case._find("openDesktopPlugin_database")
-    new_switch = _find_descendant(new_row, "databaseSessionSwitch")
-    case.assertIsNotNone(new_switch)
     QTest.qWait(450)
-    return new_row, new_switch
+    return new_row
 
 
 if __name__ == "__main__":
@@ -136,8 +133,7 @@ if __name__ == "__main__":
             self._wait(lambda: self._find("openDesktopPlugin_database"), "Database menu")
             QTest.qWait(450)
             row = self._find("openDesktopPlugin_database")
-            check_database_chips(self, backend, row, _find_descendant(row, "databaseSessionSwitch"))
+            check_database_chips(self, backend, row)
             self.assertFalse(warnings, warnings)
 
     unittest.main(defaultTest="EnglishChipTest.test_english_chips")
-

@@ -282,66 +282,79 @@ class KnowledgeOperations(QObject):
                                     workdir=workdir, workspace=workspace)
         self._submit(work, lambda result, error: self._knowledge_done(scope, key, result, error, after, error_after))
 
+    def write_material(self, scope, scope_id, kind, uid, payload, after=None, error_after=None):
+        """Use the same owner, preflight and admin routes for QML and Widget tools."""
+        try:
+            if kind not in ("document", "description", "rule") or (payload is None and not uid):
+                raise ValueError("数据库服务请求失败")
+            method = "DELETE" if payload is None else "PUT" if uid else "POST"
+            body = None
+            if payload is not None:
+                if kind == "document":
+                    path = self._local_path(payload.get("path"))
+                    self._knowledge_preflight("document-check", path)
+                    body = {"path": path}
+                    if not uid and payload.get("logical_source_id"):
+                        body["logical_source_id"] = str(payload["logical_source_id"])
+                elif kind == "rule":
+                    body = self._normalized_rule(payload)
+                else:
+                    method = "PUT"
+                    items = payload.get("items")
+                    items = items if isinstance(items, list) else [payload]
+                    body = {"items": [self._normalized_description(item) for item in items]}
+                    uid = ""  # Descriptions are upserted by table and column.
+            key = self._knowledge_key(scope, scope_id, create=True)
+            route = self._knowledge_path(scope, key, kind + "s")
+            if uid:
+                route += "/" + quote(str(uid), safe="")
+            timeout = 180 if body and kind == "document" else 30
+            def remember_document(result):
+                new_id = (result.get("id") if isinstance(result, dict) else None) or uid
+                if uid and uid != new_id:
+                    self.remember_source(scope, key, kind, uid)
+                self.remember_source(scope, key, kind, new_id, (body or {}).get("path"))
+                if after:
+                    after(result)
+
+            self._start_admin_async(scope, key, method, route, body, timeout,
+                                    after=remember_document if kind == "document" else after, error_after=error_after)
+        except (ValueError, OSError, RuntimeError) as exc:
+            if error_after:
+                error_after(exc)
+            else:
+                self.b.toast.emit(str(exc))
+
     @Slot(str, str, str)
     @Slot(str, str, str, str)
     def addDocument(self, path, scope, scope_id, logicalSourceId=None):
-        try:
-            path = self._local_path(path)
-            self._knowledge_preflight("document-check", path)
-            key = self._knowledge_key(scope, scope_id, create=True)
-            body = {"path": path}
-            if logicalSourceId:
-                body["logical_source_id"] = str(logicalSourceId)
-            self._start_admin_async(scope, key, "POST", self._knowledge_path(scope, key, "documents"), body, 180)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+        self.write_material(scope, scope_id, "document", "", dict(path=path, logical_source_id=logicalSourceId))
 
     @Slot(str, str, str, str)
     def replaceDocument(self, doc_id, path, scope, scope_id):
-        try:
-            path = self._local_path(path)
-            self._knowledge_preflight("document-check", path)
-            key = self._knowledge_key(scope, scope_id, create=True)
-            self._start_admin_async(scope, key, "PUT", self._knowledge_path(scope, key, "documents") + "/" + quote(str(doc_id), safe=""), {"path": path}, 180)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+        self.write_material(scope, scope_id, "document", doc_id, dict(path=path))
 
     @Slot(str, str, str)
     def deleteDocument(self, doc_id, scope, scope_id):
-        try:
-            key = self._knowledge_key(scope, scope_id, create=True)
-            path = self._knowledge_path(scope, key, "documents") + "/" + quote(str(doc_id), safe="")
-            self._start_admin_async(scope, key, "DELETE", path, None, 30)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
-
-    # ---- rules and descriptions -----------------------------------------
-    def _normalized_rule(self, payload):
-        item = dict(payload or {})
-        if not item.get("logical_source_id"):
-            item["logical_source_id"] = None
-        return item
+        self.write_material(scope, scope_id, "document", doc_id, None)
 
     @Slot(str, str, "QVariantMap")
     def createRule(self, scope, scope_id, payload):
-        self._rule_call("POST", scope, scope_id, payload)
+        self.write_material(scope, scope_id, "rule", "", payload)
 
     @Slot(str, str, str, "QVariantMap")
     def updateRule(self, scope, scope_id, rule_id, payload):
-        self._rule_call("PUT", scope, scope_id, payload, rule_id)
+        self.write_material(scope, scope_id, "rule", rule_id, payload)
 
     @Slot(str, str, str)
     def deleteRule(self, scope, scope_id, rule_id):
-        self._rule_call("DELETE", scope, scope_id, None, rule_id)
+        self.write_material(scope, scope_id, "rule", rule_id, None)
 
-    def _rule_call(self, method, scope, scope_id, payload, rule_id=None, after=None):
-        try:
-            key = self._knowledge_key(scope, scope_id, create=True)
-            path = self._knowledge_path(scope, key, "rules") + (("/" + quote(str(rule_id), safe="")) if rule_id else "")
-            body = self._normalized_rule(payload) if payload is not None else None
-            self._start_admin_async(scope, key, method, path, body, 30, after=after)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+    @staticmethod
+    def _normalized_rule(payload):
+        item = dict(payload or {})
+        item["logical_source_id"] = item.get("logical_source_id") or None
+        return item
 
     @staticmethod
     def _normalized_description(payload):
@@ -359,23 +372,11 @@ class KnowledgeOperations(QObject):
 
     @Slot(str, str, "QVariantMap")
     def putDescription(self, scope, scope_id, payload):
-        try:
-            items = payload.get("items") if isinstance(payload, dict) else None
-            items = items if isinstance(items, list) else [payload]
-            body = {"items": [self._normalized_description(item) for item in items]}
-            key = self._knowledge_key(scope, scope_id, create=True)
-            self._start_admin_async(scope, key, "PUT", self._knowledge_path(scope, key, "descriptions"), body, 30)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+        self.write_material(scope, scope_id, "description", "", payload)
 
     @Slot(str, str, str)
     def deleteDescription(self, scope, scope_id, item_id):
-        try:
-            key = self._knowledge_key(scope, scope_id, create=True)
-            path = self._knowledge_path(scope, key, "descriptions") + "/" + quote(str(item_id), safe="")
-            self._start_admin_async(scope, key, "DELETE", path, None, 30)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+        self.write_material(scope, scope_id, "description", item_id, None)
 
     # ---- conversion preview and commit ----------------------------------
     def _preview_headers(self, scope, key):
@@ -608,11 +609,13 @@ class KnowledgeOperations(QObject):
         return {}
 
     @Slot(str, "QVariantMap", result=str)
-    def proposalSource(self, run_id, proposal):
+    @Slot(str, "QVariantMap", "QVariantMap", result=str)
+    def proposalSource(self, run_id, proposal, row=None):
         if proposal.get("logical_source_id"):
             return proposal["logical_source_id"]
         physical = proposal.get("source_id")
-        row = self._proposal_trace(run_id)
+        if row is None:
+            row = self._proposal_trace(run_id)
         matches = set()
         if physical:
             for frame in row.get("sql_frames") or []:
@@ -636,7 +639,7 @@ class KnowledgeOperations(QObject):
         if kind == "rule":
             item["content"] = item.get("content") or item.get("desc")
             if str(item.get("title") or "").strip() and item["content"]:
-                self._rule_call("POST", scope, scope_id, item, after=accepted)
+                self.write_material(scope, scope_id, "rule", "", item, after=accepted)
         elif kind == "description":
             item["content"] = item.get("content") or item.get("description")
             item["logical_source_id"] = self.proposalSource(runId, item)

@@ -39,6 +39,33 @@ TOOLS = tuple('mcp__umeko_database__' + name for name in ('add_data_file', 'data
 INTERNAL_SERVER = 'umeko_database'
 
 
+def check_tables(database, record, tables):
+    """Use one native check per drop/send, isolating bad files only on failure."""
+    if not tables:
+        return [], []
+    try:
+        database.preflight(record, tables)
+        return [], []
+    except ValueError as error:
+        batch_error = str(error)
+
+    def message(item, error):
+        return f"{item.get('name') or Path(item['path']).name}：{error}"
+
+    if len(tables) == 1:
+        return tables, [message(tables[0], batch_error)]
+    rejected, errors = [], []
+    for item in tables:
+        try:
+            database.preflight(record, [item])
+        except ValueError as error:
+            rejected.append(item)
+            errors.append(message(item, error))
+    # Storage capacity is checked against the whole batch. A collection
+    # may be too large even when every individual file fits.
+    return (rejected, errors) if rejected else (tables, [batch_error])
+
+
 class DatabaseRequestError(RuntimeError):
     """HTTP failure preserving the engine's structured error payload."""
     def __init__(self, status, payload):
@@ -114,6 +141,8 @@ def remove_deleted_homes(root, homes, deleted, daemon=None):
                     tmp = journal.with_suffix('.tmp')
                     tmp.write_text(json.dumps(queue), encoding='utf8')
                     tmp.replace(journal)
+        if key not in retained:
+            (root / f'session-{key}.origins.json').unlink(missing_ok=True)
         folder = root / key
         if key in retained or not folder.exists() or folder.is_symlink() or folder.is_junction():
             continue
@@ -477,7 +506,10 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     changed = Signal()
     installedChanged = Signal()
     sourcesChanged = Signal()
+    historyCleared = Signal()
+    viewRequested = Signal(str, str)
     tracesChanged = Signal()
+    traceRowsReady = Signal(str, 'QVariantList')
     _completed = Signal(object, object, object)
     _restarted = Signal()
 
@@ -495,6 +527,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self._build_grants = {}
         self._starter_deadlines = {}
         self._asks = {}
+        self._trace_request = 0
         self._writes = 0
         self._closed = False
         self._daemon_epoch = 0
@@ -551,20 +584,19 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self._send(record, 'database_set_enabled', enabled=enabled)
         self.changed.emit()
 
-    def upload_documents_for_turn(self, record, items, workdir=None, workspace=None):
+    def upload_documents_for_turn(self, key, items, workdir=None, workspace=None):
         """FIFO worker transaction. Publish attachments only after the whole batch succeeds."""
         if self.b.store.data['agent'].get('safeMode'):
             raise ValueError('安全模式下数据库暂停使用。关闭安全模式后即可继续。')
-        key = record.data_qa_id
         if not key or not self.supportsDocuments:
             raise ValueError('当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。')
         endpoint = f'/admin/sessions/{key}/documents'
         uploaded = []
-        names = []
+        name = ''
         try:
             for item in items:
+                name = item.get('name') or Path(str(item.get('path') or '')).name
                 path = self._local_path(item.get('path'))
-                name = item.get('name') or Path(path).name
                 if item.get('databaseUsage') not in ('turn_ref', 'library'):
                     raise ValueError('数据库服务请求失败')
                 self._knowledge_preflight('document-check', path)
@@ -574,21 +606,25 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 doc_id = doc['id']
                 if item['databaseUsage'] == 'turn_ref':
                     self.daemon.track_document(key, doc_id)
-                uploaded.append(doc_id)
-                names.append(name)
+                uploaded.append((doc_id, name))
         except Exception as exc:
-            # Undo only this batch, preserving any existing clarification references.
-            for doc_id in reversed(uploaded):
-                try:
-                    self.daemon.request('DELETE', endpoint + '/' + doc_id, timeout=30)
-                    if (key, doc_id) in self.daemon.ephemeral:
-                        self.daemon._save_documents(self.daemon.ephemeral - {(key, doc_id)})
-                except (OSError, RuntimeError, HTTPException):
-                    self.daemon.stale |= {(key, doc_id)}
+            self.rollback_documents(key, uploaded)
             raise ValueError(f'{name}：{exc}') from exc
-        if any(item['databaseUsage'] == 'turn_ref' for item in items):
-            record.database_turn_daemon = self.daemon
-        return names
+        return uploaded
+
+    def rollback_documents(self, key, uploaded):
+        """Undo only this unsent batch, preserving earlier clarification references."""
+        for doc_id, _ in reversed(uploaded):
+            pair = (key, doc_id)
+            try:
+                self.daemon.request('DELETE', f'/admin/sessions/{key}/documents/{doc_id}', timeout=30)
+                if pair in self.daemon.ephemeral:
+                    self.daemon._save_documents(self.daemon.ephemeral - {pair})
+                self.daemon.stale -= {pair}
+            except (OSError, RuntimeError, HTTPException):
+                self.daemon.stale |= {pair}
+                if pair not in self.daemon.ephemeral:
+                    self.daemon._save_documents(self.daemon.ephemeral | {pair})
 
     def cleanup_documents(self, record):
         key = self._key(record)
@@ -740,6 +776,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         record = self._current()
         if not self._session_supported(record) or not self.installed:
             return
+        previous = self.enabled_for(record)
         record.database_enabled = enabled
         if record.id:
             self.b.store.data['sessionMeta'].setdefault(record.id, {})['databaseEnabled'] = enabled
@@ -747,6 +784,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         if not self.enabled_for(record):
             release(record)
         self._send(record, 'database_set_enabled', enabled=self.enabled_for(record))
+        plugins = getattr(self.b, '_desktop_plugins', None)
+        if previous != self.enabled_for(record) and getattr(plugins, 'widget_tools', None):
+            plugins.widget_tools.session_tools_changed(record)
         self.changed.emit()
 
     @property
@@ -815,7 +855,12 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     def _scope_key(self, scope, scope_id, create=False):
         if scope == 'session':
-            return self._key(self._current(), create)
+            record = self._current()
+            if scope_id and scope_id != self._key(record):
+                if create:
+                    raise ValueError('当前会话已切换，请重新选择资料。')
+                return ''
+            return self._key(record, create)
         if scope == 'global':
             return 'global'
         if scope == 'project':
@@ -831,6 +876,131 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             return json.loads(path.read_text('utf8'))
         except (OSError, ValueError):
             return default
+
+    def _origins_path(self, scope, key):
+        # Older engines expose only the display name after import. Keep the
+        # original location separately from engine-managed copies and indexes.
+        return self.private_root / f'{scope}-{key}.origins.json'
+
+    def remember_source(self, scope, key, kind, uid, filename=None):
+        if not uid or not re.fullmatch('[a-zA-Z0-9_-]+', key):
+            return
+        path = self._origins_path(scope, key)
+        origins = self._read(path, {})
+        if not isinstance(origins, dict):
+            origins = {}
+        ref = f'{kind}:{uid}'
+        try:
+            if filename:
+                source = Path(filename).resolve()
+                stat = source.stat()
+                origins[ref] = dict(path=str(source), size=stat.st_size, modified=stat.st_mtime_ns)
+            else:
+                origins.pop(ref, None)
+            if not origins:
+                path.unlink(missing_ok=True)
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(origins, ensure_ascii=False), 'utf8')
+            tmp.replace(path)
+        except (OSError, RuntimeError, ValueError):
+            # Losing the optional locator must not turn an accepted import into a retry.
+            return
+
+    def remember_table_import(self, record, event):
+        """MCP imports bypass the widget's addSource route. Match only a returned ID."""
+        key = self._key(record)
+        args = event.get('args')
+        if not key or not isinstance(args, dict) or not isinstance(args.get('path'), str):
+            return
+        filename = Path(args['path'])
+        if not filename.is_absolute() or filename.suffix.lower() not in TABLE_SUFFIXES:
+            return
+        result = event.get('result')
+        try:
+            if isinstance(result, str):
+                result = json.loads(result)
+            if isinstance(result, dict) and isinstance(result.get('result'), str):
+                result = json.loads(result['result'])
+        except (ValueError, RecursionError):
+            return
+        if isinstance(result, dict) and isinstance(result.get('source_id'), str):
+            self.remember_source('session', key, 'table', result['source_id'], filename)
+
+    def _source_locations(self, scope, key, kind):
+        if not key or self._scope_key(scope, key) != key:
+            return
+        rows = self.documentsFor(scope, key) if kind == 'document' else self.sourcesFor(scope, key)
+        origins = self._read(self._origins_path(scope, key), {})
+        cold = None
+        for row in rows:
+            uid = row.get('source_id')
+            if kind == 'document':
+                uid = row.get('id') or row.get('document_id') or row.get('doc_id')
+            origin = origins.get(f'{kind}:{uid}', {}) if isinstance(origins, dict) else {}
+            if not isinstance(origin, dict):
+                origin = {}
+            raw = (origin.get('path') or row.get('original_path') or row.get('source_path')
+                   or row.get('file_path') or row.get('path') or row.get('file'))
+            if kind == 'table' and self.daemon.live() and not (isinstance(raw, str) and Path(raw).is_absolute()):
+                if cold is None:
+                    cold = {r.get('source_id'): r for r in self._cold(scope, key)}
+                cached = cold.get(uid, {})
+                raw = cached.get('original_path') or cached.get('source_path') or cached.get('path')
+            if uid and isinstance(raw, str) and Path(raw).is_absolute():
+                yield uid, Path(raw), origin
+
+    def existing_document(self, filename):
+        try:
+            location = Path(filename).resolve(strict=True)
+            stat = location.stat()
+            for scope, key in (('session', self.sessionId), ('project', self.workspaceScopeId), ('global', 'global')):
+                for _, path, origin in self._source_locations(scope, key, 'document'):
+                    if (path == location and origin.get('size', stat.st_size) == stat.st_size
+                            and origin.get('modified', stat.st_mtime_ns) == stat.st_mtime_ns):
+                        return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return False
+
+    def _source_file(self, scope, key, kind, uid):
+        if kind in ('table', 'document'):
+            for identifier, path, _ in self._source_locations(scope, key, kind):
+                if identifier != uid:
+                    continue
+                try:
+                    if path.is_file() and not path.resolve().is_relative_to(self.private_root.resolve()):
+                        return path
+                except (OSError, RuntimeError, ValueError):
+                    pass
+        return None
+
+    def _reveal_file(self, path):
+        from .plugin_file_actions import reveal_file
+        try:
+            if path and reveal_file(path):
+                return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        self.b.toast.emit("无法定位原文件，请检查文件是否已移动或重新添加资料。")
+        return False
+
+    @Slot(str, str, str, str, result=bool)
+    def revealSource(self, scope, key, kind, uid):
+        return self._reveal_file(self._source_file(scope, key, kind, uid))
+
+    @Slot(str, str, str, str, result='QVariantMap')
+    def previewSource(self, scope, key, kind, uid):
+        from .document_preview import document_kind
+        path = self._source_file(scope, key, kind, uid)
+        if path:
+            suffix = path.suffix.lower()
+            preview = document_kind(path, suffix[1:] if suffix in ('.xlsx', '.pdf') else 'file')
+            if preview and (preview != 'pdf' or self.b.webviewAvailable):
+                return dict(path=str(path), kind=preview)
+        self._reveal_file(path)
+        return {}
 
     def _cold(self, scope, key):
         doc = self._read(self.daemon.home / 'bridge.json', {})
@@ -883,11 +1053,11 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         if key:
             self._refresh('session', key)
 
-    def _refresh(self, scope, key):
+    def _refresh(self, scope, key, *, tables_only=False):
         pair = (scope, key)
         if not key or pair in self._pending or not self.daemon.live():
             return
-        if self.supportsDocuments or self.supportsKnowledge:
+        if not tables_only and (self.supportsDocuments or self.supportsKnowledge):
             self._refresh_knowledge(scope, key)
         epoch = self._daemon_epoch
         self._pending.add(pair)
@@ -905,6 +1075,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             rows = [self._normalize_source(row) for row in rows if isinstance(row, dict)]
             self._rows[pair] = rows
             self.finish_builds(scope, key, rows)
+            if tables_only and self._building(old or []) and not self._building(rows) and self.supportsKnowledge:
+                # A changed schema can invalidate field descriptions.
+                self._refresh_knowledge(scope, key)
             if self._building(rows):
                 self.timer.start()
             if rows != old:
@@ -924,8 +1097,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             active.clear()
         if not active:
             self.timer.stop()
+        # Waiting for starter questions does not change library documents
+        # or rules. Avoid two extra admin calls per scope on every timer tick.
         for scope, key in active:
-            self._refresh(scope, key)
+            if (scope, key) in self._rows:
+                self._refresh(scope, key, tables_only=True)
+            else:
+                self._refresh(scope, key)
 
     @Slot(str, str, result='QVariantList')
     def sourcesFor(self, scope, scope_id):
@@ -1122,13 +1300,15 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         return rows.get('items', []) if isinstance(rows, dict) else rows if isinstance(rows, list) else []
 
     def _cold_history(self, record):
+        return self._read_history(self._key(record))
+
+    def _read_history(self, key):
         """Read v0.3.0 engine history without waking the daemon.
 
         The promoted bridge stores one JSON object per line in
         ``shared/history/<session-id>.jsonl`` and returns newest-first pages
         from the admin endpoint.  A cold UI follows the same ordering.
         """
-        key = self._key(record)
         if not key:
             return []
         path = self.daemon.home / 'history' / (key + '.jsonl')
@@ -1181,6 +1361,53 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         rows = self._traces(self._trace_path(record))
         return self._reconcile(rows, [] if self.daemon.live() else self._cold_history(record))
 
+    @Property(str, notify=changed)
+    def traceSession(self):
+        # A new chat has no engine session ID until its first database write.
+        return getattr(self._current(), 'key', '')
+
+    @Slot(result=bool)
+    def clearHistory(self):
+        record = self._current()
+        if not record:
+            return False
+        # Only the two logs belong to this action. Leave exports, indexes,
+        # saved rules and the chat transcript alone.
+        key = self._key(record)
+        record.database_history_epoch = getattr(record, 'database_history_epoch', 0) + 1
+        self._trace_request += 1
+        try:
+            if key:
+                (self.daemon.home / 'history' / (key + '.jsonl')).unlink(missing_ok=True)
+            self._trace_path(record).unlink(missing_ok=True)
+        except OSError:
+            self.b.toast.emit("无法清空查询记录，请稍后重试。")
+            self.tracesChanged.emit()
+            return False
+        self.historyCleared.emit()
+        self.tracesChanged.emit()
+        return True
+
+    @Slot()
+    def loadTraceRows(self):
+        record = self._current()
+        if not record:
+            return
+        self._trace_request += 1
+        request = self._trace_request
+        session = self.traceSession
+        path = self._trace_path(record)
+        cold_key = '' if self.daemon.live() else self._key(record)
+
+        def read():
+            return self._reconcile(self._traces(path), self._read_history(cold_key))
+
+        def done(rows, error):
+            if request == self._trace_request and record is self._current():
+                self.traceRowsReady.emit(session, rows or [])
+
+        self._submit(read, done)
+
     def _merge(self, record, incoming):
         path = self._trace_path(record)
         rows = self._reconcile(self._traces(path), incoming)
@@ -1192,7 +1419,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
             self.b.store.save()
             self.changed.emit()
-        self.tracesChanged.emit()
+        if record is self._current():
+            self.tracesChanged.emit()
 
     def _capture(self, record, event):
         key = (record.key, event['id'])
@@ -1230,6 +1458,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         if not key or not self.daemon.live():
             return
         generation = getattr(record, 'data_generation', None)
+        epoch = getattr(record, 'database_history_epoch', 0)
         def fetch():
             rows = []
             while True:
@@ -1239,7 +1468,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 if not items or len(rows) >= page['total']:
                     return rows
         def done(rows, error):
-            if rows and generation == getattr(record, 'data_generation', None):
+            if (rows and generation == getattr(record, 'data_generation', None)
+                    and epoch == getattr(record, 'database_history_epoch', 0)):
                 self._merge(record, rows)
         self._submit(fetch, done)
 

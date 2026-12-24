@@ -399,6 +399,7 @@ jobs:
           .venv/Scripts/python.exe tests/database_ui_offscreen.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe tests/database_chips_offscreen.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe tests/database_materials_offscreen.py
       - name: Verify long paths, native argv and running-tool layout
         shell: pwsh

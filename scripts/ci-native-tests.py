@@ -15,6 +15,8 @@ COMMON = [
     'tests.test_database',
     'tests.test_database_gateway',
     'tests.test_database_sources',
+    'tests.test_database_widget',
+    'tests.test_database_attachments',
     'tests.test_database_xls',
     'tests.test_database_documents',
     'tests.test_database_handshake',

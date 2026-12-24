@@ -73,12 +73,12 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertTrue(manager.openPage("database"))
         self.assertEqual(manager._page, "database")
 
-    def test_menu_keeps_database_switch_hit_target_isolated(self):
+    def test_database_switch_belongs_to_the_pane_only(self):
         menu = (ROOT / "app/qml/DesktopPluginMenu.qml").read_text(encoding="utf-8")
-        self.assertIn('entry.databaseEntry ? "databaseSessionSwitch"', menu)
-        self.assertIn("onToggled: backend.database.setSessionEnabled(checked)", menu)
-        self.assertIn('anchors.right: databaseSwitch.left', menu)
-        self.assertIn('backend.config.agent.safeMode', menu)
+        self.assertNotIn("setSessionEnabled", menu)
+        pane = (ROOT / "app/qml/DatabasePane.qml").read_text(encoding="utf-8")
+        self.assertIn("databasePaneSessionSwitch", pane)
+        self.assertIn("!backend.config.agent.safeMode", pane)
 
     def test_database_mode_is_wired_into_web_pane(self):
         pane = (ROOT / "app/qml/WebPane.qml").read_text(encoding="utf-8")
@@ -247,7 +247,11 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         manager.changed.emit()
         manager.assetsChanged.emit()
         self._wait(lambda: self._find("databaseDefaultSwitch").isVisible(), "installed")
-        self.assertEqual(self._find("databaseQuickStartPrimary").property("text"), "添加表格")
+        self.assertEqual(self._find("databaseOpenLibrary").property("text"), "打开侧栏")
+        for old in ("databaseQuickStart", "databaseGlobalDropArea",
+                    "databaseProjectSelector", "databaseSettingsDropArea", "databaseSettingsProjectDropArea",
+                    "databaseProjectAddButton", "databaseGlobalAddButton", "databaseMaterialMenu"):
+            self.assertIsNone(settings.findChild(QObject, old), old)
         local = str(profile / "local")
         b.store.data["projects"] = [{"id": "local", "name": "Local", "path": local}]
         with patch.object(b.database, "_remote_workspace", side_effect=lambda path: path != local):
@@ -255,21 +259,10 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             b.workspaceChanged.emit()
             self.assertEqual(b.database.workspaceScopeId, "")
             self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
-            self.assertEqual(settings.property("projectId"), b.database.projects[0]["id"])
-            self.assertEqual(self._find("databaseProjectSelector").property("currentIndex"), 0)
         b.database.changed.emit()
         b.workspaceChanged.emit()
-        active, second = b.database.projects
+        active = b.database.projects[0]
         self.assertEqual(active["id"], b.database.workspaceScopeId)
-        picker = self._find("databaseProjectSelector")
-        picker.forceActiveFocus()
-        QTest.keyClick(window, Qt.Key_Down)
-        self.assertEqual(settings.property("projectId"), second["id"])
-        b.database.changed.emit()
-        self.assertEqual(settings.property("projectId"), second["id"])
-        self.assertEqual(picker.property("currentIndex"), 1)
-        b.workspaceChanged.emit()
-        self.assertEqual(settings.property("projectId"), active["id"])
         toggle = self._find("databaseDefaultSwitch")
         QTest.qWait(450)
         self.assertTrue(toggle.property("checked"))
@@ -288,106 +281,31 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         b.database.sourcesChanged.emit()
         b.database.changed.emit()
 
-        def source_cards(container):
-            def find_card(name):
-                stack = [container]
-                while stack:
-                    item = stack.pop()
-                    if item.objectName() == name:
-                        return item
-                    stack.extend(item.childItems())
-                self.fail(name)
-
-            QTest.qWait(350)
-            ready = find_card("databaseSource_global_sales")
-            learning = find_card("databaseSource_project_orders")
-            self.assertTrue(ready.isVisible() and learning.isVisible())
-            self.assertTrue({"sales.xlsx", "已就绪"}.issubset(self._all_text(ready)))
-            self.assertTrue({"orders.csv", "学习中 45%"}.issubset(self._all_text(learning)))
-            progress = learning.findChild(QObject, "databaseSourceProgress")
-            self.assertTrue(progress.isVisible() and progress.width() > 0)
-            self.assertAlmostEqual(progress.property("value"), 0.45)
-            return ready
-
         def inside(parent, item):
             left = item.mapToItem(parent, QPointF(0, 0)).x()
             self.assertGreaterEqual(left, -0.5)
             self.assertLessEqual(left + item.width(), parent.width() + 0.5)
 
-        def reveal(item):
-            ancestor = item.parentItem()
-            while ancestor:
-                if ancestor.property("contentY") is not None:
-                    y = item.mapToItem(ancestor, QPointF(0, 0)).y() + ancestor.property("contentY")
-                    limit = ancestor.property("contentHeight") - ancestor.height()
-                    ancestor.setProperty("contentY", max(0, min(limit, y - ancestor.height() / 2)))
-                    QTest.qWait(100)
-                    break
-                ancestor = ancestor.parentItem()
-
-        card = source_cards(settings)
-        self.assertIn("用自己的表格回答问题", self._all_text(settings))
-        self.assertIn("试试这样问", self._all_text(card))
-        self.assertIn("销售总额是多少？", self._all_text(card))
-        self.assertNotIn("按月汇总", self._all_text(card))
+        self.assertNotIn("sales.xlsx", self._all_text(settings))
+        self.assertNotIn("orders.csv", self._all_text(settings))
         loader = self._find("databaseTabLoader")
         normal_width = loader.width()
         b.setLanguage("en")
         loader.setWidth(350)
         QTest.qWait(400)
         self.assertAlmostEqual(settings.width(), 350, delta=1)
-        inside(settings, picker)
-        add = self._find("databaseProjectAddButton")
-        for scope in ("Global", "Project"):
-            heading = self._find(f"database{scope}Heading")
-            button = self._find(f"database{scope}AddButton")
-            self.assertEqual(heading.property("text"), f"{scope} data sources")
-            self.assertEqual(button.property("text"), "Add spreadsheet")
-            for control in (heading, button):
-                self.assertTrue(control.isVisible())
-                inside(settings, control)
-                self.assertGreaterEqual(control.width() + 0.5, control.implicitWidth())
-        self.assertFalse(picker.mapRectToItem(settings, picker.boundingRect()).intersects(
-            add.mapRectToItem(settings, add.boundingRect())))
-        more = card.findChild(QObject, "databaseRowMore")
-        self.assertTrue(more.isVisible())
-        inside(card, more)
-        self.assertFalse(card.findChild(QObject, "databaseRowDelete").isVisible())
-        reveal(more)
-        self._click(more)
-        menu = card.findChild(QObject, "databaseRowMoreMenu")
-        self._wait(lambda: menu.property("opened"), "source overflow menu")
-        for action_name in ("databaseMenuRebuild", "databaseMenuDelete"):
-            action = self._find(action_name)
-            self.assertTrue(action.isVisible())
-            self.assertGreaterEqual(action.width() + 0.5, action.implicitWidth())
-        self.assertGreaterEqual(menu.property("width"), menu.property("widestAction") + 12)
-        menu.close()
+        for name in ("databaseDefaultSwitch", "databaseManageComponents", "databaseOpenLibrary", "databaseEngineStatus"):
+            control = self._find(name)
+            self.assertTrue(control.isVisible(), name)
+            inside(settings, control)
         loader.setWidth(normal_width)
         b.setLanguage("zh")
         QTest.qWait(350)
-        reveal(card)
-        preview("database-zh-installed-sources")
-        with patch.object(b.database, "rebuildSource") as rebuild:
-            self._click(card.findChild(QObject, "databaseRowRebuild"))
-            rebuild.assert_called_once_with("sales", "global", "global")
-        self._click(card.findChild(QObject, "databaseRowDelete"))
-        popup = next(p for p in settings.findChildren(QObject, "databaseDeleteDialog") if p.property("visible"))
-        self._wait(lambda: popup.property("opened") and not popup.property("animating"), "popup")
-        self.assertAlmostEqual(popup.property("x") + popup.property("width") / 2, window.width() / 2, delta=1)
-        self.assertAlmostEqual(popup.property("y") + popup.property("height") / 2, window.height() / 2, delta=1)
-        preview("database-zh-delete-popup")
-        with patch.object(b.database, "deleteSource") as delete:
-            self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
-            delete.assert_called_once_with("sales", "global", "global")
-        QTest.qWait(400)
+        preview("database-zh-installed-settings")
         prompt = self._find("promptInput")
         prompt.setProperty("text", "existing draft")
-        chat = self._find("databaseQuickStartPrimary")
-        self.assertEqual(chat.property("text"), "去对话提问")
-        reveal(chat)
-        self._click(chat)
-        self._wait(lambda: self._find("databasePaneSessionSwitch"), "guide to chat")
+        self._click(self._find("databaseOpenLibrary"))
+        self._wait(lambda: self._find("databasePaneSessionSwitch"), "settings to library")
         self.assertEqual(window.property("page"), "chat")
         self.assertEqual(prompt.property("text"), "existing draft")
         QTest.qWait(450)
@@ -398,31 +316,79 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self._click(self._find("desktopPluginMenuButton"))
         self._wait(lambda: self._find("openDesktopPlugin_database"), "native menu row")
         row = self._find("openDesktopPlugin_database")
-        switch = next(child for child in row.childItems() if child.objectName() == "databaseSessionSwitch")
         QTest.qWait(450)
         from tests.database_chips_offscreen import check_database_chips
-        row, switch = check_database_chips(self, b, row, switch)
-        self._click(switch)
-        self.assertFalse(b.database.sessionEnabled)
-        self.assertTrue(self._find("desktopPluginLauncher").property("popupVisible"))
-        self.assertNotEqual(b.desktopPlugins.page.get("id"), "database")
-        self._click(row, 32)
+        row = check_database_chips(self, b, row)
+        # The entire menu row now toggles the pane, even where the switch used to be.
+        self._click(row, row.width() - 24)
         self.assertEqual(b.desktopPlugins.page.get("id"), "database")
-        self.assertFalse(b.database.sessionEnabled)
+        self.assertTrue(b.database.sessionEnabled)
         self._wait(lambda: self._find("databasePaneSessionSwitch"), "pane")
         QTest.qWait(450)
         self._click(self._find("databasePaneSessionSwitch"))
+        self.assertFalse(b.database.sessionEnabled)
+        self.assertEqual(b.desktopPlugins.page.get("id"), "database")
+        self._click(self._find("databasePaneSessionSwitch"))
         self.assertTrue(b.database.sessionEnabled)
         pane = self._find("databasePane")
-        ready = source_cards(pane)
         from tests.database_chips_offscreen import _find_descendant
-        starter = _find_descendant(ready, "databaseStarter_0")
-        reveal(starter)
-        with patch.object(b, "_send") as send:
-            self._click(starter)
-            self._wait(lambda: prompt.property("text") == "销售总额是多少？", "starter fills composer")
-            self.assertEqual(b._view.staged_starter, ("销售总额是多少？", "sales", "global"))
-            self.assertTrue(prompt.hasActiveFocus())
+        tools = b.desktopPlugins.widget_tools
+        self.assertIn("widget_database", [t["name"] for t in tools.active(b._view)])
+        docs = b.desktopPlugins.bridge.execute("widgets.docs", {"id": "database"}, b._view, None)
+        self.assertIn("widget_database", docs["directTools"])
+        def use_tool(**args):
+            results = []
+            err = tools.call(b._view, {"name": "widget_database", "arguments": args}, results.append)
+            self.assertIsNone(err, err)
+            self._wait(lambda: results, str(args))
+            self.assertTrue(results[0]["ok"], results)
+            return results[0]["result"]
+        listing = use_tool(action="library")
+        self.assertEqual({r["id"] for r in listing["items"]}, {"sales", "orders"})
+        use_tool(action="show", section="history")
+        self.assertEqual(pane.property("tab"), 1)
+        use_tool(action="show", section="library")
+        self.assertEqual(pane.property("tab"), 0)
+        self._wait(lambda: self._find("databaseLibrary_global_table_sales"), "compact source list")
+        ready = self._find("databaseLibrary_global_table_sales")
+        self.assertLessEqual(ready.height(), 32)
+        learning = self._find("databaseLibrary_project_table_orders")
+        self.assertIn("学习中 45%", self._all_text(learning))
+        self.assertIn("sales.xlsx", self._all_text(ready))
+        self.assertTrue(self._find("databaseGlobalAddButton").isEnabled())
+
+        def context():
+            QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, ready.mapToScene(ready.boundingRect().center()).toPoint())
+            menu = self._find("databaseSourceMenu")
+            self._wait(lambda: menu.property("opened"), "global source menu")
+            for name in ("databaseMenuRebuild", "databaseMenuDelete"):
+                action = self._find(name)
+                self.assertTrue(action.isVisible())
+                self.assertGreaterEqual(action.width() + 0.5, action.implicitWidth())
+            self.assertGreaterEqual(menu.property("width"), menu.property("widestAction") + 12)
+            return menu
+
+        with patch.object(b.database, "rebuildSource") as rebuild:
+            menu = context()
+            self._click(self._find("databaseMenuRebuild"))
+            rebuild.assert_called_once_with("sales", "global", "global")
+        self._wait(lambda: not menu.property("visible"), "menu closed")
+        context()
+        self._click(self._find("databaseMenuDelete"))
+        popup = self._find("databaseDeleteDialog")
+        self._wait(lambda: popup.property("opened") and not popup.property("animating"), "popup")
+        self.assertAlmostEqual(popup.property("x") + popup.property("width") / 2, window.width() / 2, delta=1)
+        self.assertAlmostEqual(popup.property("y") + popup.property("height") / 2, window.height() / 2, delta=1)
+        preview("database-zh-delete-popup")
+        with patch.object(b.database, "deleteSource") as delete:
+            self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
+            delete.assert_called_once_with("sales", "global", "global")
+        QTest.qWait(400)
+        self.assertIsNone(_find_descendant(pane, "databaseStarter_0"))
+        self.assertNotIn("查看表结构", self._all_text(pane))
+        with patch.object(b.database, "previewSource", return_value={}) as show, patch.object(b, "_send") as send:
+            self._click(ready)
+            show.assert_called_once_with("global", "global", "table", "sales")
             send.assert_not_called()
         self.assertTrue({"当前会话", "当前项目", "全局", "资料库", "查询记录"}.issubset(self._all_text(pane)))
         self._click(self._find("databaseTab_1"))
@@ -436,8 +402,25 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             badge = self._find("databaseBadge_" + status)
             expression = QQmlExpression(QQmlEngine.contextForObject(badge), badge, "Theme." + token)
             self.assertEqual(badge.property("color"), expression.evaluate()[0])
-        # v0.4 history cards keep document evidence while suppressing SQL-only
-        # controls for a pure-document answer.
+        trace_list = self._find("databaseTraceList")
+
+        def open_trace(run_id):
+            self._wait(lambda: self._find("databaseTraceRow_" + run_id), "query list row " + run_id)
+            row = self._find("databaseTraceRow_" + run_id)
+            self.assertTrue(trace_list.isVisible())
+            self.assertLess(row.height(), 80)
+            self.assertIsNone(self._find("databaseTraceMeta"))
+            self.assertIsNone(self._find("databaseProposalCard"))
+            self._click(row)
+            self._wait(lambda: self._find("databaseTraceCard_" + run_id), "query detail " + run_id)
+            self.assertFalse(trace_list.isVisible())
+            return self._find("databaseTraceCard_" + run_id)
+
+        def back_to_log():
+            self._click(self._find("databaseTraceBack"))
+            self._wait(lambda: trace_list.isVisible() and not self._find("databaseTraceBack"), "back to log")
+
+        # A document detail shows citations without SQL controls.
         b.database.handle_event(b._view, dict(
             type="database_trace", phase="end", id="pure-doc",
             result={"status": "ok", "mode": "documents",
@@ -450,8 +433,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
                                    "path": "/tmp/doc_2.pdf", "quote": "报销周期为 15 日。",
                                    "verbatim": True, "page_start": 3, "accessible": True}],
                     "applied_rules": [{"title": "退货规则", "scope": "project"}]}))
-        self._wait(lambda: self._find("databaseTraceCard_pure-doc"), "pure document history card")
-        pure_card = self._find("databaseTraceCard_pure-doc")
+        pure_card = open_trace("pure-doc")
         pure_visible_texts = []
         stack = [pure_card]
         while stack:
@@ -468,50 +450,26 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         pure_actions = pure_card.findChild(QObject, "databaseTraceActions")
         self.assertFalse(pure_meta.isVisible())
         self.assertFalse(pure_actions.isVisible())
+        back_to_log()
         b.database.handle_event(b._view, dict(
             type="database_trace", phase="end", id="proposal-doc",
             result={"status": "ok", "mode": "documents",
                     "answer_preview": "建议补充这条规则。",
                     "rule_proposal": {"desc": "统计收入时排除已退款订单。",
                                       "triggers": ["收入", "退款"]}}))
-        def visible_proposal():
-            stack = [window.contentItem()]
-            while stack:
-                item = stack.pop()
-                if item.objectName() == "databaseProposalCard" and item.isVisible():
-                    return item
-                stack.extend(item.childItems())
-            return None
-        self._wait(lambda: visible_proposal() is not None, "proposal card")
-        proposal = visible_proposal()
-        self.assertTrue(proposal.isVisible())
-        self.assertTrue(proposal.findChild(QObject, "databaseProposalAccept").isVisible())
-        self.assertTrue(proposal.findChild(QObject, "databaseProposalDismiss").isVisible())
+        proposal_detail = open_trace("proposal-doc")
+        self.assertIsNone(_find_descendant(proposal_detail, "databaseProposalCard"))
+        back_to_log()
         b.database.handle_event(b._view, dict(
             type="database_trace", phase="end", id="mixed", timestamp=2000000000000,
             result=dict(mode="mixed", sql="SELECT 1", row_count=1, csv_path=str(profile / "sales.csv"),
                         citations=[dict(display_name="notes.md", quote="one", accessible=False)],
                         rule_proposal=dict(desc="按销售额降序排列。", triggers=["排序"]),
                         status="success")))
-        self._wait(lambda: self._find("databaseTraceCard_mixed"), "mixed history")
-        mixed_card = self._find("databaseTraceCard_mixed")
-        def find_in(root_item, name):
-            stack = [root_item]
-            while stack:
-                node = stack.pop()
-                if node.objectName() == name:
-                    return node
-                stack.extend(node.childItems())
-            return None
-        self._wait(lambda: find_in(mixed_card, "databaseProposalCard") is not None, "mixed proposal card")
-        mixed_actions = find_in(mixed_card, "databaseTraceActions")
-        mixed_proposal = find_in(mixed_card, "databaseProposalCard")
-        self.assertIsNotNone(mixed_actions)
-        self.assertIsNotNone(mixed_proposal)
-        self.assertTrue(mixed_actions.isVisible() and mixed_proposal.isVisible())
-        act_rect = mixed_actions.mapRectToItem(mixed_card, mixed_actions.boundingRect())
-        prop_rect = mixed_proposal.mapRectToItem(mixed_card, mixed_proposal.boundingRect())
-        self.assertGreaterEqual(prop_rect.top(), act_rect.bottom() - 0.5, (act_rect, prop_rect))
+        mixed_card = open_trace("mixed")
+        find_in = _find_descendant
+        self.assertIsNone(find_in(mixed_card, "databaseProposalCard"))
+        self.assertTrue(find_in(mixed_card, "databaseTraceActions").isVisible())
         # Narrow English Query log card must never overlap row/duration meta with action buttons.
         prev_w = window.width()
         b.setLanguage("en")
@@ -548,32 +506,71 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         for i in range(len(rects)):
             for j in range(i + 1, len(rects)):
                 self.assertFalse(rects[i].intersects(rects[j]))
+        # Exercise the available actions on the mixed query detail.
+        for width in (320, 350, 420):
+            pane.setWidth(width)
+            QTest.qWait(80)
+            mixed_card = self._find("databaseTraceCard_mixed")
+            section = find_in(mixed_card, "databaseTraceActions")
+            bounds = []
+            for suffix in ("CopySql", "OpenCsv", "OpenFolder"):
+                button = find_in(section, "databaseTrace" + suffix)
+                self.assertTrue(button.isVisible())
+                inside(section, button)
+                inside(mixed_card, button)
+                rect = button.mapRectToItem(mixed_card, button.boundingRect())
+                self.assertFalse(any(rect.intersects(other) for other in bounds), (width, rect, bounds))
+                bounds.append(rect)
+
+        # Navigation and incoming results must keep the selected query.
+        b.database.changed.emit()
+        self.application.processEvents()
+        self.assertIs(self._find("databaseTraceCard_mixed"), mixed_card)
+        previous = trace_list.property("count")
+        b.database._merge(b._view, [dict(run_id=f"older-{i}", timestamp=1000000000000 + i,
+                                       status="success", sql="SELECT 1") for i in range(100)])
+        self._wait(lambda: trace_list.property("count") == previous + 100, "history delivery")
+        self.assertIs(self._find("databaseTraceCard_mixed"), mixed_card)
+        back_to_log()
+        trace_list.positionViewAtEnd()
+        self._wait(lambda: self._find("databaseTraceRow_older-0"), "last row")
+        QTest.qWait(100)
+        scroll_y = trace_list.property("contentY")
+        self.assertGreater(scroll_y, 0)
+        open_trace("older-0")
+        back_to_log()
+        self.assertAlmostEqual(trace_list.property("contentY"), scroll_y, delta=1)
+        trace_list.positionViewAtBeginning()
+        self._wait(lambda: self._find("databaseTraceRow_mixed"), "first row")
+        mixed_card = open_trace("mixed")
+        self.assertIsNone(find_in(mixed_card, "databaseProposalCard"))
+        back_to_log()
+        previous = trace_list.property("count")
+        self._click(self._find("databaseClearHistory"))
+        QTest.qWait(420)
+        self._click(self._find("databaseClearCancel"))
+        QTest.qWait(420)
+        self.assertEqual(trace_list.property("count"), previous)
+        self._click(self._find("databaseClearHistory"))
+        QTest.qWait(420)
+        self._click(self._find("databaseClearConfirm"))
+        self._wait(lambda: trace_list.property("count") == 0, "history cleared")
+        self.assertTrue(self._find("databaseLibrary_global_table_sales"))
         b.setLanguage("zh")
         window.setWidth(prev_w)
         QTest.qWait(250)
-        self._click(self._find("closeDatabasePaneButton"))
         self.assertTrue(b.database.sessionEnabled)
         self.assertTrue(b.database.firstQuerySucceeded)
-        window.settings(15)
-        self._wait(lambda: self._find("databaseQuickStartReopen") and self._find("databaseQuickStartReopen").isVisible(), "collapsed guide")
+        previous = prompt.property("text")
+        self._click(self._find("databasePaneSettingsButton"))
+        self._wait(lambda: self._find("databaseOpenLibrary"), "database settings from history")
         QTest.qWait(350)
-        self.assertFalse(self._find("databaseQuickStart").isVisible())
-        reopen = self._find("databaseQuickStartReopen")
-        reveal(reopen)
-        self._click(reopen)
-        self._wait(lambda: self._find("databaseQuickStart").isVisible(), "reopened guide")
-        # Returning through a Settings starter also opens the pane.
-        card = source_cards(self._find("databaseSettings"))
-        second_starter = _find_descendant(card, "databaseStarter_1")
-        reveal(second_starter)
-        self._click(second_starter)
+        self.assertIsNone(self._find("databaseQuickStart"))
+        self._click(self._find("databaseOpenLibrary"))
         self._wait(lambda: window.property("page") == "chat" and
-                   b.desktopPlugins.page.get("id") == "database", "settings starter")
-        self.assertEqual(prompt.property("text"), "销量最高的是？")
-        self.assertEqual(b._view.staged_starter, ("销量最高的是？", "sales", "global"))
-        b.setDraft("  销量最高的是？ ")
-        self.assertIsNotNone(b._view.staged_starter)
-        b.setDraft("新问题")
+                   b.desktopPlugins.page.get("id") == "database" and self._find("databasePane").property("tab") == 0,
+                   "settings returns to library")
+        self.assertEqual(prompt.property("text"), previous)
         self.assertIsNone(b._view.staged_starter)
         # Exercise the three real document menu actions on the same composer.
         doc = profile / "reference.md"
@@ -588,19 +585,35 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             b.attachmentsChanged.emit()
             QTest.qWait(400)
             chips = self._find("composerAttachments")
-            for name, label, usage in (("useTurnReferenceAttachment", "普通附件", "turn_ref"),
-                                       ("useLibraryDocumentAttachment", "本次参考", "library"),
-                                       ("useOrdinaryAttachment", "入库", "ordinary")):
-                pill = _find_descendant(chips, "databaseAttachmentUsagePill")
-                self.assertIn(label, self._all_text(pill))
-                self._click(pill)
+            actions = {"ordinary": "useOrdinaryAttachment", "turn_ref": "useTurnReferenceAttachment",
+                       "library": "useLibraryDocumentAttachment"}
+            for usage in ("turn_ref", "library", "ordinary"):
+                name = actions[usage]
+                button = _find_descendant(chips, "databaseAttachmentUsageButton")
+                icon = _find_descendant(chips, "databaseAttachmentIcon")
+                self.assertEqual(icon.isVisible(), attachment["databaseUsage"] != "ordinary")
+                self._click(button)
                 QTest.qWait(350)
+                self.assertTrue(self._find(actions[attachment["databaseUsage"]]).property("checked"))
                 action = self._find(name)
                 self.assertTrue(action.isVisible() and action.isEnabled(), name)
                 self._click(action)
                 QTest.qWait(330)
                 self.assertEqual(attachment["databaseUsage"], usage)
             self.assertEqual(preflight.call_count, 2)
+            # The user can still undo an explicitly indexed attachment after
+            # turning off the database. No reindexing is needed for this.
+            self.assertTrue(b.setAttachmentDatabaseUsage("reference", "turn_ref"))
+            b.database.setSessionEnabled(False)
+            QTest.qWait(200)
+            button = _find_descendant(chips, "databaseAttachmentUsageButton")
+            self.assertTrue(button.isVisible())
+            self._click(button)
+            QTest.qWait(300)
+            self.assertFalse(self._find("useLibraryDocumentAttachment").isEnabled())
+            self._click(self._find("useOrdinaryAttachment"))
+            self.assertEqual(attachment["databaseUsage"], "ordinary")
+            self.assertEqual(preflight.call_count, 3)
         self.assertFalse(warnings, warnings)
 
 

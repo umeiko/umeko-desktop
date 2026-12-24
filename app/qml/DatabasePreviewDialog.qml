@@ -77,7 +77,8 @@ PidPopup {
             wrapMode: Text.Wrap
             font.pixelSize: Theme.font(12)
         }
-        ComboBox {
+        Picker {
+            plainText: true
             id: source
             visible: root.needsSource
             Layout.fillWidth: true

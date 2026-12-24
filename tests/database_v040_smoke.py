@@ -100,9 +100,10 @@ def exercise(db, root, chat, key, workdir, workspace):
     def admin(method, suffix, **body):
         return db._admin_work('session', key, method, base + suffix, body, timeout=180, workdir=workdir, workspace=workspace)
 
-    names = db.upload_documents_for_turn(db.b._view, [
+    uploaded = db.upload_documents_for_turn(key, [
         dict(path=str(root / 'travel.docx'), databaseUsage='library'),
         dict(path=str(root / 'guide.pdf'), databaseUsage='turn_ref')], workdir, workspace)
+    names = [name for _, name in uploaded]
     assert names == ['travel.docx', 'guide.pdf']
     assert db.supportsKnowledgePreview and not db.engineVersionMismatch, daemon.health_info
     preview = admin('POST', '/knowledge/convert-preview', path=str(root / 'rules.json'), kind='rules')
@@ -117,6 +118,7 @@ def exercise(db, root, chat, key, workdir, workspace):
     library = admin('GET', '/library')['documents']
     chat.doc = next(doc['id'] for doc in library if doc['display_name'] == names[0])
     pdf = next(doc['id'] for doc in library if doc['display_name'] == names[1])
+    assert [doc_id for doc_id, _ in uploaded] == [chat.doc, pdf]
     assert (key, pdf) in daemon.ephemeral
     try:
         admin('POST', '/documents', path=str(root / 'scan.pdf'))

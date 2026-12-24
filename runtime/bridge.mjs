@@ -564,6 +564,7 @@ const databaseTransports = new Map();
 const databaseControls = new Map();
 let activeDatabaseOrdinaryFiles = new Set();
 let activeDatabaseIndexedDocuments = new Set();
+let activeDatabaseIndexedPaths = new Set();
 let activeDatabaseTargetSource;
 function normalizeDatabasePath(value, baseCwd) {
   if (typeof value !== "string" || !value) return "";
@@ -726,11 +727,25 @@ async function bindSession(session) {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
     const call = args[0]?.toolCall;
     const toolArgs = args[0]?.args || call?.arguments || call?.args;
+    const material = call?.name === "widget_database" ? toolArgs
+      : call?.name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
+        ? toolArgs.arguments.arguments : null;
+    if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
+      const file = normalizeDatabasePath(material.path, session.sessionManager.getCwd());
+      if (activeDatabaseOrdinaryFiles.has(file))
+        return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+      if (activeDatabaseIndexedPaths.has(file))
+        return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
+    }
     if (call?.name === "mcp__umeko_database__add_data_file") {
       const file = normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd());
       const ordinary = activeDatabaseOrdinaryFiles.has(file);
       if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
-        const indexed = !ordinary && activeDatabaseIndexedDocuments.has(basename(file).toLowerCase());
+        // Older queue entries only contain names. Prefer exact paths when
+        // available so two different files called "report.pdf" stay distinct.
+        const indexed = !ordinary && (activeDatabaseIndexedPaths.size
+          ? activeDatabaseIndexedPaths.has(file)
+          : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
         return { block: true, reason: indexed
           ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
           : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
@@ -2013,6 +2028,9 @@ async function promptWithInterrupts(first) {
     const cwd = runtime.session.sessionManager.getCwd();
     activeDatabaseOrdinaryFiles = new Set((next.databaseOrdinaryFiles || [])
       .map(value => normalizeDatabasePath(value, cwd)).filter(Boolean));
+    activeDatabaseIndexedPaths = new Set(Object.entries(next.databaseDocumentUsages || {})
+      .filter(([, usage]) => usage === "turn_ref" || usage === "library" || usage === "existing")
+      .map(([path]) => normalizeDatabasePath(path, cwd)).filter(Boolean));
     activeDatabaseIndexedDocuments = new Set((next.databaseIndexedDocuments || [])
       .filter(value => typeof value === "string" && value).map(value => value.toLowerCase()));
     activeDatabaseTargetSource = next.databaseTargetSource &&
@@ -2020,7 +2038,8 @@ async function promptWithInterrupts(first) {
         ...(typeof next.databaseTargetSource.scope === "string" ? { scope: next.databaseTargetSource.scope } : {}) } : undefined;
     try {
       await quoteMemory.run(next.quoteMem, runtime.session, cancelled, async () => {
-      const databaseContext = databaseTurnContext(next);
+      const databaseContext = databaseTransports.has(runtime.session.sessionManager.getSessionId())
+        ? databaseTurnContext(next) : null;
       if (databaseContext) await runtime.session.sendCustomMessage(databaseContext, { triggerTurn: false });
       await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
       for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
@@ -2036,6 +2055,7 @@ async function promptWithInterrupts(first) {
     } finally {
       activeDatabaseOrdinaryFiles = new Set();
       activeDatabaseIndexedDocuments = new Set();
+      activeDatabaseIndexedPaths = new Set();
       activeDatabaseTargetSource = undefined;
     }
   });

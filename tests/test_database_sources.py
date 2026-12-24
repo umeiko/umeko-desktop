@@ -68,6 +68,45 @@ class DatabaseSourceTests(unittest.TestCase):
         self.manager._refresh.assert_called_once_with('global', 'global')
         self.manager.timer.stop.assert_not_called()
 
+    def test_starter_poll_skips_unchanged_document_library(self):
+        del self.manager._refresh
+        self.manager.daemon.live = Mock(return_value=True)
+        self.manager.daemon.health_info = dict(capabilities=['documents_v1', 'knowledge_v1'])
+        self.manager._disk = dict(bridge_version='0.4.0', capabilities=['documents_v1', 'knowledge_v1'])
+        self.manager._build_grants['grant'] = ('global', 'global', 's')
+        rows = [dict(source_id='s', state='ready', starters=[])]
+        self.manager._rows['global', 'global'] = rows
+        self.request.return_value = dict(sources=rows)
+        self.assertTrue(self.manager.supportsDocuments)
+        self.manager._poll()
+        self.request.assert_called_once_with('GET', '/admin/scopes/global/sources')
+
+    def test_stale_session_cannot_write_to_current_chat_or_replace_its_history(self):
+        db = self.manager
+        old = db._key(self.b._view, True)
+        pending, received = [], []
+        db._submit = lambda fn, done: pending.append((fn, done))
+        db.traceRowsReady.connect(lambda session, rows: received.append(rows))
+        db.loadTraceRows()
+        self.b._view = test_database.SessionState()
+        db.deleteSource('sales', 'session', old)
+        self.request.assert_not_called()
+        self.assertEqual(db.sessionId, '')
+        self.assertEqual(db.sourcesFor('session', old), [])
+        pending[0][1]([dict(question='other chat')], None)
+        self.assertEqual(received, [])
+
+    def test_rollback_only_removes_new_documents(self):
+        daemon = self.manager.daemon
+        key = 'a' * 16
+        daemon.home.mkdir(exist_ok=True, parents=True)
+        daemon.track_document(key, 'previous')
+        daemon.track_document(key, 'reference')
+        self.manager.rollback_documents(key, [('reference', 'guide.pdf'), ('permanent', 'plan.md')])
+        self.assertEqual(daemon.ephemeral, {(key, 'previous')})
+        self.assertEqual([c.args[1].split('/')[-1] for c in self.request.call_args_list],
+                         ['permanent', 'reference'])
+
     def test_ready_without_starters_retains_grant_during_bounded_grace(self):
         self.b._view.model, self.b._view.provider = 'm', 'p'
         self.manager.rebuildSource('s', 'global', 'global')

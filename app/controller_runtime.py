@@ -16,7 +16,7 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
-from .database import TABLE_SUFFIXES
+from .database import TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
 
@@ -85,7 +85,7 @@ class PiControllerMixin:
                     ordinary.append(str(Path(path).resolve()))
                 except (OSError, RuntimeError, ValueError):
                     ordinary.append(str(path))
-            if path and usage in ('turn_ref', 'library'):
+            if path and usage in ('turn_ref', 'library', 'existing'):
                 try:
                     normalized = str(Path(path).resolve())
                 except (OSError, RuntimeError, ValueError):
@@ -617,40 +617,43 @@ class PiControllerMixin:
         if not database.enabled_for(record):
             self.toast.emit(database.unavailableReason or '当前对话已关闭数据库，打开上方开关即可继续查数。')
             return False
-        database._key(record, True)
-        # Snapshot all UI-owned paths before entering the daemon worker. The
-        # callback may run after the user switches chats, and worker threads
-        # must never read Qt session state.
-        workspace_fn = getattr(database, '_knowledge_workspace', None)
-        workspace_snapshot = workspace_fn(record) if callable(workspace_fn) else None
-        if isinstance(workspace_snapshot, tuple) and len(workspace_snapshot) == 2:
-            workdir, workspace = workspace_snapshot
-        else:
-            workdir = Path(record.workspace or self.store.default_workspace).resolve()
-            scope_fn = getattr(database, 'scope_id', None)
-            workspace = scope_fn(workdir) if callable(scope_fn) else str(workdir)
+        key = database._key(record, True)
+        # Capture the destination on the GUI thread, including the case where
+        # this is the very first message and the workspace has no session ID.
+        workdir, workspace = database._knowledge_workspace(record)
+        original_workspace = record.workspace
         snapshot = [dict(item) for item in record.attachments]
+        batch = [dict(item) for item in documents]
         draft = record.draft
         record._database_upload_lock = True
+        self.attachmentsChanged.emit()
 
-        def done(names, error):
+        def done(uploaded, error):
             record._database_upload_lock = False
+            if record is self._view:
+                self.attachmentsChanged.emit()
             if error:
                 self.toast.emit(str(error))
                 return
-            database.refresh_session_sources(record)
-            # Never dispatch a changed draft, or send into a different chat.
+            # A successful upload alone is not consent to send a different
+            # draft or leave library entries behind after a cancelled turn.
             if (record is self._view and record.draft == draft and record.attachments == snapshot
+                    and record.workspace == original_workspace and database._key(record) == key
                     and not record.busy and not record.stop_token and database.enabled_for(record)):
                 fields, _ = self._database_send_fields(record, text, snapshot)
-                fields['databaseIndexedDocuments'] = names
                 if self._send(text, steering, _database_fields=fields, _database_documents_ready=True):
+                    if any(item['databaseUsage'] == 'turn_ref' for item in batch):
+                        record.database_turn_daemon = database.daemon
+                    for item, (doc_id, _) in zip(batch, uploaded):
+                        if item['databaseUsage'] == 'library':
+                            database.remember_source('session', key, 'document', doc_id, item['path'])
+                    database.refresh_session_sources(record)
                     return
-            database.cleanup_documents(record)
+            database._submit(lambda: database.rollback_documents(key, uploaded),
+                             lambda *_: database.refresh_session_sources(record))
 
-        batch = [dict(item) for item in documents]
         database._submit(lambda: database.upload_documents_for_turn(
-            record, batch, workdir=workdir, workspace=workspace), done)
+            key, batch, workdir=workdir, workspace=workspace), done)
         return True
 
     def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False):
@@ -663,6 +666,12 @@ class PiControllerMixin:
         attachments = record.attachments if use_composer else []
         if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
             return False
+        for item in attachments:
+            if isinstance(item, dict) and item.get('databaseUsage') == 'existing':
+                if not self.database.enabled_for(record) or not self.database.existing_document(item['path']):
+                    self._last_send_error = "资料库中的文档已变更或不可用，请重新选择附件用途。"
+                    self.toast.emit(self._last_send_error)
+                    return False
         pending_documents = [item for item in attachments
                              if isinstance(item, dict)
                              and item.get('databaseUsage') in ('turn_ref', 'library')
@@ -672,13 +681,11 @@ class PiControllerMixin:
                        and item.get('databaseUsage', 'database') == 'database'
                        and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
         if table_files and self.database.enabled_for(record):
-            for item in table_files:
-                try:
-                    self.database.preflight(record, [item])
-                except ValueError as error:
-                    self._last_send_error = f"{item.get('name', Path(item.get('path', '')).name)}：{error}"
-                    self.toast.emit(self._last_send_error)
-                    return False
+            _, errors = check_tables(self.database, record, table_files)
+            if errors:
+                self._last_send_error = errors[0]
+                self.toast.emit(self._last_send_error)
+                return False
         self._last_send_error = ""
         if getattr(record, "history_only", False):
             self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
@@ -914,8 +921,10 @@ class PiControllerMixin:
                                 candidate = os.path.normcase(str(Path(raw_path).resolve()))
                             except (OSError, RuntimeError, ValueError):
                                 candidate = os.path.normcase(str(raw_path))
-                            if candidate == normalized and usage in ('turn_ref', 'library'):
+                            if candidate == normalized and usage in ('turn_ref', 'library', 'existing'):
                                 metadata['databaseUsage'] = usage
+                                if usage == 'existing':
+                                    metadata['databaseSource'] = True
                                 break
                     record.attachments.append({**item, **metadata, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
@@ -1336,6 +1345,8 @@ class PiControllerMixin:
             if event.get("state") == "done" and event.get("name") in (
                     "mcp__umeko_database__add_data_file", "mcp__umeko_database__list_data",
                     "mcp__umeko_database__data_status"):
+                if event["name"] == "mcp__umeko_database__add_data_file":
+                    self.database.remember_table_import(record, event)
                 self.database.refresh_session_sources(record)
             record.pet_activity = 'working'
             cleared_preparing = False

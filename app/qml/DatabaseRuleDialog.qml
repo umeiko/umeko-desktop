@@ -80,7 +80,8 @@ PidPopup {
                 }
             }
             Text { text: I18n.t("适用范围"); color: Theme.muted }
-            ComboBox {
+            Picker {
+                plainText: true
                 id: scopeField
                 objectName: "databaseRuleScope"
                 Layout.fillWidth: true
@@ -90,7 +91,8 @@ PidPopup {
                     [root.manager.sessionId, root.manager.workspaceScopeId, "global"][index] || "", "")
             }
             Text { text: I18n.t("限定数据表（可选）"); color: Theme.muted }
-            ComboBox {
+            Picker {
+                plainText: true
                 id: target
                 Layout.fillWidth: true
                 model: [I18n.t("全部适用资料")].concat(root.tables.map(t => t.name || t.display_name || t.source_id))

@@ -5,7 +5,6 @@ DropArea {
     id: zone
     required property string scope
     required property string scopeId
-    property bool dashed: false
     property var manager: backend.database
     readonly property bool supportsDocuments: !!manager && manager.supportsDocuments === true && manager.engineVersionMismatch !== true
     z: 2
@@ -26,11 +25,11 @@ DropArea {
         }
     }
     Shape {
-        visible: zone.dashed || zone.containsDrag
+        visible: zone.containsDrag
         anchors.fill: parent
         ShapePath {
             strokeWidth: 1
-            strokeColor: zone.containsDrag ? Theme.accent : Theme.line
+            strokeColor: Theme.accent
             fillColor: "transparent"
             strokeStyle: ShapePath.DashLine
             dashPattern: [4, 4]

@@ -368,12 +368,8 @@ ApplicationWindow {
             backend.toast("当前会话暂不支持本地数据库，已切回对话页面。")
             return false
         }
+        backend.database.viewRequested("library", "")
         return true
-    }
-    function fillDatabaseStarter(question, sourceId, scope) {
-        composer.setText(question)
-        backend.database.stageStarter(question, sourceId, scope)
-        composer.focusInput()
     }
     function openDatabaseSettings() { settings(15) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
@@ -2374,15 +2370,16 @@ ApplicationWindow {
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
             passiveResizing: sidebarResizeHandle.resizing
-            deferContentLayout: window.resizeLayoutHold
+            deferContentLayout: window.resizeLayoutHold && mode !== "database"
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
         MouseArea {
             id: webResizeHandle; objectName: "webPaneResizeHandle"
             // Keep the extra hit area on the chat side, clear of the native browser.
-            readonly property int paneOverhang: 6
-            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
+            readonly property bool databasePanel: webPane.mode === "database"
+            readonly property int paneOverhang: databasePanel ? 10 : 6
+            x: webPane.x - (width - paneOverhang); width: databasePanel ? 22 : 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
             visible: resizing || webPane.visible && webPane.opened && !webPane.moving
             enabled: !webPane.blocked && !chatSelection.dragging
             cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -2425,6 +2422,15 @@ ApplicationWindow {
             onReleased: finishResize(webGesture.collapseReady)
             onCanceled: finishResize(false)
             Rectangle { x: parent.width - parent.paneOverhang - 1; width: 2; height: parent.height; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
+            Rectangle {
+                objectName: "databaseWidthGrip"
+                visible: parent.databasePanel
+                x: parent.width - parent.paneOverhang - 1
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3; height: Theme.control(32); radius: 2
+                color: parent.containsMouse || parent.pressed ? Theme.accent : Theme.muted
+                opacity: parent.containsMouse || parent.pressed ? 1 : 0.55
+            }
         }
 
         // Settings are built after the first frame, in idle frame time. Opening

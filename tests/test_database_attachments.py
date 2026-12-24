@@ -29,7 +29,7 @@ class _Database:
 
     def preflight(self, record, items):
         self.preflight_calls.append([item['name'] for item in items])
-        if items[0]['name'] in self.fail:
+        if any(item['name'] in self.fail for item in items):
             raise ValueError('这个表格文件已损坏或无法读取，请检查文件后重试。')
 
     def _knowledge_preflight(self, action, path, **kwargs):
@@ -109,11 +109,28 @@ class DatabaseAttachmentTests(unittest.TestCase):
                 service.return_value.stage = Mock()
                 raw = json.dumps([QUrl.fromLocalFile(str(bad)).toString(), QUrl.fromLocalFile(str(good)).toString()])
                 self.assertTrue(Controller.addAttachments(controller, raw))
-            self.assertEqual(controller._database.preflight_calls, [['bad.xls'], ['good.xlsx']])
+            self.assertEqual(controller._database.preflight_calls, [['bad.xls', 'good.xlsx'], ['bad.xls'], ['good.xlsx']])
             self.assertEqual([item['name'] for item in controller._view.attachments], ['good.xlsx'])
             self.assertEqual(controller._view.attachments[0]['databaseUsage'], 'database')
             controller.toast.emit.assert_called_once()
             self.assertIn('bad.xls：', controller.toast.emit.call_args.args[0])
+
+    def test_batch_uses_one_native_check_and_honors_aggregate_space_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            controller = self.make_controller(root)
+            paths = [root / f"{i}.csv" for i in range(20)]
+            raw = json.dumps([QUrl.fromLocalFile(str(path)).toString() for path in paths])
+            with patch('app.remote_attachments.service'):
+                Controller.addAttachments(controller, raw)
+            self.assertEqual(controller.database.preflight_calls, [[path.name for path in paths]])
+            self.assertEqual(len(controller._view.attachments), 20)
+            harness = _SendHarness(root)
+            harness._view.attachments = controller._view.attachments
+            with patch.object(harness.database, 'preflight', side_effect=[ValueError('capacity')] + [None]*20):
+                self.assertFalse(harness._send('inspect'))
+            self.assertEqual(len(harness._view.attachments), 20)
+            harness.toast.emit.assert_called_once_with('capacity')
 
     def test_database_usage_switch_preflights_only_when_returning_to_database(self):
         with tempfile.TemporaryDirectory() as td:
@@ -143,6 +160,30 @@ class DatabaseAttachmentTests(unittest.TestCase):
             self.assertEqual(controller._view.attachments[0].get('databaseUsage'), 'ordinary')
             self.assertEqual(controller._database.document_preflight_calls, [])
 
+    def test_reuse_library_document_preserves_the_marker_without_another_upload(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / 'guide.md'
+            path.write_text('policy')
+            controller = self.make_controller(root)
+            controller.database.existing_document = lambda name: Path(name) == path
+            with patch('app.remote_attachments.service'):
+                Controller.addAttachments(controller, json.dumps([path.as_uri()]))
+            item = controller._view.attachments[0]
+            self.assertEqual(item['databaseUsage'], 'existing')
+            self.assertTrue(Controller.setAttachmentDatabaseUsage(controller, item['id'], 'ordinary'))
+            self.assertTrue(Controller.setAttachmentDatabaseUsage(controller, item['id'], 'existing'))
+            host = _SendHarness(root)
+            host.database.existing_document = Mock(return_value=False)
+            host._view.attachments = [item]
+            self.assertFalse(host._send('inspect'))
+            host.database.existing_document.return_value = True
+            self.assertTrue(host._send('inspect'))
+            args = host._command_pi.call_args.kwargs
+            self.assertEqual(args['databaseIndexedDocuments'], ['guide.md'])
+            self.assertEqual(args['databaseDocumentUsages'], {str(path.resolve()): 'existing'})
+            self.assertEqual(args['databaseOrdinaryFiles'], [])
+
     def test_document_mode_switch_runs_document_check_and_keeps_ordinary_on_failure(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -168,7 +209,8 @@ class DatabaseAttachmentTests(unittest.TestCase):
             db._key = Mock(return_value='a' * 16)
             db._submit = Mock()
             db._knowledge_workspace = Mock(return_value=(Path(td) / 'ui-cwd', 'project-scope'))
-            db.upload_documents_for_turn = Mock(return_value=['guide.pdf'])
+            db.daemon = Mock()
+            db.upload_documents_for_turn = Mock(return_value=[('new', 'guide.pdf')])
             db.refresh_session_sources = Mock()
             record.phase = 'running'
             self.assertFalse(host._send('inspect'))
@@ -181,16 +223,45 @@ class DatabaseAttachmentTests(unittest.TestCase):
             work = db._submit.call_args.args[0]
             work()
             db.upload_documents_for_turn.assert_called_once_with(
-                record, [item], workdir=Path(td) / 'ui-cwd', workspace='project-scope')
+                'a' * 16, [item], workdir=Path(td) / 'ui-cwd', workspace='project-scope')
             self.assertFalse(host._send('inspect'))
             db._submit.call_args.args[1](None, ValueError('empty'))
             host._command_pi.assert_not_called()
             self.assertEqual(record.attachments, [item])
             self.assertEqual(record.draft, 'inspect')
             self.assertTrue(host._send('inspect'))
-            db._submit.call_args.args[1](['guide.pdf'], None)
+            db._submit.call_args.args[1]([('new', 'guide.pdf')], None)
+            self.assertIs(record.database_turn_daemon, db.daemon)
             self.assertEqual(host._command_pi.call_args.kwargs['databaseIndexedDocuments'], ['guide.pdf'])
             self.assertEqual(record.attachments, [])
+
+    def test_document_upload_is_rolled_back_if_the_draft_or_destination_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            for change in ('draft', 'workspace', 'session'):
+                with self.subTest(change=change):
+                    host = _SendHarness(Path(td))
+                    db, record = host.database, host._view
+                    db._key = Mock(return_value='a' * 16)
+                    db._knowledge_workspace = Mock(return_value=(Path(td), 'project'))
+                    db._submit, db.rollback_documents = Mock(), Mock()
+                    record.draft = 'inspect'
+                    record.attachments = [dict(id=str(i), name='sample.pdf', kind='file',
+                                               path=str(Path(td) / str(i) / 'sample.pdf'), databaseUsage=usage)
+                                          for i, usage in enumerate(('turn_ref', 'library'))]
+                    self.assertTrue(host._send(record.draft))
+                    self.assertTrue(all(item['indexing'] for item in Controller.attachments.fget(host)))
+                    if change == 'session':
+                        host._view = SessionState(id='other')
+                    else:
+                        setattr(record, change, 'changed')
+                    uploaded = [('tmp', 'sample.pdf'), ('library', 'sample.pdf')]
+                    db._submit.call_args.args[1](uploaded, None)
+                    host._command_pi.assert_not_called()
+                    self.assertEqual(db._submit.call_count, 2)
+                    db._submit.call_args.args[0]()
+                    db.rollback_documents.assert_called_once_with('a' * 16, uploaded)
+                    self.assertFalse(record._database_upload_lock)
+                    self.assertEqual(len(record.attachments), 2)
 
     def test_mixed_broken_table_rejects_before_document_upload(self):
         with tempfile.TemporaryDirectory() as td:

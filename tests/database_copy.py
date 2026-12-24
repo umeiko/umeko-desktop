@@ -28,6 +28,10 @@ def literals(path):
 
 
 class DatabaseTranslations(unittest.TestCase):
+    def test_form_choices_use_the_application_picker(self):
+        for path in [*QML.glob("Database*.qml"), QML / "CoworkActionSetup.qml"]:
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"\bComboBox\s*\{", path.name)
+
     def test_database_translations(self):
         english = (QML / "english.js").read_text(encoding="utf-8")
         keys = [json.loads(m[0]) for m in QUOTED.finditer(english)
@@ -73,7 +77,7 @@ class DatabaseTranslations(unittest.TestCase):
             "确认删除规则？", "编辑规则", "规则名称", "规则内容", "适用范围", "保存规则",
             "导入预览与确认", "标准格式直接解析，未调用模型。", "由当前对话模型整理提取，请核对无误后再保存。",
             "正在提取并整理知识条目…", "确认导入（%1 项）", "取消转换", "查看提示（%1）",
-            "建议保存为业务规则", "建议补充字段说明", "采纳保存", "忽略", "仅本次查询参考",
+            "忽略", "仅本次查询参考",
             "加入数据库资料库", "本次参考", "入库", "涉及资料", "文档引用", "本次参考的业务规则",
             "逐字核验", "第 %1–%2 页", "数据库引擎已更新，请等待当前查询结束后重启应用以启用新功能。",
             "当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。",

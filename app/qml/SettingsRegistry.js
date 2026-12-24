@@ -7,8 +7,8 @@ var ITEMS = [
       keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
     { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",
       keywords: "database 默认启用 新对话 widgets skill 表格 问数", tab: 15, target: "databaseDefaultSwitch" },
-    { id: "database-sources", title: "全局与项目数据源管理", titleEn: "Global & project data sources", category: "数据库", categoryEn: "Database",
-      keywords: "database 数据源 全局 项目 导入 excel csv 刷新 删除 表结构", tab: 15, target: "databaseSourcesSection" },
+    { id: "database-sources", title: "打开对话资料库", titleEn: "Open library in chat", category: "数据库", categoryEn: "Database",
+      keywords: "database 数据源 侧栏 资料库 全局 项目 导入 excel csv sidebar library", tab: 15, target: "databaseSourcesSection" },
     // --- 模型与供应商 (tab 0) ---
     { id: "common-providers", title: "常见供应商", titleEn: "Common providers", category: "模型与供应商", categoryEn: "Models & Providers",
       keywords: "kimi claude codex openai deepseek glm api key 密钥 添加 供应商 预设 preset",

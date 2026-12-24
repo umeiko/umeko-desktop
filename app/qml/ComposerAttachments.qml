@@ -75,18 +75,30 @@ Flickable {
                 readonly property bool uploading: !!chip.modelData.uploading
                 readonly property string folder: terminal ? modelData.initialFolder || "" : ""
                 readonly property bool databaseTable: !!backend.database && !!backend.database.sessionEnabled && !terminal && modelData.kind === "file" && /\.(xlsx|xls|csv)$/i.test(String(modelData.name || modelData.path || ""))
-                readonly property bool databaseDocument: !!backend.database && !!backend.database.installed && !!backend.database.sessionEnabled && !!backend.database.supportsDocuments && !terminal && modelData.kind === "file" && /\.(docx|md|txt|pdf)$/i.test(String(modelData.name || modelData.path || ""))
+                readonly property bool documentEnabled: !!backend.database?.installed && !!backend.database?.sessionEnabled && !!backend.database?.supportsDocuments
+                // A staged reference must remain switchable to an ordinary file
+                // after disabling the database or changing engine versions.
+                readonly property bool databaseDocument: (documentEnabled || !!modelData.databaseSource || modelData.databaseUsage === "turn_ref" || modelData.databaseUsage === "library") && modelData.kind === "file" && /\.(docx|md|txt|pdf)$/i.test(String(modelData.name || modelData.path || ""))
                 readonly property bool databaseAttachable: databaseTable || databaseDocument
-                readonly property bool ordinaryDatabaseTable: databaseTable && modelData.databaseUsage === "ordinary"
-                readonly property string documentUsage: modelData.databaseUsage === "turn_ref" ? "本次参考" : modelData.databaseUsage === "library" ? "入库" : "普通附件"
-                readonly property string usageLabel: databaseDocument ? documentUsage : (ordinaryDatabaseTable ? "普通附件" : "数据库")
-                readonly property real usagePillWidth: databaseAttachable ? (usageLabel === "普通附件" ? Theme.control(74) : Theme.control(56)) : 0
+                readonly property string usage: databaseAttachable
+                    ? (modelData.databaseUsage || (databaseTable ? "database" : "ordinary")) : "ordinary"
+                readonly property bool indexed: usage !== "ordinary"
+                readonly property real markerWidth: indexed ? Theme.icon(16) + Theme.control(6) : 0
+                readonly property string usageHint: {
+                    if (modelData.indexing) return I18n.t("索引中…")
+                    if (usage === "existing") return I18n.t("使用资料库中的文档")
+                    if (usage === "turn_ref") return I18n.t("仅在本次数据库问答中临时参考，不会写入长期资料库")
+                    if (usage === "library") return I18n.t("发送时将加入当前会话的数据库资料库并建立索引")
+                    if (usage === "database") return I18n.t("将由数据库引擎建立索引并查询，点击可切换为普通附件")
+                    return I18n.t("点击选择附件用途")
+                }
                 readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
                 readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
-                readonly property real available: Math.max(0, width - Theme.control(63) - usagePillWidth - (databaseAttachable ? Theme.control(6) : 0))
+                readonly property real available: Math.max(0, width - Theme.control(63) - markerWidth)
                 readonly property bool showFolder: !!folder && attachmentFlow.width >= Theme.control(150)
                 objectName: terminal ? "terminalAttachment" : ""
-                width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + usagePillWidth + (databaseAttachable ? Theme.control(6) : 0) + Theme.control(63)
+                width: Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0)
+                                + markerWidth + Theme.control(63))
                 height: root.chipHeight
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
@@ -94,8 +106,8 @@ Flickable {
                 opacity: uploading ? 0.65 : 1
                 HoverHandler { id: attachmentHover }
                 HoverTip {
-                    active: chip.terminal && attachmentHover.hovered && !removeButton.hovered
-                    heading: I18n.t("终端") + " · " + chip.modelData.name
+                    active: (chip.terminal || attachmentName.truncated) && attachmentHover.hovered && !removeButton.hovered && !chip.databaseAttachable
+                    heading: chip.terminal ? I18n.t("终端") + " · " + chip.modelData.name : ""
                     text: chip.folder ? I18n.t("启动目录") + " · " + chip.folder : chip.modelData.name
                 }
                 FileArtwork {
@@ -110,7 +122,8 @@ Flickable {
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(chip.nameWidth, chip.showFolder ? Math.max(chip.available - chip.folderWidth, chip.available * 0.46) : chip.available)
-                    text: chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
+                    text: chip.modelData.indexing ? chip.modelData.name + " · " + I18n.t("索引中…")
+                          : chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: Theme.ink
@@ -118,42 +131,42 @@ Flickable {
                     font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
                     font.weight: chip.terminal ? Font.DemiBold : Font.Normal
                 }
-                Rectangle {
-                    id: databaseUsagePill
-                    objectName: "databaseAttachmentUsagePill"
-                    visible: chip.databaseAttachable
+                StyledIcon {
+                    objectName: "databaseAttachmentIcon"
+                    visible: chip.indexed
+                    assetName: visible ? "file-database" : ""
+                    tint: Theme.accent
                     x: attachmentName.x + attachmentName.width + Theme.control(6)
                     anchors.verticalCenter: parent.verticalCenter
-                    width: chip.usagePillWidth
-                    height: Theme.control(22)
-                    radius: height / 2
-                    color: chip.usageLabel === "普通附件" ? Theme.bg : Theme.accentBg
-                    border.color: chip.usageLabel === "普通附件" ? Theme.line : Theme.accent
-                    Accessible.role: Accessible.Button
-                    Accessible.name: I18n.t(chip.usageLabel)
-                    HoverHandler { id: databaseUsageHover; cursorShape: Qt.PointingHandCursor }
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.control(5)
-                        anchors.rightMargin: Theme.control(5)
-                        text: I18n.t(chip.usageLabel)
-                        color: chip.usageLabel === "普通附件" ? Theme.muted : Theme.accent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(9, visible)
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
+                    width: Theme.icon(16)
+                    height: width
+                }
+                // Leave the remove button its own target. The whole file opens
+                // the usage menu, including when there is no database marker.
+                AbstractButton {
+                    id: usageButton
+                    objectName: "databaseAttachmentUsageButton"
+                    visible: chip.databaseAttachable
+                    enabled: !chip.modelData.indexing
+                    anchors { left: parent.left; right: removeButton.left; top: parent.top; bottom: parent.bottom }
+                    hoverEnabled: true
+                    Accessible.name: chip.modelData.name + " · " + chip.usageHint
+                    background: Rectangle {
+                        color: "transparent"
+                        radius: chip.radius
+                        border.color: usageButton.visualFocus ? Theme.accent : "transparent"
                     }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                     HoverTip {
-                        active: databaseUsageHover.hovered
-                        text: I18n.t(chip.databaseDocument ? (chip.usageLabel === "普通附件" ? "默认作为普通附件处理，不会自动导入数据库；点击可改为本次查询参考或加入资料库" : chip.usageLabel === "本次参考" ? "仅在本次数据库问答中临时参考，不会写入长期资料库" : "发送时将加入当前会话的数据库资料库并建立索引") : (chip.ordinaryDatabaseTable ? "已设为普通附件，点击可切回数据库分析" : "将由数据库引擎建立索引并查询，点击可切换为普通附件"))
+                        active: usageButton.hovered && !databaseUsageMenu.visible
+                        heading: attachmentName.truncated ? chip.modelData.name : ""
+                        text: chip.usageHint
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: databaseUsageMenu.openAt(databaseUsagePill.mapToItem(databaseUsageMenu.parent, 0, databaseUsagePill.height))
+                    function openMenu() {
+                        databaseUsageMenu.openAt(mapToItem(databaseUsageMenu.parent, 0, height))
                     }
+                    onClicked: openMenu()
+                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: usageButton.openMenu() }
                 }
                 FloatingMenu {
                     id: databaseUsageMenu
@@ -162,28 +175,48 @@ Flickable {
                         objectName: "useDatabaseAttachment"
                         text: I18n.t("使用数据库分析")
                         visible: chip.databaseTable
-                        enabled: chip.ordinaryDatabaseTable
-                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "database")
+                        checkable: true
+                        autoExclusive: true
+                        checked: chip.usage === "database"
+                        onTriggered: if (chip.usage !== "database") backend.setAttachmentDatabaseUsage(chip.modelData.id, "database")
                     }
                     ContextAction {
                         objectName: "useOrdinaryAttachment"
                         text: I18n.t("作为普通附件")
-                        enabled: chip.usageLabel !== "普通附件"
-                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "ordinary")
+                        checkable: true
+                        autoExclusive: true
+                        checked: chip.usage === "ordinary"
+                        onTriggered: if (chip.usage !== "ordinary") backend.setAttachmentDatabaseUsage(chip.modelData.id, "ordinary")
+                    }
+                    ContextAction {
+                        objectName: "useExistingDocumentAttachment"
+                        text: I18n.t("使用资料库中的文档")
+                        visible: chip.databaseDocument && !!chip.modelData.databaseSource
+                        checkable: true
+                        autoExclusive: true
+                        checked: chip.usage === "existing"
+                        enabled: chip.documentEnabled
+                        onTriggered: if (chip.usage !== "existing") backend.setAttachmentDatabaseUsage(chip.modelData.id, "existing")
                     }
                     ContextAction {
                         objectName: "useTurnReferenceAttachment"
                         text: I18n.t("仅本次查询参考")
                         visible: chip.databaseDocument
-                        enabled: !backend.database.engineVersionMismatch && chip.usageLabel !== "本次参考"
-                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "turn_ref")
+                        checkable: true
+                        autoExclusive: true
+                        checked: chip.usage === "turn_ref"
+                        enabled: chip.documentEnabled && !backend.database.engineVersionMismatch
+                        onTriggered: if (chip.usage !== "turn_ref") backend.setAttachmentDatabaseUsage(chip.modelData.id, "turn_ref")
                     }
                     ContextAction {
                         objectName: "useLibraryDocumentAttachment"
                         text: I18n.t("加入数据库资料库")
                         visible: chip.databaseDocument
-                        enabled: !backend.database.engineVersionMismatch && chip.usageLabel !== "入库"
-                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "library")
+                        checkable: true
+                        autoExclusive: true
+                        checked: chip.usage === "library"
+                        enabled: chip.documentEnabled && !backend.database.engineVersionMismatch
+                        onTriggered: if (chip.usage !== "library") backend.setAttachmentDatabaseUsage(chip.modelData.id, "library")
                     }
                 }
                 Row {

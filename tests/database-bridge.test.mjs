@@ -149,9 +149,9 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
 });
 
 const ordinaryReason = '用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。';
-function assertOrdinaryBlock(events) {
+function assertOrdinaryBlock(events, toolName = 'mcp__umeko_database__add_data_file') {
   const blocked = events.find(event => event.type === 'tool' &&
-    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error');
+    event.name === toolName && event.state === 'error');
   assert.ok(blocked?.result?.includes(ordinaryReason), JSON.stringify(blocked));
   assert.equal(events.some(event => event.type === 'database_activate'), false);
 }
@@ -163,10 +163,15 @@ for (const [label, pathForTool] of [
   ['prefixed', () => '  @ ordinary.xlsx  '],
   ...(process.platform === 'win32' ? [['Windows case and separators', path => path.toUpperCase().replaceAll('\\', '/')]] : []),
   ['ordinary document', path => path],
+  ['widget ordinary document', path => path],
+  ['widget existing document', path => path],
   ['indexed document', () => '  @ ordinary.pdf  '],
+  ['same name as indexed document', () => 'another/ordinary.pdf'],
   ['allowed', null],
 ]) {
 test('real bridge spreadsheet import: ' + label, async t => {
+  const widget = label.startsWith('widget ');
+  const toolName = widget ? 'widget_database' : 'mcp__umeko_database__add_data_file';
   let requests = 0;
   let ordinaryPath;
   const server = createServer(async (req, res) => {
@@ -175,7 +180,7 @@ test('real bridge spreadsheet import: ' + label, async t => {
     const toolCall = requests++ === 0;
     const chunks = toolCall ? [
       { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'ordinary-call', type: 'function',
-        function: { name: 'mcp__umeko_database__add_data_file', arguments: JSON.stringify({ path: ordinaryPath }) } }] }, finish_reason: null }] },
+        function: { name: toolName, arguments: JSON.stringify(widget ? {action: 'add', kind: 'document', path: ordinaryPath} : {path: ordinaryPath}) } }] }, finish_reason: null }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
     ] : [
       { choices: [{ index: 0, delta: { role: 'assistant', content: 'done' }, finish_reason: null }] },
@@ -188,13 +193,19 @@ test('real bridge spreadsheet import: ' + label, async t => {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const gateway = `http://127.0.0.1:${server.address().port}/`;
   t.after(() => server.close());
-  const fixture = await launch(t, true, gateway);
-  const indexed = label === 'indexed document';
+  const manifest = JSON.parse(readFileSync(join(root, 'umeko-plugins/database/manifest.json'), 'utf8'));
+  const fixture = await launch(t, true, gateway, widget ? {
+    boundWidgetTools: [{name: toolName, ...manifest.agent.methods.manage}],
+  } : {});
+  if (widget) assert.ok(fixture.state.resources.tools.includes(toolName));
+  const indexed = label === 'indexed document' || label === 'widget existing document';
+  const differentFolder = label === 'same name as indexed document';
   const ordinary = join(fixture.work, label.endsWith('document') ? 'ordinary.pdf' : 'ordinary.xlsx');
   writeFileSync(ordinary, 'fixture');
   ordinaryPath = pathForTool ? pathForTool(ordinary) : ordinary;
   const events = await fixture.command({ type: 'prompt', model: 'fake', text: 'import this file',
-    databaseIndexedDocuments: indexed ? ['ordinary.pdf'] : [],
+    databaseIndexedDocuments: indexed || differentFolder ? ['ordinary.pdf'] : [],
+    databaseDocumentUsages: differentFolder ? { [ordinary]: 'turn_ref' } : widget && indexed ? { [ordinary]: 'existing' } : {},
     databaseOrdinaryFiles: pathForTool && !indexed ? [ordinary] : [] }, event => {
     if (event.type === 'database_activate') {
       fixture.send({ type: 'database_activate_response', sessionId: event.sessionId, id: event.id,
@@ -205,7 +216,7 @@ test('real bridge spreadsheet import: ' + label, async t => {
   if (indexed) {
     assert.ok(events.some(event => event.type === 'tool' && event.state === 'error' && event.result?.includes('ask')));
     assert.equal(events.some(event => event.type === 'database_activate'), false);
-  } else if (pathForTool) assertOrdinaryBlock(events);
+  } else if (pathForTool) assertOrdinaryBlock(events, toolName);
   else assert.ok(events.some(event => event.type === 'database_activate'), JSON.stringify(events));
 });
 }

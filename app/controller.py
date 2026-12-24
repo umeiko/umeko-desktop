@@ -54,7 +54,7 @@ from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
-from .database import TABLE_SUFFIXES
+from .database import TABLE_SUFFIXES, check_tables
 
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
@@ -1825,7 +1825,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
-        return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+        items = [{k: v for k, v in item.items() if k != "data"} for item in self._view.attachments]
+        if getattr(self._view, '_database_upload_lock', False):
+            for item in items:
+                if item.get('databaseUsage') in ('turn_ref', 'library'):
+                    item['indexing'] = True
+        return items
 
     @Slot(str, str, str, bool, result=bool)
     def reorderProjectSession(self, project_id, session_id, target_id, after):
@@ -1961,30 +1966,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("无法读取附件")
         database = getattr(self, 'database', None)
         if added and database is not None and database.enabled_for(self._view):
-            # Validate each spreadsheet independently.  A bad workbook must
-            # not discard valid siblings from the same drop or paste batch.
-            for item in list(added):
-                if item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
-                    continue
-                try:
-                    database.preflight(self._view, [item])
-                except ValueError as error:
-                    self._view.attachments = [current for current in self._view.attachments
-                                              if current.get('id') != item.get('id')]
-                    added.remove(item)
-                    self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
-                else:
+            tables = [item for item in added if item.get('kind') == 'file'
+                      and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
+            rejected, errors = check_tables(database, self._view, tables)
+            for item in rejected:
+                self._view.attachments.remove(item)
+                added.remove(item)
+            for message in errors:
+                self.toast.emit(message)
+            for item in tables:
+                if item not in rejected:
                     item['databaseUsage'] = 'database'
-            # Documents remain ordinary chat attachments until the user picks
-            # a Database mode from the chip menu. This keeps drop/paste free of
-            # indexing side effects.
+            # Reuse registered documents without uploading them again. Other
+            # files remain ordinary until the user chooses to index them.
             if (getattr(database, 'installed', False)
                     and getattr(database, 'sessionEnabled', False)
                     and getattr(database, 'supportsDocuments', False)):
                 for item in added:
                     if (item.get('kind') == 'file'
                             and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES):
-                        item['databaseUsage'] = 'ordinary'
+                        if getattr(database, 'existing_document', lambda _: False)(item['path']) is True:
+                            item.update(databaseSource=True, databaseUsage='existing')
+                        else:
+                            item['databaseUsage'] = 'ordinary'
         if accepted:
             # Remote project: upload the new local files to the server in the background.
             from .remote_attachments import service as remote_attachments
@@ -2114,7 +2118,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, str, result=bool)
     def setAttachmentDatabaseUsage(self, attachment_id, usage):
         """Switch a spreadsheet or reference document's Database usage."""
-        if usage not in ('database', 'ordinary', 'turn_ref', 'library'):
+        if usage not in ('database', 'ordinary', 'turn_ref', 'library', 'existing'):
             return False
         item = next((row for row in self._view.attachments if row.get('id') == attachment_id), None)
         if not item or item.get('kind') != 'file':
@@ -2124,13 +2128,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         is_document = suffix in DOCUMENT_SUFFIXES
         if not is_table and not is_document:
             return False
+        if usage == 'existing' and not (is_document and item.get('databaseSource')
+                                        and self.database.sessionEnabled and self.database.existing_document(item['path'])):
+            return False
         if (is_document and usage == 'database') or (is_table and usage in ('turn_ref', 'library')):
             return False
         if is_document and usage in ('turn_ref', 'library'):
             database = getattr(self, 'database', None)
             if (database is None or not getattr(database, 'installed', False)
                     or not getattr(database, 'sessionEnabled', False)
-                    or not getattr(database, 'supportsDocuments', False)):
+                    or not getattr(database, 'supportsDocuments', False)
+                    or getattr(database, 'engineVersionMismatch', False)):
                 return False
             try:
                 database._knowledge_preflight('document-check', str(item.get('path', '')))
