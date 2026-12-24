@@ -8,13 +8,15 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import monotonic
 from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from . import local_capability_updates as updates
+from . import webview
+from .capability_errors import CLEANUP_PENDING, FILE_IN_USE, NativeCapabilityError
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
@@ -29,8 +31,12 @@ DOWNLOAD_OPERATIONS = ('download', 'update', 'installProvider', 'deploy')
 REMOVALS = ('remove', 'removeLegacy', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
 REMOTE_ENGINE_PREFIX = 'remote-engine-'
+REMOTE_ENGINE_IDS = frozenset(f'{REMOTE_ENGINE_PREFIX}{system}-{arch}'
+                              for system in ('windows', 'linux') for arch in ('x64', 'arm64'))
 DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
 MESSAGES = {
+    'file_in_use': FILE_IN_USE,
+    'cleanup_pending': CLEANUP_PENDING,
     'data_building': 'Database 正在构建数据，完成后可删除。',
     'data_session': 'Database 正在被相关对话使用，请先结束对应任务。',
     'memory_running': '长期记忆服务正在运行，请先在设置中关闭后再操作。',
@@ -200,7 +206,7 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         )
         raise _invalid_response(operation, returncode)
     if not response['ok']:
-        raise ValueError(response.get('error', 'Asset operation failed'))
+        raise NativeCapabilityError(response.get('code') or 'error', response.get('error') or 'Asset operation failed')
     if returncode or 'result' not in response:
         native_diagnostics.record_fallback(
             'local-capabilities',
@@ -263,8 +269,14 @@ class LocalCapabilities(QObject):
         self._pending = None
         self._paused_accounts = ()
         self._pause_owner = None
-        # Short-lived runtime integrations supply a reason per asset and notify activityChanged.
-        self.runtime_occupancy = {}
+        self._lease_lock = RLock()
+        self._leases = {}
+        self.runtime_occupancy = {
+            cap: (lambda asset, key=cap: self._lease_reason(key, asset))
+            for cap in (*OCR_CAPABILITIES, 'remote-engine')
+        }
+        self.runtime_occupancy['html-preview'] = lambda _: (
+            'webview_loaded' if webview.managed_webengine_loaded() else '')
         self.assetsChanged.connect(self.activityChanged)
         self._pending_login = None
         self._pending_automatic = False
@@ -329,7 +341,8 @@ class LocalCapabilities(QObject):
 
     @Slot(str, float)
     def _migration_progress(self, state, fraction):
-        self._migration = {**self._migration, 'state': state, 'fraction': fraction}
+        with self._lease_lock:
+            self._migration = {**self._migration, 'state': state, 'fraction': fraction}
         self.migrationChanged.emit()
 
     @Slot(str, object)
@@ -401,6 +414,70 @@ class LocalCapabilities(QObject):
                 bool(self._migration.get('state') == 'waiting') or
                 (self.activeOperation not in ('', 'list', 'verify', 'checkUpdates') and
                  self._capability(self.activeAsset) == capability_id))
+
+    def _lease_reason(self, capability, asset=''):
+        with self._lease_lock:
+            return next((reason for cap, key, _, reason in self._leases.values()
+                         if cap == capability and (not asset or not key or key == asset)), '')
+
+    def acquire_runtime_lease(self, capability, asset_id='', owner='', reason=''):
+        with self._lease_lock:
+            if self.blocks_capability(capability):
+                raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            if capability in OCR_CAPABILITIES and not asset_id:
+                keys = [key for key, row in self._rows.items() if row['capability'] == capability]
+                expected = 'ocr_running'
+            elif capability == 'remote-engine' and asset_id in REMOTE_ENGINE_IDS:
+                # The transport can still use a packaged or cached executor. It
+                # must bypass all managed paths when no lease was issued.
+                if not self.paths(asset_id).get('asset'):
+                    return {'unmanaged': True}
+                if self._capability(asset_id) != capability:
+                    raise ValueError('Invalid runtime lease target')
+                keys = [asset_id]
+                expected = 'remote_uploading'
+            else:
+                raise ValueError('Invalid runtime lease target')
+            if reason and reason != expected:
+                raise ValueError('Invalid runtime lease reason')
+            paths = {}
+            for key in keys:
+                current = self.paths(key)
+                if not current:
+                    raise ValueError('Missing local capability asset')
+                paths.update(current)
+            if not paths:
+                raise ValueError('Missing local capability paths')
+            first = not self._lease_reason(capability, asset_id)
+            token = uuid4().hex
+            self._leases[token] = (capability, asset_id, owner, expected)
+        if first:
+            self.activityChanged.emit()
+        return {'leaseId': token, 'paths': paths}
+
+    def release_runtime_lease(self, lease_id, owner=''):
+        with self._lease_lock:
+            lease = self._leases.get(lease_id)
+            if not lease or lease[2] != owner:
+                return False
+            del self._leases[lease_id]
+            last = not self._lease_reason(*lease[:2])
+        if last:
+            self.activityChanged.emit()
+        return True
+
+    def release_runtime_owner(self, owner):
+        if not owner:
+            return
+        with self._lease_lock:
+            targets = set()
+            for token, lease in list(self._leases.items()):
+                if lease[2] == owner:
+                    targets.add(lease[:2])
+                    del self._leases[token]
+            changed = any(not self._lease_reason(*target) for target in targets)
+        if changed:
+            self.activityChanged.emit()
 
     def _affected(self, capability, asset=None, operation=None):
         if capability not in PROVIDERS or not self.b.store.data.get('providers'):
@@ -689,17 +766,30 @@ class LocalCapabilities(QObject):
         return {'assets': prepared}
 
     def _start(self, selector, action, *, operation, automatic=False, pause=()):
-        if self._pending:
-            raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
-        if pause:
-            owner = object()
-            self.b.providerPlugins.pause_local(pause, owner=owner)
-            self._pause_owner = owner
-            self._paused_accounts = pause
-        root = self._root
         download = operation in DOWNLOAD_OPERATIONS
         token = 'local-capabilities:' + uuid4().hex
-        self._pending = (token, selector, operation)
+        # Commit the operation reservation under the same lock as path acquisition.
+        with self._lease_lock:
+            if self._pending:
+                raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            root = self._root
+            if operation in ('setRoot', 'moveRoot') and self._leases:
+                raise ValueError(MESSAGES[next(iter(self._leases.values()))[3]])
+            if operation not in ('list', 'verify', 'checkUpdates'):
+                cap = self._capability(selector)
+                if reason := self._lease_reason(cap, selector if cap != selector else ''):
+                    raise ValueError(MESSAGES[reason])
+            self._pending = (token, selector, operation)
+        if pause:
+            owner = object()
+            try:
+                self.b.providerPlugins.pause_local(pause, owner=owner)
+            except Exception:
+                with self._lease_lock:
+                    self._pending = None
+                raise
+            self._pause_owner = owner
+            self._paused_accounts = pause
         self._pending_automatic = automatic
         if download:
             self._cancel_transfer = Event()
@@ -727,6 +817,8 @@ class LocalCapabilities(QObject):
                     value = {'state': 'paused'}
                 else:
                     value = {'state': 'error', 'message': str(exc)}
+                    if isinstance(exc, NativeCapabilityError):
+                        value['code'] = exc.code
             try:
                 snapshot = self._catalog_snapshot(root)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -928,8 +1020,8 @@ class LocalCapabilities(QObject):
             pause = self._affected(row['capability'], identifier, operation)
 
             def remove_legacy(_root):
-                remove_legacy_asset(identifier, paths, profile=self.b.store.directory)
-                return {'removedLegacy': identifier}
+                result = remove_legacy_asset(identifier, paths, profile=self.b.store.directory)
+                return {'removedLegacy': identifier, 'cleanupPending': result['cleanupPending']}
 
             return self._start(identifier, remove_legacy, operation=operation, pause=pause)
         if operation not in ('download', 'import', 'verify', 'remove'):
@@ -1256,6 +1348,8 @@ class LocalCapabilities(QObject):
                     if row['capability'] == 'remote-engine':
                         self._set_startup_asset(identifier, False)
                     self._deployment.unregister_removed_voice(row, owner=self._pause_owner)
+                if value.get('cleanupPending') or (value.get('asset') or {}).get('cleanupPending'):
+                    self.b.toast.emit(MESSAGES['cleanup_pending'])
                 if not self._pending_automatic and self.activeOperation in ('download', 'import'):
                     for key in tuple(self._disabled_startup):
                         row = self._rows.get(key, {})
@@ -1306,7 +1400,8 @@ class LocalCapabilities(QObject):
                     rows[identifier] = {**row, 'legacyPaths': paths}
         old = self._rows
         self._platform = platform
-        self._rows = rows
+        with self._lease_lock:
+            self._rows = rows
         if all(rows.get(key, {}).get('state') in READY for key in ('data-qa-engine','data-qa-bge-base-zh')):
             self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
         if selected_root:
@@ -1360,7 +1455,8 @@ class LocalCapabilities(QObject):
         self._resume_accounts()
         active = self.activeAsset
         automatic = self._pending_automatic
-        self._pending = None
+        with self._lease_lock:
+            self._pending = None
         self._pending_automatic = False
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)

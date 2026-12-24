@@ -8,11 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
-from app.local_capabilities import LocalCapabilities
+from app.local_capabilities import LocalCapabilities, NativeCapabilityError, request_assets
+from app import webview
 from app.local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
 from app.multimodal_settings import QWEN_TTS
 from app.quotemem import QuoteMem
@@ -138,6 +139,175 @@ class LocalCapabilityOccupancyTests(unittest.TestCase):
                 self.assertEqual(result["capability"], capability)
                 self.assertEqual(result["blocked"], capability == 'html-slides')
                 self.assertEqual(result["assetId"], key)
+
+    def test_native_error_codes_and_user_feedback(self):
+        for code, message in [('in_use', '文件正在被当前任务使用，结束后可删除。'),
+                              ('permission_denied', 'ACL denied')]:
+            response = dict(ok=False, code=code, error='ACL denied')
+            with patch('app.local_capabilities._read_result', return_value=(response, 1)):
+                with self.assertRaises(NativeCapabilityError) as caught:
+                    request_assets(None, self.manager._root, 'remove', binary=Path(__file__))
+            self.assertEqual((caught.exception.code, str(caught.exception)), (code, message))
+
+    def test_pending_cleanup_keeps_removal_successful(self):
+        m = self.manager
+        self.host.toast = Mock()
+        m._scan_legacy_assets = Mock()
+        m._deployment.unregister_removed_voice = Mock()
+        m._pending = ('local-capabilities:test', 'tts-engine', 'remove')
+        row = _row('tts-engine', 'speech-output', state='missing', removable=False)
+        snapshot = dict(root=m.root, platform='windows-x64', assets=[row])
+        m._complete(m._pending[0], dict(ok=True, value=dict(
+            snapshot=snapshot, removed='tts-engine', asset=dict(row, cleanupPending=True))))
+        self.assertFalse(m.error)
+        self.assertFalse(m.paths('tts-engine'))
+        m._deployment.unregister_removed_voice.assert_called_once()
+        self.host.toast.emit.assert_called_once_with('组件已移除，部分被占用的旧文件将在稍后自动清理。')
+
+    def test_ocr_leases_are_counted_and_owner_scoped(self):
+        m = self.manager
+        m._rows['quick'] = _row('quick', 'quick-ocr')
+        m._rows['models'] = dict(_row('models', 'quick-ocr'), paths={'models': '/models'})
+        m._rows['complex'] = _row('complex', 'complex-ocr')
+        events = []
+        m.activityChanged.connect(lambda: events.append(True))
+        a, b = [m.acquire_runtime_lease('quick-ocr', owner=k) for k in ('a', 'b')]
+        self.assertEqual(a['paths'], dict(engine='/managed/quick/engine', models='/models'))
+        self.assertFalse(m.release_runtime_lease(a['leaseId'], 'b'))
+        self.assertTrue(m.release_runtime_lease(a['leaseId'], 'a'))
+        self.assertFalse(m.release_runtime_lease(a['leaseId'], 'a'))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(self.blocker('remove', 'models')['message'], '正在识别文档，完成后可删除。')
+        self.assertFalse(self.blocker('remove', 'complex')['blocked'])
+        with self.assertRaises(ValueError):
+            m._start('quick', None, operation='remove')
+        m.release_runtime_owner('b')
+        self.assertEqual(len(events), 2)
+        m.acquire_runtime_lease('complex-ocr', owner='c')
+        self.assertFalse(self.blocker('remove', 'quick')['blocked'])
+        self.assertEqual(self.blocker('remove', 'complex')['reason'], 'ocr_running')
+        m.release_runtime_owner('c')
+        self.assertFalse(m._leases)
+
+    def test_runtime_rejects_busy_or_missing_paths(self):
+        m = self.manager
+        m._rows['quick'] = _row('quick', 'quick-ocr')
+        for op in ('remove', 'update', 'moveRoot', 'migrate'):
+            m._pending = ('token', 'quick', op)
+            with self.assertRaises(ValueError):
+                m.acquire_runtime_lease('quick-ocr')
+        m._pending = None
+        m._rows['quick']['state'] = 'missing'
+        with self.assertRaises(ValueError):
+            m.acquire_runtime_lease('quick-ocr')
+        self.assertFalse(m._leases)
+
+    def test_upload_blocks_only_local_architecture(self):
+        m = self.manager
+        x64, arm = 'remote-engine-linux-x64', 'remote-engine-linux-arm64'
+        for key in (x64, arm):
+            m._rows[key] = dict(_row(key, 'remote-engine'), paths={'asset': key})
+        lease = m.acquire_runtime_lease('remote-engine', x64, 'session')
+        self.assertEqual(lease['paths']['asset'], x64)
+        self.assertFalse(self.blocker('remove', arm)['blocked'])
+        self.assertEqual(self.blocker('remove', x64)['message'], '正在向远程主机上传引擎，完成后可删除。')
+        self.assertTrue(m.release_runtime_lease(lease['leaseId'], 'session'))
+        self.assertFalse(self.blocker('remove', x64)['blocked'])
+
+    def test_control_contract_with_real_lease_manager(self):
+        from app.umeko_control import UmekoControl
+        host = self.host
+        host.root = Path(__file__).resolve().parents[1]
+        host.localCapabilities = self.manager
+        host.jobStarted, host.piCommandStarted = Mock(), Mock()
+        host._pool.event, host.piManagement, host.appAbout = Mock(), Mock(), Mock()
+        caller = SimpleNamespace(key='pi-1', cowork=False, process=object())
+        host._pool.records[caller.key] = caller
+        control = UmekoControl(host)
+        self.manager._rows['quick'] = _row('quick', 'quick-ocr')
+        response = control.execute(dict(operation='localCapabilities.acquireRuntimeLease',
+                                        arguments={'capability': 'quick-ocr'}), caller)
+        self.assertTrue(response['ok'], response)
+        self.assertEqual(response['paths'], self.manager.paths('quick'))
+        self.assertTrue(self.blocker('remove', 'quick')['blocked'])
+        reply = control.execute(dict(operation='localCapabilities.releaseRuntimeLease',
+                                     arguments={'leaseId': response['leaseId']}), caller)
+        self.assertTrue(reply['ok'], reply)
+        self.assertFalse(self.blocker('remove', 'quick')['blocked'])
+        caller.process = None
+        self.assertFalse(control.execute(dict(operation='localCapabilities.acquireRuntimeLease',
+                                              arguments={'capability': 'quick-ocr'}), caller)['ok'])
+
+    def test_desktop_remote_service_exit_releases_upload(self):
+        import io
+        import json
+        from app.remote_service import RemoteServiceClient
+        self.host.localCapabilities = self.manager
+        key = 'remote-engine-linux-arm64'
+        self.manager._rows[key] = dict(_row(key, 'remote-engine'), paths={'asset': key})
+        service = RemoteServiceClient(self.host)
+        def events():
+            for capability in ('quick-ocr', 'remote-engine'):
+                yield json.dumps(dict(type='runtimeLease', id=1,
+                                      operation='localCapabilities.acquireRuntimeLease',
+                                      args=dict(capability=capability, assetId=key))).encode()
+            self.assertTrue(self.blocker('remove', key)['blocked'])
+        process = SimpleNamespace(stdout=events(), stdin=io.BytesIO())
+        service._read_loop(process)
+        replies = [json.loads(line)['result'] for line in process.stdin.getvalue().splitlines()]
+        self.assertFalse(replies[0]['ok'])
+        self.assertEqual(replies[1]['paths'], {'asset': key})
+        self.assertFalse(self.blocker('remove', key)['blocked'])
+
+    def test_pi_crash_and_retirement_release_current_process_only(self):
+        from app.pi_sessions import PiSessionPool, SessionState
+        self.host.localCapabilities = self.manager
+        pool = PiSessionPool(self.host)
+        record = SessionState(process=QObject())
+        self.manager._rows['quick'] = _row('quick', 'quick-ocr')
+        self.manager.acquire_runtime_lease('quick-ocr', owner=record.key)
+        pool._finish_record(record, QObject())
+        self.assertTrue(self.blocker('remove', 'quick')['blocked'])
+        pool._finish_record(record, record.process)
+        self.assertFalse(self.blocker('remove', 'quick')['blocked'])
+        self.manager.acquire_runtime_lease('quick-ocr', owner=record.key)
+        pool.retire(record)
+        self.assertFalse(self.blocker('remove', 'quick')['blocked'])
+
+    def test_absent_engine_permits_only_unmanaged_fallback(self):
+        m = self.manager
+        asset = 'remote-engine-linux-arm64'
+        m._rows[asset] = _row(asset, 'remote-engine', state='missing')
+        self.assertEqual(m.acquire_runtime_lease('remote-engine', asset), {'unmanaged': True})
+        self.assertFalse(m._leases)
+
+    def test_managed_webengine_is_advisory(self):
+        import os
+        import json
+        root = Path(self.temp.name)
+        (root / 'runtime').mkdir()
+        (root / 'runtime/webview-component.json').write_text('{"id":"preview"}')
+        component = root / 'managed'
+        component.mkdir()
+        (component / 'manifest.json').write_text(json.dumps({'id':'preview', 'qt':webview.qVersion()}))
+        self.manager._rows['html-webview'] = _row('html-webview', 'html-preview')
+        with (patch.object(webview, '_managed_loaded', False), patch.object(webview, '_configuration', {}),
+              patch.object(webview, 'sys', platform='linux', frozen=False),
+              patch.object(webview, 'QCoreApplication'), patch.dict(os.environ),
+              patch.object(webview, 'managed_component', return_value=component)):
+            webview.configure(root)
+            self.assertFalse(webview.managed_webengine_loaded())
+            for name in ('lib/libQt6WebEngineCore.so.6', 'libexec/QtWebEngineProcess',
+                         'plugins/webview/libqtwebview_webengine.so'):
+                file = component / name
+                file.parent.mkdir(parents=True)
+                file.touch()
+            webview.configure(root)
+            self.assertTrue(webview.managed_webengine_loaded())
+            notice = self.blocker('remove', 'html-webview')
+        self.assertFalse(notice['blocked'])
+        self.assertEqual(notice['reason'], 'webview_loaded')
+        self.assertEqual(notice['message'], '内嵌网页预览组件已在当前运行中加载，删除后需重启应用生效。')
 
     def test_activity_and_runtime_hooks(self):
         self.manager.runtime_occupancy['quick-ocr'] = lambda asset: 'ocr_running'

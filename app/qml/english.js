@@ -1,5 +1,10 @@
 .pragma library
 var strings = {
+  "文件正在被当前任务使用，结束后可删除。": "Files are currently in use by an active task. Try deleting again once finished.",
+  "组件已移除，部分被占用的旧文件将在稍后自动清理。": "Component removed. Some locked files will be cleaned up automatically later.",
+  "正在识别文档，完成后可删除。": "Document OCR is running. You can remove it once finished.",
+  "正在向远程主机上传引擎，完成后可删除。": "Uploading remote engine to the host. You can remove it once finished.",
+  "内嵌网页预览组件已在当前运行中加载，删除后需重启应用生效。": "The embedded web preview component is loaded in this run. Restart the app after removing it."
   "请在当前会话结束并保存模型设置后重试。": "Finish the current conversation and save your model settings, then try again.",
   "供应商认证失败（HTTP 401）。请检查 API Key 是否正确、已过期或与当前服务地址不匹配。": "Authentication failed (HTTP 401). Check that your API key is valid, has not expired, and matches this service URL.",
   "API Key 或请求头格式有误。请检查是否多粘贴了标点、换行或说明文字。": "Invalid API key or request header. Check for extra punctuation, line breaks or notes.",

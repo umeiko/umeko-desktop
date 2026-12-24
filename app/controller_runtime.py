@@ -993,7 +993,8 @@ class PiControllerMixin:
                 except (ValueError, TypeError, RuntimeError, OSError) as error:
                     result = {'ok': False, 'error': str(error)}
             elif (record.cowork and not self._cowork.allows_desktop_control(record)
-                  and not self._umeko_control.allows_ocr_asset_request(record, request)
+                  and not (self._umeko_control.allows_ocr_asset_request(record, request)
+                           or self._umeko_control.allows_runtime_lease_request(record, request))
                   and not (request['operation'] == 'generation.speechVoice'
                            and isinstance(request['arguments'], dict)
                            and request['arguments'].get('config') == {}

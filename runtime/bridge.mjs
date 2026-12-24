@@ -417,7 +417,10 @@ function remoteSessionFs() {
   return remoteSessionFsCache.fs;
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
-const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request,
+  acquireRuntimeLease: (args, signal) => umekoControl.request('localCapabilities.acquireRuntimeLease', args, signal),
+  releaseRuntimeLease: (args, signal) => umekoControl.request('localCapabilities.releaseRuntimeLease', args, signal),
+  prepareCommand:prepareCoworkCommand, emit});
 const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);

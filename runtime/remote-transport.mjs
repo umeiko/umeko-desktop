@@ -809,9 +809,46 @@ export class RemoteConnection {
   }
 
   async _install(info, uploadId, sftp, owner) {
+    const assetId = `remote-engine-${this.config.platform}-${info.arch}`;
+    const managedMap = this.options.managedAssets || (typeof this.options.getManagedAssetPaths === "function"
+      ? this.options.getManagedAssetPaths() : null);
+    const capRoot = this.options.localCapabilitiesRoot || (typeof this.options.getLocalCapabilitiesRoot === "function"
+      ? this.options.getLocalCapabilitiesRoot() : "") || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT || "";
+    // Packaged/cache fallback executors have no removable managed asset. Only
+    // a configured managed map or capability root needs an occupancy lease.
+    const leaseRequired = Boolean(managedMap?.[`${this.config.platform}-${info.arch}`] || capRoot);
+    let localLease;
+    if (leaseRequired && typeof this.options.acquireRuntimeLease === "function") {
+      const reply = await this.options.acquireRuntimeLease({
+        capability: "remote-engine", assetId,
+      });
+      if (!reply || reply.ok === false) throw new Error(reply?.error || "Unable to reserve the local remote engine");
+      localLease = reply.result && typeof reply.result === "object" ? reply.result : reply;
+      // No managed copy means the normal packaged/cache fallback remains
+      // available and has no live install path to protect.
+      if (!localLease.leaseId && !localLease.unmanaged) throw new Error("Remote engine lease response is missing leaseId");
+    }
+    let temporary;
+    try {
+      this.controller.signal.throwIfAborted();
+      const key = `${this.config.platform}-${info.arch}`;
+      const paths = localLease ? {
+        managedAssets: localLease.unmanaged ? {} : {[key]: localLease.paths.asset},
+        localCapabilitiesRoot: "",
+      } : {};
+      temporary = await this._uploadAsset(info, uploadId, sftp, paths);
+    } finally {
+      if (localLease?.leaseId) {
+        await this.options.releaseRuntimeLease({leaseId: localLease.leaseId}).catch(() => {});
+      }
+    }
+    await this._installUploaded(info, temporary, owner);
+  }
+
+  async _uploadAsset(info, uploadId, sftp, paths) {
     const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
     let downloading = false;
-    const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
+    const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, ...paths, signal: this.controller.signal,
       onProgress: download => { downloading = true; this._state(this.state, { ...details(), download }); } });
     // The asset is ready (downloaded or placed by hand): the status goes back
     // to connecting and preparing while it is uploaded and started.
@@ -839,6 +876,10 @@ export class RemoteConnection {
         },
       });
     }
+    return temporary;
+  }
+
+  async _installUploaded(info, temporary, owner) {
     this._progress("install", 76);
     const install = this.config.platform === "windows"
       ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} };${releaseLeaseScript("windows", info.root, owner)}`

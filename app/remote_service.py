@@ -6,6 +6,7 @@ even when no Pi session is active. Emits live connection state to RemoteEnvironm
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -83,10 +84,26 @@ class RemoteServiceClient:
             reader.start()
             return process
 
+    @staticmethod
+    def _lease_request(manager, owner, event):
+        args = event.get('args')
+        if manager is None or not isinstance(args, dict):
+            raise ValueError('Remote engine manager unavailable')
+        operation = event.get('operation')
+        if operation == 'localCapabilities.acquireRuntimeLease' and args.get('capability') == 'remote-engine':
+            asset = args.get('assetId')
+            if isinstance(asset, str) and re.fullmatch(r'remote-engine-(?:linux|windows)-(?:x64|arm64)', asset):
+                return manager.acquire_runtime_lease('remote-engine', asset, owner=owner)
+        if operation == 'localCapabilities.releaseRuntimeLease' and isinstance(args.get('leaseId'), str):
+            return {'released': manager.release_runtime_lease(args['leaseId'], owner=owner)}
+        raise ValueError('Invalid remote engine lease request')
+
     def _read_loop(self, process):
         stdout = process.stdout
         if stdout is None:
             return
+        owner = 'remote-service:' + uuid.uuid4().hex
+        manager = getattr(self._controller, 'localCapabilities', None)
         try:
             for raw in stdout:
                 line = raw.decode('utf-8', 'replace').strip()
@@ -99,7 +116,19 @@ class RemoteServiceClient:
                 if not isinstance(event, dict):
                     continue
                 kind = event.get('type')
-                if kind == 'response':
+                if kind == 'runtimeLease':
+                    try:
+                        result = {'ok': True, **self._lease_request(manager, owner, event)}
+                    except (ValueError, RuntimeError) as error:
+                        result = {'ok': False, 'error': str(error)}
+                    reply = {'type': 'runtimeLeaseReply', 'id': event.get('id'), 'result': result}
+                    try:
+                        with self._write_lock:
+                            process.stdin.write((json.dumps(reply) + '\n').encode('utf-8'))
+                            process.stdin.flush()
+                    except (OSError, ValueError):
+                        break
+                elif kind == 'response':
                     req_id = event.get('id')
                     with self._lock:
                         waiter = self._pending.pop(req_id, None)
@@ -114,6 +143,8 @@ class RemoteServiceClient:
                         except Exception:
                             pass
         finally:
+            if release := getattr(manager, 'release_runtime_owner', None):
+                release(owner)
             with self._lock:
                 if self._process is process:
                     self._process = None

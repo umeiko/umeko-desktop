@@ -135,6 +135,38 @@ class UmekoControl(QObject):
                     and self.b.cowork.allows_ocr_assets(caller, selector))
         return False
 
+    def allows_runtime_lease_request(self, caller, request):
+        """Allow only the runtime's narrow, session-owned lease operations.
+
+        The caller record is authoritative for ownership.  A Pi process cannot
+        select another session's owner key or lease an unrelated capability.
+        """
+        if not getattr(caller, 'key', '') or not isinstance(request, dict):
+            return False
+        pool = getattr(self.b, '_pool', None)
+        if pool is not None and (pool.records.get(caller.key) is not caller or caller.process is None):
+            return False
+        operation = request.get('operation')
+        args = request.get('arguments')
+        if not isinstance(args, dict):
+            return False
+        if operation == 'localCapabilities.acquireRuntimeLease':
+            from .local_capabilities import OCR_CAPABILITIES, REMOTE_ENGINE_IDS
+            if set(args) - {'capability', 'assetId'}:
+                return False
+            capability = args.get('capability')
+            asset_id = args.get('assetId', '')
+            if not isinstance(capability, str) or not isinstance(asset_id, str):
+                return False
+            if capability in OCR_CAPABILITIES:
+                return not asset_id and (not caller.cowork or self.b.cowork.allows_ocr_assets(caller, capability))
+            if capability == 'remote-engine':
+                return asset_id in REMOTE_ENGINE_IDS
+            return False
+        if operation == 'localCapabilities.releaseRuntimeLease':
+            return set(args) == {'leaseId'} and isinstance(args['leaseId'], str) and 1 <= len(args['leaseId']) <= 128
+        return False
+
     def _new_job(self, operation, status):
         while len(self.jobs) >= 128:
             completed = next((key for key, job in self.jobs.items() if job['status'] in ('done', 'failed')), None)
@@ -352,6 +384,19 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
+        # These two operations are private runtime bridges. They deliberately
+        # live outside the published operation catalog so ordinary agents
+        # cannot discover or batch them. The Pi session record is the sole
+        # owner identity used by the capability manager.
+        if operation in ('localCapabilities.acquireRuntimeLease', 'localCapabilities.releaseRuntimeLease'):
+            if not caller or not self.allows_runtime_lease_request(caller, {'operation': operation, 'arguments': args}):
+                raise ValueError('Runtime lease is not allowed for this caller')
+            if operation.endswith('acquireRuntimeLease'):
+                return b.localCapabilities.acquire_runtime_lease(
+                    args['capability'], args.get('assetId', ''), owner=caller.key)
+            if not b.localCapabilities.release_runtime_lease(args['leaseId'], owner=caller.key):
+                raise ValueError('Runtime lease does not belong to this session')
+            return {'released': True}
         if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
             raise ValueError('Quick OCR cannot change global vision settings')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
@@ -421,7 +466,7 @@ class UmekoControl(QObject):
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
-                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
+                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
         if operation == 'batch':
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')

@@ -503,6 +503,7 @@ class PiSessionPool(QObject):
         if record.process is process and error == QProcess.FailedToStart:
             self.subagent_admission.owner_exited(process)
             self._admission_broken.discard(process)
+            self._release_runtime_owner(record)
             record.process = None
             self._release_generation_contexts(record)
             record.crashed = True
@@ -527,6 +528,7 @@ class PiSessionPool(QObject):
     def _finish_record(self, record, process, message=""):
         from .database import release
         if record.process is process:
+            self._release_runtime_owner(record)
             self._release_generation_contexts(record)
             record.generation_context_id = ""
             release(record)
@@ -542,6 +544,7 @@ class PiSessionPool(QObject):
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
         from .database import release
+        self._release_runtime_owner(record)
         self._release_generation_contexts(record)
         record.generation_context_id = ""
         release(record)
@@ -565,6 +568,13 @@ class PiSessionPool(QObject):
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: process.kill() if process.state() != QProcess.NotRunning else None)
         timer.start(2500)
+
+    def _release_runtime_owner(self, record):
+        """Drop short-lived capability leases whenever a Pi process leaves."""
+        manager = getattr(self.parent(), 'localCapabilities', None)
+        release = getattr(manager, 'release_runtime_owner', None)
+        if callable(release):
+            release(getattr(record, 'key', ''))
 
     @staticmethod
     def protected(record, side=True):
@@ -665,5 +675,6 @@ class PiSessionPool(QObject):
         if self._command_host_directory is not None:
             self._command_host_directory.cleanup()
         for record in self.records.values():
+            self._release_runtime_owner(record)
             record.process = None
             self._release_generation_contexts(record)
