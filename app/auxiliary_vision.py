@@ -87,7 +87,7 @@ class AuxiliaryVisionMixin:
                 return True
             self.store.data['auxiliaryVision'] = value
             self.store.save()
-            self._restart_pi()
+            self._notify_deferred_apply(self._restart_pi())
             self.auxiliaryVisionSettingsChanged.emit()
             return True
         except (ValueError, TypeError, OSError, RuntimeError) as error:

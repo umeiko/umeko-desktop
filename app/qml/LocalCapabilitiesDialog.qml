@@ -63,33 +63,44 @@ PidPopup {
     readonly property var upgrades: manager.availableUpdates
     readonly property var currentUpdates: upgrades[packageId] || ({})
     readonly property bool canUpdate: Object.keys(currentUpdates).length > 0
-    readonly property bool updateEnabled: canUpdate && (!providerActivity || providerActivity === "loaded")
-        && !downloadPending(packageId) && !components.some(asset => downloadPending(asset.id))
     readonly property bool checking: manager.activeOperation === "checkUpdates"
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
     readonly property var activity: visible ? manager.activity : ({ providers: {} })
     readonly property string providerActivity: activity.providers[packageId] || ""
-    readonly property bool canStop: providerActivity === "running" || providerActivity === "loaded"
+    readonly property var providerBlocker: activity.operationBlockers?.uninstallProvider?.[packageId]
+    readonly property string stopAccount: providerBlocker?.stopAccount || currentProvider?.providerId || ""
+    readonly property bool canStop: !!providerBlocker?.canStop || providerActivity === "running" || providerActivity === "loaded"
+    readonly property var rootBlocker: activity.operationBlockers?.setRoot
+    readonly property var moveBlocker: activity.operationBlockers?.moveRoot
     readonly property var components: currentPackage ? currentPackage.required.concat(currentPackage.extras) : []
     readonly property var move: manager.migration
     readonly property bool moving: !!move.state && !["done", "incomplete", "failed"].includes(move.state)
     readonly property var activeGroup: packages.find(group => belongsTo(group, manager.activeAsset))
-    readonly property string removalReason: {
-        if (move.state === "waiting") return I18n.t("已安排目录迁移，取消或完成迁移后可操作。")
-        if (moving) return I18n.t("正在迁移资产，完成后可操作。")
-        if (providerActivity === "managing") return I18n.t("供应商正在登录或刷新，请稍后操作。")
-        if (providerActivity === "stopping") return I18n.t("正在释放本地能力，请稍后操作。")
-        if (providerActivity === "running") return I18n.t("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
-        if (packageId === "data-qa" && activity.dataQaBusy)
-            return I18n.t("Database 正在运行，请先停止相关对话再卸载或迁移。")
-        if (activity.modelsBusy) return I18n.t("会话任务进行中，结束后可删除或卸载。")
-        if (!manager.busy) return ""
+    function guard(op, id, changed = "") {
+        const pending = transferReason(id)
+        if (changed || pending) return {blocked: true, hint: changed || pending}
+        const blocker = activity.operationBlockers?.[op]?.[id]
+            || (op === "remove" ? activity.assetBlockers?.[id] : activity.packageBlockers?.[id])
+        return {blocked: !!blocker?.blocked, hint: I18n.t(blocker?.message || "")}
+    }
+
+    function transferReason(id) {
         const downloads = manager.downloads
-        const includes = id => belongsTo(currentPackage, id)
+        const includes = key => key === id || key === packageId
+            || (id === packageId && belongsTo(currentPackage, key))
         if (downloads.removing.some(includes)) return I18n.t("删除或卸载已排队，当前下载结束后执行。")
-        if (downloads.queued.some(includes)) return I18n.t("此能力包有下载排队，完成后可操作。")
-        if (downloads.active && !includes(downloads.active)) return ""
+        if (move.state === "waiting") return I18n.t("已安排目录迁移，取消或完成迁移后可操作。")
+        if (moving || manager.activeOperation === "moveRoot") return I18n.t("正在迁移资产，完成后可操作。")
+        if (manager.activeOperation === "setRoot") return I18n.t("正在切换存储位置，请稍后操作。")
+        if (downloads.queued.some(includes) || downloads.waiting.some(includes))
+            return I18n.t("此能力包有下载排队，完成后可操作。")
+        if (downloads.deploying && includes(downloads.deploying))
+            return I18n.t("正在部署 %1 权重，完成后可操作。").replace("%1", packageNames[packageId] || id)
+        if (downloads.active && includes(downloads.active) && manager.activeOperation !== "installProvider"
+            && manager.activeOperation !== "deploy")
+            return I18n.t("正在下载并安装 %1，完成后可操作。").replace("%1", packageNames[packageId] || id)
+        if (!manager.busy || (downloads.active && !includes(downloads.active))) return ""
         const name = packageNames[activeGroup?.id] || manager.activeAsset
         const reason = ({
             checkUpdates: "正在检查…",
@@ -351,7 +362,7 @@ PidPopup {
             }
             Text {
                 Layout.fillWidth: true
-                text: (root.activity.tasks || root.manager.busy ? I18n.t("当前还有任务或下载，结束后自动迁移。") + " " : "")
+                text: (root.moveBlocker?.blocked || root.manager.busy ? I18n.t("当前还有任务或下载，结束后自动迁移。") + " " : "")
                     + (confirmMove.running || confirmMove.loaded ? I18n.t("迁移时临时释放已加载的供应商，保留设置，下次调用时自动加载。") + " " : "")
                     + I18n.t("复制并校验引擎、权重和未完成的下载后，自动切换目录并清理原文件。")
                 color: Theme.muted
@@ -393,10 +404,16 @@ PidPopup {
         width: Math.min(460, parent.width - 32)
         height: providerContent.implicitHeight + padding * 2
         property string account: ""
+        property string version: ""
+        property string target: ""
+        property string folder: ""
         property bool stopping: false
         function show(stop) {
             stopping = stop
-            account = root.currentProvider.providerId
+            account = stop ? root.stopAccount : root.currentProvider.providerId
+            version = root.currentProvider.version
+            target = root.packageId
+            folder = root.manager.root
             open()
         }
         contentItem: ColumnLayout {
@@ -414,7 +431,7 @@ PidPopup {
             }
             Text {
                 Layout.fillWidth: true
-                visible: confirmProvider.stopping && root.providerActivity === "running"
+                visible: confirmProvider.stopping && (root.providerBlocker?.canStop || root.providerActivity === "running")
                 text: I18n.t("此能力正在运行。停止会中断当前调用，未完成的结果可能丢失。")
                 color: Theme.danger
                 wrapMode: Text.Wrap
@@ -442,11 +459,14 @@ PidPopup {
                     destructive: !confirmProvider.stopping
                     primary: confirmProvider.stopping
                     hint: {
-                        if (confirmProvider.account !== root.currentProvider?.providerId)
+                        if (confirmProvider.folder !== root.manager.root)
+                            return I18n.t("存储位置已改变，请取消并重新选择组件。")
+                        if (confirmProvider.account !== (confirmProvider.stopping ? root.stopAccount : root.currentProvider?.providerId)
+                                || confirmProvider.target !== root.packageId || confirmProvider.version !== root.currentProvider?.version)
                             return I18n.t("供应商已变更，请重新选择")
                         if (confirmProvider.stopping)
                             return root.canStop ? "" : I18n.t("此能力当前无需停止。")
-                        return root.removalReason
+                        return root.guard("uninstallProvider", root.packageId).hint
                     }
                     enabled: !hint
                     Accessible.description: hint
@@ -472,6 +492,15 @@ PidPopup {
         height: removalContent.implicitHeight + padding * 2
         property var asset: null
         property string assetRoot: ""
+        property string account: ""
+        readonly property var current: root.components.find(item => item.id === asset?.id)
+        readonly property string changedReason: assetRoot !== root.manager.root
+            ? I18n.t("存储位置已改变，请取消并重新选择组件。")
+            : account !== (root.currentProvider?.providerId || "") ? I18n.t("供应商已变更，请重新选择")
+            : !current || current.version !== asset?.version || current.installedVersion !== asset?.installedVersion
+                || current.directory !== asset?.directory || current.state !== asset?.state
+                || current.removable !== asset?.removable || (legacyOnly && JSON.stringify(current.legacyPaths) !== JSON.stringify(asset?.legacyPaths))
+            ? I18n.t("本地组件已变化，请重新选择要删除的版本") : ""
         property bool legacyOnly: false
 
         contentItem: ColumnLayout {
@@ -525,14 +554,11 @@ PidPopup {
                     objectName: "confirmDeleteLocalAsset"
                     text: I18n.t(confirmRemoval.legacyOnly ? "删除旧版" : "删除")
                     destructive: true
-                    hint: !confirmRemoval.legacyOnly && confirmRemoval.assetRoot !== root.manager.root
-                        ? I18n.t("存储位置已改变，请取消并重新选择组件。")
-                        : !confirmRemoval.legacyOnly && confirmRemoval.asset
-                            && root.components.find(item => item.id === confirmRemoval.asset.id)?.installedVersion
-                                !== confirmRemoval.asset.installedVersion
-                        ? I18n.t("本地组件已变化，请重新选择要删除的版本") : root.removalReason
+                    readonly property var decision: root.guard(confirmRemoval.legacyOnly ? "removeLegacy" : "remove",
+                        confirmRemoval.asset?.id, confirmRemoval.changedReason)
+                    hint: decision.hint
                     Accessible.description: hint
-                    enabled: !hint
+                    enabled: !decision.blocked
                     onClicked: {
                         root.manager.perform(confirmRemoval.legacyOnly ? "removeLegacy" : "remove", confirmRemoval.asset.id, "")
                         confirmRemoval.close()
@@ -657,7 +683,10 @@ PidPopup {
                 visible: root.canUpdate
                 primary: true
                 text: I18n.t("下载更新")
-                enabled: root.updateEnabled
+                readonly property var decision: root.guard("updatePackage", root.packageId)
+                enabled: !decision.blocked
+                hint: decision.hint
+                Accessible.description: hint
                 onClicked: root.manager.perform("update", root.packageId, "")
             }
             ActionButton {
@@ -676,13 +705,16 @@ PidPopup {
                     : root.currentProvider?.removable ? "启用" : "安装供应商")
                 visible: !root.canUpdate && !!root.currentProvider?.available
                          && root.currentProvider.state !== "enabled" && root.currentProvider.state !== "legacy"
-                enabled: !root.downloadPending(root.packageId)
+                readonly property var decision: root.guard("installProvider", root.packageId)
+                enabled: !decision.blocked
+                hint: decision.hint
+                Accessible.description: hint
                 onClicked: root.manager.perform("installProvider", root.packageId, "")
             }
             ActionButton {
                 objectName: "stopLocalCapability"
                 text: I18n.t("停止能力占用")
-                visible: root.canStop && !!root.currentProvider?.removable
+                visible: root.canStop && !!root.stopAccount
                 onClicked: confirmProvider.show(true)
             }
             ActionButton {
@@ -690,9 +722,10 @@ PidPopup {
                 objectName: "uninstallLocalCapabilityProvider"
                 text: I18n.t("卸载供应商")
                 visible: !!root.currentProvider?.removable
-                hint: root.removalReason
+                readonly property var decision: root.guard("uninstallProvider", root.packageId)
+                enabled: !decision.blocked
+                hint: decision.hint
                 Accessible.description: hint
-                enabled: !hint
                 onClicked: confirmProvider.show(false)
             }
         }
@@ -725,7 +758,7 @@ PidPopup {
             visible: root.manager.error.length > 0 || (root.manager.updatesChecked && !root.manager.busy
                 && (!root.packageId || !root.canUpdate))
                 || (root.manager.busy && (!root.moving || root.move.state === "waiting")
-                && !(root.packageId && root.removalReason && (uninstallProvider.visible || root.components.some(item => item.removable))))
+                && !(root.packageId && root.transferReason(root.packageId) && (uninstallProvider.visible || root.components.some(item => item.removable))))
             text: {
                 if (root.manager.error) return I18n.t(root.manager.error)
                 if (root.checking) return I18n.t("正在检查…")
@@ -793,17 +826,18 @@ PidPopup {
                 ActionButton {
                     objectName: "chooseLocalCapabilitiesRoot"
                     text: I18n.t("切换已有目录")
-                    hint: I18n.t("使用其他目录中的资产，保留当前目录的文件")
+                    hint: I18n.t(root.rootBlocker?.message || "使用其他目录中的资产，保留当前目录的文件")
                     quiet: true
                     visible: !root.moving
-                    enabled: !root.manager.busy
+                    enabled: !root.manager.busy && !root.rootBlocker?.blocked
                     onClicked: { folderDialog.relocating = false; folderDialog.open() }
                 }
                 ActionButton {
                     text: I18n.t("恢复默认")
                     quiet: true
                     visible: !root.moving && !root.manager.defaultLocation
-                    enabled: !root.manager.busy
+                    hint: I18n.t(root.rootBlocker?.message || "")
+                    enabled: !root.manager.busy && !root.rootBlocker?.blocked
                     onClicked: root.manager.chooseRoot("")
                 }
                 ActionButton {
@@ -984,7 +1018,10 @@ PidPopup {
                             objectName: "deployLocalWeight_" + row.asset.id
                             text: I18n.t(row.asset.deployed ? "已部署" : "部署")
                             visible: row.providerSupported && row.ready
-                            enabled: !root.manager.busy && !row.asset.deployed
+                            readonly property var decision: root.guard("deploy", row.asset.id)
+                            enabled: !decision.blocked && !row.asset.deployed
+                            hint: decision.hint
+                            Accessible.description: hint
                             onClicked: root.manager.perform("deploy", row.asset.id, "")
                         }
                         ActionButton {
@@ -1010,9 +1047,10 @@ PidPopup {
                         ActionButton {
                             objectName: "migrateLocalAsset_" + row.asset.id
                             text: I18n.t("迁移")
-                            hint: I18n.t("复制并校验旧版文件到当前资产库，完成后自动清理旧版文件")
+                            readonly property var blocker: root.guard("removeLegacy", row.asset.id)
+                            hint: blocker.blocked ? blocker.hint : I18n.t("复制并校验旧版文件到当前资产库，完成后自动清理旧版文件")
                             visible: !!row.asset.legacyPaths && !!row.asset.source && !row.ready
-                            enabled: !root.manager.busy
+                            enabled: !root.manager.busy && !blocker?.blocked
                             onClicked: root.manager.perform("migrate", row.asset.id, "")
                         }
                         ActionButton {
@@ -1021,26 +1059,29 @@ PidPopup {
                             text: I18n.t("删除旧版")
                             destructive: true
                             visible: !!row.asset.legacyPaths
-                            hint: root.removalReason
+                            readonly property var decision: root.guard("removeLegacy", row.asset.id)
+                            enabled: !decision.blocked
+                            hint: decision.hint
                             Accessible.description: hint
-                            enabled: !hint
                             onClicked: {
                                 confirmRemoval.legacyOnly = true
                                 confirmRemoval.asset = row.asset
                                 confirmRemoval.assetRoot = root.manager.root
+                                confirmRemoval.account = root.currentProvider?.providerId || ""
                                 confirmRemoval.open()
                             }
                         }
                         ActionButton {
                             objectName: "updateLocalAsset_" + row.asset.id
                             visible: !!row.updateInfo
-                            enabled: root.updateEnabled
+                            readonly property var decision: root.guard("update", row.asset.id)
+                            enabled: !decision.blocked
                             text: I18n.t("下载新版")
                             glyph: "download"
                             textColor: Theme.accent
                             glyphColor: Theme.accent
-                            hint: row.updateInfo ? "v" + row.updateInfo.version
-                                + (row.updateInfo.bytes ? "  ·  " + root.sizeLabel(row.updateInfo.bytes) : "") : ""
+                            hint: decision.hint || (row.updateInfo ? "v" + row.updateInfo.version
+                                + (row.updateInfo.bytes ? "  ·  " + root.sizeLabel(row.updateInfo.bytes) : "") : "")
                             onClicked: root.manager.perform("update", row.asset.id, "")
                         }
                         ActionButton {
@@ -1062,16 +1103,23 @@ PidPopup {
                             text: I18n.t("删除")
                             destructive: true
                             visible: row.asset.removable === true
-                            hint: root.removalReason
+                            readonly property var decision: root.guard("remove", row.asset.id)
+                            enabled: !decision.blocked
+                            hint: decision.hint
                             Accessible.description: hint
-                            enabled: !hint
                             onClicked: {
                                 confirmRemoval.legacyOnly = false
                                 confirmRemoval.asset = row.asset
                                 confirmRemoval.assetRoot = root.manager.root
+                                confirmRemoval.account = root.currentProvider?.providerId || ""
                                 confirmRemoval.open()
                             }
                         }
+                    }
+                    RemovalHint {
+                        button: deleteLegacyAsset
+                        visible: deleteLegacyAsset.visible && text.length > 0 &&
+                                 (!deleteAsset.visible || deleteLegacyAsset.hint !== deleteAsset.hint)
                     }
                     RemovalHint { button: deleteAsset; objectName: "deleteAssetReason_" + row.asset.id }
                 }

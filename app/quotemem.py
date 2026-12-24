@@ -26,6 +26,11 @@ class QuoteMem(QObject):
         self.root = backend.store.directory / 'quotemem'
         self.vault = ProtectedSecrets(self.root / 'credentials.enc')
         self._thread = self._stop = self._target = None
+        # ``openConsole`` runs outside the service thread.  Keep its lifetime
+        # separate from ``_thread`` because the service can exit while the CLI
+        # is still finishing its one-time-code request.
+        self._console_jobs = 0
+        self._console_lock = threading.Lock()
         self._client = {}
         self._status = 'off'
         self._injections = {}
@@ -139,9 +144,19 @@ class QuoteMem(QObject):
         if removed:
             self.injectionsChanged.emit()
 
+    def occupancy_reason(self, asset):
+        """Return the user-facing occupancy key for a QuoteMem asset."""
+        running = bool(self._thread and self._thread.is_alive())
+        if running and (asset == SERVICE or (asset in (ENGINE, WEIGHTS) and self._uses_engine)):
+            return 'memory_running'
+        with self._console_lock:
+            console_jobs = self._console_jobs
+        if asset == SERVICE and console_jobs > 0:
+            return 'memory_console'
+        return ''
+
     def occupies(self, asset):
-        return bool(self._thread and self._thread.is_alive() and
-                    (asset == SERVICE or (asset in (ENGINE, WEIGHTS) and self._uses_engine)))
+        return bool(self.occupancy_reason(asset))
 
     @Slot('QVariantMap', result=bool)
     def save(self, fields):
@@ -194,20 +209,45 @@ class QuoteMem(QObject):
         python = self._paths()[SERVICE].get('engine')
         # The bundled CLI verifies the listener before minting a one-time code.
         # Do not put the service token in URLs, process arguments or logs.
+        with self._console_lock:
+            was_empty = self._console_jobs == 0
+            self._console_jobs += 1
+        if was_empty:
+            self.changed.emit()
+
         def issue():
             link = ''
             try:
-                proc = run_managed([python, '-I', '-B', '-X', 'utf8', '-m', 'quotemem', 'open',
-                                    '--no-window', '--url', client['url'], '--data-dir', client['data']],
-                                   env=child_environment(), capture_output=True, timeout=25, check=True,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                value = proc.stdout.decode().strip()
-                if re.fullmatch(re.escape(client['url']) + r'/console/#code=[0-9a-f]{64}', value):
-                    link = value
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
-            self._console.emit(client, link)
-        threading.Thread(target=issue, daemon=True).start()
+                try:
+                    proc = run_managed([python, '-I', '-B', '-X', 'utf8', '-m', 'quotemem', 'open',
+                                        '--no-window', '--url', client['url'], '--data-dir', client['data']],
+                                       env=child_environment(), capture_output=True, timeout=25, check=True,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    value = proc.stdout.decode().strip()
+                    if re.fullmatch(re.escape(client['url']) + r'/console/#code=[0-9a-f]{64}', value):
+                        link = value
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
+                self._console.emit(client, link)
+            finally:
+                # This is deliberately in the worker's finally path.  The
+                # service may already have stopped, but the console request is
+                # still an active operation until this thread exits.
+                with self._console_lock:
+                    self._console_jobs -= 1
+                    became_empty = self._console_jobs == 0
+                if became_empty:
+                    self.changed.emit()
+        try:
+            thread = threading.Thread(target=issue, daemon=True, name='QuoteMemConsole')
+            thread.start()
+        except Exception:
+            with self._console_lock:
+                self._console_jobs -= 1
+                became_empty = self._console_jobs == 0
+            if became_empty:
+                self.changed.emit()
+            raise
 
     @Slot(object, str)
     def _show_console(self, client, link):

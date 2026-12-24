@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     env, fs,
+    error::Error as StdError,
     fs::{File, OpenOptions},
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -21,6 +22,134 @@ use tempfile::Builder;
 const CATALOG: &str = include_str!("../catalog.json");
 const MAX_METADATA: u64 = 8 * 1024 * 1024;
 const BF16_PARTS: [&str; 2] = ["image-bf16-part1", "image-bf16-part2"];
+
+/// An error which crosses the JSON boundary without losing its actionable code.
+/// The Python caller uses this to distinguish a live lock from a permission or
+/// catalog error and can show the appropriate user-facing message.
+#[derive(Debug)]
+struct NativeCapabilityError {
+    code: &'static str,
+    message: String,
+}
+
+impl NativeCapabilityError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for NativeCapabilityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl StdError for NativeCapabilityError {}
+
+fn native_error(code: &'static str, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(NativeCapabilityError::new(code, message))
+}
+
+fn io_error_code(error: &io::Error) -> &'static str {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33 | 170)) {
+        return "in_use";
+    }
+    if error.kind() == io::ErrorKind::ResourceBusy {
+        return "in_use";
+    }
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return "permission_denied";
+    }
+    "error"
+}
+
+#[cfg(windows)]
+fn windows_delete_probe(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    fn probe_one(path: &Path) -> Option<bool> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        // Asking for DELETE while allowing every sharing mode distinguishes a
+        // genuine child lock from an ACL denial (both can surface as error 5 on
+        // a directory rename).
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                DELETE_ACCESS,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            return Some(matches!(code, ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION));
+        }
+        unsafe { CloseHandle(handle) };
+        None
+    }
+    if probe_one(path) == Some(true) {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(path) else { return false };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&child) else { continue };
+        if is_redirected(&meta) {
+            continue;
+        }
+        let locked = if meta.is_dir() {
+            windows_delete_probe(&child)
+        } else {
+            probe_one(&child) == Some(true)
+        };
+        if locked {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn windows_delete_probe(_path: &Path) -> bool {
+    false
+}
+
+fn classify_move_error(source: &Path, error: &io::Error) -> &'static str {
+    let code = io_error_code(error);
+    if code == "in_use" || windows_delete_probe(source) {
+        "in_use"
+    } else {
+        code
+    }
+}
+
+fn structured_error(error: &anyhow::Error) -> (&'static str, String) {
+    for cause in error.chain() {
+        if let Some(native) = cause.downcast_ref::<NativeCapabilityError>() {
+            return (native.code, native.message.clone());
+        }
+        if let Some(io_error) = cause.downcast_ref::<io::Error>() {
+            let code = io_error_code(io_error);
+            if code == "in_use" {
+                return (code, "文件正在被当前任务使用，结束后可删除。".into());
+            }
+            if code != "error" {
+                return (code, error.to_string());
+            }
+        }
+    }
+    ("error", format!("{error:#}"))
+}
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -71,6 +200,120 @@ struct Source {
 impl Source {
     fn filename(&self) -> &str {
         self.url.rsplit('/').next().unwrap_or("")
+    }
+}
+
+/// Move every live item belonging to an asset into one same-filesystem
+/// staging directory.  A rename is the transaction boundary on Windows: until
+/// every rename succeeds, the original installation remains recoverable.
+fn move_to_trash(source: &Path, staging: &Path, name: &str) -> Result<PathBuf> {
+    let metadata = fs::symlink_metadata(source)?;
+    if is_redirected(&metadata) {
+        return Err(native_error(
+            "unmanaged_path",
+            "Managed asset paths cannot be symbolic links or reparse points",
+        ));
+    }
+    let destination = staging.join(name);
+    let mut retries = if cfg!(windows) { 4 } else { 0 };
+    while let Err(error) = fs::rename(source, &destination) {
+        if classify_move_error(source, &error) == "in_use" {
+            if retries > 0 {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            return Err(native_error("in_use", "文件正在被当前任务使用，结束后可删除。"));
+        }
+        return Err(error)
+            .with_context(|| format!("Could not retire managed asset item {}", source.display()));
+    }
+    Ok(destination)
+}
+
+fn restore_retired(moved: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let mut first_error = None;
+    for (original, retired) in moved.iter().rev() {
+        match fs::symlink_metadata(retired) {
+            Ok(_) => {
+                if let Err(error) = fs::rename(retired, original) {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        Err(error.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn cleanup_retired(staging: &Path) -> Result<()> {
+    fs::remove_dir_all(staging).with_context(|| {
+        format!("Could not clean retired managed asset files {}", staging.display())
+    })
+}
+
+fn retire_asset_directory(
+    root: &Path,
+    primary: &Path,
+    associated: &[PathBuf],
+    cleanup: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    let items = std::iter::once(primary).chain(associated.iter().map(PathBuf::as_path));
+    for item in items.clone() {
+        if item == root || !item.starts_with(root) || checked_path(root, item).is_err() {
+            return Err(native_error("unmanaged_path", "Invalid managed asset path"));
+        }
+    }
+    let trash_root = root.join(".trash");
+    checked_path(root, &trash_root)?;
+    fs::create_dir_all(&trash_root)?;
+    // Disable TempDir's automatic deletion before moving any live file.
+    let staging = Builder::new().prefix(".retired-").tempdir_in(&trash_root)?.keep();
+    let mut moved = Vec::with_capacity(associated.len() + 1);
+    for (index, item) in items.enumerate() {
+        match move_to_trash(item, &staging, &index.to_string()) {
+            Ok(retired) => moved.push((item.to_owned(), retired)),
+            Err(error) => {
+                if let Err(restore) = restore_retired(&moved) {
+                    return Err(native_error("rollback_failed", format!(
+                        "Could not restore files from {}: {restore}", staging.display()
+                    )));
+                }
+                let _ = fs::remove_dir(&staging);
+                return Err(error);
+            }
+        }
+    }
+    // Keep the completion marker outside the recursively deleted staging tree.
+    // If Windows stops remove_dir_all at a locked child, the marker remains so
+    // startup can retry cleanup without touching an in-flight transaction.
+    let marker = staging
+        .parent()
+        .unwrap_or(&staging)
+        .join(format!(
+            "{}.complete",
+            staging.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    if File::create(&marker).is_err() {
+        return Ok(cleanup(&staging).is_err());
+    }
+    match cleanup(&staging) {
+        Ok(()) => {
+            let _ = fs::remove_file(marker);
+            Ok(false)
+        }
+        Err(_) => Ok(true),
     }
 }
 
@@ -276,6 +519,7 @@ struct Store<'a> {
 
 impl Store<'_> {
     fn list(&self, catalog: &Catalog) -> Result<Vec<Value>> {
+        self.cleanup_abandoned_trash();
         let mut rows = catalog
             .assets
             .iter()
@@ -304,6 +548,36 @@ impl Store<'_> {
             row["paths"]["model"] = json!(model);
         }
         Ok(rows)
+    }
+
+    fn cleanup_abandoned_trash(&self) {
+        let trash = self.root.join(".trash");
+        if checked_path(self.root, &trash).is_err() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&trash) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let managed_staging = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".retired-"));
+            let marker = path
+                .file_name()
+                .map(|name| trash.join(format!("{}.complete", name.to_string_lossy())));
+            if managed_staging
+                && marker.as_ref().is_some_and(|path| path.is_file())
+                && fs::symlink_metadata(&path)
+                    .map(|metadata| !is_redirected(&metadata))
+                    .unwrap_or(false)
+            {
+                if fs::remove_dir_all(&path).is_ok() {
+                    if let Some(marker) = marker {
+                        let _ = fs::remove_file(marker);
+                    }
+                }
+            }
+        }
     }
 
     fn bf16_view(&self, catalog: &Catalog, assemble: bool) -> Result<PathBuf> {
@@ -394,9 +668,11 @@ impl Store<'_> {
         let metadata = self.folder(asset, platform).join("asset.json");
         checked_path(self.root, &metadata)?;
         let saved = read_installed_record(File::open(metadata)?)?;
+        if saved.version != asset.version {
+            return Err(native_error("version_mismatch", "Installed asset version does not match the catalog"));
+        }
         if saved.schema != 1
             || saved.id != asset.id
-            || saved.version != asset.version
             || saved.platform != platform
             || saved.sha256 != source.sha256
             || saved.bytes != source.bytes
@@ -732,84 +1008,74 @@ impl Store<'_> {
     }
 
     fn remove(&self, catalog: &Catalog, asset: &Asset) -> Result<Value> {
+        self.remove_with_cleanup(catalog, asset, cleanup_retired)
+    }
+
+    fn remove_with_cleanup(&self, catalog: &Catalog, asset: &Asset,
+                           cleanup: impl FnOnce(&Path) -> Result<()>) -> Result<Value> {
+        if asset.bundled.is_some() || asset.capability == "html-slides" {
+            bail!("This asset is not removable");
+        }
+        self.cleanup_abandoned_trash();
         let (platform, source) = self
             .variant(asset)
             .context("No managed package for this asset")?;
         let folder = self.folder(asset, platform);
         checked_path(self.root, &folder)?;
-        let _lock = lock_directory(folder.parent().unwrap())?;
+        let mut locks = vec![lock_directory(folder.parent().unwrap())?];
         self.installed_record(asset, platform, source)?;
 
+        let mut associated = Vec::new();
+        // The joined model is stored beside the second shard. It is part of
+        // the same retirement transaction for either shard, so a locked shard
+        // can never leave the joined model half-deleted.
         if asset.id == BF16_PARTS[0]
             && let Ok(model) = self.bf16_view(catalog, false)
         {
-            let _model_lock = lock_directory(model.parent().unwrap().parent().unwrap())?;
+            if let Some(parent) = model.parent().and_then(Path::parent) {
+                locks.push(lock_directory(parent)?);
+            }
             if model.is_file() {
-                fs::remove_file(model).context("Could not remove assembled BF16 model")?;
+                associated.push(model);
             }
         }
 
         let views = self.root.join("weights").join(".tts-runtime");
-        let views_lock = if asset.capability == "speech-output" && asset.kind == "weights" {
+        if asset.capability == "speech-output" && asset.kind == "weights" {
             checked_path(self.root, &views)?;
-            fs::create_dir_all(&views)?;
-            Some(lock_directory(&views)?)
-        } else {
-            None
-        };
-        if views_lock.is_some() {
+            if views.is_dir() {
+                locks.push(lock_directory(&views)?);
+            }
             // Each view keeps hard links (or copies) of a voice and the shared weights.
-            for entry in fs::read_dir(&views)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let Some((voice, hash)) = name.to_str().and_then(|name| name.rsplit_once('-'))
-                else {
-                    continue;
-                };
-                if hash.len() == 20
-                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && (voice == asset.id
-                        || (asset.id == "tts-shared"
-                            && catalog.assets.iter().any(|item| {
-                                item.id == voice
-                                    && item.capability == "speech-output"
-                                    && item.kind == "weights"
-                            })))
-                    && entry.file_type()?.is_dir()
-                    && !is_redirected(&fs::symlink_metadata(entry.path())?)
-                {
-                    fs::remove_dir_all(entry.path())
-                        .context("Could not remove cached speech weights")?;
-                }
-            }
-        }
-        if asset.capability == "data-qa" {
-            // Move the whole version out of the live catalog before deleting any member.
-            let trash = Builder::new()
-                .prefix(".remove-")
-                .tempdir_in(folder.parent().unwrap())?;
-            let target = trash.path().join("retired");
-            let until = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                match fs::rename(&folder, &target) {
-                    Ok(()) => break,
-                    Err(e)
-                        if cfg!(windows)
-                            && matches!(e.raw_os_error(), Some(5 | 32 | 33))
-                            && std::time::Instant::now() < until =>
+            if views.is_dir() {
+                for entry in fs::read_dir(&views)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let Some((voice, hash)) = name.to_str().and_then(|name| name.rsplit_once('-'))
+                    else {
+                        continue;
+                    };
+                    if hash.len() == 20
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && (voice == asset.id
+                            || (asset.id == "tts-shared"
+                                && catalog.assets.iter().any(|item| {
+                                    item.id == voice
+                                        && item.capability == "speech-output"
+                                        && item.kind == "weights"
+                                })))
+                        && entry.file_type()?.is_dir()
+                        && !is_redirected(&fs::symlink_metadata(entry.path())?)
                     {
-                        std::thread::sleep(Duration::from_millis(100))
+                        associated.push(entry.path());
                     }
-                    Err(e) => return Err(e.into()),
                 }
             }
-            trash
-                .close()
-                .context("Could not remove retired asset files")?;
-        } else {
-            fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
         }
-        self.row(asset)
+        let cleanup_pending = retire_asset_directory(self.root, &folder, &associated, cleanup)?;
+        let mut row = self.row(asset)?;
+        row["cleanupPending"] = json!(cleanup_pending);
+        Ok(row)
     }
 
     fn verify(&self, asset: &Asset) -> Result<Value> {
@@ -1075,7 +1341,7 @@ impl Catalog {
         self.previous_assets
             .iter()
             .find(|a| a.id == current.id && a.version == request.installed_version)
-            .context("Unknown installed asset version")
+            .ok_or_else(|| native_error("version_mismatch", "Installed asset version does not match the catalog"))
     }
 }
 
@@ -1173,7 +1439,8 @@ fn main() {
     match result {
         Ok(value) => println!("{}", json!({"ok":true,"result":value})),
         Err(error) => {
-            println!("{}", json!({"ok":false,"error":format!("{error:#}")}));
+            let (code, message) = structured_error(&error);
+            println!("{}", json!({"ok":false,"code":code,"error":message}));
             std::process::exit(1);
         }
     }
@@ -1392,6 +1659,16 @@ mod tests {
         assert!(!model.exists());
         catalog.image_bf16_model = Some(copy_hashed(b"HIMG0001".as_slice(), io::sink(), 8)?);
         store.bf16_view(&catalog, true)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let shard = store.folder(&catalog.assets[0], "all").join(BF16_PARTS[0]);
+            let _handle = OpenOptions::new().read(true).share_mode(0).open(&shard)?;
+            let error = store.remove(&catalog, &catalog.assets[0]).unwrap_err();
+            assert_eq!(structured_error(&error).0, "in_use");
+            assert!(shard.exists());
+            assert_eq!(fs::read(&model)?, b"HIMG0001");
+        }
         store.remove(&catalog, &catalog.assets[0])?;
         assert!(!model.exists());
         assert!(store.bf16_view(&catalog, true).is_err());
@@ -1468,6 +1745,17 @@ mod tests {
             installed["paths"]["model"].as_str().unwrap(),
             cached_voice.join("test.onnx"),
         )?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let cache = cached_voice.join("active.bin");
+            fs::write(&cache, b"cache")?;
+            let _handle = OpenOptions::new().read(true).share_mode(0).open(&cache)?;
+            let error = store.remove(&catalog, &asset).unwrap_err();
+            assert_eq!(structured_error(&error).0, "in_use");
+            assert_eq!(fs::read(cached_voice.join("test.onnx"))?, b"valid model");
+            assert_eq!(fs::read(installed["paths"]["model"].as_str().unwrap())?, b"valid model");
+        }
         assert_eq!(store.verify(&asset)?["state"], "installed");
         request.operation = "download".into();
         assert_eq!(store.install(&asset, &request)?["state"], "installed");
@@ -1479,7 +1767,9 @@ mod tests {
         let incomplete = store.row(&asset)?;
         assert_eq!(incomplete["state"], "incomplete");
         assert_eq!(incomplete["removable"], true);
-        assert_eq!(store.remove(&catalog, &asset)?["state"], "missing");
+        let removed = store.remove(&catalog, &asset)?;
+        assert_eq!(removed["state"], "missing");
+        assert_eq!(removed["cleanupPending"], false);
         assert!(input.is_file());
         assert!(!cached_voice.exists());
         assert!(other_voice.is_dir());
@@ -1494,6 +1784,33 @@ mod tests {
         assert_eq!(store.install(&asset, &request)?["state"], "installed");
         assert_eq!(store.verify(&asset)?["state"], "installed");
         assert!(!old.exists());
+        let folder = store.folder(&asset, "all");
+        let mut stale = asset.clone();
+        stale.version = "2.0.0".into();
+        let metadata = folder.join("asset.json");
+        let original = fs::read(&metadata)?;
+        let mut saved: Value = serde_json::from_slice(&original)?;
+        saved["version"] = json!(stale.version);
+        fs::write(&metadata, serde_json::to_vec(&saved)?)?;
+        let error = store.remove(&catalog, &asset).unwrap_err();
+        assert_eq!(structured_error(&error).0, "version_mismatch");
+        assert_eq!(fs::read(folder.join("test.onnx"))?, b"valid model");
+        fs::write(metadata, original)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let row = store.remove_with_cleanup(&catalog, &asset, |stage| {
+                let _lock = OpenOptions::new().read(true).share_mode(0)
+                    .open(stage.join("0/test.onnx")).unwrap();
+                cleanup_retired(stage)
+            })?;
+            assert_eq!(row["state"], "missing");
+            assert_eq!(row["cleanupPending"], true);
+            assert!(!folder.exists());
+            store.list(&catalog)?;
+            assert_eq!(fs::read_dir(root.join(".trash"))?.count(), 0);
+        }
+        #[cfg(not(windows))]
         assert_eq!(store.remove(&catalog, &asset)?["state"], "missing");
         let unrelated = store.folder(&asset, "all");
         fs::create_dir(&unrelated)?;
@@ -1518,6 +1835,177 @@ mod tests {
             assert!(portable_path(path).is_err(), "{path}");
         }
         assert!(portable_path("relative/file.onnx").is_ok());
+    }
+
+    #[test]
+    fn native_errors_keep_the_structured_code_and_message() {
+        let error = native_error("in_use", "文件正在被当前任务使用，结束后可删除。");
+        let (code, message) = structured_error(&error);
+        assert_eq!(code, "in_use");
+        assert_eq!(message, "文件正在被当前任务使用，结束后可删除。");
+    }
+
+    #[test]
+    fn atomic_retirement_moves_primary_and_associated_items() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let primary = temp.path().join("weights/model/1.0.0/all");
+        let associated = temp.path().join("weights/.tts-runtime/voice-cache");
+        fs::create_dir_all(&primary)?;
+        fs::create_dir_all(&associated)?;
+        fs::write(primary.join("model.bin"), b"model")?;
+        fs::write(associated.join("voice.bin"), b"voice")?;
+        assert!(!retire_asset_directory(temp.path(), &primary, std::slice::from_ref(&associated), cleanup_retired)?);
+        assert!(!primary.exists());
+        assert!(!associated.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_retired_restores_all_items_in_reverse_order() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let original = temp.path().join("original");
+        let staging = temp.path().join("staging");
+        fs::create_dir_all(&original)?;
+        fs::create_dir_all(&staging)?;
+        let first = original.join("first");
+        let retired = staging.join("first");
+        fs::write(&first, b"first")?;
+        fs::rename(&first, &retired)?;
+        restore_retired(&[(first.clone(), retired)])?;
+        assert_eq!(fs::read(first)?, b"first");
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_retired_reports_a_non_directory_failure() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("staging-file");
+        fs::write(&file, b"staging")?;
+        assert!(cleanup_retired(&file).is_err());
+        assert!(file.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn retirement_rejects_an_item_outside_the_managed_root() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let outside_temp = tempfile::tempdir()?;
+        let primary = temp.path().join("managed/model");
+        let outside = outside_temp.path().join("outside/cache");
+        fs::create_dir_all(&primary)?;
+        fs::create_dir_all(&outside)?;
+        let error = retire_asset_directory(temp.path(), &primary, &[outside], cleanup_retired).unwrap_err();
+        let (code, _) = structured_error(&error);
+        assert_eq!(code, "unmanaged_path");
+        assert!(primary.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_abandoned_trash_only_removes_completed_staging() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let trash = temp.path().join(".trash");
+        let pending = trash.join(".retired-pending");
+        fs::create_dir_all(&pending)?;
+        fs::write(pending.join("live.bin"), b"live")?;
+        let complete = trash.join(".retired-complete");
+        fs::create_dir_all(&complete)?;
+        fs::write(trash.join(".retired-complete.complete"), b"ok")?;
+        let store = Store { root: temp.path(), resources: temp.path(), platform: platform() };
+        store.cleanup_abandoned_trash();
+        assert!(pending.exists());
+        assert!(!complete.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retirement_rejects_symbolic_link_items() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let primary = temp.path().join("managed/model");
+        let target = temp.path().join("outside");
+        let link = temp.path().join("managed/link");
+        fs::create_dir_all(&primary)?;
+        fs::create_dir_all(&target)?;
+        symlink(&target, &link)?;
+        let error = retire_asset_directory(temp.path(), &primary, &[link], cleanup_retired).unwrap_err();
+        let (code, _) = structured_error(&error);
+        assert_eq!(code, "unmanaged_path");
+        assert!(target.is_dir());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_child_rolls_back_the_entire_primary_directory() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir()?;
+        let primary = temp.path().join("managed/model");
+        fs::create_dir_all(&primary)?;
+        let child = primary.join("locked.bin");
+        fs::write(primary.join("first.bin"), b"first")?;
+        fs::write(&child, b"locked")?;
+        let _handle = OpenOptions::new().read(true).share_mode(0).open(&child)?;
+        let error = retire_asset_directory(temp.path(), &primary, &[], cleanup_retired).unwrap_err();
+        assert_eq!(fs::read(primary.join("first.bin"))?, b"first");
+        let (code, message) = structured_error(&error);
+        assert_eq!(code, "in_use");
+        assert_eq!(message, "文件正在被当前任务使用，结束后可删除。");
+        assert!(primary.is_dir());
+        assert!(child.is_file());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_second_item_restores_the_first_item() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir()?;
+        let primary = temp.path().join("managed/model");
+        let associated = temp.path().join("managed/cache.bin");
+        fs::create_dir_all(&primary)?;
+        fs::write(primary.join("model.bin"), b"model")?;
+        fs::write(&associated, b"cache")?;
+        let _handle = OpenOptions::new().read(true).share_mode(0).open(&associated)?;
+        let error = retire_asset_directory(temp.path(), &primary, std::slice::from_ref(&associated), cleanup_retired)
+            .unwrap_err();
+        let (code, _) = structured_error(&error);
+        assert_eq!(code, "in_use");
+        assert!(primary.is_dir());
+        assert_eq!(fs::read(primary.join("model.bin"))?, b"model");
+        assert!(associated.is_file());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_cannot_redirect_retirement_or_cleanup() -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        let root = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let link = root.path().join(".trash");
+        let status = std::process::Command::new("cmd.exe")
+            .creation_flags(0x08000000)
+            .args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(outside.path()).output()?;
+        assert!(status.status.success());
+        let folder = outside.path().join(".retired-external");
+        fs::create_dir(&folder)?;
+        fs::write(outside.path().join(".retired-external.complete"), b"")?;
+        let store = Store { root: root.path(), resources: root.path(), platform: platform() };
+        store.cleanup_abandoned_trash();
+        assert!(retire_asset_directory(root.path(), &link, &[], cleanup_retired).is_err());
+        assert!(folder.is_dir());
+        fs::remove_dir(&link)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_is_classified_as_in_use() {
+        let error = io::Error::from_raw_os_error(32);
+        assert_eq!(io_error_code(&error), "in_use");
+        assert_eq!(io_error_code(&io::Error::from_raw_os_error(5)), "permission_denied");
     }
 
     #[cfg(unix)]

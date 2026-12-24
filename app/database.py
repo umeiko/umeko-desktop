@@ -120,13 +120,31 @@ def data_busy(records):
                for r in records)
 
 
+def data_occupancy(pool, database=None):
+    """Return the stable local-capability blocker for Database.
+
+    Database rows are session-scoped, so protection is checked on the same
+    records that hold a lease or grant.  ``database`` is optional to keep this
+    helper usable with the lightweight pools used by management code.
+    """
+    if database is not None and getattr(database, 'building', False):
+        return 'data_building'
+    records = data_records(pool) if pool else []
+    if data_busy(records) or any(getattr(pool, 'protected', lambda record: False)(r) for r in records):
+        return 'data_session'
+    return ''
+
+
 def retire_idle(pool):
     records = data_records(pool)
-    if data_busy(records):
-        raise ValueError('Database 正在运行，请先停止相关对话再卸载或迁移。')
+    if data_busy(records) or any(getattr(pool, 'protected', lambda _: False)(r) for r in records):
+        raise ValueError('Database 正在被相关对话使用，请先结束对应任务。')
+    # retire() clears record.process synchronously.
+    processes = tuple(r.process for r in records if getattr(r, 'process', None))
     for record in records:
         pool.retire(record)
         record.data_requested = False
+    return processes
 
 
 
@@ -706,9 +724,11 @@ class DatabaseManager(QObject, SourceOperations):
             self._refresh(scope, key)
 
     def _engine_paths(self):
-        if self.manager.activeOperation in ('remove', 'moveRoot', 'setRoot') or getattr(
-                self.manager, '_migration', {}).get('state') in ('waiting', 'scanning', 'copying', 'cleaning'):
-            raise ValueError('本地组件库正在迁移或清理，请稍后再试。')
+        blocks_capability = getattr(self.manager, 'blocks_capability', None)
+        if callable(blocks_capability) and blocks_capability('data-qa'):
+            raise ValueError('正在管理 Database 组件，请稍后再构建数据。')
+        if getattr(self.manager, '_migration', {}).get('state') in ('waiting', 'scanning', 'copying', 'cleaning'):
+            raise ValueError('正在管理 Database 组件，请稍后再构建数据。')
         if not self.installed:
             raise ValueError('未安装')
         engine = self.manager.paths(ASSETS[0])['engine']

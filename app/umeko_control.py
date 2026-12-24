@@ -45,7 +45,11 @@ class UmekoControl(QObject):
         super().__init__(backend)
         self.b = backend
         self.operations = json.loads((backend.root/'runtime/umeko-operations.json').read_text(encoding='utf-8'))['operations']
-        self.operations = {name: spec for name, spec in self.operations.items() if 'python' in spec.get('editions', ['python'])}
+        self.operations = {
+            name: {**spec, **({'_local_action': name.split('.', 1)[1]} if spec.get('target') == 'local-capabilities' else {})}
+            for name, spec in self.operations.items()
+            if 'python' in spec.get('editions', ['python'])
+        }
         self.jobs = {}
         self.session_requests = SessionRequests(backend)
         self._dispatching = None
@@ -77,7 +81,26 @@ class UmekoControl(QObject):
     def _caller(self, key):
         return self.b._pool.records.get(key)
 
+    def _local_capability_blocker(self, spec, args):
+        """Use the LocalCapabilities occupancy predicate for Agent mutations.
+
+        Agent requests and the QML controller must see the same structured
+        blocker.  Read-only catalog requests have no occupancy side effects
+        and therefore bypass the predicate.
+        """
+        if spec.get('target') != 'local-capabilities':
+            return {}
+        action = spec.get('_local_action') or ''
+        if not action:
+            return {}
+        if action in ('list', 'get'):
+            return {}
+        return self.b.localCapabilities.operation_blocker(action, args.get('id'))
+
     def _blocked(self, spec, args, caller):
+        local_blocker = self._local_capability_blocker(spec, args)
+        if local_blocker.get('blocked'):
+            return True
         records = list(self.b._pool.records.values())
         mode = spec.get('idle')
         if mode == 'target':
@@ -110,6 +133,38 @@ class UmekoControl(QObject):
             selector = job.get('assetSelector')
             return (job.get('assetCaller') == caller.key and selector in OCR_CAPABILITIES
                     and self.b.cowork.allows_ocr_assets(caller, selector))
+        return False
+
+    def allows_runtime_lease_request(self, caller, request):
+        """Allow only the runtime's narrow, session-owned lease operations.
+
+        The caller record is authoritative for ownership.  A Pi process cannot
+        select another session's owner key or lease an unrelated capability.
+        """
+        if not getattr(caller, 'key', '') or not isinstance(request, dict):
+            return False
+        pool = getattr(self.b, '_pool', None)
+        if pool is not None and (pool.records.get(caller.key) is not caller or caller.process is None):
+            return False
+        operation = request.get('operation')
+        args = request.get('arguments')
+        if not isinstance(args, dict):
+            return False
+        if operation == 'localCapabilities.acquireRuntimeLease':
+            from .local_capabilities import OCR_CAPABILITIES, REMOTE_ENGINE_IDS
+            if set(args) - {'capability', 'assetId'}:
+                return False
+            capability = args.get('capability')
+            asset_id = args.get('assetId', '')
+            if not isinstance(capability, str) or not isinstance(asset_id, str):
+                return False
+            if capability in OCR_CAPABILITIES:
+                return not asset_id and (not caller.cowork or self.b.cowork.allows_ocr_assets(caller, capability))
+            if capability == 'remote-engine':
+                return asset_id in REMOTE_ENGINE_IDS
+            return False
+        if operation == 'localCapabilities.releaseRuntimeLease':
+            return set(args) == {'leaseId'} and isinstance(args['leaseId'], str) and 1 <= len(args['leaseId']) <= 128
         return False
 
     def _new_job(self, operation, status):
@@ -329,6 +384,19 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
+        # These two operations are private runtime bridges. They deliberately
+        # live outside the published operation catalog so ordinary agents
+        # cannot discover or batch them. The Pi session record is the sole
+        # owner identity used by the capability manager.
+        if operation in ('localCapabilities.acquireRuntimeLease', 'localCapabilities.releaseRuntimeLease'):
+            if not caller or not self.allows_runtime_lease_request(caller, {'operation': operation, 'arguments': args}):
+                raise ValueError('Runtime lease is not allowed for this caller')
+            if operation.endswith('acquireRuntimeLease'):
+                return b.localCapabilities.acquire_runtime_lease(
+                    args['capability'], args.get('assetId', ''), owner=caller.key)
+            if not b.localCapabilities.release_runtime_lease(args['leaseId'], owner=caller.key):
+                raise ValueError('Runtime lease does not belong to this session')
+            return {'released': True}
         if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
             raise ValueError('Quick OCR cannot change global vision settings')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
@@ -424,9 +492,9 @@ class UmekoControl(QObject):
                                'microphones': voice_input.audioInputDevices},
             }
         if operation == 'generation.speechVoice':
-            if set(args) != {'config'}:
+            if set(args) - {'config', 'generationContextId'} or 'config' not in args:
                 raise ValueError('Speech voice configuration expects a config object')
-            return b.configure_speech_voice(args['config'])
+            return b.configure_speech_voice(args['config'], args.get('generationContextId') or None)
         if operation == 'settings.windowsSandbox':
             if args: raise ValueError('settings.windowsSandbox takes no arguments')
             return b.windowsSandbox.tool_state()
@@ -517,10 +585,10 @@ class UmekoControl(QObject):
             action = operation.split('.', 1)[1]
             if action in ('list', 'get'):
                 return manager.snapshot(*values)
-            if spec.get('idle') and self._blocked(spec, args, caller):
-                if queue:
-                    return self._queue(operation, args, caller)
-                raise ValueError('请等待当前任务结束后管理供应商')
+            local_blocker = self._local_capability_blocker(spec, args)
+            if local_blocker.get('blocked'):
+                # Destructive requests must never be replayed against a replacement asset.
+                raise ValueError(local_blocker['message'])
             identifier = job_id or self._new_job(operation, 'running')
             if action == 'download' and caller:
                 self.jobs[identifier].update(assetCaller=caller.key, assetSelector=values[0])

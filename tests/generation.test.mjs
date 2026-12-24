@@ -10,7 +10,7 @@ import {toolSelection, excludedSessionTools} from '../runtime/session-capabiliti
 
 const image = {data: Buffer.from('fixture image').toString('base64'), mimeType:'image/png', extension:'png'};
 const speech = {data: Buffer.from('fixture speech').toString('base64'), mimeType:'audio/mpeg', extension:'mp3'};
-async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl, requestVoiceConfig}={}) {
+async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl, requestVoiceConfig, generationContextId=''}={}) {
   const cwd=await realpath(await mkdtemp(join(tmpdir(),'umeko-generation-')));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   const tools=[], entries=[], requests=[], confirmations=[];
@@ -19,7 +19,7 @@ async function fixture(t, {generation={image:{provider:'Image account',model:'im
   const pi={registerTool:tool=>tools.push(tool),appendEntry:(...entry)=>entries.push(entry),
     getAllTools:()=>tools,on:(event,handler)=>{assert.equal(event,'tool_call');gate=handler;}};
   createToolPermissionExtension({getPolicy:()=>({mode,language:'en',generation})})(pi);
-  createGenerationExtension({getConfig:()=>config,requestVoiceConfig,fetchImpl:async(url,options)=>{
+  createGenerationExtension({getConfig:()=>config,requestVoiceConfig,getGenerationContextId:()=>generationContextId,fetchImpl:async(url,options)=>{
     requests.push({url:String(url),options,body:JSON.parse(options.body)});
     if(fetchImpl)return fetchImpl(url,options);
     return new Response(JSON.stringify({provider:'Actual account',model:'actual-model',items:[JSON.parse(options.body).kind==='image'?image:speech]}),{status:200});
@@ -59,6 +59,37 @@ test('image provider capabilities reach the model tool schema without credential
     assert.equal(chatboxItems('image_gen',result)[0].kind,'image');
     assert.ok(!JSON.stringify(result).includes('fixture-private-token'));
   }
+});
+
+test('generation context identity reaches image, speech and audio gateway calls', async t => {
+  const imageRun = await fixture(t, {generationContextId: 'ctx-image'});
+  await imageRun.run('image_gen', {prompt: 'plum'});
+  assert.equal(imageRun.requests[0].body.generationContextId, 'ctx-image');
+
+  const voiceChanges = [];
+  const voiceRun = await fixture(t, {
+    generationContextId: 'ctx-voice',
+    requestVoiceConfig: async (options, _signal, contextId) => {
+      voiceChanges.push({options, contextId});
+      return {ok: true, voice: options.voice || 'studio'};
+    },
+  });
+  await voiceRun.run('voice_gen', {config: {voice: 'narrator'}});
+  assert.deepEqual(voiceChanges, [{options: {voice: 'narrator'}, contextId: 'ctx-voice'}]);
+  await voiceRun.run('voice_gen', {text: 'hello'});
+  assert.equal(voiceRun.requests[0].body.generationContextId, 'ctx-voice');
+
+  const audioRun = await fixture(t, {
+    generation: {transcription: {provider: 'ASR account', model: 'asr-model'}},
+    generationContextId: 'ctx-audio',
+    fetchImpl: async url => String(url).endsWith('/recognize-audio')
+      ? new Response(JSON.stringify({text: 'recognized'}), {status: 200})
+      : new Response(JSON.stringify({items: [speech]}), {status: 200}),
+  });
+  await writeFile(join(audioRun.cwd, 'sample.wav'), 'RIFF fixture');
+  const result = await audioRun.run('audio_recognition', {path: 'sample.wav'});
+  assert.equal(result.content[0].text, 'recognized');
+  assert.equal(audioRun.requests[0].body.generationContextId, 'ctx-audio');
 });
 
 test('image prompt instructions precede generation and are scoped to the provider and conversation', async t => {

@@ -168,6 +168,10 @@ class CoworkStudy(QObject):
         self._refresh_again = set()
         self._scopes = OrderedDict()
         self._scope_lock = Lock()
+        # HyperFrames preparation and its tool route can outlive the document
+        # turn that requested them. Track that runtime occupancy explicitly.
+        self._occupancy_lock = Lock()
+        self._hyperframes_active = 0
         self._skill_library = shared_app_directory().resolve() / 'study-skills'
         self._images = StudyImages(self)
         self._image_workspace = None
@@ -197,6 +201,31 @@ class CoworkStudy(QObject):
     @Property(str, notify=changed)
     def workspaceType(self):
         return self.cowork.profiles.get(self.instanceId, {}).get('typeId', '')
+
+    def occupancy_reason(self, capability):
+        """Return the local-capability blocker for active Study work."""
+        if capability == 'presentation-video':
+            lock = getattr(self, '_occupancy_lock', None)
+            if lock is None:
+                hyperframes = getattr(self, '_hyperframes_active', 0) > 0
+            else:
+                with lock:
+                    hyperframes = self._hyperframes_active > 0
+            if hyperframes:
+                return 'video_rendering'
+            if any(job.get('kind') == 'video' for job in getattr(self, '_pending', {}).values()):
+                return 'video_rendering'
+            if any((turn.get('rendering') and
+                    (turn.get('video') or turn.get('kind') in ('video', 'video_briefing')))
+                   for turn in getattr(self, '_document_turns', {}).values()):
+                return 'video_rendering'
+        elif capability == 'pdf-translate':
+            if any(turn.get('kind') == 'translate' for turn in getattr(self, '_document_turns', {}).values()):
+                return 'pdf_translating'
+        return ''
+
+    def occupies(self, capability):
+        return bool(self.occupancy_reason(capability))
 
     @Slot(result='QVariantMap')
     def briefingVideoOptions(self):
@@ -554,37 +583,59 @@ class CoworkStudy(QObject):
                 'skills': [paths[key] for key in ('skill', 'cliSkill', 'registrySkill')],
                 'cacheDir': str(self.b.store.directory / 'cache/hyperframes')}
 
+    def _hyperframes_enter(self):
+        with self._occupancy_lock:
+            was_empty = self._hyperframes_active == 0
+            self._hyperframes_active += 1
+        if was_empty:
+            self.changed.emit()
+
+    def _hyperframes_exit(self):
+        with self._occupancy_lock:
+            self._hyperframes_active = max(0, self._hyperframes_active - 1)
+            became_empty = self._hyperframes_active == 0
+        if became_empty:
+            self.changed.emit()
+
     def _prepare_video_asset(self, identifier, *, cancel=None, report=None):
-        network = self.cowork.webNetwork
-        prepared = self.b.localCapabilities.prepare(identifier, route=lambda url: network.route(
-            {'scope': network.scope, 'url': url}), cancel=cancel, report=report)
-        return prepared['assets'][0]['paths']
+        self._hyperframes_enter()
+        try:
+            network = self.cowork.webNetwork
+            prepared = self.b.localCapabilities.prepare(identifier, route=lambda url: network.route(
+                {'scope': network.scope, 'url': url}), cancel=cancel, report=report)
+            return prepared['assets'][0]['paths']
+        finally:
+            self._hyperframes_exit()
 
     def _ensure_video_runtime(self, cancelled, progress):
         # Re-resolve paths after the writing turn. The library may have moved since setup.
-        tools = local_video_tools(self.b.localCapabilities.paths('ffmpeg'))
-        if not tools['browser']:
-            raise ValueError(self._text('HyperFrames 需要 Chrome 或 Edge', 'HyperFrames requires Chrome or Edge'))
-        if not tools['ffmpeg'] or not tools['ffprobe']:
-            def report(update):
-                row = update.get('ffmpeg', {})
-                if row.get('total'):
-                    progress(f"ffmpeg:{min(100, row.get('bytes', 0) * 100 // row['total'])}")
+        self._hyperframes_enter()
+        try:
+            tools = local_video_tools(self.b.localCapabilities.paths('ffmpeg'))
+            if not tools['browser']:
+                raise ValueError(self._text('HyperFrames 需要 Chrome 或 Edge', 'HyperFrames requires Chrome or Edge'))
+            if not tools['ffmpeg'] or not tools['ffprobe']:
+                def report(update):
+                    row = update.get('ffmpeg', {})
+                    if row.get('total'):
+                        progress(f"ffmpeg:{min(100, row.get('bytes', 0) * 100 // row['total'])}")
 
-            progress('ffmpeg:0')
-            try:
-                paths = self._prepare_video_asset('ffmpeg', cancel=cancelled, report=report)
-            except (OSError, ValueError, RuntimeError) as error:
-                raise ValueError(self._text(
-                    'FFmpeg 准备失败。临时网络故障可重试 Skill 的 prepare 命令。',
-                    'Could not prepare FFmpeg. Retry the Skill prepare command for a transient network failure.'
-                ) + ' ' + str(error)) from error
-            tools.update(ffmpeg=paths['ffmpeg'], ffprobe=paths['ffprobe'])
-            progress('prepare')
-        if cancelled.is_set():
-            raise InterruptedError('Briefing video cancelled')
-        # Legacy Study skill folders are user-editable. Only run the managed launcher for host renders.
-        return self._hyperframes(self._prepare_video_asset('hyperframes', cancel=cancelled)), tools
+                progress('ffmpeg:0')
+                try:
+                    paths = self._prepare_video_asset('ffmpeg', cancel=cancelled, report=report)
+                except (OSError, ValueError, RuntimeError) as error:
+                    raise ValueError(self._text(
+                        'FFmpeg 准备失败。临时网络故障可重试 Skill 的 prepare 命令。',
+                        'Could not prepare FFmpeg. Retry the Skill prepare command for a transient network failure.'
+                    ) + ' ' + str(error)) from error
+                tools.update(ffmpeg=paths['ffmpeg'], ffprobe=paths['ffprobe'])
+                progress('prepare')
+            if cancelled.is_set():
+                raise InterruptedError('Briefing video cancelled')
+            # Legacy Study skill folders are user-editable. Only run the managed launcher for host renders.
+            return self._hyperframes(self._prepare_video_asset('hyperframes', cancel=cancelled)), tools
+        finally:
+            self._hyperframes_exit()
 
     def installed_skill_paths(self):
         return self._hyperframes().get('skills', [])
@@ -614,15 +665,19 @@ class CoworkStudy(QObject):
         action, args = body.get('action'), body.get('args', {})
         try:
             if action == 'skill' and skills_enabled and isinstance(args, dict) and args.get('package') == 'hyperframes':
-                result = self._hyperframes() or {'installed': False}
-                if args.get('action') == 'install' and not result['installed']:
-                    result = self._hyperframes(self._prepare_video_asset('hyperframes'))
-                elif args.get('action') not in ('install', 'status'):
-                    raise ValueError('Unknown installation action')
-                if result['installed']:
-                    from .pi_runtime import node_executable
-                    result['node'] = node_executable()
-                return {'ok': True, **result}
+                self._hyperframes_enter()
+                try:
+                    result = self._hyperframes() or {'installed': False}
+                    if args.get('action') == 'install' and not result['installed']:
+                        result = self._hyperframes(self._prepare_video_asset('hyperframes'))
+                    elif args.get('action') not in ('install', 'status'):
+                        raise ValueError('Unknown installation action')
+                    if result['installed']:
+                        from .pi_runtime import node_executable
+                        result['node'] = node_executable()
+                    return {'ok': True, **result}
+                finally:
+                    self._hyperframes_exit()
             if action == 'images' and isinstance(args, dict):
                 event = Event()
                 response = {'ok': True}

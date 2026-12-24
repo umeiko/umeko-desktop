@@ -20,6 +20,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     readonly property var provider: manager.providerRows.find(p => p.id === capability)
     readonly property var asset: manager.rows.find(a => a.id === (qwen ? "qwen3-tts-base" : "sovits-clone"))
+    readonly property var blocker: visible ? manager.activity.operationBlockers?.installProvider?.[capability] : null
     readonly property bool installed: ["enabled", "installed"].includes(provider?.state)
     readonly property bool ready: installed && asset?.state === "installed"
     readonly property var transfer: manager.downloads.progress[asset?.id || ""]
@@ -106,7 +107,9 @@ PidPopup {
                             : I18n.t("仅首次使用需要下载额外权重。你提供的样本和生成的音色都只保存在本机。")
                     }
                     ActionButton {
-                        enabled: !!root.provider?.available && !root.manager.busy
+                        objectName: "voiceCloneInstall"
+                        hint: root.installed ? "" : I18n.t(root.blocker?.message || "")
+                        enabled: (root.installed || !root.blocker?.blocked) && !!root.provider?.available && !root.manager.busy
                         text: root.manager.busy ? (root.fraction > 0 ? I18n.t("正在下载  ") + Math.floor(root.fraction * 100) + "%" : I18n.t("正在准备资源…")) : (root.installed ? I18n.t("下载克隆权重") : I18n.t("安装并启用")) +
                               "  ·  " + Math.ceil((root.installed ? root.asset?.source?.bytes : root.provider?.downloadBytes) / 1048576 || 0) + " MB"
                         onClicked: root.manager.perform(root.installed ? "download" : "installProvider",
@@ -181,7 +184,8 @@ PidPopup {
             ActionButton {
                 primary: true; objectName: "voiceCloneNext"; visible: root.ready
                 text: [I18n.t("下一步"), I18n.t("生成试听"), I18n.t("保存并使用")][root.step]
-                enabled: root.ready && !root.state.busy && !!root.state.source &&
+                hint: I18n.t(root.blocker?.message || "")
+                enabled: !root.blocker?.blocked && root.ready && !root.state.busy && !!root.state.source &&
                          (root.step !== 1 || (!!title.text.trim() && (root.qwen || !!transcript.text.trim()) && rights.checked))
                 onClicked: {
                     root.silence()

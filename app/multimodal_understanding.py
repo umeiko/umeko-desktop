@@ -14,6 +14,7 @@ import urllib.parse
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.network import network_scope
 
+from contextlib import nullcontext
 from .generation import _Transport
 from .provider_errors import safe_text
 from .request_headers import build
@@ -305,7 +306,8 @@ def _post_json(gateway, provider: dict, url: str, payload: dict, *, gemini_nativ
     body_bytes = json.dumps(payload).encode('utf-8')
     secrets = _provider_secret_values(provider, headers)
     try:
-        with network_scope(provider.get('proxy'), records):
+        occupancy = gateway.http_multimodal(provider) if hasattr(gateway, 'http_multimodal') else nullcontext()
+        with occupancy, network_scope(provider.get('proxy'), records):
             with _Transport(provider.get('proxy'), current_request_cancelled(), timeout=timeout, omitted=omitted) as transport:
                 raw, _ = transport.request(url, headers, records, body_bytes)
         parsed = json.loads(raw)
@@ -316,22 +318,23 @@ def _post_json(gateway, provider: dict, url: str, payload: dict, *, gemini_nativ
     return parsed
 
 
-def analyze_video_request(gateway, body: dict) -> dict:
+def analyze_video_request(gateway, body: dict, *, selected=None) -> dict:
+    data = gateway.store.data if selected is None else selected
     if not isinstance(body, dict):
         raise ValueError('视频理解请求必须是对象 / Video request must be an object')
-    aux = gateway.store.data.get('auxiliaryVision') or {}
+    aux = data.get('auxiliaryVision') or {}
     if aux.get('videoToolEnabled') is not True:
         raise ValueError('视频理解工具已关闭 / Video understanding tool is disabled')
 
     video_provider_id = str(aux.get('videoProviderId') or '').strip()
     video_model = str(aux.get('videoModel') or '').strip()
     if video_provider_id:
-        provider, upstream, display_model = _resolve_chat_target(gateway.store.data, video_provider_id, video_model)
+        provider, upstream, display_model = _resolve_chat_target(data, video_provider_id, video_model)
     else:
         fallback_provider_id = str(aux.get('providerId') or '').strip()
         fallback_model = str(aux.get('model') or '').strip()
         provider, upstream, display_model = _resolve_chat_target(
-            gateway.store.data, fallback_provider_id, fallback_model
+            data, fallback_provider_id, fallback_model
         )
         if not _model_supports_video(provider, fallback_model, upstream):
             raise ValueError(
@@ -385,17 +388,18 @@ def analyze_video_request(gateway, body: dict) -> dict:
     }
 
 
-def analyze_audio_request(gateway, body: dict) -> dict:
+def analyze_audio_request(gateway, body: dict, *, selected=None) -> dict:
+    data = gateway.store.data if selected is None else selected
     if not isinstance(body, dict):
         raise ValueError('音频理解请求必须是对象 / Audio request must be an object')
-    audio_cfg = ((gateway.store.data.get('multimodal') or {}).get('audioUnderstanding')) or {}
+    audio_cfg = ((data.get('multimodal') or {}).get('audioUnderstanding')) or {}
     if audio_cfg.get('toolEnabled') is not True:
         raise ValueError('音频理解工具已关闭 / Audio understanding tool is disabled')
     provider_id = str(audio_cfg.get('providerId') or '').strip()
     model_alias = str(audio_cfg.get('model') or '').strip()
     if not provider_id or not model_alias:
         raise ValueError('请先配置音频理解供应商和模型 / Configure audio understanding provider and model first')
-    provider, upstream, display_model = _resolve_chat_target(gateway.store.data, provider_id, model_alias)
+    provider, upstream, display_model = _resolve_chat_target(data, provider_id, model_alias)
 
     mime, extension, b64 = _decode_media(
         body.get('filename'),
@@ -524,17 +528,18 @@ def _resolve_decision_target(data: dict, provider_id: str, model_id: str):
     return provider, upstream
 
 
-def fast_decision_request(gateway, body: dict) -> dict:
+def fast_decision_request(gateway, body: dict, *, selected=None) -> dict:
+    data = gateway.store.data if selected is None else selected
     if not isinstance(body, dict):
         raise ValueError('快速决策请求必须是对象 / Fast decision request must be an object')
-    decision_cfg = ((gateway.store.data.get('multimodal') or {}).get('decision')) or {}
+    decision_cfg = ((data.get('multimodal') or {}).get('decision')) or {}
     if decision_cfg.get('toolEnabled') is not True:
         raise ValueError('快速决策工具已关闭 / Fast decision tool is disabled')
     provider_id = str(decision_cfg.get('providerId') or '').strip()
     model_id = str(decision_cfg.get('model') or '').strip()
     if not provider_id or not model_id:
         raise ValueError('请先配置快速决策供应商和模型 / Configure fast decision provider and model first')
-    provider, upstream_model = _resolve_decision_target(gateway.store.data, provider_id, model_id)
+    provider, upstream_model = _resolve_decision_target(data, provider_id, model_id)
 
     text_input = body.get('input')
     if not isinstance(text_input, str) or not text_input.strip() or len(text_input) > DECISION_INPUT_MAX_CHARS:
@@ -602,7 +607,8 @@ def openai_embeddings_request(gateway, provider: dict, upstream_model: str, inpu
     records: list = []
     secrets = _provider_secret_values(provider, headers)
     try:
-        with network_scope(provider.get('proxy'), records):
+        occupancy = gateway.http_multimodal(provider) if hasattr(gateway, 'http_multimodal') else nullcontext()
+        with occupancy, network_scope(provider.get('proxy'), records):
             with _Transport(provider.get('proxy'), current_request_cancelled(), timeout=60, omitted=omitted) as transport:
                 raw, _ = transport.request(url, headers, records, json.dumps(payload).encode('utf-8'))
         result = json.loads(raw)

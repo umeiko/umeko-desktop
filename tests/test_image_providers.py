@@ -159,15 +159,19 @@ class ImageProviderAccountTests(unittest.TestCase):
     def test_busy_generation_blocks_account_changes_and_settings_validate_capabilities(self):
         self.assertTrue(self.b.saveImageProvider('volcengine-image', 'fixture-key'))
         identifier = self.b.imageProviders[0]['id']
-        self.b._view.phase = 'running'
-        try:
+        with self.b.gateway.http_multimodal({'id': identifier}):
             self.assertFalse(self.b.saveImageProvider('volcengine-image', 'changed-key'))
             self.assertFalse(self.b.removeImageProvider('volcengine-image'))
+        self.assertEqual(self.b.gateway.provider(identifier)['key'], 'fixture-key')
+        self.b._view.phase = 'running'
+        try:
+            self.assertTrue(self.b.saveImageProvider('volcengine-image', 'changed-key'))
+            rotated = self.b.imageProviders[0]['id']
+            self.assertEqual(self.b.gateway.provider(rotated)['key'], 'changed-key')
         finally:
             self.b._view.phase = 'idle'
         self.assertFalse(self.b.saveMultimodalSettings(json.dumps({'image': {'count': 2}})))
         self.assertFalse(self.b.saveMultimodalSettings(json.dumps({'image': {'format': 'webp'}})))
-        self.assertEqual(self.b.gateway.provider(identifier)['key'], 'fixture-key')
         self.assertTrue(self.b.saveMultimodalSettings(json.dumps({'image': {'size': '2048x2048', 'format': 'png'}})))
 
     def test_dedicated_speech_and_video_providers_stay_out_of_chat_models(self):

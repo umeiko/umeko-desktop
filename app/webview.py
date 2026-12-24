@@ -10,6 +10,12 @@ from PySide6.QtGui import QBackingStore, QPainter, QRegion
 
 _configuration = {"available": False}
 _libraries = []
+_managed_loaded = False
+
+
+def managed_webengine_loaded():
+    """Qt library paths remain active for the lifetime of this process."""
+    return _managed_loaded
 
 
 class WebBackdrop(QObject):
@@ -69,7 +75,7 @@ def managed_component(root, profile):
 
 
 def configure(root, enabled=True, *, profile=None):
-    global _configuration
+    global _configuration, _managed_loaded
     _configuration = {'available':False}
     if not enabled:
         _configuration['disabled'] = True
@@ -79,6 +85,7 @@ def configure(root, enabled=True, *, profile=None):
         try:
             spec=json.loads((root/'runtime/webview-component.json').read_text())
             component = managed_component(root, profile)
+            managed = component is not None
             if component is None:
                 active=json.loads((component_directory()/'active.json').read_text())
                 folder=active['directory']
@@ -93,6 +100,8 @@ def configure(root, enabled=True, *, profile=None):
             os.environ['QTWEBENGINE_LOCALES_PATH']=str(component/'translations/qtwebengine_locales')
             _configuration['qmlPath']=str(component/'qml')
             os.environ['LD_LIBRARY_PATH']=str(component/'lib')+':'+QLibraryInfo.path(QLibraryInfo.LibrariesPath)+':'+os.environ.get('LD_LIBRARY_PATH','')
+            if managed:
+                _managed_loaded = True
         except (OSError, ValueError, KeyError, TypeError): return
     QCoreApplication.addLibraryPath(str(support/'plugins'))
     _configuration['frontendQmlPath']=str(support/'qml')

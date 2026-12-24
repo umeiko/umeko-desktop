@@ -461,13 +461,15 @@ def _openai_video(provider, base, payload, transport, records, on_progress, poll
         raise
 
 
-def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
+def generate(gateway, body, on_progress=None, *, poll_interval=2.0, selected=None):
     if not isinstance(body, dict):
         raise ValueError('生成请求必须是对象')
     kind = body.get('kind')
     if kind not in ('image', 'speech', 'video'):
         raise ValueError('不支持的生成类型')
-    provider, model, defaults = selection(gateway.store.data, kind)
+    data = gateway.store.data if selected is None else selected
+    provider, model, defaults = selection(data, kind)
+    saved = data.get('explicitFields', (data.get('multimodal') or {}).get(kind) or {})
     if not defaults['toolEnabled']:
         raise ValueError('对应的生成工具已关闭')
     text = body.get('text' if kind == 'speech' else 'prompt')
@@ -517,7 +519,9 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
     request = {'transport': provider['api'], 'model': model, 'kind': kind,
                'parameters': options, 'input': text}
     try:
-        with network_scope(provider.get('proxy'), records):
+        from contextlib import nullcontext
+        occupancy = nullcontext() if provider['api'] == 'plugin' else gateway.http_multimodal(provider)
+        with occupancy, network_scope(provider.get('proxy'), records):
             if cancelled.is_set():
                 raise GenerationCancelled('生成已取消')
             if provider['api'] == 'plugin':
@@ -555,7 +559,6 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                     payload.update(input=text, voice=options['voice'], response_format=options.get('format', 'mp3'), speed=options.get('speed', 1))
                 else:
                     payload.update(prompt=text, **options)
-                saved = (gateway.store.data.get('multimodal') or {}).get(kind) or {}
                 automatic = set()
                 # Only implicit defaults may be dropped on a parameter-specific rejection.
                 if kind == 'image' and 'seed' in options and body.get('automaticSeed') is True:

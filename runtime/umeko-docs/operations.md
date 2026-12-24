@@ -31,13 +31,13 @@
 | `localCapabilities.download`（仅 python） | `id: string` | 无 | 是 |
 | `localCapabilities.import`（仅 python） | `id: string`, `path: string` | 无 | 是 |
 | `localCapabilities.verify`（仅 python） | `id: string` | 无 | 是 |
-| `localCapabilities.installProvider`（仅 python） | `id: string` | models | 是 |
-| `localCapabilities.uninstallProvider`（仅 python） | `id: string` | models | 是 |
-| `localCapabilities.deploy`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.installProvider`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.uninstallProvider`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.deploy`（仅 python） | `id: string` | 无 | 是 |
 | `localCapabilities.setRoot`（仅 python） | `path: string` | 无 | 是 |
 | `plugins.installBundled`（仅 python） | `plugin: string` | 无 | 否 |
 | `generation.get` | 无 | 无 | 否 |
-| `generation.configure` | `config: json` | models | 否 |
+| `generation.configure` | `config: json` | 无 | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
 | `providers.remove` | `id: string` | provider | 否 |

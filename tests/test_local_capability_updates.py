@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
@@ -44,6 +44,7 @@ class UpdateTests(unittest.TestCase):
         host.voiceInput = SimpleNamespace(active_provider='')
         host.providerPlugins = Mock()
         host.providerPlugins.local_activity.return_value = ''
+        host.providerPlugins._account_in_use.return_value = False
         host.providerPlugins.bundled.catalog.get.return_value = None
         host.toast = Mock()
         self.manager = manager = LocalCapabilities(host)
@@ -105,7 +106,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(read_pins(m.config_file), {KEY: PIN})
         self.assertEqual(set(m.availableUpdates[GROUP]), {weight['id']})
         self.assertEqual(self.account['pluginVersion'], '0.2.0')
-        self.host.providerPlugins.pause_local.assert_called_once_with(('my-voice',))
+        self.host.providerPlugins.pause_local.assert_called_once_with(('my-voice',), owner=ANY)
         m.perform('update', KEY)
         self.assertIn('已变化', m.error)
         self.assertEqual(m.prepare.call_count, 1)
@@ -155,7 +156,7 @@ class UpdateTests(unittest.TestCase):
                    previousInstalls={'0.1.0': dict(directory=str(self.root), state='installed', bytes=11000)})
         self.manager._rows[KEY] = row
         self.host.openChatboxPath = Mock()
-        self.host._models_busy = lambda: False
+        self.host._models_busy = lambda provider_id=None: False
         self.host.providerPlugins._account_in_use.return_value = False
         self.manager._request.side_effect = None
         self.manager._request.return_value = {}

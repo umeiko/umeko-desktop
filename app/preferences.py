@@ -157,13 +157,21 @@ class PreferencesMixin:
         self.changed.emit()
         return True
 
-    def configure_speech_voice(self, config):
+    def configure_speech_voice(self, config, generation_context_id=None):
         from .generation import selection
         from .multimodal_settings import speech_voices
 
         if not isinstance(config, dict) or set(config) - {'voice'}:
             raise ValueError('语音配置仅支持 voice / Speech config only supports voice')
-        provider, model, speech = selection(self.store.data, 'speech')
+        contexts = getattr(self.gateway, 'generation_contexts', None)
+        snapshot = bool(generation_context_id and contexts is not None)
+        if snapshot:
+            # request_data validates revocation and reconstructs the provider
+            # from the task's immutable selection plus current credentials.
+            provider, model, speech = selection(
+                contexts.request_data(generation_context_id, 'speech'), 'speech')
+        else:
+            provider, model, speech = selection(self.store.data, 'speech')
         if not speech['toolEnabled']:
             raise ValueError('语音生成工具已关闭 / Speech generation is disabled')
         voices = list(speech_voices(provider).get(model, []))
@@ -177,17 +185,25 @@ class PreferencesMixin:
                 raise ValueError('请选择当前模型的音色 ID / Select a voice ID for the current model')
             if voice != current:
                 # Only save the voice so this can take effect during a running tool turn.
-                previous = self.store.data['multimodal']
-                self.store.data['multimodal'] = {**previous, 'speech': {**previous['speech'], 'voice': voice}}
-                try:
-                    self.store.save()
-                except (OSError, ValueError, RuntimeError):
-                    self.store.data['multimodal'] = previous
-                    raise
-                self.changed.emit()
+                live = self.store.data['multimodal']['speech']
+                if not snapshot or (live.get('providerId') == provider['id'] and live.get('model') == model):
+                    previous = self.store.data['multimodal']
+                    self.store.data['multimodal'] = {**previous, 'speech': {**previous['speech'], 'voice': voice}}
+                    try:
+                        self.store.save()
+                    except (OSError, ValueError, RuntimeError):
+                        self.store.data['multimodal'] = previous
+                        raise
+                    self.changed.emit()
                 current = voice
+            if snapshot:
+                contexts.override_speech_voice(generation_context_id, voice, provider_id=provider['id'])
         return {'provider': provider['name'], 'model': model, 'voice': current,
                 'voices': voices, 'providerDefaultAvailable': provider_default}
+
+    def _notify_deferred_apply(self, deferred):
+        if isinstance(deferred, int) and deferred > 0:
+            self.toast.emit('配置已保存，运行中的任务结束后将使用新设置。')
 
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw, *, background=False):
@@ -195,8 +211,6 @@ class PreferencesMixin:
         from .generation import capabilities, generation_config, multimodal_tools_config
         old = self.store.data['multimodal']
         try:
-            if self._models_busy():
-                raise ValueError('请等待当前任务结束后修改多模态设置')
             patch = validate(json.loads(raw))
             value = normalize({kind: {**row, **patch.get(kind, {})} for kind, row in old.items()})
             for kind in patch:
@@ -255,7 +269,12 @@ class PreferencesMixin:
             self.toast.emit(str(error))
             return False
         if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
-            self._restart_pi()
+            self._notify_deferred_apply(self._restart_pi())
+        elif any(old[kind].get(key) != field
+                 for kind, row in value.items() for key, field in row.items()
+                 if kind != 'transcription' or (key not in ('microphoneId', 'voiceInputEnabled')
+                                                 and not key.startswith('correction'))):
+            self._notify_deferred_apply(sum(1 for r in self._pool.records.values() if self._pool.protected(r)))
         if hasattr(self, '_voice_input') and self._voice_input is not None:
             self._voice_input.settings_changed()
         self.changed.emit()

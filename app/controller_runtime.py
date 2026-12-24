@@ -153,9 +153,10 @@ class PiControllerMixin:
             if not record.busy:
                 record.context_usage = {}
                 self._reconcile_reasoning(record)
-        self._pool.invalidate()
+        deferred = self._pool.invalidate()
         self._repair_model_group_selection(self._view)
         self.contextUsageChanged.emit()
+        return deferred
 
     def _skills_widget_changed(self,record=None):
         records=(record,) if record is not None else tuple(self._pool.records.values())
@@ -327,6 +328,10 @@ class PiControllerMixin:
     def _pi_command_payload(self, record, action, plugin_policy=None, **values):
         payload = {"type": action, "model": record.model or self.store.data["selectedModel"],
                    "reasoningEffort": record.reasoning_effort, **values}
+        # The registry owns the immutable settings snapshot.  Pi receives only
+        # an opaque reference so a live settings edit cannot affect this task.
+        if getattr(record, "generation_context_id", ""):
+            payload["generationContextId"] = record.generation_context_id
         if plugin_policy and plugin_policy.get('isolatedContext'):
             payload.update(skillsEnabled=False, agent={**self.store.data['agent'], 'instructions': ''},
                            systemPromptEnabled=False, widgetPrompts=[])
@@ -530,10 +535,22 @@ class PiControllerMixin:
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
         record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
-        payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
-        if plugin_policy:
-            payload.pop("quoteMem", None)
+        contexts = getattr(getattr(self, "gateway", None), "generation_contexts", None)
+        if contexts is not None:
+            # A command starts only after the previous turn has become idle.
+            # Keep a fresh opaque id for every command, including commands
+            # sent to an already-running Pi process.
+            record.generation_context_id = contexts.create(
+                record.key, self.store.data.get("multimodal") or {}
+            )
         try:
+            payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
+            if plugin_policy:
+                payload.pop("quoteMem", None)
+            if record.process and not record.external_pi:
+                from .generation import generation_config, multimodal_tools_config
+                payload.update(generation=generation_config(self.store.data),
+                               multimodalTools=multimodal_tools_config(self.store.data))
             if record.process:
                 if record.prewarming:
                     record.warm_command = payload
@@ -547,6 +564,9 @@ class PiControllerMixin:
             else:
                 self._start_pi(record, payload, plugin_policy)
         except (RuntimeError, OSError) as error:
+            if contexts is not None:
+                contexts.release(record.generation_context_id)
+                record.generation_context_id = ""
             record.phase, record.failed = "idle", True
             self._finish_turn(record, failed=True)
             record.prompt_started = None
@@ -868,6 +888,10 @@ class PiControllerMixin:
             record.background_jobs = jobs
             record.background_jobs_session = event.get("sessionId", "")
             record.background_job_reporting = event.get("reporting") is True
+            if record.generation_children:
+                record.update_generation_children(self.gateway.generation_contexts)
+            if was_active != record.background_jobs_active:
+                self._local_activity_changed()
             if visible and changed:
                 self.backgroundJobsChanged.emit()
             if was_active and not record.background_jobs_active and record.process and not self._pool.protected(record):
@@ -941,6 +965,10 @@ class PiControllerMixin:
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
             was_active = record.subagents_active
             self._subagents.handle(record, event)
+            if record.generation_children:
+                record.update_generation_children(self.gateway.generation_contexts)
+            if was_active != record.subagents_active:
+                self._local_activity_changed()
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
@@ -969,8 +997,12 @@ class PiControllerMixin:
                 except (ValueError, TypeError, RuntimeError, OSError) as error:
                     result = {'ok': False, 'error': str(error)}
             elif (record.cowork and not self._cowork.allows_desktop_control(record)
-                  and not self._umeko_control.allows_ocr_asset_request(record, request)
-                  and request != {'operation': 'generation.speechVoice', 'arguments': {'config': {}}}):
+                  and not (self._umeko_control.allows_ocr_asset_request(record, request)
+                           or self._umeko_control.allows_runtime_lease_request(record, request))
+                  and not (request['operation'] == 'generation.speechVoice'
+                           and isinstance(request['arguments'], dict)
+                           and request['arguments'].get('config') == {}
+                           and set(request['arguments']) <= {'config', 'generationContextId'})):
                 result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
             elif record.cowork and request['operation'] == 'cowork.skills.import':
                 result = self._cowork.import_agent_skill(record, request['arguments'], respond)
@@ -1364,6 +1396,7 @@ class PiControllerMixin:
                 self.changed.emit()
             transcript = True
         elif kind in ("done", "exit"):
+            adopting = kind == "done" and event.get("adopting") is True
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
             # Pi alone writes JSONL. Resolve an unfinished live transition here;
@@ -1394,6 +1427,14 @@ class PiControllerMixin:
             if record.task_attempt:
                 self._task_records.end_turn(record, exited=kind == "exit")
             self._finish_turn(record, failed=kind == 'exit')
+            contexts = getattr(getattr(self, "gateway", None), "generation_contexts", None)
+            if contexts is not None:
+                if kind == 'exit':
+                    contexts.release_session(record.key)
+                    record.generation_children.clear()
+                    record.generation_context_id = ""
+                elif not adopting:
+                    record.update_generation_children(contexts, done=True)
             record.prompt_started = None
             if record.queue:
                 self._restore_queued(record, [row["text"] for row in record.queue])
@@ -1440,15 +1481,17 @@ class PiControllerMixin:
             if visible:
                 self.approvalChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
+            # An adopting bridge still owns this process, including stale sessions.
+            if not adopting and archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)
-            elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
+            elif not adopting and (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
                 self._pool.retire(record)
                 if record.mcp_reload_pending:
                     record.mcp_reload_pending = False
                     if visible and record.model and not self._closing:
                         QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
-            self._pool.trim()
+            if not adopting:
+                self._pool.trim()
         else:
             return
         if transcript:

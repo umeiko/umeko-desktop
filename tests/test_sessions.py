@@ -171,6 +171,32 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(c._session_flags(a_id)["unread"])
         self.assertTrue(any(s["id"] == b_id for s in c.sessions), "parallel index update lost another session")
 
+    def test_generation_provider_change_with_identical_tool_descriptions_reuses_pi(self):
+        c = self.controller
+        # Same public tool description, different account. No restart is needed.
+        for pid in ('image-a', 'image-b'):
+            c.store.data['providers'].append(dict(id=pid, api='image', name='Image', models=[],
+                key='fixture', presetId='openai-image', imageProtocol='openai',
+                baseUrl='https://example.invalid/v1', imageModels=['manual-image']))
+        c.store.data['multimodal']['image'].update(providerId='image-a', model='manual-image', toolEnabled=True)
+        registry = c.gateway.generation_contexts
+        self.assertTrue(c.send('TASK A'))
+        self.wait_for(self.started['A'].is_set, timeout=20000)
+        record = c._view
+        process, old = record.process, record.generation_context_id
+        self.assertTrue(c.saveMultimodalSettings(json.dumps({'image': {'providerId': 'image-b'}})))
+        self.assertEqual(registry.resolve(old, 'image')['providerId'], 'image-a')
+        self.gates['A'].set()
+        self.wait_for(lambda: not record.busy)
+        with self.assertRaises(ValueError):
+            registry.resolve(old, 'image')
+        self.assertTrue(c.send('TASK B'))
+        self.wait_for(self.started['B'].is_set, timeout=20000)
+        self.assertIs(record.process, process)
+        self.assertEqual(registry.resolve(record.generation_context_id, 'image')['providerId'], 'image-b')
+        self.gates['B'].set()
+        self.wait_for(lambda: not record.busy)
+
     def test_completion_timing_belongs_to_each_prompt_across_chat_switches(self):
         c, events = self.controller, []
         c.taskFinished.connect(lambda *args: events.append(args))

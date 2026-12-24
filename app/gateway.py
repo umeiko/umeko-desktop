@@ -5,6 +5,8 @@ Only explicit user-created provider URLs are contacted.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from .generation_context import GenerationContextRegistry
 import hmac
 import secrets
 import http.client
@@ -223,6 +225,9 @@ class Gateway:
     def __init__(self, store, adapter, plugins=None, reasoning_rejected=None):
         self.store, self.adapter, self.plugins = store, adapter, plugins
         self.reasoning_rejected = reasoning_rejected
+        self.generation_contexts = GenerationContextRegistry(store)
+        self._http_lock = threading.Lock()
+        self._http_active = {}
         self._group_lock = threading.Lock()
         self._group_cooldown = {}
         self._group_next = {False: 0, True: 0}
@@ -236,7 +241,34 @@ class Gateway:
 
     def generate(self, body, on_progress=None, *, poll_interval=2.0):
         from .generation import generate
-        return generate(self, body, on_progress, poll_interval=poll_interval)
+        selected = None
+        if isinstance(body, dict) and body.get('kind') in ('image', 'speech', 'video'):
+            selected = self.generation_contexts.request_data(body.get('generationContextId'), body['kind'])
+        return generate(self, body, on_progress, poll_interval=poll_interval, selected=selected)
+
+    def multimodal_request(self, body, kind, handler):
+        data = self.generation_contexts.request_data(body.get('generationContextId'), kind)
+        if kind == 'transcription':
+            from .transcription import transcription_selection
+            return handler(self, body, selected=transcription_selection(data))
+        return handler(self, body, selected=data)
+
+    def provider_in_flight(self, provider_id):
+        with self._http_lock:
+            return provider_id in self._http_active
+
+    @contextmanager
+    def http_multimodal(self, provider):
+        pid = provider['id']
+        with self._http_lock:
+            self._http_active[pid] = self._http_active.get(pid, 0) + 1
+        try:
+            yield
+        finally:
+            with self._http_lock:
+                self._http_active[pid] -= 1
+                if not self._http_active[pid]:
+                    del self._http_active[pid]
 
     def embedding_models(self):
         rows = [
@@ -1034,22 +1066,22 @@ class LocalServer:
                         from .transcription import recognize_request
                         if not isinstance(body, dict):
                             raise ValueError('无效的音频识别请求')
-                        return self.respond(200, self.request_call(lambda: recognize_request(owner.gateway, body)))
+                        return self.respond(200, self.request_call(lambda: owner.gateway.multimodal_request(body, 'transcription', recognize_request)))
                     if self.path == '/umeko/analyze-video' and owner.private:
                         from .multimodal_understanding import analyze_video_request
                         if not isinstance(body, dict):
                             raise ValueError('无效的视频理解请求')
-                        return self.respond(200, self.request_call(lambda: analyze_video_request(owner.gateway, body)))
+                        return self.respond(200, self.request_call(lambda: owner.gateway.multimodal_request(body, 'videoUnderstanding', analyze_video_request)))
                     if self.path == '/umeko/analyze-audio' and owner.private:
                         from .multimodal_understanding import analyze_audio_request
                         if not isinstance(body, dict):
                             raise ValueError('无效的音频理解请求')
-                        return self.respond(200, self.request_call(lambda: analyze_audio_request(owner.gateway, body)))
+                        return self.respond(200, self.request_call(lambda: owner.gateway.multimodal_request(body, 'audioUnderstanding', analyze_audio_request)))
                     if self.path == '/umeko/fast-decision' and owner.private:
                         from .multimodal_understanding import fast_decision_request
                         if not isinstance(body, dict):
                             raise ValueError('无效的快速决策请求')
-                        return self.respond(200, self.request_call(lambda: fast_decision_request(owner.gateway, body)))
+                        return self.respond(200, self.request_call(lambda: owner.gateway.multimodal_request(body, 'decision', fast_decision_request)))
                     if embedding_route:
                         if not owner.protocols["openai"]:
                             return self.respond(404, {"error": {"message": "Protocol disabled"}})

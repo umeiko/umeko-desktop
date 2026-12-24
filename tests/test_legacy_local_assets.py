@@ -34,7 +34,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
         host.store = SimpleNamespace(directory=Path(directory),
                                      data={'desktop': {'remoteWorkspaceEnabled': enabled}, 'providers': []})
         host.toast = Mock()
-        host._models_busy = lambda: False
+        host._models_busy = lambda provider_id=None: False
         manager = LocalCapabilities(host)
         manager._deployment = Mock()
         manager._deployment.startup_source.return_value = None
@@ -109,7 +109,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             host = Host()
             host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
-            host._models_busy = lambda: False
+            host._models_busy = lambda provider_id=None: False
             manager = LocalCapabilities(host)
             manager._deployment = Mock()
             manager._deployment.uninstall.return_value = {'capability': 'speech-input'}
@@ -122,7 +122,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
             manager._start_next_download()
             app.processEvents()
-            manager._deployment.uninstall.assert_called_once_with('speech-input')
+            manager._deployment.uninstall.assert_called_once_with('speech-input', owner=None)
             self.assertFalse(manager.busy)
             reopened = LocalCapabilities(host)
             reopened.start_automatic_assets()
@@ -617,6 +617,95 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 'speech-output', {'pluginId': TTS, 'pluginVersion': '0.1.0'}, '0.2.0'))
             self.assertFalse(LocalProviderDeployment.can_upgrade(
                 'speech-output', {'pluginId': TTS, 'pluginVersion': '0.2.0'}, '0.2.0'))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows sharing semantics are required')
+    def test_remove_legacy_asset_rolls_back_when_a_second_owned_file_is_locked(self):
+        """A sharing violation must leave every owned file in its live location."""
+        import ctypes
+        from ctypes import wintypes
+        from app.capability_errors import NativeCapabilityError
+        from app.legacy_local_assets import ASR_WINDOWS_RUNTIMES, remove_legacy_asset
+
+        with TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            folder = profile / 'provider-plugins' / 'state' / ASR / 'engine-v1'
+            folder.mkdir(parents=True)
+            engine = folder / 'sherpa-onnx-c-api.dll'
+            engine.write_bytes(b'engine')
+            locked = folder / ASR_WINDOWS_RUNTIMES[0]
+            locked.write_bytes(b'locked')
+            sibling = folder / 'unrelated.bin'
+            sibling.write_bytes(b'keep')
+            for name in ASR_WINDOWS_RUNTIMES[1:]:
+                (folder / name).write_bytes(b'runtime')
+
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                           wintypes.HANDLE)
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.CreateFileW(str(locked), 0xC0000000, 0, None, 3, 0x80, None)
+            self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+            try:
+                with self.assertRaises(NativeCapabilityError) as raised:
+                    remove_legacy_asset('asr-engine', {'engine': str(engine)}, profile=profile)
+                self.assertEqual(raised.exception.code, 'in_use')
+                self.assertTrue(engine.is_file())
+                self.assertTrue(locked.is_file())
+                self.assertEqual(sibling.read_bytes(), b'keep')
+            finally:
+                kernel.CloseHandle(handle)
+
+    def test_legacy_acl_failure_and_failed_restore_preserve_staging(self):
+        from app.legacy_local_assets import _stage_owned_files, NativeCapabilityError
+        with TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ('one', 'two'))
+            first.write_bytes(b'keep')
+            second.write_bytes(b'locked')
+            replace = os.replace
+            def deny(source, dest):
+                if source == second or dest == first:
+                    raise PermissionError('ACL denied')
+                replace(source, dest)
+            with patch('app.legacy_local_assets.os.replace', side_effect=deny):
+                with self.assertRaises(NativeCapabilityError) as error:
+                    _stage_owned_files([second])
+                self.assertEqual(error.exception.code, 'permission_denied')
+                with self.assertRaises(NativeCapabilityError) as error:
+                    _stage_owned_files([first, second])
+                self.assertEqual(error.exception.code, 'rollback_failed')
+            self.assertEqual(next(Path(directory).glob('.umeko-legacy-trash-*/0')).read_bytes(), b'keep')
+
+    def test_remove_legacy_asset_reports_cleanup_pending_after_successful_stage(self):
+        from app.legacy_local_assets import remove_legacy_asset
+
+        with TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            voice = profile / 'legacy' / 'voice.refpack'
+            voice.parent.mkdir(parents=True)
+            voice.write_bytes(b'voice')
+            with patch('app.legacy_local_assets.shutil.rmtree', side_effect=OSError('locked')):
+                result = remove_legacy_asset('tts-narrator-female', {'voice': str(voice)}, profile=profile)
+            self.assertTrue(result['cleanupPending'])
+            self.assertFalse(voice.exists())
+            import json
+            from app import legacy_local_assets as legacy
+            index = profile / 'legacy-trash-pending.json'
+            stage, = map(Path, json.loads(index.read_text()))
+            legacy._pending_cleanup.clear()
+            keep = profile / 'keep'
+            keep.mkdir()
+            redirected = profile / '.umeko-legacy-trash-link'
+            paths = [str(stage), str(keep), str(redirected)]
+            index.write_text(json.dumps(paths))
+            redirected.mkdir()
+            original = legacy._redirected
+            with patch.object(legacy, '_redirected', lambda p: p == redirected or original(p)):
+                legacy.scan_generation_assets(profile, None, [], {'platform': 'windows-x64', 'assets': []})
+            self.assertFalse(stage.exists())
+            self.assertFalse(index.exists())
+            self.assertTrue(keep.exists() and redirected.exists())
 
     def test_remote_engine_paths_reports_installed_platforms(self):
         class Host(QObject):
