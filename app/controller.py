@@ -54,6 +54,9 @@ from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
+from .database import TABLE_SUFFIXES, check_tables
+
+from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
@@ -809,6 +812,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _activate(self, record):
         self._session_preview.cancel()
         previous = self._view
+        if previous is not None and previous is not record:
+            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -989,6 +994,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def setDraft(self, text):
         self._view.draft = text
+        target = getattr(self._view, 'staged_starter', None)
+        if target:
+            question = target[0]
+            if not text.strip() or text.strip() != str(question).strip():
+                self._view.staged_starter = None
 
     @Property(str, notify=chatChanged)
     def greeting(self):
@@ -1815,7 +1825,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
-        return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+        items = [{k: v for k, v in item.items() if k != "data"} for item in self._view.attachments]
+        if getattr(self._view, '_database_upload_lock', False):
+            for item in items:
+                if item.get('databaseUsage') in ('turn_ref', 'library'):
+                    item['indexing'] = True
+        return items
 
     @Slot(str, str, str, bool, result=bool)
     def reorderProjectSession(self, project_id, session_id, target_id, after):
@@ -1949,18 +1964,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
-        table_files = [item for item in added
-                       if Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
-        if table_files and self.database.enabled_for(self._view):
-            try:
-                self.database.preflight(self._view, table_files)
-            except ValueError as error:
-                added_paths = {item.get('path') for item in table_files}
-                self._view.attachments = [item for item in self._view.attachments
-                                          if item.get('path') not in added_paths]
-                # Consume a rejected file paste so Qt does not insert its URI as text.
-                accepted = True
-                self.toast.emit(str(error))
+        database = getattr(self, 'database', None)
+        if added and database is not None and database.enabled_for(self._view):
+            tables = [item for item in added if item.get('kind') == 'file'
+                      and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
+            rejected, errors = check_tables(database, self._view, tables)
+            for item in rejected:
+                self._view.attachments.remove(item)
+                added.remove(item)
+            for message in errors:
+                self.toast.emit(message)
+            for item in tables:
+                if item not in rejected:
+                    item['databaseUsage'] = 'database'
+            # Reuse registered documents without uploading them again. Other
+            # files remain ordinary until the user chooses to index them.
+            if (getattr(database, 'installed', False)
+                    and getattr(database, 'sessionEnabled', False)
+                    and getattr(database, 'supportsDocuments', False)):
+                for item in added:
+                    if (item.get('kind') == 'file'
+                            and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES):
+                        if getattr(database, 'existing_document', lambda _: False)(item['path']) is True:
+                            item.update(databaseSource=True, databaseUsage='existing')
+                        else:
+                            item['databaseUsage'] = 'ordinary'
         if accepted:
             # Remote project: upload the new local files to the server in the background.
             from .remote_attachments import service as remote_attachments
@@ -2086,6 +2114,51 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def removeAttachment(self, attachment_id):
         self._view.attachments = [item for item in self._view.attachments if item["id"] != attachment_id]
         self.attachmentsChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def setAttachmentDatabaseUsage(self, attachment_id, usage):
+        """Switch a spreadsheet or reference document's Database usage."""
+        if usage not in ('database', 'ordinary', 'turn_ref', 'library', 'existing'):
+            return False
+        item = next((row for row in self._view.attachments if row.get('id') == attachment_id), None)
+        if not item or item.get('kind') != 'file':
+            return False
+        suffix = Path(item.get('path', '')).suffix.lower()
+        is_table = suffix in TABLE_SUFFIXES
+        is_document = suffix in DOCUMENT_SUFFIXES
+        if not is_table and not is_document:
+            return False
+        if usage == 'existing' and not (is_document and item.get('databaseSource')
+                                        and self.database.sessionEnabled and self.database.existing_document(item['path'])):
+            return False
+        if (is_document and usage == 'database') or (is_table and usage in ('turn_ref', 'library')):
+            return False
+        if is_document and usage in ('turn_ref', 'library'):
+            database = getattr(self, 'database', None)
+            if (database is None or not getattr(database, 'installed', False)
+                    or not getattr(database, 'sessionEnabled', False)
+                    or not getattr(database, 'supportsDocuments', False)
+                    or getattr(database, 'engineVersionMismatch', False)):
+                return False
+            try:
+                database._knowledge_preflight('document-check', str(item.get('path', '')))
+            except (OSError, RuntimeError, ValueError) as error:
+                item['databaseUsage'] = 'ordinary'
+                self.attachmentsChanged.emit()
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
+        if usage == 'database' and item.get('databaseUsage') == 'ordinary':
+            database = getattr(self, 'database', None)
+            if database is None:
+                return False
+            try:
+                database.preflight(self._view, [item])
+            except ValueError as error:
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
+        item['databaseUsage'] = usage
+        self.attachmentsChanged.emit()
+        return True
 
     @Property(str, notify=chatChanged)
     def activeSession(self):

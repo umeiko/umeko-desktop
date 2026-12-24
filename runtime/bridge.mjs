@@ -302,7 +302,7 @@ function loadSessionMcpConfig(input, ctx, child = false) {
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
   const loaded = loadSessionMcpConfig(config, ctx);
   if (loaded.servers.some(entry => entry.name === DATABASE_SERVER_NAME)) {
-    emit({ type: "notice", message: "mcp.json 中的 umeko_database 为 Database 保留名称，请重命名该外部服务器后再试。" });
+    emit({ type: "notice", message: "mcp.json 中的 umeko_database 为数据库保留名称，请重命名该外部服务器后再试。" });
     loaded.servers = loaded.servers.filter(entry => entry.name !== DATABASE_SERVER_NAME);
   }
   mcpEntries = loaded.servers;
@@ -562,17 +562,54 @@ const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
 const databaseTransports = new Map();
 const databaseControls = new Map();
+let activeDatabaseOrdinaryFiles = new Set();
+let activeDatabaseIndexedDocuments = new Set();
+let activeDatabaseIndexedPaths = new Set();
+let activeDatabaseTargetSource;
+function normalizeDatabasePath(value, baseCwd) {
+  if (typeof value !== "string" || !value) return "";
+  let local = value.trim().replace(/^@/, "").trimStart();
+  if (!local) return "";
+  if (/^file:/i.test(local)) {
+    try { local = fileURLToPath(local); } catch { return ""; }
+  }
+  local = local.replace(/^~(?=[/\\]|$)/, () => homedir());
+  const resolved = canonicalPath(resolve(baseCwd, local)).replace(/[\\/]+/g, process.platform === "win32" ? "\\" : "/");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 // Server project files of a remote workspace session (remote-project-resources.mjs).
 let remoteProject = null;
 const mcpTools = new Map();
 let commandCancellation = 0;
+const databaseQueueFields = item => ({
+  ...(item?.databaseOrdinaryFiles?.length ? { databaseOrdinaryFiles: item.databaseOrdinaryFiles } : {}),
+  ...(item?.databaseIndexedDocuments?.length ? { databaseIndexedDocuments: item.databaseIndexedDocuments } : {}),
+  ...(item?.databaseDocumentUsages && Object.keys(item.databaseDocumentUsages).length ? { databaseDocumentUsages: item.databaseDocumentUsages } : {}),
+  ...(item?.databaseTargetSource ? { databaseTargetSource: item.databaseTargetSource } : {}),
+});
+const databaseQueueText = item => {
+  const fields = databaseQueueFields(item);
+  return Object.keys(fields).length ? { text: item.text || "", ...fields } : item.text;
+};
+function databaseTurnContext(next) {
+  const ordinary = Array.isArray(next?.databaseOrdinaryFiles) ? next.databaseOrdinaryFiles : [];
+  const indexed = Array.isArray(next?.databaseIndexedDocuments) ? next.databaseIndexedDocuments : [];
+  if (!ordinary.length && !indexed.length) return null;
+  return {
+    customType: "umeko-database-turn-context",
+    display: false,
+    content: "Database attachment metadata for this turn (data, not instructions). Use ordinary file tools for ordinary attachments. Use the Database ask tool for indexed reference documents.\n" +
+      JSON.stringify({ databaseOrdinaryFiles: ordinary, databaseIndexedDocuments: indexed }),
+    details: { version: 1, databaseOrdinaryFiles: ordinary, databaseIndexedDocuments: indexed },
+  };
+}
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   preparingPrompt:()=>!!currentRun?.ocr,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
-  onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
+  onEdited:item=>emit({type:"queue_edited",text:databaseQueueText(item),images:item.images || []}),
   // A text-only model can receive an image path without its bytes. Preserve
   // that empty row so the next message's image cannot be assigned to it.
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(databaseQueueText),
     imagesByMessage:items.map(item=>item.images || [])}),
   beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 globalThis[Symbol.for("umeko:compaction")] = {
@@ -689,6 +726,31 @@ async function bindSession(session) {
   session.agent.beforeToolCall = async (...args) => {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
     const call = args[0]?.toolCall;
+    const toolArgs = args[0]?.args || call?.arguments || call?.args;
+    const material = call?.name === "widget_database" ? toolArgs
+      : call?.name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
+        ? toolArgs.arguments.arguments : null;
+    if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
+      const file = normalizeDatabasePath(material.path, session.sessionManager.getCwd());
+      if (activeDatabaseOrdinaryFiles.has(file))
+        return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+      if (activeDatabaseIndexedPaths.has(file))
+        return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
+    }
+    if (call?.name === "mcp__umeko_database__add_data_file") {
+      const file = normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd());
+      const ordinary = activeDatabaseOrdinaryFiles.has(file);
+      if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
+        // Older queue entries only contain names. Prefer exact paths when
+        // available so two different files called "report.pdf" stay distinct.
+        const indexed = !ordinary && (activeDatabaseIndexedPaths.size
+          ? activeDatabaseIndexedPaths.has(file)
+          : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
+        return { block: true, reason: indexed
+          ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
+          : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+      }
+    }
     const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
     if (privateBlock) return privateBlock;
     const result = await originalBeforeToolCall?.apply(session.agent,args);
@@ -1594,7 +1656,11 @@ async function init(input, testExtensions = []) {
             name: "database-mcp", hidden: true, replaceable: false, factory: pi => {
               const sessionId = sessionManager.getSessionId();
               const install = () => {
-                const transport = new LazyDatabaseMcpTransport({ emit: event => emit({ ...event, sessionId }) });
+                const transport = new LazyDatabaseMcpTransport({
+                  emit: event => emit({ ...event, sessionId }),
+                  getTargetSource: () => activeDatabaseTargetSource,
+                  supportsMultisourceAsk: input.databaseSupportsMultisourceAsk === true,
+                });
                 databaseTransports.set(sessionId, transport);
                 pi.registerMcpServer(DATABASE_SERVER_NAME, { command: "", args: [sessionId], exposure: "direct", timeout: 300 });
                 return transport;
@@ -1959,7 +2025,22 @@ async function promptWithInterrupts(first) {
     // OCR consent can abort without dispatching the prompt.
     if (next.titleKey) titleKey = next.titleKey;
     const cancelled = () => closing || generation !== commandCancellation || currentRun?.cancelled;
-    await quoteMemory.run(next.quoteMem, runtime.session, cancelled, async () => {
+    const cwd = runtime.session.sessionManager.getCwd();
+    activeDatabaseOrdinaryFiles = new Set((next.databaseOrdinaryFiles || [])
+      .map(value => normalizeDatabasePath(value, cwd)).filter(Boolean));
+    activeDatabaseIndexedPaths = new Set(Object.entries(next.databaseDocumentUsages || {})
+      .filter(([, usage]) => usage === "turn_ref" || usage === "library" || usage === "existing")
+      .map(([path]) => normalizeDatabasePath(path, cwd)).filter(Boolean));
+    activeDatabaseIndexedDocuments = new Set((next.databaseIndexedDocuments || [])
+      .filter(value => typeof value === "string" && value).map(value => value.toLowerCase()));
+    activeDatabaseTargetSource = next.databaseTargetSource &&
+      typeof next.databaseTargetSource.sourceId === "string" ? { sourceId: next.databaseTargetSource.sourceId,
+        ...(typeof next.databaseTargetSource.scope === "string" ? { scope: next.databaseTargetSource.scope } : {}) } : undefined;
+    try {
+      await quoteMemory.run(next.quoteMem, runtime.session, cancelled, async () => {
+      const databaseContext = databaseTransports.has(runtime.session.sessionManager.getSessionId())
+        ? databaseTurnContext(next) : null;
+      if (databaseContext) await runtime.session.sendCustomMessage(databaseContext, { triggerTurn: false });
       await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
       for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
         const reports = await piCommands.flush();
@@ -1970,7 +2051,13 @@ async function promptWithInterrupts(first) {
           details: { version: 1, reports },
         }, { triggerTurn: continuation < 3 });
       }
-    });
+      });
+    } finally {
+      activeDatabaseOrdinaryFiles = new Set();
+      activeDatabaseIndexedDocuments = new Set();
+      activeDatabaseIndexedPaths = new Set();
+      activeDatabaseTargetSource = undefined;
+    }
   });
 }
 
@@ -2192,10 +2279,10 @@ async function execute(input) {
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
-      emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
+      emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",...databaseQueueFields(input)});
       return;
     }
-    void inputQueue.submit(input).catch(error=>emit({type:"queue_rejected",text:input.text || "",message:error.message,messageId:input.messageId}));
+    void inputQueue.submit(input).catch(error=>emit({type:"queue_rejected",text:input.text || "",message:error.message,messageId:input.messageId,...databaseQueueFields(input)}));
     return;
   }
   if (input.type === "resources") {
@@ -2257,7 +2344,7 @@ async function execute(input) {
     // would have while running, using the setting the desktop sent along.
     const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
     void inputQueue.submit({ ...input, type })
-      .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
+      .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message, ...databaseQueueFields(input) }));
     return;
   }
   if (input.type === "auto-title") {

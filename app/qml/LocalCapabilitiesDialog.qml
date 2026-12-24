@@ -26,7 +26,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     property string packageId: ""
     readonly property var packageNames: ({
-        "data-qa": I18n.t("Database"),
+        "data-qa": I18n.t("数据库"),
         "quotemem": I18n.t("QuoteMem 长期记忆服务"),
         "quotemem-embedding": I18n.t("Haidass 本地向量"),
         "quick-ocr": I18n.t("快速 OCR"),
@@ -82,7 +82,7 @@ PidPopup {
         if (providerActivity === "stopping") return I18n.t("正在释放本地能力，请稍后操作。")
         if (providerActivity === "running") return I18n.t("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
         if (packageId === "data-qa" && activity.dataQaBusy)
-            return I18n.t("Database 正在运行，请先停止相关对话再卸载或迁移。")
+            return I18n.t("数据库正在运行，请先停止相关对话再卸载或迁移。")
         if (activity.modelsBusy) return I18n.t("会话任务进行中，结束后可删除或卸载。")
         if (!manager.busy) return ""
         const downloads = manager.downloads

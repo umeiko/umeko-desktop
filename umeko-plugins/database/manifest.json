@@ -3,10 +3,110 @@
   "apiVersion": 1,
   "id": "database",
   "version": "1.0.0",
-  "name": "Database",
+  "name": "数据库",
   "description": "本地数据引擎与表格问答",
   "author": "Umeko",
   "icon": "database",
   "lifecycle": "session",
-  "page": "native:database"
+  "page": "native:database",
+  "summary": "Manage local Database sources, documents, rules, field descriptions and query history.",
+  "agent": {
+    "document": "README.md",
+    "methods": {
+      "manage": {
+        "description": "Manage the Database widget in this chat. List and manage tables, reference documents, business rules and field descriptions. Review query history, proposals and imports. Read all scopes by default, write to session by default. Use Database ask for data questions. Never import ordinary attachments.",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "status",
+                "show",
+                "library",
+                "refresh",
+                "reveal",
+                "add",
+                "rebuild",
+                "replace",
+                "update",
+                "delete",
+                "history",
+                "clear_history",
+                "preview",
+                "preview_status",
+                "cancel",
+                "commit",
+                "accept",
+                "dismiss",
+                "copy_sql",
+                "open_csv",
+                "reveal_csv"
+              ]
+            },
+            "section": {
+              "type": "string",
+              "enum": [
+                "library",
+                "history",
+                "settings"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "session",
+                "project",
+                "global"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "table",
+                "document",
+                "rule",
+                "description"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "description": "Resource id, run_id for history or suggestions, preview_id for commit/cancel."
+            },
+            "path": {
+              "type": "string",
+              "description": "Source file inside the active workspace."
+            },
+            "payload": {
+              "type": "object",
+              "description": "Rule: title, content, enabled, rule_key, logical_source_id. Description: logical_source_id, table_name, column_name, content. Preview: logical_source_id, force_model_conversion. Commit: items."
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "Only after user approval for update, replace, delete, commit, accept or clear_history."
+            }
+          }
+        }
+      }
+    },
+    "tools": {
+      "widget_database": {
+        "method": "manage",
+        "scope": "session"
+      }
+    }
+  }
 }

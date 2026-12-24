@@ -292,7 +292,9 @@ def check_margin(width):
         chips_bottom = max(b.mapToScene(QPointF(0, b.height())).y() for b in buttons(row) if inside(b, row))
         row_bottom = row.mapToScene(QPointF(0, row.height())).y()
         assert top >= row_bottom and top >= chips_bottom, (f"margin {width}: the margin overlaps the chips", rows, top, row_bottom, chips_bottom)
-        window.contentItem().forceActiveFocus()
+        # The window content item is a focus scope and can retain the prompt
+        # as its active child. Move focus to an actual attachment control.
+        buttons(row)[0].forceActiveFocus()
         wait(lambda: not prompt.property("activeFocus"), f"margin {width}: input lost focus")
         gap = scroll.mapToScene(QPointF(scroll.width() / 2, -1.5))
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, gap.toPoint())
@@ -430,4 +432,5 @@ try:
         print(surface, width, {count: (round(h), rows) for count, (h, rows) in heights.items()})
     print("COMPOSER_ATTACHMENTS_UI_OK")
 finally:
+    backend.close()
     app.quit()

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -99,6 +100,8 @@ test('separate conversation tool and directory-only desktop help keep management
     assert.doesNotMatch(text, /agent_bus|global.subagent|coordinator|requestKey/i);
     assert.match(text, /widgets\.docs/);
   }
+  assert.equal(help.topics.database, 'database.md');
+  assert.ok(existsSync(join(help.docsRoot, help.topics.database)));
   assert.equal(help.topics.agents, 'global-agents.md');
   assert.ok(readFileSync(help.entry, 'utf8').includes('providers.md'));
 });

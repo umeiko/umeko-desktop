@@ -218,7 +218,7 @@ Rectangle {
     Connections {
         target: databaseSurface.item
         function onOpenSettingsRequested() { window.openDatabaseSettings() }
-        function onPreviewCsv(path) { pane.showDocument({path: path, kind: "file"}, "database") }
+        function onPreviewDocument(file) { pane.showDocument(file, "database") }
         function onClosed() { pane.dismiss() }
     }
     Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "database" || pane.mode === "web") pane.opened = false } }

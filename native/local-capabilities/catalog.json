@@ -1434,17 +1434,17 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "names": [
-        "Database 本地数据引擎",
+        "数据库本地数据引擎",
         "Database local data engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 125941931,
-          "sha256": "9c41baf40d29c41a6a47b860513a3a9ad6c8b637aad40d77212ce51bbebf5bb7",
+          "bytes": 140357745,
+          "sha256": "cf4bfbf7f203bcbc6e20fdc3f04597d35f5660924ec2e4337998fb63dbc7a9f6",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/rubik-0.3.0-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.4.0/rubik-0.4.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },
@@ -1461,7 +1461,7 @@
       "kind": "weights",
       "version": "1.0.0",
       "names": [
-        "Database 中文向量模型",
+        "数据库中文向量模型",
         "Database Chinese embedding model"
       ],
       "variants": {

@@ -743,6 +743,11 @@ class DesktopPlugins(QObject):
         if (identifier not in self.entries or not self.enabled(identifier)
                 or (not self.session_enabled(identifier) and identifier != 'database')):return ''
         if agent and method not in self.entries[identifier].get('agent',{}).get('methods',{}):return ''
+        if identifier == 'database' and self._native_page(identifier):
+            if not agent or method != 'manage':
+                return ''
+            from .database_widget import request
+            return request(self, raw, session, timeout_ms)
         self.start(identifier)
         w=self.workers.get(identifier)
         if not w or len(w['pending'])>=8 or len(raw)>65536 or len(method)>128:return ''

@@ -155,14 +155,12 @@ Popup {
                         }
                         Component {
                             id: choice
-                            ComboBox {
+                            Picker {
+                                plainText: true
                                 objectName: "coworkField_" + row.field.id
                                 model: row.field.options; currentIndex: row.field.options.indexOf(row.field.default)
                                 Accessible.name: row.field.label
-                                implicitHeight: Theme.control(40)
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                                palette.buttonText: Theme.ink; palette.windowText: Theme.ink; palette.window: Theme.surface
-                                background: Rectangle { radius: 8; color: Theme.surface; border.color: parent.activeFocus ? Theme.accent : Theme.line }
+                                font.pixelSize: Theme.font(13)
                                 onActivated: card.update(row.field.id, currentText)
                             }
                         }

@@ -15,7 +15,7 @@ Item {
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
     // Local files attached in a remote project are uploaded first; send waits.
-    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading)
+    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading || !!item.indexing)
     // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
     readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
     height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset

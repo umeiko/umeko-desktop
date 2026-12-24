@@ -79,4 +79,4 @@
 
 Provider 的安装、登录、模型选择和工具开关沿用 [多模态工具](generation-providers.md) 指南。内置 Haidass ASR 可通过 `plugins.installBundled` 传 `{"plugin":"haidass-asr"}` 安装。通过能力管理器部署的 Haidass 生图优先使用能力目录中与当前 Provider 版本配套的资产。手动安装的官方 Provider 优先使用用户填写的路径。网络服务的模型及账号通过「账号与供应商」管理。
 
-[Database](database.md) · `help(topic="database")`
+[数据库](database.md) · `help(topic="database")`
