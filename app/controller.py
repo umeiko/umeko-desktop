@@ -345,6 +345,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .webview import configuration
         return configuration(self.store.data.get('desktop'))['available']
 
+    @Slot(QWindow, QObject)
+    def installWebBackdrop(self, window, view):
+        from .webview import WebBackdrop
+        if sys.platform == 'win32' and window and view:
+            WebBackdrop(window, view)
+
     @Slot(str, result=str)
     def normalizeWebUrl(self, raw):
         raw=raw.strip()
