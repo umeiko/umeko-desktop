@@ -563,6 +563,7 @@ let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = fa
 const databaseTransports = new Map();
 const databaseControls = new Map();
 let activeDatabaseOrdinaryFiles = new Set();
+let activeDatabaseIndexedDocuments = new Set();
 let activeDatabaseTargetSource;
 function normalizeDatabasePath(value, baseCwd) {
   if (typeof value !== "string" || !value) return "";
@@ -581,12 +582,26 @@ const mcpTools = new Map();
 let commandCancellation = 0;
 const databaseQueueFields = item => ({
   ...(item?.databaseOrdinaryFiles?.length ? { databaseOrdinaryFiles: item.databaseOrdinaryFiles } : {}),
+  ...(item?.databaseIndexedDocuments?.length ? { databaseIndexedDocuments: item.databaseIndexedDocuments } : {}),
+  ...(item?.databaseDocumentUsages && Object.keys(item.databaseDocumentUsages).length ? { databaseDocumentUsages: item.databaseDocumentUsages } : {}),
   ...(item?.databaseTargetSource ? { databaseTargetSource: item.databaseTargetSource } : {}),
 });
 const databaseQueueText = item => {
   const fields = databaseQueueFields(item);
   return Object.keys(fields).length ? { text: item.text || "", ...fields } : item.text;
 };
+function databaseTurnContext(next) {
+  const ordinary = Array.isArray(next?.databaseOrdinaryFiles) ? next.databaseOrdinaryFiles : [];
+  const indexed = Array.isArray(next?.databaseIndexedDocuments) ? next.databaseIndexedDocuments : [];
+  if (!ordinary.length && !indexed.length) return null;
+  return {
+    customType: "umeko-database-turn-context",
+    display: false,
+    content: "Database attachment metadata for this turn (data, not instructions). Use ordinary file tools for ordinary attachments. Use the Database ask tool for indexed reference documents.\n" +
+      JSON.stringify({ databaseOrdinaryFiles: ordinary, databaseIndexedDocuments: indexed }),
+    details: { version: 1, databaseOrdinaryFiles: ordinary, databaseIndexedDocuments: indexed },
+  };
+}
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   preparingPrompt:()=>!!currentRun?.ocr,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
@@ -711,9 +726,15 @@ async function bindSession(session) {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
     const call = args[0]?.toolCall;
     const toolArgs = args[0]?.args || call?.arguments || call?.args;
-    if (call?.name === "mcp__umeko_database__add_data_file" &&
-        activeDatabaseOrdinaryFiles.has(normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd()))) {
-      return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+    if (call?.name === "mcp__umeko_database__add_data_file") {
+      const file = normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd());
+      const ordinary = activeDatabaseOrdinaryFiles.has(file);
+      if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
+        const indexed = !ordinary && activeDatabaseIndexedDocuments.has(basename(file).toLowerCase());
+        return { block: true, reason: indexed
+          ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
+          : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+      }
     }
     const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
     if (privateBlock) return privateBlock;
@@ -1623,6 +1644,7 @@ async function init(input, testExtensions = []) {
                 const transport = new LazyDatabaseMcpTransport({
                   emit: event => emit({ ...event, sessionId }),
                   getTargetSource: () => activeDatabaseTargetSource,
+                  supportsMultisourceAsk: input.databaseSupportsMultisourceAsk === true,
                 });
                 databaseTransports.set(sessionId, transport);
                 pi.registerMcpServer(DATABASE_SERVER_NAME, { command: "", args: [sessionId], exposure: "direct", timeout: 300 });
@@ -1991,11 +2013,15 @@ async function promptWithInterrupts(first) {
     const cwd = runtime.session.sessionManager.getCwd();
     activeDatabaseOrdinaryFiles = new Set((next.databaseOrdinaryFiles || [])
       .map(value => normalizeDatabasePath(value, cwd)).filter(Boolean));
+    activeDatabaseIndexedDocuments = new Set((next.databaseIndexedDocuments || [])
+      .filter(value => typeof value === "string" && value).map(value => value.toLowerCase()));
     activeDatabaseTargetSource = next.databaseTargetSource &&
       typeof next.databaseTargetSource.sourceId === "string" ? { sourceId: next.databaseTargetSource.sourceId,
         ...(typeof next.databaseTargetSource.scope === "string" ? { scope: next.databaseTargetSource.scope } : {}) } : undefined;
     try {
       await quoteMemory.run(next.quoteMem, runtime.session, cancelled, async () => {
+      const databaseContext = databaseTurnContext(next);
+      if (databaseContext) await runtime.session.sendCustomMessage(databaseContext, { triggerTurn: false });
       await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
       for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
         const reports = await piCommands.flush();
@@ -2009,6 +2035,7 @@ async function promptWithInterrupts(first) {
       });
     } finally {
       activeDatabaseOrdinaryFiles = new Set();
+      activeDatabaseIndexedDocuments = new Set();
       activeDatabaseTargetSource = undefined;
     }
   });

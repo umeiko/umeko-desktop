@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 // Shared source browser used by Database Settings and the chat side pane.
@@ -13,21 +14,81 @@ Item {
     signal starterClicked(string question, string sourceId, string sourceScope)
     property int revision: 0
     property string emptyText: I18n.t("暂无数据表，拖入文件或点击「添加表格」导入 .xlsx、.xls 或 .csv。")
+    FileDialog {
+        id: replacePicker
+        title: I18n.t("选择参考文档")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [I18n.t("参考文档") + " (*.docx *.md *.txt *.pdf)", I18n.t("所有文件 (*)")]
+        property var targetDocument: ({})
+        onAccepted: if (root.manager && typeof root.manager.replaceDocument === "function" && targetDocument?.id) root.manager.replaceDocument(targetDocument.id, String(selectedFile), root.scope, root.scopeId)
+    }
+    DatabaseRuleDialog { id: ruleDialog; manager: root.manager }
     property var rows: {
         root.revision
         return manager ? manager.sourcesFor(scope, scopeId) : []
     }
+    readonly property bool supportsDocuments: !!manager?.supportsDocuments
+    readonly property bool writable: canEdit && !manager?.engineVersionMismatch
+    property int knowledgeRevision: 0
+    readonly property var documentRows: {
+        root.knowledgeRevision
+        return supportsDocuments ? manager.documentsFor(scope, scopeId) : []
+    }
+    readonly property var ruleRows: {
+        root.knowledgeRevision
+        return manager?.supportsKnowledge ? manager.rulesFor(scope, scopeId) : []
+    }
+    readonly property bool empty: !rows.length && !documentRows.length && !ruleRows.length
+    Component.onCompleted: if (manager && scopeId) manager.refreshSources(scope, scopeId)
     Connections {
         target: root.manager
-        function onChanged() { root.revision++ }
         function onSourcesChanged() { root.revision++ }
+        function onKnowledgeChanged() { root.knowledgeRevision++ }
     }
-    Component.onCompleted: if (manager && scopeId) manager.refreshSources(scope, scopeId)
+    PidPopup {
+        id: removeMaterial
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(430, (parent?.width || 480) - 32)
+        property var row: ({})
+        property bool document: false
+        function ask(item, isDocument) { row = item; document = isDocument; open() }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.ink; font.weight: Font.DemiBold
+                text: I18n.t(removeMaterial.document ? "确认删除文档？" : "确认删除规则？")
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; textFormat: Text.PlainText
+                text: removeMaterial.document ? I18n.t("将永久移除「%1」的文档索引和缓存，原始文件不会被删除。").arg(removeMaterial.row.display_name || removeMaterial.row.name || "")
+                    : I18n.t("删除后该规则将不再参与后续问答，但不会影响已保存的历史查询记录。")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton { text: I18n.t("取消"); onClicked: removeMaterial.close() }
+                ActionButton {
+                    text: I18n.t("删除"); destructive: true; enabled: root.writable
+                    onClicked: {
+                        if (removeMaterial.document) root.manager.deleteDocument(removeMaterial.row.id, root.scope, root.scopeId)
+                        else root.manager.deleteRule(root.scope, root.scopeId, removeMaterial.row.id)
+                        removeMaterial.close()
+                    }
+                }
+            }
+        }
+    }
     implicitHeight: content.implicitHeight
     Column {
         id: content
         width: parent.width
         spacing: 10
+        Text {
+            objectName: "databaseTablesGroup"
+            visible: root.supportsDocuments && root.rows.length > 0
+            text: I18n.t("数据表"); color: Theme.ink; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold
+        }
         Repeater {
             model: root.rows
             delegate: Frame {
@@ -122,13 +183,38 @@ Item {
                     }
                     ColumnLayout { visible: sourceCard.expanded; Layout.fillWidth: true; spacing: 5
                         Repeater { model: sourceCard.modelData.tables || []
-                            delegate: Frame { required property var modelData; Layout.fillWidth: true; padding: 8; background: Rectangle { color: Theme.bg; radius: 7; border.color: Theme.line }
+                            delegate: Frame { id: tableCard; required property var modelData; Layout.fillWidth: true; padding: 8; background: Rectangle { color: Theme.bg; radius: 7; border.color: Theme.line }
                                 ColumnLayout { width: parent.width; spacing: 4
                                     RowLayout { Layout.fillWidth: true
                                         Text { text: modelData.name || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); font.weight: Font.Medium; Layout.fillWidth: true }
                                         Text { text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + I18n.t("%1 列").arg(modelData.column_count || (modelData.columns || []).length); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                     }
-                                    Text { Layout.fillWidth: true; text: (modelData.columns || []).map(c => (c.name || "") + " · " + (c.type || "TEXT")).join("   "); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap }
+                                    ColumnLayout { Layout.fillWidth: true; spacing: 4
+                                        Repeater { model: modelData.columns || []; delegate: RowLayout {
+                                            required property var modelData
+                                            property bool editing: false
+                                            readonly property string tableName: String(tableCard.modelData.name || "").replace(/^main\./, "")
+                                            readonly property var descriptionRow: {
+                                                root.knowledgeRevision
+                                                if (!root.manager?.supportsKnowledge) return {}
+                                                const rows = root.manager.descriptionsFor(root.scope, root.scopeId, sourceCard.modelData.source_id)
+                                                return rows.find(row => row.column_name === modelData.name && row.table_name === tableName) || {}
+                                            }
+                                            readonly property string description: descriptionRow.content || ""
+                                            Layout.fillWidth: true
+                                            Text { Layout.fillWidth: true; text: (modelData.name || "") + " · " + (modelData.type || "TEXT") + (description ? " · " + description : ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap; visible: !parent.editing }
+                                            TextField { id: descriptionField; Layout.fillWidth: true; visible: parent.editing; text: parent.description; placeholderText: I18n.t("填写该字段的业务含义或统计口径…") }
+                                            ActionButton { objectName: "databaseDescriptionEdit"; visible: root.writable && root.manager?.supportsKnowledge === true; text: parent.editing ? I18n.t("保存说明") : I18n.t("编辑字段说明"); quiet: true; onClicked: {
+                                                    if (!parent.editing) { descriptionField.text = parent.description; parent.editing = true; return }
+                                                    const payload = {logical_source_id: sourceCard.modelData.source_id || "", table_name: parent.tableName, column_name: modelData.name || "", content: descriptionField.text.trim()}
+                                                    if (payload.content && typeof root.manager?.putDescription === "function") {
+                                                        root.manager.putDescription(root.scope, root.scopeId, payload)
+                                                        parent.editing = false
+                                                    }
+                                                } }
+                                            ActionButton { visible: root.writable && root.manager?.supportsKnowledge === true && !!parent.description && !parent.editing; text: I18n.t("清空说明"); quiet: true; onClicked: { if (typeof root.manager?.deleteDescription === "function") { root.manager.deleteDescription(root.scope, root.scopeId, parent.descriptionRow.id) } } }
+                                        } }
+                                    }
                                 }
                             }
                         }
@@ -142,7 +228,38 @@ Item {
                 }
             }
         }
-        Text { visible: root.rows.length === 0; width: parent.width; text: root.emptyText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; topPadding: 12; bottomPadding: 12 }
+        Text { visible: root.empty; width: parent.width; text: root.supportsDocuments ? I18n.t("拖入表格或参考文档，或点击添加") + "\n" + I18n.t("支持 .xlsx · .xls · .csv · .docx · .md · .txt · .pdf") : root.emptyText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; topPadding: 12; bottomPadding: 12 }
+        Column {
+            objectName: "databaseDocumentsGroup"
+            visible: root.documentRows.length > 0
+            width: parent.width; spacing: 7
+            Text { text: I18n.t("参考文档"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold }
+            Repeater { model: root.documentRows; delegate: Frame { required property var modelData; width: content.width; padding: 10; objectName: "databaseDocument_" + (modelData.id || modelData.doc_id || index); background: Rectangle { color: Theme.surface; radius: 8; border.color: Theme.line }
+                RowLayout { width: parent.width; spacing: 8; Glyph { name: "file-text"; Layout.preferredWidth: Theme.icon(16); Layout.preferredHeight: Theme.icon(16); color: Theme.accent }
+                    Text { Layout.fillWidth: true; text: modelData.display_name || modelData.name || modelData.filename || modelData.title || ""; color: Theme.ink; elide: Text.ElideMiddle; font.pixelSize: Theme.font(11) }
+                    Text { text: I18n.t(modelData.state === "ready" ? "已就绪" : modelData.state || ""); color: Theme.muted; font.pixelSize: Theme.font(10) }
+                    ActionButton { objectName: "databaseDocumentReplace"; text: I18n.t("替换文档"); quiet: true; visible: root.writable; onClicked: { replacePicker.targetDocument = modelData; replacePicker.open() } }
+                    ActionButton { objectName: "databaseDocumentDelete"; text: I18n.t("删除文档"); quiet: true; visible: root.writable; onClicked: removeMaterial.ask(modelData, true) }
+                }
+            } }
+        }
+        Column {
+            objectName: "databaseRulesGroup"
+            visible: root.ruleRows.length > 0
+            width: parent.width; spacing: 7
+            Text { text: I18n.t("业务规则"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold }
+            Repeater { model: root.ruleRows; delegate: Frame { required property var modelData; width: content.width; padding: 10; objectName: "databaseRule_" + (modelData.id || index); background: Rectangle { color: Theme.surface; radius: 8; border.color: Theme.line }
+                ColumnLayout { width: parent.width; spacing: 4; Text { Layout.fillWidth: true; text: modelData.title || modelData.name || ""; color: Theme.ink; font.pixelSize: Theme.font(11); font.weight: Font.Medium }
+                    Text { Layout.fillWidth: true; text: modelData.content || modelData.desc || ""; color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: Theme.font(10) }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        ActionButton { text: I18n.t("编辑规则"); quiet: true; visible: root.writable; onClicked: ruleDialog.openFor(modelData, root.scope, root.scopeId) }
+                        ActionButton { text: I18n.t("删除"); quiet: true; visible: root.writable; onClicked: removeMaterial.ask(modelData, false) }
+                    }
+                }
+            } }
+        }
     }
     function progress(source) {
         const value = Number(source.pending_rebuild?.progress ?? source.progress ?? 0)

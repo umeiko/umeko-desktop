@@ -18,7 +18,11 @@ from app.pi_sessions import SessionState
 class _Database:
     def __init__(self):
         self.preflight_calls = []
+        self.document_preflight_calls = []
         self.fail = set()
+        self.installed = True
+        self.sessionEnabled = True
+        self.supportsDocuments = True
 
     def enabled_for(self, record):
         return True
@@ -27,6 +31,11 @@ class _Database:
         self.preflight_calls.append([item['name'] for item in items])
         if items[0]['name'] in self.fail:
             raise ValueError('这个表格文件已损坏或无法读取，请检查文件后重试。')
+
+    def _knowledge_preflight(self, action, path, **kwargs):
+        self.document_preflight_calls.append((action, path))
+        if Path(path).name in self.fail:
+            raise ValueError('该文档是空的，没有可索引的文字内容。')
 
 
 class _SendHarness(PiControllerMixin, QObject):
@@ -121,6 +130,61 @@ class DatabaseAttachmentTests(unittest.TestCase):
             self.assertFalse(Controller.setAttachmentDatabaseUsage(controller, 'a', 'database'))
             self.assertEqual(item['databaseUsage'], 'ordinary')
             self.assertTrue(controller.toast.emit.call_args.args[0].startswith('sheet.xls：'))
+
+    def test_reference_documents_default_to_ordinary_and_are_not_preflighted(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / '说明.md'
+            path.write_text('正文', encoding='utf-8')
+            controller = self.make_controller(root)
+            with patch('app.remote_attachments.service') as service:
+                service.return_value.stage = Mock()
+                self.assertTrue(Controller.addAttachments(controller, json.dumps([QUrl.fromLocalFile(str(path)).toString()])))
+            self.assertEqual(controller._view.attachments[0].get('databaseUsage'), 'ordinary')
+            self.assertEqual(controller._database.document_preflight_calls, [])
+
+    def test_document_mode_switch_runs_document_check_and_keeps_ordinary_on_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / '说明.pdf'
+            path.write_bytes(b'%PDF-1.7')
+            controller = self.make_controller(root)
+            item = {'id': 'doc', 'name': path.name, 'path': str(path), 'kind': 'file', 'databaseUsage': 'ordinary'}
+            controller._view.attachments = [item]
+            self.assertTrue(Controller.setAttachmentDatabaseUsage(controller, 'doc', 'turn_ref'))
+            self.assertEqual(item['databaseUsage'], 'turn_ref')
+            self.assertEqual(controller._database.document_preflight_calls[0][0], 'document-check')
+            controller._database.fail.add(path.name)
+            self.assertFalse(Controller.setAttachmentDatabaseUsage(controller, 'doc', 'library'))
+            self.assertEqual(item['databaseUsage'], 'ordinary')
+
+    def test_documents_wait_for_upload_and_preserve_failed_draft(self):
+        with tempfile.TemporaryDirectory() as td:
+            host = _SendHarness(Path(td))
+            db, record = host.database, host._view
+            record.draft = 'inspect'
+            item = dict(id='doc', name='guide.pdf', kind='file', path=str(Path(td) / 'guide.pdf'), databaseUsage='turn_ref')
+            record.attachments = [item]
+            db._key = Mock(return_value='a' * 16)
+            db._submit = Mock()
+            db.refresh_session_sources = Mock()
+            record.phase = 'running'
+            self.assertFalse(host._send('inspect'))
+            record.phase = 'idle'
+            record.stop_token = 'stopping'
+            self.assertFalse(host._send('inspect'))
+            db._submit.assert_not_called()
+            record.stop_token = ''
+            self.assertTrue(host._send('inspect'))
+            self.assertFalse(host._send('inspect'))
+            db._submit.call_args.args[1](None, ValueError('empty'))
+            host._command_pi.assert_not_called()
+            self.assertEqual(record.attachments, [item])
+            self.assertEqual(record.draft, 'inspect')
+            self.assertTrue(host._send('inspect'))
+            db._submit.call_args.args[1](['guide.pdf'], None)
+            self.assertEqual(host._command_pi.call_args.kwargs['databaseIndexedDocuments'], ['guide.pdf'])
+            self.assertEqual(record.attachments, [])
 
     def test_running_payload_carries_ordinary_paths_and_starter_target(self):
         record = SessionState()

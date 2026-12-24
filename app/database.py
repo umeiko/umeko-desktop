@@ -8,6 +8,7 @@ processes or model memory.
 import os
 import hashlib
 from .database_sources import SourceOperations
+from .database_knowledge import KnowledgeOperations
 import json
 import secrets
 import threading
@@ -43,7 +44,35 @@ class DatabaseRequestError(RuntimeError):
     def __init__(self, status, payload):
         self.status = status
         self.payload = payload if isinstance(payload, dict) else {}
-        super().__init__(self.payload.get('error') or self.payload.get('message') or '数据库服务请求失败')
+        error = self.payload.get('error')
+        detail = error if isinstance(error, dict) else {}
+        self.code = next((v for v in (self.payload.get('error_code'), detail.get('code'), error)
+                          if isinstance(v, str) and v), '')
+        messages = {
+            'pdf_no_extractable_text': '该 PDF 未包含可提取的文字（可能是扫描图片），请先 OCR 处理后再导入。',
+            'encrypted_document': '该文档已加密或受密码保护，请先取消密码后再导入。',
+            'empty_document': '该文档是空的，没有可索引的文字内容。',
+            'schema_changed': '原数据表结构已变更，请重新导入预览后再提交。',
+            'preview_expired': '导入预览已过期，请重新选择文件生成预览。',
+            'preview_not_found': '导入预览已过期，请重新选择文件生成预览。',
+        }
+        super().__init__(messages.get(self.code) or detail.get('message') or self.payload.get('message')
+                         or self.code or '数据库服务请求失败')
+
+
+LEGACY = dict(bridge_version='0.3.0', protocol_version=3, document_formats=[],
+              capabilities=['scopes_v3', 'schema_v1', 'lazy_stdio', 'history_v1'])
+
+
+def engine_info(engine):
+    if engine:
+        try:
+            info = json.loads(Path(engine).with_name('capabilities.json').read_text('utf8'))
+            if isinstance(info, dict) and isinstance(info.get('capabilities'), list):
+                return {**LEGACY, **info}
+        except (OSError, ValueError):
+            pass
+    return LEGACY.copy()
 
 
 def path_fits(path, limit):
@@ -171,7 +200,49 @@ class SharedDataDaemon:
         self.proc = self.job = self.port = self.admin = None
         self.config = None
         self.closed = threading.Event()
-        self.on_restart = None
+        self.on_restart = self.on_health = None
+        self.health_info = None
+        self.journal = home / 'ephemeral-docs.json'
+        try:
+            entries = json.loads(self.journal.read_text('utf8'))
+            self.ephemeral = frozenset((k, d) for k, d in entries
+                                       if re.fullmatch('[a-zA-Z0-9_-]+', k)
+                                       and re.fullmatch('[a-zA-Z0-9_-]+', d))
+        except (OSError, ValueError, TypeError):
+            self.ephemeral = frozenset()
+        self.stale = self.ephemeral
+
+    def _save_documents(self, entries):
+        tmp = self.journal.with_suffix('.tmp')
+        tmp.write_text(json.dumps(sorted(entries)), 'utf8')
+        tmp.replace(self.journal)
+        self.ephemeral = entries
+
+    def track_document(self, key, doc_id):
+        try:
+            self._save_documents(self.ephemeral | {(key, doc_id)})
+        except OSError:
+            self.request('DELETE', f'/admin/sessions/{key}/documents/{doc_id}', timeout=30)
+            raise
+
+    def cleanup_documents(self, key=None):
+        if not self.live() or 'documents_v1' not in (self.health_info or {}).get('capabilities', []):
+            self.stale |= {(k, d) for k, d in self.ephemeral if k == key}
+            return
+        for session, doc_id in self.ephemeral if key is not None else self.stale:
+            if key is not None and session != key:
+                continue
+            try:
+                self.request('DELETE', f'/admin/sessions/{session}/documents/{doc_id}', timeout=30)
+            except DatabaseRequestError as exc:
+                if exc.code not in ('document_not_found', 'doc_not_found'):
+                    self.stale |= {(session, doc_id)}
+                    continue
+            except (OSError, HTTPException):
+                self.stale |= {(session, doc_id)}
+                continue
+            self._save_documents(self.ephemeral - {(session, doc_id)})
+            self.stale -= {(session, doc_id)}
 
     @staticmethod
     def _scopes(scopes):
@@ -241,6 +312,8 @@ class SharedDataDaemon:
             self.proc = self.job = self.port = self.admin = None
 
     def retire(self):
+        self.stale |= self.ephemeral
+        self.cleanup_documents()
         self.active_tokens.clear()
         self.config = None
         self.stop()
@@ -294,7 +367,9 @@ class SharedDataDaemon:
                     info = json.loads((self.home / 'service.json').read_text('utf8'))
                     if info.get('pid') == self.proc.pid and info.get('shared') and 30000 <= info['port'] < 40000:
                         self.port = info['port']
-                        self.request('GET', '/health', timeout=2)
+                        self.health_info = self.request('GET', '/health', timeout=2)
+                        if self.on_health:
+                            self.on_health()
                         break
                 except (OSError, ValueError, KeyError, HTTPException):
                     pass
@@ -302,6 +377,7 @@ class SharedDataDaemon:
             else:
                 raise RuntimeError('数据库服务启动失败')
             self._drain_pending_journal()
+            self.cleanup_documents()
             for key, grant in self.active_tokens.items():
                 self.register(key, grant)
             threading.Thread(target=self.monitor, args=(self.proc,), daemon=True).start()
@@ -396,7 +472,7 @@ class SharedDataDaemon:
             self.worker.shutdown(wait=False)
 
 
-class DatabaseManager(QObject, SourceOperations):
+class DatabaseManager(KnowledgeOperations, SourceOperations):
     """Own the private engine and marshal worker completions back to Qt."""
     changed = Signal()
     installedChanged = Signal()
@@ -425,6 +501,9 @@ class DatabaseManager(QObject, SourceOperations):
         self._start_operations = 0
         self._last_error = ''
         self._installed = self.installed
+        self._init_knowledge()
+        self._disk = self._engine_info()
+        self.daemon.on_health = self.changed.emit
         if hasattr(self.manager, 'assetsChanged'):
             self.manager.assetsChanged.connect(self._assets)
         self.timer = QTimer(self)
@@ -472,7 +551,85 @@ class DatabaseManager(QObject, SourceOperations):
             self._send(record, 'database_set_enabled', enabled=enabled)
         self.changed.emit()
 
+    def upload_documents_for_turn(self, record, items):
+        """FIFO worker transaction. Publish attachments only after the whole batch succeeds."""
+        key = record.data_qa_id
+        if not key or not self.supportsDocuments:
+            raise ValueError('当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。')
+        endpoint = f'/admin/sessions/{key}/documents'
+        uploaded = []
+        names = []
+        try:
+            for item in items:
+                path = self._local_path(item.get('path'))
+                name = item.get('name') or Path(path).name
+                if item.get('databaseUsage') not in ('turn_ref', 'library'):
+                    raise ValueError('数据库服务请求失败')
+                self._knowledge_preflight('document-check', path)
+                doc = self._admin_work('session', key, 'POST', endpoint,
+                                       dict(path=path, display_name=name), timeout=180)
+                doc_id = doc['id']
+                if item['databaseUsage'] == 'turn_ref':
+                    self.daemon.track_document(key, doc_id)
+                uploaded.append(doc_id)
+                names.append(name)
+        except Exception as exc:
+            # Undo only this batch, preserving any existing clarification references.
+            for doc_id in reversed(uploaded):
+                try:
+                    self.daemon.request('DELETE', endpoint + '/' + doc_id, timeout=30)
+                    if (key, doc_id) in self.daemon.ephemeral:
+                        self.daemon._save_documents(self.daemon.ephemeral - {(key, doc_id)})
+                except (OSError, RuntimeError, HTTPException):
+                    self.daemon.stale |= {(key, doc_id)}
+            raise ValueError(f'{name}：{exc}') from exc
+        if any(item['databaseUsage'] == 'turn_ref' for item in items):
+            record.database_turn_daemon = self.daemon
+        return names
+
+    def cleanup_documents(self, record):
+        key = self._key(record)
+        record.database_turn_daemon = None
+        if key:
+            self.daemon.worker.submit(self.daemon.cleanup_documents, key)
+
+    def _engine_info(self):
+        return engine_info((self.manager.paths(ASSETS[0]) or {}).get('engine') if self.installed else None)
+
+    @Property(bool, notify=changed)
+    def engineVersionMismatch(self):
+        health = self.daemon.health_info if self.daemon.live() else None
+        if health is None:
+            return False
+        version = health.get('bridge_version') or (health.get('versions') or {}).get('bridge') or '0.3.0'
+        return version != self._disk['bridge_version']
+
+    @Property('QStringList', notify=changed)
+    def capabilities(self):
+        caps = self._disk['capabilities']
+        if self.daemon.live() and self.daemon.health_info is not None:
+            online = self.daemon.health_info.get('capabilities', LEGACY['capabilities']) or []
+            caps = [c for c in caps if c in online]
+        return list(caps)
+
+    @Property(bool, notify=changed)
+    def supportsDocuments(self):
+        return 'documents_v1' in self.capabilities
+
+    @Property(bool, notify=changed)
+    def supportsKnowledge(self):
+        return 'knowledge_v1' in self.capabilities
+
+    @Property(bool, notify=changed)
+    def supportsKnowledgePreview(self):
+        return 'knowledge_preview_v1' in self.capabilities
+
+    @Property(bool, notify=changed)
+    def supportsMultisourceAsk(self):
+        return 'multisource_ask_v1' in self.capabilities
+
     def _assets(self):
+        self._disk = self._engine_info()
         if self.installed != self._installed:
             self._installed = self.installed
             self.installedChanged.emit()
@@ -727,6 +884,8 @@ class DatabaseManager(QObject, SourceOperations):
         pair = (scope, key)
         if not key or pair in self._pending or not self.daemon.live():
             return
+        if self.supportsDocuments or self.supportsKnowledge:
+            self._refresh_knowledge(scope, key)
         epoch = self._daemon_epoch
         self._pending.add(pair)
         group = 'sessions' if scope == 'session' else 'scopes'
@@ -792,6 +951,8 @@ class DatabaseManager(QObject, SourceOperations):
                                 ('global', 'global')):
             total += sum(1 for row in self.sourcesFor(scope, scope_id)
                          if isinstance(row, dict) and row.get('state') == 'ready')
+            if self.supportsDocuments:
+                total += len(self.documentsFor(scope, scope_id))
         return total
 
     @Slot(str, str, str)
@@ -914,6 +1075,8 @@ class DatabaseManager(QObject, SourceOperations):
 
     def _restart(self):
         self._rows.clear()
+        self._knowledge_rows.clear()
+        self.knowledgeChanged.emit()
         for record in self._records():
             if getattr(record, 'data_lease', None):
                 self.reset(record)
@@ -1003,6 +1166,7 @@ class DatabaseManager(QObject, SourceOperations):
         # A transport without a structured result can only identify the call.
         # Ignore those empty provisional entries left by earlier desktop builds.
         result = [r for r in merged.values() if not (str(r.get('run_id', '')).startswith('call_')
+                  and r.get('mode') != 'documents' and not r.get('citations') and not r.get('answer_preview')
                   and not r.get('sql') and not r.get('source_id') and not r.get('error'))]
         return sorted(result, key=lambda r: r.get('timestamp') or 0, reverse=True)
 
@@ -1036,7 +1200,9 @@ class DatabaseManager(QObject, SourceOperations):
         data = event.get('result') or {}
         if isinstance(data.get('data'), dict):
             data = {**data, **data['data']}
-        row = {k: data[k] for k in ('source_id', 'scope', 'scope_id', 'sql', 'row_count', 'duration_ms', 'error')
+        row = {k: data[k] for k in ('source_id', 'scope', 'scope_id', 'sql', 'row_count', 'duration_ms', 'error',
+                                    'mode', 'used_sources', 'source_ids', 'sql_frames', 'citations',
+                                    'applied_rules', 'rule_proposal', 'description_proposal', 'answer_preview')
                if k in data}
         row.update(run_id=data.get('run_id') or event['id'], timestamp=event.get('timestamp'),
                    question=args.get('question', ''), source_name=data.get('source_name') or data.get('source'),
@@ -1047,7 +1213,10 @@ class DatabaseManager(QObject, SourceOperations):
             self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
             self.b.store.save()
             self.changed.emit()
-        if data.get('run_id') or data.get('sql') or data.get('error'):
+        record.database_clarification = (data.get('run_id') or '') if row['status'] in (
+            'clarify', 'clarification') else ''
+        if (data.get('run_id') or data.get('sql') or data.get('error') or data.get('mode') == 'documents'
+                or data.get('citations') or data.get('answer_preview')):
             self._merge(record, [row])
         self._history(record)
         for scope, scope_id in [('session', self._key(record)), ('project', self.scope_id(record.workspace)), ('global', 'global')]:
@@ -1075,6 +1244,7 @@ class DatabaseManager(QObject, SourceOperations):
         self._daemon_epoch += 1
         self._pending.clear()
         self._rows.clear()
+        self.close_previews()
         self.close_builds()
         self.timer.stop()
         self.daemon.worker.submit(self.daemon.retire).result(timeout=10)
@@ -1085,6 +1255,7 @@ class DatabaseManager(QObject, SourceOperations):
         self._closed = True
         self.timer.stop()
         self.renewal.stop()
+        self.close_previews()
         self.close_builds()
         for record in self._records():
             release(record)

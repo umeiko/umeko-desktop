@@ -127,6 +127,8 @@ struct Request {
     updates: BTreeMap<String, updates::Pin>,
     #[serde(default)]
     installed_version: String,
+    #[serde(default)]
+    kind: String,
 }
 
 fn supports_cpu_feature(feature: &str) -> bool {
@@ -1131,6 +1133,8 @@ fn run(request: Request) -> Result<Value> {
             Ok(json!({"required":data_qa::reserve(missing)}))
         }
         "table-check" => data_qa::preflight(&request),
+        "document-check" => data_qa::document_check(&request),
+        "rule-check" => data_qa::rule_check(&request),
         "import-batch" => data_qa::batch(&store, &catalog, &request),
         "tts-view" => store.tts_view(&catalog, &request.id),
         "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
@@ -1418,6 +1422,7 @@ mod tests {
             paths: vec![],
             updates: BTreeMap::new(),
             installed_version: String::new(),
+            kind: String::new(),
         };
         let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
         let source = Source {

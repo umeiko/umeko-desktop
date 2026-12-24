@@ -10,6 +10,9 @@ Item {
     readonly property var capabilities: backend.localCapabilities
     readonly property bool supported: db?.supported !== false
     readonly property bool installed: !!db?.installed
+    readonly property bool supportsDocuments: !!db?.supportsDocuments
+    readonly property bool supportsKnowledge: !!db?.supportsKnowledge
+    readonly property bool phase2Writable: supportsDocuments && !db?.engineVersionMismatch
     property bool reopened: false
     readonly property bool guideExpanded: reopened || !(db?.guideDismissed || db?.firstQuerySucceeded)
     readonly property int persistentSourceCount: globalSources.rows.length + projectSources.rows.length
@@ -27,8 +30,35 @@ Item {
         title: I18n.t("选择 Excel 或 CSV 文件")
         fileMode: FileDialog.OpenFiles
         nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
-        onAccepted: root.addFiles(selectedFiles)
+        property string targetScope: "global"
+        property string targetId: "global"
+        onAccepted: root.addFiles(selectedFiles, targetScope, targetId)
     }
+    FileDialog { id: documentPicker; title: I18n.t("选择参考文档"); fileMode: FileDialog.OpenFiles; nameFilters: [I18n.t("参考文档") + " (*.docx *.md *.txt *.pdf)", I18n.t("所有文件 (*)")]; onAccepted: { for (const file of selectedFiles) { if (db && typeof db.addDocument === "function") db.addDocument(String(file), root.materialScope, root.materialScopeId) } } }
+    FileDialog { id: rulePicker; title: I18n.t("选择规则文件"); fileMode: FileDialog.OpenFile; nameFilters: [I18n.t("业务规则") + " (*.json *.docx *.md *.txt *.pdf)", I18n.t("所有文件 (*)")]; onAccepted: { if (db && typeof db.startKnowledgePreview === "function") db.startKnowledgePreview("rules", root.materialScope, root.materialScopeId, String(selectedFile)) } }
+    FileDialog { id: descriptionPicker; title: I18n.t("选择字段说明文件"); fileMode: FileDialog.OpenFile; nameFilters: [I18n.t("仅显示表或字段说明") + " (*.csv *.docx *.md *.txt *.pdf)", I18n.t("所有文件 (*)")]; onAccepted: { if (db && typeof db.startKnowledgePreview === "function") db.startKnowledgePreview("descriptions", root.materialScope, root.materialScopeId, String(selectedFile)) } }
+    property string materialScope: "global"
+    property string materialScopeId: "global"
+    function openMaterialMenu(button, scope, scopeId) { materialScope = scope || "global"; materialScopeId = scopeId || "global"; materialMenu.openAt(button.mapToItem(materialMenu.parent, 0, button.height)) }
+    function openMaterialFile(kind) {
+        if (kind === "document") documentPicker.open()
+        else if (kind === "rules") rulePicker.open()
+        else if (kind === "descriptions") descriptionPicker.open()
+        else sourcePicker.open()
+    }
+    function openSpreadsheet(scope, scopeId) { sourcePicker.targetScope = scope || "global"; sourcePicker.targetId = scopeId || "global"; sourcePicker.open() }
+    FloatingMenu {
+        id: materialMenu
+        objectName: "databaseMaterialMenu"
+        ContextAction { objectName: "databaseAddSpreadsheet"; text: I18n.t("添加数据表"); onTriggered: root.openSpreadsheet(root.materialScope, root.materialScopeId) }
+        ContextAction { objectName: "databaseAddDocument"; text: I18n.t("添加参考文档"); enabled: root.phase2Writable; onTriggered: { documentPicker.open() } }
+        ContextAction { objectName: "databaseAddKnowledge"; text: I18n.t("添加业务知识"); enabled: false }
+        ContextAction { objectName: "databaseNewRule"; text: I18n.t("新建业务规则"); enabled: root.supportsKnowledge && root.phase2Writable; onTriggered: ruleDialog.openFor({}, root.materialScope, root.materialScopeId) }
+        ContextAction { objectName: "databaseImportRule"; text: I18n.t("导入业务规则"); enabled: root.db.supportsKnowledgePreview && root.phase2Writable; onTriggered: rulePicker.open() }
+        ContextAction { objectName: "databaseImportDescription"; text: I18n.t("导入表字段说明"); enabled: root.db.supportsKnowledgePreview && root.phase2Writable; onTriggered: descriptionPicker.open() }
+    }
+    DatabaseRuleDialog { id: ruleDialog; manager: root.db }
+    DatabasePreviewDialog { id: previewDialog; manager: root.db; hostScope: "settings" }
     FileDialog {
         id: zipPicker
         title: I18n.t("从本地文件导入…")
@@ -36,10 +66,10 @@ Item {
         nameFilters: ["ZIP (*.zip)", I18n.t("所有文件 (*)")]
         onAccepted: if (capabilities && typeof capabilities.importDataFiles === "function") capabilities.importDataFiles(selectedFiles)
     }
-    function addFiles(files) {
+    function addFiles(files, targetScope, targetId) {
         for (const file of files || []) {
             const value = String(file)
-            if (db && typeof db.addSource === "function") db.addSource(value, "global", "global")
+            if (db && typeof db.addSource === "function") db.addSource(value, targetScope || "global", targetId || "global")
         }
     }
     function openDatabaseChat() {
@@ -189,6 +219,8 @@ Item {
                 }
                 Text { textFormat: Text.PlainText; text: I18n.t("存储位置") + "  " + (capabilities?.root || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); elide: Text.ElideMiddle; Layout.fillWidth: true }
                 Text { textFormat: Text.PlainText; visible: root.db?.status === "error" && !!root.db?.lastError; text: I18n.t(root.db?.lastError || ""); color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { objectName: "databaseEngineMismatchBanner"; visible: !!root.db?.engineVersionMismatch; text: I18n.t("数据库引擎已更新，请等待当前查询结束后重启应用以启用新功能。"); color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { objectName: "databaseOldEngineHint"; visible: root.installed && !root.supportsDocuments && !root.db.engineVersionMismatch; text: I18n.t("当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
         }
         SectionCard {
@@ -197,23 +229,23 @@ Item {
             visible: root.installed && root.guideExpanded
             width: parent.width
             ColumnLayout { width: parent.width; spacing: 10
-                Text { text: I18n.t("用自己的表格回答问题"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-                Text { Layout.fillWidth: true; text: I18n.t("① 在下方添加常用表格，或在聊天框直接拖入表格"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
+                Text { text: I18n.t(root.supportsDocuments ? "用自己的表格、文档和业务规则回答问题" : "用自己的表格回答问题"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                Text { Layout.fillWidth: true; text: I18n.t(root.supportsDocuments ? "① 在下方添加数据表、参考文档或业务规则" : "① 在下方添加常用表格，或在聊天框直接拖入表格"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
                 Text { Layout.fillWidth: true; text: I18n.t("② 在普通本地对话中直接提问（新对话已默认启用）"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
-                Text { Layout.fillWidth: true; text: I18n.t("③ 在右侧「数据库」面板查看表结构、SQL 和导出 CSV"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
+                Text { Layout.fillWidth: true; text: I18n.t(root.supportsDocuments ? "③ 在右侧「数据库」面板查看引用出处、参考规则、SQL 和导出 CSV" : "③ 在右侧「数据库」面板查看表结构、SQL 和导出 CSV"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
                 Item {
                     objectName: "databaseSettingsDropZone"
                     Layout.fillWidth: true; Layout.preferredHeight: Theme.control(66)
                     Rectangle { anchors.fill: parent; radius: 8; color: quickDrop.containsDrag ? Theme.accentBg : Theme.bg }
                     Column { anchors.centerIn: parent; spacing: 2
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: I18n.t("拖入 Excel 或 CSV 文件，或点击添加"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: I18n.t("支持 .xlsx · .xls · .csv"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: I18n.t(root.supportsDocuments ? "拖入表格或参考文档，或点击添加" : "拖入 Excel 或 CSV 文件，或点击添加"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: I18n.t(root.supportsDocuments ? "支持 .xlsx · .xls · .csv · .docx · .md · .txt · .pdf" : "支持 .xlsx · .xls · .csv"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                     }
                     DatabaseDropArea { id: quickDrop; dashed: true; objectName: "databaseSettingsDropArea"; anchors.fill: parent; scope: "global"; scopeId: "global" }
-                    MouseArea { anchors.fill: parent; onClicked: sourcePicker.open() }
+                    MouseArea { anchors.fill: parent; onClicked: root.supportsDocuments ? root.openMaterialMenu(this, "global", "global") : sourcePicker.open() }
                 }
                 GridLayout { Layout.fillWidth: true; columns: root.width < 520 ? 1 : 4; columnSpacing: 8; rowSpacing: 6
-                    ActionButton { objectName: "databaseQuickStartPrimary"; primary: true; Layout.fillWidth: true; text: root.persistentSourceCount === 0 ? I18n.t("添加表格") : I18n.t("去对话提问"); onClicked: root.persistentSourceCount === 0 ? sourcePicker.open() : root.openDatabaseChat() }
+                    ActionButton { objectName: "databaseQuickStartPrimary"; primary: true; Layout.fillWidth: true; text: root.persistentSourceCount === 0 ? I18n.t(root.supportsDocuments ? "添加资料" : "添加表格") : I18n.t("去对话提问"); onClicked: { if (root.persistentSourceCount === 0) { if (root.supportsDocuments) root.openMaterialMenu(this, "global", "global"); else sourcePicker.open() } else root.openDatabaseChat() } }
                     ActionButton { objectName: "databaseQuickStartChat"; visible: root.persistentSourceCount === 0; Layout.fillWidth: root.width < 520; quiet: true; text: I18n.t("去对话提问"); onClicked: root.openDatabaseChat() }
                     Item { visible: root.width >= 520; Layout.fillWidth: true }
                     ActionButton { objectName: "databaseQuickStartHide"; Layout.fillWidth: root.width < 520; text: I18n.t("收起引导"); quiet: true; onClicked: { root.reopened = false; if (db && typeof db.setGuideDismissed === "function") db.setGuideDismissed(true) } }
@@ -226,12 +258,12 @@ Item {
             width: parent.width; visible: root.installed; spacing: 12
             GridLayout { width: parent.width; columns: root.width < 520 ? 1 : 2; rowSpacing: 4; columnSpacing: 8
                 Text { objectName: "databaseGlobalHeading"; textFormat: Text.PlainText; text: I18n.t("全局数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                ActionButton { objectName: "databaseGlobalAddButton"; text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: sourcePicker.open() }
+                ActionButton { objectName: "databaseGlobalAddButton"; text: I18n.t(root.supportsDocuments ? "添加资料" : "添加表格"); glyph: "plus"; quiet: true; onClicked: { if (root.supportsDocuments) root.openMaterialMenu(this, "global", "global"); else sourcePicker.open() } }
             }
             Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.Wrap; text: I18n.t("所有启用数据库的本地对话均可直接提问，无需重复上传。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
             Item { width: parent.width; implicitHeight: globalSources.implicitHeight
                 DatabaseSources { id: globalSources; width: parent.width; manager: root.db; scope: "global"; scopeId: "global"; canEdit: root.installed; onStarterClicked: (question, sourceId, sourceScope) => root.fillStarter(question, sourceId, sourceScope) }
-                DatabaseDropArea { objectName: "databaseGlobalDropArea"; anchors.fill: parent; scope: "global"; scopeId: "global" }
+                DatabaseDropArea { objectName: "databaseGlobalDropArea"; dashed: globalSources.empty; anchors.fill: parent; scope: "global"; scopeId: "global" }
             }
             GridLayout { width: parent.width; columns: root.width < 520 ? 2 : 3; columnSpacing: 8; rowSpacing: 4
                 ColumnLayout { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.columnSpan: root.width < 520 ? 2 : 1; spacing: 3
@@ -248,12 +280,12 @@ Item {
                     Layout.fillWidth: root.width < 520
                     Layout.preferredWidth: root.width < 520 ? Theme.control(120) : Theme.control(180)
                 }
-                ActionButton { objectName: "databaseProjectAddButton"; text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: if (root.projectId) projectPicker.open() }
+                ActionButton { objectName: "databaseProjectAddButton"; text: I18n.t(root.supportsDocuments ? "添加资料" : "添加表格"); glyph: "plus"; quiet: true; onClicked: { if (root.projectId) { if (root.supportsDocuments) root.openMaterialMenu(this, "project", root.projectId); else projectPicker.open() } } }
             }
             Text { textFormat: Text.PlainText; visible: !projectId; width: parent.width; wrapMode: Text.Wrap; text: I18n.t("未选择项目工作区，请先在主界面打开一个项目。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
             Item { width: parent.width; implicitHeight: projectSources.implicitHeight
                 DatabaseSources { id: projectSources; width: parent.width; manager: root.db; scope: "project"; scopeId: root.projectId; canEdit: root.installed && !!root.projectId; emptyText: I18n.t("暂无数据表，拖入文件或点击「添加表格」导入 .xlsx、.xls 或 .csv。"); onStarterClicked: (question, sourceId, sourceScope) => root.fillStarter(question, sourceId, sourceScope) }
-                DatabaseDropArea { enabled: !!root.projectId; objectName: "databaseSettingsProjectDropArea"; anchors.fill: parent; scope: "project"; scopeId: root.projectId }
+                DatabaseDropArea { enabled: !!root.projectId; objectName: "databaseSettingsProjectDropArea"; dashed: projectSources.empty; anchors.fill: parent; scope: "project"; scopeId: root.projectId }
             }
             Text { textFormat: Text.PlainText; visible: root.installed; width: parent.width; text: I18n.t("数据与隐私说明：提问时仅将表结构及回答所需的查询片段发送给当前对话所选模型；底层索引存放在应用私有目录中。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; topPadding: 8 }
         }

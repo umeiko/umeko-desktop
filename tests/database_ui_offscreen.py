@@ -436,15 +436,70 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             badge = self._find("databaseBadge_" + status)
             expression = QQmlExpression(QQmlEngine.contextForObject(badge), badge, "Theme." + token)
             self.assertEqual(badge.property("color"), expression.evaluate()[0])
+        # v0.4 history cards keep document evidence while suppressing SQL-only
+        # controls for a pure-document answer.
+        b.database.handle_event(b._view, dict(
+            type="database_trace", phase="end", id="pure-doc",
+            result={"status": "ok", "mode": "documents",
+                    "answer_preview": "退货规则要求保留原始凭证。",
+                    "used_sources": [{"name": "退货规则.docx"}],
+                    "citations": [{"title": "退货规则.docx", "quote": "原始凭证须保留。",
+                                   "verbatim": True, "page_start": 2,
+                                   "accessible": True}],
+                    "applied_rules": [{"title": "退货规则", "scope": "project"}]}))
+        self._wait(lambda: self._find("databaseTraceCard_pure-doc"), "pure document history card")
+        pure_card = self._find("databaseTraceCard_pure-doc")
+        self.assertTrue(any("退货规则.docx" in value for value in self._all_text(pure_card)))
+        self.assertTrue(any("退货规则" in value for value in self._all_text(pure_card)))
+        pure_meta = pure_card.findChild(QObject, "databaseTraceMeta")
+        pure_actions = pure_card.findChild(QObject, "databaseTraceActions")
+        self.assertFalse(pure_meta.isVisible())
+        self.assertFalse(pure_actions.isVisible())
+        b.database.handle_event(b._view, dict(
+            type="database_trace", phase="end", id="proposal-doc",
+            result={"status": "ok", "mode": "documents",
+                    "answer_preview": "建议补充这条规则。",
+                    "rule_proposal": {"desc": "统计收入时排除已退款订单。",
+                                      "triggers": ["收入", "退款"]}}))
+        def visible_proposal():
+            stack = [window.contentItem()]
+            while stack:
+                item = stack.pop()
+                if item.objectName() == "databaseProposalCard" and item.isVisible():
+                    return item
+                stack.extend(item.childItems())
+            return None
+        self._wait(lambda: visible_proposal() is not None, "proposal card")
+        proposal = visible_proposal()
+        self.assertTrue(proposal.isVisible())
+        self.assertTrue(proposal.findChild(QObject, "databaseProposalAccept").isVisible())
+        self.assertTrue(proposal.findChild(QObject, "databaseProposalDismiss").isVisible())
+        b.database.handle_event(b._view, dict(
+            type="database_trace", phase="end", id="mixed", timestamp=2000000000000,
+            result=dict(mode="mixed", sql="SELECT 1", row_count=1, csv_path=str(profile / "sales.csv"),
+                        citations=[dict(display_name="notes.md", quote="one", accessible=False)],
+                        status="success")))
+        self._wait(lambda: self._find("databaseTraceCard_mixed"), "mixed history")
         # Narrow English Query log card must never overlap row/duration meta with action buttons.
         prev_w = window.width()
         b.setLanguage("en")
         window.setWidth(1060)
         QTest.qWait(350)
-        self._wait(lambda: (m := self._find("databaseTraceMeta")) and m.isVisible() and
-                   (a := self._find("databaseTraceActions")) and a.isVisible(), "narrow trace card")
-        meta = self._find("databaseTraceMeta")
-        actions = self._find("databaseTraceActions")
+        pane.setWidth(350)
+        self.application.processEvents()
+        self.assertAlmostEqual(pane.width(), 350, delta=0.5)
+        def visible_trace_child(name):
+            stack = [window.contentItem()]
+            while stack:
+                item = stack.pop()
+                if item.objectName() == name and item.isVisible():
+                    return item
+                stack.extend(item.childItems())
+            return None
+        self._wait(lambda: visible_trace_child("databaseTraceMeta") is not None and
+                   visible_trace_child("databaseTraceActions") is not None, "narrow trace card")
+        meta = visible_trace_child("databaseTraceMeta")
+        actions = visible_trace_child("databaseTraceActions")
         self.assertTrue(meta.isVisible() and actions.isVisible())
         card_frame = meta.parentItem().parentItem()
         meta_rect = meta.mapRectToItem(card_frame, meta.boundingRect())
@@ -488,6 +543,32 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertIsNotNone(b._view.staged_starter)
         b.setDraft("新问题")
         self.assertIsNone(b._view.staged_starter)
+        # Exercise the three real document menu actions on the same composer.
+        doc = profile / "reference.md"
+        doc.write_text("参考文档内容", encoding="utf8")
+        (profile / "capabilities.json").write_text(json.dumps(dict(
+            bridge_version="0.4.0", protocol_version=4, capabilities=["documents_v1"])))
+        with patch.object(manager, "paths", side_effect=lambda key, **kw: dict(engine=str(profile / "rubik.exe"), weights="fixture") if key.startswith("data-qa-") else original(key, **kw)), \
+                patch.object(b.database, "_knowledge_preflight") as preflight:
+            manager.assetsChanged.emit()
+            attachment = dict(id="reference", kind="file", path=str(doc), name=doc.name, databaseUsage="ordinary")
+            b._view.attachments = [attachment]
+            b.attachmentsChanged.emit()
+            QTest.qWait(400)
+            chips = self._find("composerAttachments")
+            for name, label, usage in (("useTurnReferenceAttachment", "普通附件", "turn_ref"),
+                                       ("useLibraryDocumentAttachment", "本次参考", "library"),
+                                       ("useOrdinaryAttachment", "入库", "ordinary")):
+                pill = _find_descendant(chips, "databaseAttachmentUsagePill")
+                self.assertIn(label, self._all_text(pill))
+                self._click(pill)
+                QTest.qWait(350)
+                action = self._find(name)
+                self.assertTrue(action.isVisible() and action.isEnabled(), name)
+                self._click(action)
+                QTest.qWait(330)
+                self.assertEqual(attachment["databaseUsage"], usage)
+            self.assertEqual(preflight.call_count, 2)
         self.assertFalse(warnings, warnings)
 
 

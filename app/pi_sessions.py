@@ -497,6 +497,11 @@ class PiSessionPool(QObject):
         """Dispose an idle instance without blocking navigation on process exit."""
         from .database import release
         release(record)
+        if getattr(record, 'database_clarification', '') and (daemon := getattr(record, 'database_turn_daemon', None)):
+            record.database_clarification = ''
+            record.database_turn_daemon = None
+            if not daemon.closed.is_set():
+                daemon.worker.submit(daemon.cleanup_documents, record.data_qa_id)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False

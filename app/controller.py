@@ -55,6 +55,8 @@ from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
 from .database import TABLE_SUFFIXES
+
+from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
@@ -1973,6 +1975,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
                 else:
                     item['databaseUsage'] = 'database'
+            # Documents remain ordinary chat attachments until the user picks
+            # a Database mode from the chip menu. This keeps drop/paste free of
+            # indexing side effects.
+            if (getattr(database, 'installed', False)
+                    and getattr(database, 'sessionEnabled', False)
+                    and getattr(database, 'supportsDocuments', False)):
+                for item in added:
+                    if (item.get('kind') == 'file'
+                            and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES):
+                        item['databaseUsage'] = 'ordinary'
         if accepted:
             # Remote project: upload the new local files to the server in the background.
             from .remote_attachments import service as remote_attachments
@@ -2101,12 +2113,32 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, str, result=bool)
     def setAttachmentDatabaseUsage(self, attachment_id, usage):
-        """Switch one spreadsheet between Database analysis and ordinary use."""
-        if usage not in ('database', 'ordinary'):
+        """Switch a spreadsheet or reference document's Database usage."""
+        if usage not in ('database', 'ordinary', 'turn_ref', 'library'):
             return False
         item = next((row for row in self._view.attachments if row.get('id') == attachment_id), None)
-        if not item or item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
+        if not item or item.get('kind') != 'file':
             return False
+        suffix = Path(item.get('path', '')).suffix.lower()
+        is_table = suffix in TABLE_SUFFIXES
+        is_document = suffix in DOCUMENT_SUFFIXES
+        if not is_table and not is_document:
+            return False
+        if (is_document and usage == 'database') or (is_table and usage in ('turn_ref', 'library')):
+            return False
+        if is_document and usage in ('turn_ref', 'library'):
+            database = getattr(self, 'database', None)
+            if (database is None or not getattr(database, 'installed', False)
+                    or not getattr(database, 'sessionEnabled', False)
+                    or not getattr(database, 'supportsDocuments', False)):
+                return False
+            try:
+                database._knowledge_preflight('document-check', str(item.get('path', '')))
+            except (OSError, RuntimeError, ValueError) as error:
+                item['databaseUsage'] = 'ordinary'
+                self.attachmentsChanged.emit()
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
         if usage == 'database' and item.get('databaseUsage') == 'ordinary':
             database = getattr(self, 'database', None)
             if database is None:

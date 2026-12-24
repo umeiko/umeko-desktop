@@ -17,6 +17,7 @@ from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .database import TABLE_SUFFIXES
+from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
 
 log = logging.getLogger(__name__)
@@ -70,17 +71,33 @@ class PiControllerMixin:
 
     def _database_send_fields(self, record, text, attachments):
         ordinary = []
+        indexed_documents = []
+        usages = {}
         for item in attachments:
-            if not isinstance(item, dict) or item.get('databaseUsage') != 'ordinary':
+            if not isinstance(item, dict):
                 continue
             path = item.get('path')
-            if path:
+            usage = item.get('databaseUsage')
+            if usage is None and Path(path or '').suffix.lower() in DOCUMENT_SUFFIXES:
+                usage = 'ordinary'
+            if path and usage == 'ordinary':
                 try:
                     ordinary.append(str(Path(path).resolve()))
                 except (OSError, RuntimeError, ValueError):
                     ordinary.append(str(path))
+            if path and usage in ('turn_ref', 'library'):
+                try:
+                    normalized = str(Path(path).resolve())
+                except (OSError, RuntimeError, ValueError):
+                    normalized = str(path)
+                indexed_documents.append(item.get('name') or Path(normalized).name)
+                usages[normalized] = usage
         target, had_target = self._database_starter_target(record, text)
         fields = {'databaseOrdinaryFiles': ordinary}
+        if indexed_documents:
+            fields['databaseIndexedDocuments'] = indexed_documents
+        if usages:
+            fields['databaseDocumentUsages'] = usages
         if target:
             fields['databaseTargetSource'] = target
         return fields, had_target
@@ -449,7 +466,8 @@ class PiControllerMixin:
         if database := getattr(self, '_database', None):
             payload.update(databaseEnabled=database.enabled_for(record),
                            databaseInstalled=database.installed,
-                           databasePrivateRoot=str(database.private_root))
+                           databasePrivateRoot=str(database.private_root),
+                           databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -591,7 +609,39 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None):
+    def _stage_database_documents(self, record, text, steering, documents):
+        database = self.database
+        if record.phase == 'running' or record.stop_token:
+            self.toast.emit('请等待当前回答完成后，再发送包含参考文档的消息。')
+            return False
+        if not database.enabled_for(record):
+            self.toast.emit(database.unavailableReason or '当前对话已关闭数据库，打开上方开关即可继续查数。')
+            return False
+        database._key(record, True)
+        snapshot = [dict(item) for item in record.attachments]
+        draft = record.draft
+        record._database_upload_lock = True
+
+        def done(names, error):
+            record._database_upload_lock = False
+            if error:
+                self.toast.emit(str(error))
+                return
+            database.refresh_session_sources(record)
+            # Never dispatch a changed draft, or send into a different chat.
+            if (record is self._view and record.draft == draft and record.attachments == snapshot
+                    and not record.busy and not record.stop_token and database.enabled_for(record)):
+                fields, _ = self._database_send_fields(record, text, snapshot)
+                fields['databaseIndexedDocuments'] = names
+                if self._send(text, steering, _database_fields=fields, _database_documents_ready=True):
+                    return
+            database.cleanup_documents(record)
+
+        batch = [dict(item) for item in documents]
+        database._submit(lambda: database.upload_documents_for_turn(record, batch), done)
+        return True
+
+    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False):
         targeted = terminal_record or workflow_record
         record = targeted or self._view
         if targeted is None and self._cowork.active and not self._cowork.activeRole:
@@ -599,6 +649,14 @@ class PiControllerMixin:
         text = text.strip()
         use_composer = use_composer and targeted is None
         attachments = record.attachments if use_composer else []
+        if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
+            return False
+        pending_documents = [item for item in attachments
+                             if isinstance(item, dict)
+                             and item.get('databaseUsage') in ('turn_ref', 'library')
+                             and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES]
+        if pending_documents and not _database_documents_ready:
+            return self._stage_database_documents(record, text, steering, pending_documents)
         table_files = [item for item in attachments
                        if isinstance(item, dict)
                        and item.get('databaseUsage', 'database') == 'database'
@@ -657,7 +715,7 @@ class PiControllerMixin:
                 return False
             pending_fields, _ = self._database_send_fields(record, text, attachments) if use_composer else ({'databaseOrdinaryFiles': []}, False)
             record.prompt_after_stop = ((text, steering, pending_fields)
-                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseTargetSource')
+                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseIndexedDocuments') or pending_fields.get('databaseDocumentUsages') or pending_fields.get('databaseTargetSource')
                                         else (text, steering))
             return True
         if not record.busy:
@@ -769,6 +827,8 @@ class PiControllerMixin:
         if record.external_pi:
             tracking["externalProvider"] = provider
             tracking["externalModel"] = model
+        # Only a new clarification result can extend the reference for another turn.
+        record.database_clarification = ''
         if self._command_pi("prompt", record=record, text=text, images=images, **turn_input, **tracking):
             self._consume_database_starter(record, had_starter_target)
             if first:
@@ -805,16 +865,17 @@ class PiControllerMixin:
             if isinstance(raw, dict):
                 value = raw.get('text', '')
                 ordinary = raw.get('databaseOrdinaryFiles') or []
+                usages = raw.get('databaseDocumentUsages') or {}
             else:
-                value, ordinary = raw, []
-            parsed.append((split_attachments(value), ordinary))
+                value, ordinary, usages = raw, [], {}
+            parsed.append((split_attachments(value), ordinary, usages))
         rows = [row[0] for row in parsed]
         # A legacy flat list is safe only if every image path has a payload.
         if images and len(images) != sum(item["kind"] == "image" for _, items in rows for item in items):
             images = None
         flat = iter(images or [])
         grouped = iter(images_by_message) if images_by_message is not None else None
-        for (text, attachments), ordinary in parsed:
+        for (text, attachments), ordinary, usages in parsed:
             media = flat if grouped is None else iter(next(grouped, []))
             if text: drafts.append(text)
             ordinary_paths = set()
@@ -832,6 +893,16 @@ class PiControllerMixin:
                     metadata = {}
                     if ordinary_paths and os.path.normcase(str(Path(item['path']).resolve())) in ordinary_paths:
                         metadata['databaseUsage'] = 'ordinary'
+                    normalized = os.path.normcase(str(Path(item['path']).resolve()))
+                    if isinstance(usages, dict):
+                        for raw_path, usage in usages.items():
+                            try:
+                                candidate = os.path.normcase(str(Path(raw_path).resolve()))
+                            except (OSError, RuntimeError, ValueError):
+                                candidate = os.path.normcase(str(raw_path))
+                            if candidate == normalized and usage in ('turn_ref', 'library'):
+                                metadata['databaseUsage'] = usage
+                                break
                     record.attachments.append({**item, **metadata, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
                         **({"data": image["data"], "mime": image["mimeType"]} if image else {})})
@@ -1460,6 +1531,10 @@ class PiControllerMixin:
             if record.task_attempt:
                 self._task_records.end_turn(record, exited=kind == "exit")
             self._finish_turn(record, failed=kind == 'exit')
+            if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
+                record.database_clarification = ''
+            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
+                self.database.cleanup_documents(record)
             record.prompt_started = None
             if record.queue:
                 self._restore_queued(record, record.queue)

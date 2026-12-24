@@ -59,6 +59,373 @@ const TABLE_FORMAT: &str = "数据库支持 .xlsx、.xls 和 .csv 文件。";
 const ENCRYPTED: &str = "这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。";
 const EMPTY_TABLE: &str = "这个文件是空的，没有可学习的表格数据。";
 
+const DOCUMENT_FORMAT: &str = "数据库参考文档支持 .docx、.md、.txt 和 .pdf 文件。";
+const RULE_FORMAT: &str = "业务规则支持导入 .json、.docx、.md、.txt 或 .pdf 文件。";
+const DESCRIPTION_FORMAT: &str = "字段说明支持导入 .csv、.docx、.md、.txt 或 .pdf 文件。";
+const DOCUMENT_ENCRYPTED: &str = "该文档已加密或受密码保护，请先取消密码后再导入。";
+const DOCUMENT_EMPTY: &str = "该文档是空的，没有可索引的文字内容。";
+const DOCUMENT_INVALID: &str = "这个文档文件已损坏或无法读取，请检查文件后重试。";
+const MAX_PDF_OBJSTM_BYTES: u64 = 4 * 1024 * 1024;
+
+const GB18030_WHITESPACE: [&[u8]; 16] = [
+    b"\x81\x30\x84\x32", // U+00A0
+    b"\x81\x34\xAC\x34", // U+1680
+    b"\x81\x36\xA3\x36", // U+2000
+    b"\x81\x36\xA3\x37", // U+2001
+    b"\x81\x36\xA3\x38", // U+2002
+    b"\x81\x36\xA3\x39", // U+2003
+    b"\x81\x36\xA4\x30", // U+2004
+    b"\x81\x36\xA4\x31", // U+2005
+    b"\x81\x36\xA4\x32", // U+2006
+    b"\x81\x36\xA4\x33", // U+2007
+    b"\x81\x36\xA4\x34", // U+2008
+    b"\x81\x36\xA4\x35", // U+2009
+    b"\x81\x36\xA4\x36", // U+200A
+    b"\x81\x36\xA6\x35", // U+2028
+    b"\x81\x36\xA6\x36", // U+2029
+    b"\xA1\xA1",         // U+3000
+];
+
+fn text_has_content(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let big_endian = bytes.starts_with(&[0xfe, 0xff]);
+        let mut any = false;
+        let mut i = 2;
+        while i + 1 < bytes.len() {
+            let code = if big_endian {
+                u16::from_be_bytes([bytes[i], bytes[i + 1]])
+            } else {
+                u16::from_le_bytes([bytes[i], bytes[i + 1]])
+            };
+            if !char::from_u32(u32::from(code)).is_some_and(|c| c.is_whitespace()) {
+                any = true;
+                break;
+            }
+            i += 2;
+        }
+        return any;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.chars().any(|c| !c.is_whitespace()),
+        Err(_) => {
+            let mut pos = 0;
+            while pos < bytes.len() {
+                if bytes[pos].is_ascii_whitespace() {
+                    pos += 1;
+                    continue;
+                }
+                if let Some(sequence) = GB18030_WHITESPACE
+                    .iter()
+                    .find(|sequence| bytes[pos..].starts_with(sequence))
+                {
+                    pos += sequence.len();
+                    continue;
+                }
+                return true;
+            }
+            false
+        }
+    }
+}
+
+fn strip_xml_has_content(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let mut in_tag = false;
+    let mut any = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag && !ch.is_whitespace() => any = true,
+            _ => {}
+        }
+    }
+    any
+}
+
+fn inspect_docx(path: &Path) -> Result<()> {
+    let bytes = fs::read(path).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+    if bytes.is_empty() {
+        bail!(DOCUMENT_EMPTY)
+    }
+    if bytes.starts_with(&OLE_MAGIC) {
+        bail!(DOCUMENT_ENCRYPTED)
+    }
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+    for i in 0..archive.len() {
+        if archive
+            .by_index_raw(i)
+            .map_err(|_| anyhow!(DOCUMENT_INVALID))?
+            .encrypted()
+        {
+            bail!(DOCUMENT_ENCRYPTED)
+        }
+    }
+    if archive.file_names().any(|name| {
+        name.eq_ignore_ascii_case("EncryptedPackage") || name.eq_ignore_ascii_case("EncryptionInfo")
+    }) {
+        bail!(DOCUMENT_ENCRYPTED)
+    }
+    let index = archive
+        .file_names()
+        .position(|name| name.eq_ignore_ascii_case("word/document.xml"))
+        .ok_or_else(|| anyhow!(DOCUMENT_INVALID))?;
+    let mut document = archive
+        .by_index(index)
+        .map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+    let mut xml = Vec::new();
+    document
+        .read_to_end(&mut xml)
+        .map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+    if !strip_xml_has_content(&xml) {
+        bail!(DOCUMENT_EMPTY)
+    }
+    Ok(())
+}
+
+fn pdf_delimiter(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || b"()<>[]{}/%".contains(&byte)
+}
+
+fn pdf_keyword(bytes: &[u8], offset: usize, keyword: &[u8]) -> bool {
+    bytes
+        .get(offset..offset.saturating_add(keyword.len()))
+        .is_some_and(|value| value == keyword)
+        && (offset == 0 || pdf_delimiter(bytes[offset - 1]))
+        && (offset + keyword.len() == bytes.len() || pdf_delimiter(bytes[offset + keyword.len()]))
+}
+
+fn pdf_outside_streams(bytes: &[u8]) -> Vec<u8> {
+    // `/Encrypt` in compressed page text is data, not an encryption dictionary.
+    // Remove stream bodies before looking for PDF name tokens.
+    let mut outside = Vec::with_capacity(bytes.len());
+    let mut pos = 0;
+    while pos < bytes.len() {
+        if pdf_keyword(bytes, pos, b"stream") {
+            outside.extend_from_slice(b"stream");
+            if let Some(end) = bytes[pos + 6..]
+                .windows(9)
+                .position(|window| window == b"endstream")
+            {
+                pos += 6 + end + 9;
+                continue;
+            }
+            break;
+        }
+        outside.push(bytes[pos]);
+        pos += 1;
+    }
+    outside
+}
+
+fn pdf_has_token(bytes: &[u8], token: &[u8]) -> bool {
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'%' => {
+                // Comments may contain arbitrary text that looks like a name.
+                while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
+                    pos += 1;
+                }
+            }
+            b'(' => {
+                // Literal strings can contain escaped and nested parentheses.
+                let mut depth = 1u32;
+                pos += 1;
+                while pos < bytes.len() && depth != 0 {
+                    if bytes[pos] == b'\\' {
+                        pos = pos.saturating_add(2);
+                    } else {
+                        depth = match bytes[pos] {
+                            b'(' => depth.saturating_add(1),
+                            b')' => depth.saturating_sub(1),
+                            _ => depth,
+                        };
+                        pos += 1;
+                    }
+                }
+            }
+            b'<' if bytes.get(pos + 1) != Some(&b'<')
+                && bytes.get(pos.wrapping_sub(1)) != Some(&b'<') =>
+            {
+                // Hex strings are data, even when they decode to `/Encrypt`.
+                pos += 1;
+                while pos < bytes.len() && bytes[pos] != b'>' {
+                    pos += 1;
+                }
+                pos = pos.saturating_add(1);
+            }
+            _ if pdf_keyword(bytes, pos, token) => return true,
+            _ => pos += 1,
+        }
+    }
+    false
+}
+
+fn pdf_objstm_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
+    use flate2::read::ZlibDecoder;
+    let mut streams = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        if !pdf_keyword(bytes, pos, b"stream") {
+            pos += 1;
+            continue;
+        }
+        let dictionary_start = bytes[..pos]
+            .windows(3)
+            .rposition(|window| window == b"obj")
+            .map_or(0, |offset| offset + 3);
+        let dictionary = &bytes[dictionary_start..pos];
+        let is_objstm = pdf_has_token(dictionary, b"/Type")
+            && dictionary.windows(7).any(|window| window == b"/ObjStm")
+            && dictionary
+                .windows(12)
+                .any(|window| window == b"/FlateDecode");
+        let mut payload_start = pos + 6;
+        if bytes[payload_start..].starts_with(b"\r\n") {
+            payload_start += 2;
+        } else if bytes[payload_start..].starts_with(b"\r")
+            || bytes[payload_start..].starts_with(b"\n")
+        {
+            payload_start += 1;
+        }
+        let Some(relative_end) = bytes[payload_start..]
+            .windows(9)
+            .position(|window| window == b"endstream")
+        else {
+            break;
+        };
+        let payload_end = payload_start + relative_end;
+        if is_objstm && payload_end.saturating_sub(payload_start) <= MAX_PDF_OBJSTM_BYTES as usize {
+            let payload = &bytes[payload_start..payload_end];
+            let mut decoder = ZlibDecoder::new(std::io::Cursor::new(payload));
+            let mut decoded = Vec::new();
+            if decoder
+                .by_ref()
+                .take(MAX_PDF_OBJSTM_BYTES)
+                .read_to_end(&mut decoded)
+                .is_ok()
+            {
+                streams.push(decoded);
+            }
+        }
+        pos = payload_end + 9;
+    }
+    streams
+}
+
+fn inspect_pdf(path: &Path) -> Result<()> {
+    let bytes = fs::read(path).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+    if bytes.is_empty() {
+        bail!(DOCUMENT_EMPTY)
+    }
+    if !bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+    {
+        bail!(DOCUMENT_INVALID)
+    }
+    let eof = bytes
+        .windows(5)
+        .rposition(|window| window == b"%%EOF")
+        .ok_or_else(|| anyhow!(DOCUMENT_INVALID))?;
+    if !bytes[eof + 5..].iter().all(|c| c.is_ascii_whitespace()) {
+        bail!(DOCUMENT_INVALID)
+    }
+    let outside = pdf_outside_streams(&bytes);
+    if !pdf_has_token(&outside, b"obj") || !pdf_has_token(&outside, b"endobj") {
+        bail!(DOCUMENT_INVALID)
+    }
+    if pdf_has_token(&outside, b"/Encrypt")
+        || pdf_objstm_streams(&bytes)
+            .iter()
+            .any(|stream| pdf_has_token(stream, b"/Encrypt"))
+    {
+        bail!(DOCUMENT_ENCRYPTED)
+    }
+    Ok(())
+}
+
+fn inspect_document(path: &Path) -> Result<()> {
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "docx" => inspect_docx(path),
+        "pdf" => inspect_pdf(path),
+        "md" | "txt" => {
+            let bytes = fs::read(path).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+            if bytes.is_empty() {
+                bail!(DOCUMENT_EMPTY)
+            }
+            if !text_has_content(&bytes) {
+                bail!(DOCUMENT_EMPTY)
+            }
+            Ok(())
+        }
+        _ => bail!(DOCUMENT_FORMAT),
+    }
+}
+
+fn check_paths(req: &Request, allowed: &str, kind: Option<&str>) -> Result<()> {
+    fs::create_dir_all(&req.path)?;
+    let mut bytes = 0u64;
+    for path in &req.paths {
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let permitted = match kind {
+            None => matches!(ext.as_str(), "docx" | "md" | "txt" | "pdf"),
+            Some("rules") => matches!(ext.as_str(), "json" | "docx" | "md" | "txt" | "pdf"),
+            Some("descriptions") => matches!(ext.as_str(), "csv" | "docx" | "md" | "txt" | "pdf"),
+            Some(_) => false,
+        };
+        if !permitted {
+            bail!("{}", allowed)
+        }
+        let metadata = fs::metadata(path).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+        bytes = bytes.saturating_add(metadata.len());
+        if matches!(ext.as_str(), "json" | "csv") {
+            if metadata.len() == 0 {
+                bail!(DOCUMENT_EMPTY)
+            }
+            let mut file = File::open(path).map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+            let mut content = Vec::new();
+            file.read_to_end(&mut content)
+                .map_err(|_| anyhow!(DOCUMENT_INVALID))?;
+            if !text_has_content(&content) {
+                bail!(DOCUMENT_EMPTY)
+            }
+        } else {
+            inspect_document(path)?;
+        }
+    }
+    space(&req.path, reserve(bytes).max(1))?;
+    Ok(())
+}
+
+pub fn document_check(req: &Request) -> Result<Value> {
+    check_paths(req, DOCUMENT_FORMAT, None)?;
+    Ok(json!({"ok": true}))
+}
+
+pub fn rule_check(req: &Request) -> Result<Value> {
+    let kind = req.kind.as_str();
+    let format = match kind {
+        "rules" => RULE_FORMAT,
+        "descriptions" => DESCRIPTION_FORMAT,
+        _ => bail!("数据库服务请求失败"),
+    };
+    check_paths(req, format, Some(kind))?;
+    Ok(json!({"ok": true}))
+}
+
 fn table(path: &Path) -> Result<()> {
     inspect_table(path).map_err(|err| {
         if err.is::<std::io::Error>() || err.is::<zip::result::ZipError>() {
@@ -884,6 +1251,175 @@ mod tests {
         paths.reverse();
         req.paths = paths;
         assert_eq!(batch(&store, &catalog, &req)?["missing"], json!([]));
+        Ok(())
+    }
+
+    fn check_request(root: &Path, operation: &str, kind: &str, paths: Vec<PathBuf>) -> Request {
+        Request {
+            operation: operation.into(),
+            root: root.into(),
+            resources: root.into(),
+            id: String::new(),
+            path: root.join("home"),
+            proxy: None,
+            system_proxy: None,
+            prefer_direct: false,
+            ca_file: None,
+            progress: false,
+            anchor: String::new(),
+            paths,
+            updates: BTreeMap::new(),
+            installed_version: String::new(),
+            kind: kind.into(),
+        }
+    }
+
+    #[test]
+    fn document_check_accepts_text_and_docx_and_rejects_empty_text() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let md = dir.path().join("guide.MD");
+        fs::write(&md, "业务说明\n")?;
+        let docx = dir.path().join("guide.docx");
+        let file = File::create(&docx)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("word/document.xml", options)?;
+        zip.write_all(b"<w:document><w:p><w:r><w:t>hello</w:t></w:r></w:p></w:document>")?;
+        zip.finish()?;
+        let request = check_request(dir.path(), "document-check", "", vec![md, docx]);
+        assert_eq!(document_check(&request)?["ok"], true);
+        let empty = dir.path().join("empty.txt");
+        fs::write(&empty, " \r\n\t")?;
+        let request = check_request(dir.path(), "document-check", "", vec![empty]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_EMPTY
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn document_check_rejects_bad_docx_and_encrypted_pdf() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bad = dir.path().join("bad.docx");
+        fs::write(&bad, b"not a zip")?;
+        let request = check_request(dir.path(), "document-check", "", vec![bad]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_INVALID
+        );
+        let pdf = dir.path().join("locked.pdf");
+        fs::write(
+            &pdf,
+            b"%PDF-1.7\n1 0 obj<< /Encrypt 2 0 R >>endobj\ntrailer<< /Encrypt 2 0 R >>\n%%EOF",
+        )?;
+        let request = check_request(dir.path(), "document-check", "", vec![pdf]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_ENCRYPTED
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn document_check_rejects_unsupported_extension_and_truncated_pdf() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let csv = dir.path().join("data.csv");
+        fs::write(&csv, b"a,b\n1,2\n")?;
+        let request = check_request(dir.path(), "document-check", "", vec![csv]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_FORMAT
+        );
+        let pdf = dir.path().join("truncated.pdf");
+        fs::write(&pdf, b"%PDF-1.7\n1 0 obj<<>>endobj\n")?;
+        let request = check_request(dir.path(), "document-check", "", vec![pdf]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_INVALID
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn document_text_check_handles_utf8_bom_and_gb18030_whitespace() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (name, bytes) in [
+            ("utf8-bom.txt", b"\xef\xbb\xbf".as_slice()),
+            ("gb18030-space.txt", b"\xa1\xa1".as_slice()),
+            ("gb18030-wide-space.txt", b"\x81\x36\xa3\x36".as_slice()),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes)?;
+            let request = check_request(dir.path(), "document-check", "", vec![path]);
+            assert_eq!(
+                document_check(&request).unwrap_err().to_string(),
+                DOCUMENT_EMPTY
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_body_text_is_ignored_but_compressed_objstm_is_checked() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let body = dir.path().join("body.pdf");
+        fs::write(
+            &body,
+            b"%PDF-1.7\n1 0 obj<< /Note (/Encrypt) >>endobj\n2 0 obj<< /Length 20 >>stream\nBT (/Encrypt) ET\nendstream\nendobj\n%%EOF",
+        )?;
+        let request = check_request(dir.path(), "document-check", "", vec![body]);
+        assert_eq!(document_check(&request)?["ok"], true);
+
+        use flate2::{Compression, write::ZlibEncoder};
+        let mut encoded = Vec::new();
+        let mut encoder = ZlibEncoder::new(&mut encoded, Compression::default());
+        encoder.write_all(b"1 0 << /Encrypt 2 0 R >>")?;
+        encoder.finish()?;
+        let mut objstm =
+            b"%PDF-1.7\n1 0 obj\n<< /Type /ObjStm /Filter /FlateDecode /Length ".to_vec();
+        objstm.extend_from_slice(encoded.len().to_string().as_bytes());
+        objstm.extend_from_slice(b" >>\nstream\r\n");
+        objstm.extend_from_slice(&encoded);
+        objstm.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        let locked = dir.path().join("objstm.pdf");
+        fs::write(&locked, objstm)?;
+        let request = check_request(dir.path(), "document-check", "", vec![locked]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_ENCRYPTED
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rule_check_accepts_nonstandard_json_and_rejects_kind_extensions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let json_path = dir.path().join("rules.json");
+        fs::write(&json_path, b"this is intentionally not standard json")?;
+        let request = check_request(dir.path(), "rule-check", "rules", vec![json_path]);
+        assert_eq!(rule_check(&request)?["ok"], true);
+        let bad = dir.path().join("rules.csv");
+        fs::write(&bad, b"a,b\n")?;
+        let request = check_request(dir.path(), "rule-check", "rules", vec![bad]);
+        assert_eq!(rule_check(&request).unwrap_err().to_string(), RULE_FORMAT);
+        let csv = dir.path().join("descriptions.csv");
+        fs::write(&csv, b"table,column,description\nitems,id,identifier\n")?;
+        let request = check_request(dir.path(), "rule-check", "descriptions", vec![csv]);
+        assert_eq!(rule_check(&request)?["ok"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn rule_check_unknown_kind_uses_generic_service_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rules.json");
+        fs::write(&path, b"{}")?;
+        let request = check_request(dir.path(), "rule-check", "unknown", vec![path]);
+        assert_eq!(
+            rule_check(&request).unwrap_err().to_string(),
+            "数据库服务请求失败"
+        );
         Ok(())
     }
 }

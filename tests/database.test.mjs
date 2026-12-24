@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LazyDatabaseMcpTransport, DATABASE_SERVER_NAME, DATABASE_TOOLS } from '../runtime/database-mcp.mjs';
+import { LazyDatabaseMcpTransport, DATABASE_SERVER_NAME, DATABASE_TOOLS, DATABASE_TOOLS_V030, DATABASE_TOOLS_V040 } from '../runtime/database-mcp.mjs';
 import { McpConnectionPool } from '../runtime/mcp-connection-pool.mjs';
 import { McpClient } from '../runtime/node_modules/@earendil-works/pi-mcp/dist/client.js';
 import { McpServerConnection, createDefaultTransport } from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js';
@@ -27,29 +27,52 @@ test('Database transport starts without a child process and advertises the four 
   assert.equal(events.some(event => event.type === 'database_activate'), false);
   assert.equal(events.find(event => event.id === 1).result.serverInfo.name, DATABASE_SERVER_NAME);
   assert.deepEqual(events.find(event => event.id === 2).result.tools.map(tool => tool.name), DATABASE_TOOLS.map(tool => tool.name));
+  assert.deepEqual(events.find(event => event.id === 2).result.tools, DATABASE_TOOLS_V030);
+  assert.equal(DATABASE_TOOLS_V030[1].outputSchema.$defs.Versions.properties.bridge.const, '0.3.0');
+  assert.equal(Object.keys(DATABASE_TOOLS_V030[3].inputSchema.properties).length, 4);
   await transport.close();
 });
 
-test('Database schemas match the promoted Rubik v0.3.0 stdio handshake', { skip: !process.env.RUBIK_V030_EXE }, async () => {
-  const home = mkdtempSync(join(tmpdir(), 'rubik-schema-'));
-  const child = spawn(process.env.RUBIK_V030_EXE, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: {
+test('Cold multisource capability selects the v4 list without activating a daemon', async () => {
+  const events = [];
+  const transport = new LazyDatabaseMcpTransport({ supportsMultisourceAsk: true, emit: event => events.push(event) });
+  transport.onMessage(event => events.push(event));
+  await transport.start();
+  await transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.deepEqual(events.map(event => event.result.tools), [DATABASE_TOOLS_V040]);
+  await transport.close();
+});
+
+async function assertSchemaParity(executable, expectedVersion, expectedTools) {
+  const home = mkdtempSync(join(tmpdir(), `rubik-schema-${expectedVersion}-`));
+  const child = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: {
     ...process.env, RUBIK_SHARED_MODE: '1', RUBIK_LAZY_DAEMON: '1', RUBIK_SESSION_TOKEN: 'schema-fixture-token-123456',
     RUBIK_HOME: home, RUBIK_HB_HOME: join(home, 'h'), RUBIK_WEIGHTS: join(home, 'weights'),
   } });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const request = async (message) => {
     child.stdin.write(JSON.stringify(message) + '\n');
-    return JSON.parse((await lines.next()).value);
+    const next = await lines.next();
+    if (next.done) throw new Error(`Rubik ${expectedVersion} closed during ${message.method}`);
+    return JSON.parse(next.value);
   };
   try {
-    await request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    const initialized = await request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    assert.equal(initialized.result.serverInfo.version, expectedVersion);
     const listed = await request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-    assert.deepEqual(listed.result.tools, DATABASE_TOOLS);
+    assert.deepEqual(listed.result.tools, expectedTools);
   } finally {
     child.stdin.end();
     await new Promise(resolve => child.once('exit', resolve));
     rmSync(home, { recursive: true, force: true });
   }
+}
+
+test('Database schemas match the promoted Rubik v0.3.0 and v0.4.0 stdio handshakes', {
+  skip: !process.env.RUBIK_V030_EXE && !process.env.RUBIK_V040_EXE,
+}, async () => {
+  if (process.env.RUBIK_V030_EXE) await assertSchemaParity(process.env.RUBIK_V030_EXE, '0.3.0', DATABASE_TOOLS_V030);
+  if (process.env.RUBIK_V040_EXE) await assertSchemaParity(process.env.RUBIK_V040_EXE, '0.4.0', DATABASE_TOOLS_V040);
 });
 
 test('Database pool entries are isolated even with identical workspace configuration', async () => {

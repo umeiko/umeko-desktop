@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 
 export const DATABASE_SERVER_NAME = 'umeko_database';
 export const DATABASE_TOOL_NAMES = ['add_data_file', 'data_status', 'list_data', 'ask'];
-export const DATABASE_TOOLS = [
+export const DATABASE_TOOLS_V030 = [
   {
     name: 'add_data_file',
     description: '学习本地 Excel 或 CSV 文件，传入附件的绝对路径。',
@@ -66,6 +66,29 @@ export const DATABASE_TOOLS = [
     }, required: ['question'], title: 'askArguments', type: 'object' },
   },
 ];
+
+// v0.4.0 keeps every v0.3.0 tool schema stable except for the bridge version
+// marker and the explicit multi-source selection fields on ask.  Keep the
+// object literal here so discovery stays byte-for-byte comparable with the
+// published slim_stdio adapter.
+export const DATABASE_TOOLS_V040 = [
+  ...structuredClone(DATABASE_TOOLS_V030.slice(0, 3)),
+  {
+    ...DATABASE_TOOLS_V030[3],
+    inputSchema: {
+      ...DATABASE_TOOLS_V030[3].inputSchema,
+      properties: {
+        ...DATABASE_TOOLS_V030[3].inputSchema.properties,
+        sources: { anyOf: [{ items: { type: 'string' }, type: 'array' }, { type: 'null' }], default: null, title: 'Sources' },
+        selection: { anyOf: [{ const: 'all_ready', type: 'string' }, { type: 'null' }], default: null, title: 'Selection' },
+      },
+    },
+  },
+];
+DATABASE_TOOLS_V040[1].outputSchema.$defs.Versions.properties.bridge = { title: 'Bridge', type: 'string' };
+
+// Backwards-compatible import for callers that only need the v0.3.0 schema.
+export const DATABASE_TOOLS = DATABASE_TOOLS_V030;
 
 const jsonRpc = (id, result) => ({ jsonrpc: '2.0', id, result });
 const jsonRpcError = (id, code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
@@ -156,6 +179,7 @@ export class LazyDatabaseMcpTransport {
     this.errorListeners = new Set();
     this.closeListeners = new Set();
     this.closeEmitted = false;
+    this.supportsMultisourceAsk = options.supportsMultisourceAsk === true;
   }
 
   onMessage(fn) { this.messageListeners.add(fn); return () => this.messageListeners.delete(fn); }
@@ -189,7 +213,7 @@ export class LazyDatabaseMcpTransport {
       this.emitMessage(jsonRpc(message.id, {
         protocolVersion: message.params?.protocolVersion || '2025-06-18',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: DATABASE_SERVER_NAME, version: '1.0.0' },
+        serverInfo: { name: DATABASE_SERVER_NAME, version: this.supportsMultisourceAsk ? '0.4.0' : '0.3.0' },
       }));
       return;
     }
@@ -198,7 +222,7 @@ export class LazyDatabaseMcpTransport {
       return;
     }
     if (message?.method === 'tools/list') {
-      this.emitMessage(jsonRpc(message.id, { tools: DATABASE_TOOLS }));
+      this.emitMessage(jsonRpc(message.id, { tools: this.supportsMultisourceAsk ? DATABASE_TOOLS_V040 : DATABASE_TOOLS_V030 }));
       return;
     }
     if (isCall(message)) {
@@ -265,7 +289,11 @@ export class LazyDatabaseMcpTransport {
       message.params.arguments?.source === null || message.params.arguments?.source === '';
     const scopeEmpty = message.params.arguments?.scope === undefined ||
       message.params.arguments?.scope === null || message.params.arguments?.scope === '';
-    if (!sourceEmpty || !target.sourceId) return message;
+    const args = message.params.arguments || {};
+    // A staged starter target only applies to the legacy single-source form.
+    // Injecting source beside explicit multi-source selection is rejected by
+    // the v0.4 scope resolver as invalid_selection.
+    if (!sourceEmpty || !target.sourceId || args.sources != null || args.selection != null) return message;
     const argumentsValue = { ...message.params.arguments, source: target.sourceId };
     if (scopeEmpty && target.scope) argumentsValue.scope = target.scope;
     return { ...message, params: { ...message.params, arguments: argumentsValue } };

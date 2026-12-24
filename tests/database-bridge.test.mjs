@@ -162,6 +162,8 @@ for (const [label, pathForTool] of [
   ['file URL', path => pathToFileURL(path).href],
   ['prefixed', () => '  @ ordinary.xlsx  '],
   ...(process.platform === 'win32' ? [['Windows case and separators', path => path.toUpperCase().replaceAll('\\', '/')]] : []),
+  ['ordinary document', path => path],
+  ['indexed document', () => '  @ ordinary.pdf  '],
   ['allowed', null],
 ]) {
 test('real bridge spreadsheet import: ' + label, async t => {
@@ -187,18 +189,23 @@ test('real bridge spreadsheet import: ' + label, async t => {
   const gateway = `http://127.0.0.1:${server.address().port}/`;
   t.after(() => server.close());
   const fixture = await launch(t, true, gateway);
-  const ordinary = join(fixture.work, 'ordinary.xlsx');
+  const indexed = label === 'indexed document';
+  const ordinary = join(fixture.work, label.endsWith('document') ? 'ordinary.pdf' : 'ordinary.xlsx');
   writeFileSync(ordinary, 'fixture');
   ordinaryPath = pathForTool ? pathForTool(ordinary) : ordinary;
   const events = await fixture.command({ type: 'prompt', model: 'fake', text: 'import this file',
-    databaseOrdinaryFiles: pathForTool ? [ordinary] : [] }, event => {
+    databaseIndexedDocuments: indexed ? ['ordinary.pdf'] : [],
+    databaseOrdinaryFiles: pathForTool && !indexed ? [ordinary] : [] }, event => {
     if (event.type === 'database_activate') {
       fixture.send({ type: 'database_activate_response', sessionId: event.sessionId, id: event.id,
         descriptor: { launcher: process.execPath, args: [fileURLToPath(new URL('./database-fixture.mjs', import.meta.url))],
           workspace: fixture.work, env: {} } });
     }
   });
-  if (pathForTool) assertOrdinaryBlock(events);
+  if (indexed) {
+    assert.ok(events.some(event => event.type === 'tool' && event.state === 'error' && event.result?.includes('ask')));
+    assert.equal(events.some(event => event.type === 'database_activate'), false);
+  } else if (pathForTool) assertOrdinaryBlock(events);
   else assert.ok(events.some(event => event.type === 'database_activate'), JSON.stringify(events));
 });
 }
