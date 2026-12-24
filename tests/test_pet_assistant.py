@@ -108,6 +108,20 @@ class PetAssistantTests(unittest.TestCase):
                          (record.key, {'type':'steer', 'text':'(input from pet)\n继续检查'}))
         self.host._command_pi.assert_not_called()
 
+    def test_desktop_chat_marker_is_display_metadata_and_not_copied(self):
+        record = self.bind()
+        text = '检查项目状态\n然后告诉我结果'
+        self.assertTrue(self.pet.sendTask(text, record.global_agent)['ok'])
+        view = self.bus.select_conversation(record.global_agent)
+        self.assertTrue(view.displayMessage(0)['fromPet'])
+        self.assertEqual(view.displayMessage(0)['text'], text)
+        self.host.copy = Mock()
+        view.copyDisplayMessage(0)
+        self.host.copy.assert_called_once_with(text)
+        self.assertEqual(record.messages[0]['text'], '(input from pet)\n' + text)
+        self.host.characterPacks = [{'id':'yanami', 'portrait':''}]
+        self.assertEqual(self.bus.snapshot(record.global_agent)['messages'][0]['text'], text)
+
     def test_pet_task_never_creates_or_retargets_an_unbound_agent(self):
         self.assertEqual(self.pet.sendTask('检查', '')['status'], 'unavailable')
         self.assertFalse(self.bus.agents)

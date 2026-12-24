@@ -1251,11 +1251,11 @@ Item {
                         }
                     }
                     Text {
-                        objectName: "imWeixinSource_" + messageRow.index
-                        visible: modelData.role === "user" && !!modelData.imSource && !modelData.continuation
+                        objectName: (modelData.fromPet ? "desktopChatSource_" : "imWeixinSource_") + messageRow.index
+                        visible: modelData.role === "user" && (!!modelData.fromPet || !!modelData.imSource) && !modelData.continuation
                         width: parent.width
                         horizontalAlignment: Text.AlignRight
-                        text: visible ? I18n.t("来自 %1：").arg(modelData.imSource) : ""
+                        text: !visible ? "" : modelData.fromPet ? I18n.t("来自桌面聊天") : I18n.t("来自 %1：").arg(modelData.imSource)
                         font.pixelSize: Theme.font(11, visible, chatSelection)
                         font.weight: Font.Medium
                         color: Theme.accent

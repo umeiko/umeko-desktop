@@ -36,6 +36,15 @@ RECENT_MESSAGES = 60
 RECENT_BYTES = 256 * 1024
 
 
+def _display_context(file):
+    """Only Super Agent display caches need rebuilding for the desktop chat label."""
+    agent_dir = file.parent
+    agent_root = agent_dir.parent.parent
+    if agent_root.name == 'global-agents' and agent_dir.parent.name == 'sessions':
+        return f'{SCHEMA}-agent-2', agent_root / 'workspaces' / agent_dir.name
+    return str(SCHEMA), None
+
+
 class Cancelled(Exception):
     pass
 
@@ -416,6 +425,10 @@ class Snapshot:
                 projected = receipt or widget_message_view(entry)
                 text = projected['text'] if projected else content_text(message.get('content', ''))
                 if message.get('role') == 'user':
+                    if _display_context(Path(self.origin or self.source))[1] is not None:
+                        from .im_timeline import PET_INPUT_PREFIX
+                        if text.startswith(PET_INPUT_PREFIX) and self.row(row).get('fromPet'):
+                            text = text.removeprefix(PET_INPUT_PREFIX)
                     text, attachments = split_attachments(text)
                     text = '\n'.join([text, *(item.get('name', '') for item in attachments)]).strip()
                 if text:
@@ -491,7 +504,7 @@ class TranscriptRepository:
                 meta = dict(db.execute('SELECT key,value FROM meta'))
         except (OSError, sqlite3.Error):
             return False
-        return (meta.get('schema') == str(SCHEMA) and meta.get('identity') == str(getattr(stat, 'st_ino', 0))
+        return (meta.get('schema') == _display_context(file)[0] and meta.get('identity') == str(getattr(stat, 'st_ino', 0))
                 and meta.get('size') == str(stat.st_size) and meta.get('mtime') == str(stat.st_mtime_ns))
 
     def open_recent(self, file, cancelled=lambda: False, messages=RECENT_MESSAGES, chunk=RECENT_BYTES):
@@ -521,7 +534,7 @@ class TranscriptRepository:
                     for suffix in ('', '-wal', '-shm'):
                         Path(str(database) + suffix).unlink(missing_ok=True)
                     snapshot = self._build(
-                        recent, database, None, cancelled, pre_scan=tail_info.get('recent_scan')
+                        recent, database, None, cancelled, origin=file, pre_scan=tail_info.get('recent_scan')
                     )
                     from dataclasses import replace
                     snapshot = replace(
@@ -575,7 +588,7 @@ class TranscriptRepository:
                     target.write(source.read(size - start))
                 for suffix in ('', '-wal', '-shm'):
                     Path(str(database) + suffix).unlink(missing_ok=True)
-                snapshot = self._build(recent, database, None, cancelled)
+                snapshot = self._build(recent, database, None, cancelled, origin=file)
         from dataclasses import replace
         snapshot = replace(snapshot, partial=True, origin=str(file), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
         if snapshot.count:
@@ -614,7 +627,8 @@ class TranscriptRepository:
             for suffix in ('', '-wal', '-shm', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm'):
                 Path(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix).unlink(missing_ok=True)
 
-    def _build(self, file, database, target_leaf, cancelled, *, pre_scan=None):
+    def _build(self, file, database, target_leaf, cancelled, *, pre_scan=None, origin=None):
+        schema, workspace = _display_context(origin or file)
         db = connect(database)
         try:
             db.execute('PRAGMA journal_mode=WAL')
@@ -634,7 +648,7 @@ class TranscriptRepository:
             stat = file.stat()
             signature = str(getattr(stat, 'st_ino', 0))
             offset = int(meta.get('offset', 0))
-            reset = meta.get('schema') != str(SCHEMA) or meta.get('identity') != signature or stat.st_size < offset
+            reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
             from .transcript_worker import shared_worker
             # Fast path for an already up-to-date SQLite index: verify the 4KB tail
             # locally (<0.1ms) without an IPC round-trip or waiting for worker startup.
@@ -847,7 +861,7 @@ class TranscriptRepository:
             old_tail = db.execute('SELECT * FROM display WHERE seq>=? ORDER BY seq LIMIT 2', (stable_rows,)).fetchall() if append else ()
             db.execute('DELETE FROM display WHERE last_native>=?', (rebuild,))
             db.execute('DELETE FROM questions WHERE row >= (SELECT COUNT(*) FROM display)')
-            self._project(db, file, cwd, rebuild, cancelled)
+            self._project(db, file, cwd, rebuild, cancelled, workspace)
             for old in old_tail:
                 new_row = db.execute('SELECT * FROM display WHERE seq=?', (stable_rows,)).fetchone()
                 if new_row is None or tuple(old) != tuple(new_row):
@@ -856,7 +870,7 @@ class TranscriptRepository:
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
-            values = {'schema': SCHEMA, 'identity': signature, 'offset': offset, 'size': stat.st_size, 'mtime': stat.st_mtime_ns,
+            values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': stat.st_size, 'mtime': stat.st_mtime_ns,
                       'tail': tail, 'latest': latest, 'leaf': leaf, 'cwd': cwd, 'count': count, 'native_count': native_count,
                       'question_count': question_count, 'revision': previous_revision + 1,
                       'prefix_revision': previous_revision if append else -1, 'prefix_rows': stable_rows}
@@ -875,15 +889,10 @@ class TranscriptRepository:
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
-    def _project(self, db, file, cwd, start, cancelled):
-        # Indexed rows bypass ConversationState's live projection. Apply the
-        # same Weixin presentation before caching Super Agent display rows.
-        agent_dir = Path(file).parent
-        agent_root = agent_dir.parent.parent
-        workspace = None
-        if agent_root.name == 'global-agents' and agent_dir.parent.name == 'sessions':
+    def _project(self, db, file, cwd, start, cancelled, workspace):
+        # Indexed rows bypass ConversationState's live projection.
+        if workspace is not None:
             from .im_timeline import display_rows
-            workspace = agent_root / 'workspaces' / agent_dir.name
         seq = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
         question = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
         previous = db.execute('SELECT logical,role FROM display ORDER BY seq DESC LIMIT 1').fetchone()

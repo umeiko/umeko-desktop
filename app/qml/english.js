@@ -419,6 +419,7 @@ var strings = {
   "发送失败": "Send failed",
   "发送中": "Sending",
   "来自 %1：": "From %1:",
+  "来自桌面聊天": "From desktop chat",
   "全局智能体拥有独立、持久的上下文。可与普通会话或其他全局智能体直接通信，跟踪进度与结果。": "Super Agents keep their own conversations and exchange messages, progress and results with other agents and chats.",
   "全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。": "Super Agents have independent conversations and can message other agents and ordinary sessions directly.",
   "会话消息按到达顺序排队。可删除待处理的消息或移到队首，优先处理不会打断当前任务。": "Messages are queued in order. Remove or prioritize pending messages without interrupting the current task.",

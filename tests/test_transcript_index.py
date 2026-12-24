@@ -57,6 +57,42 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(snapshot.row(0)['imSource'], 'IM_weixin')
         self.assertEqual(snapshot.row(0)['text'], 'From Weixin')
 
+    def test_desktop_chat_source_in_cached_super_agent_history(self):
+        marker = '(input from pet)\n'
+        entries = [self.message('u', None, 'user', marker + '第一行\n第二行'),
+                   self.message('a', 'u', 'assistant', marker + 'quoted'),
+                   self.message('q', 'a', 'user', 'quoted ' + marker)]
+        self.write(entries)
+        self.assertEqual(self.repo.open(self.file).row(0)['text'], marker + '第一行\n第二行')
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        self.write(entries)
+        original = self.file.read_bytes()
+        first = self.repo.open(self.file)
+        with transcript_index.connect(first.database) as db:
+            db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(transcript_index.SCHEMA),))
+        self.assertFalse(self.repo.current(self.file))
+        snapshot = self.repo.open(self.file)
+        self.assertTrue(self.repo.current(self.file))
+        self.assertTrue(snapshot.row(0)['fromPet'])
+        self.assertEqual(snapshot.copy_text(0), '第一行\n第二行')
+        self.assertEqual(snapshot.question(0)['title'], '第一行 第二行')
+        self.assertEqual(snapshot.row(1)['text'], marker + 'quoted')
+        self.assertNotIn('fromPet', snapshot.row(2))
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_desktop_chat_source_on_first_open_of_long_history(self):
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        self.write([self.message('old', None, 'user', 'x' * 4096),
+                    self.message('u', 'old', 'user', '(input from pet)\n查看进度'),
+                    self.message('a', 'u', 'assistant', '已完成')])
+        recent = self.repo.open_recent(self.file, messages=2, chunk=1024)
+        self.assertTrue(recent.partial)
+        self.assertTrue(recent.row(0)['fromPet'])
+        self.assertEqual(recent.row(0)['text'], '查看进度')
+        self.assertEqual(recent.copy_text(0), '查看进度')
+
     def rows(self, snapshot):
         result = []
         for i in range(snapshot.count):

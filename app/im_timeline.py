@@ -25,6 +25,7 @@ def timestamp(value):
     return 0
 
 
+PET_INPUT_PREFIX = '(input from pet)\n'
 _SOURCES = {f'【IMBot · {name}私聊】': 'IM_' + key for key, name in DIRECT_CHANNELS.items()}
 
 
@@ -55,6 +56,10 @@ def display_rows(messages, workspace, *, legacy=False, cleared=0):
                     include = not legacy or not cleared or when > cleared
                     row = dict(message, text=data['message'] + marker + files,
                                timestamp=when, imSource=source)
+            elif (not legacy and not row.get('origin') and not row.get('scheduledWake')
+                  and text.startswith(PET_INPUT_PREFIX)):
+                # Keep the routing marker in Pi's transcript, out of displayed and copied text.
+                row = dict(message, text=text.removeprefix(PET_INPUT_PREFIX), fromPet=True)
         if not include:
             continue
         if any(tool.get('name') == 'IM_reply' for tool in row.get('tools', ())):
