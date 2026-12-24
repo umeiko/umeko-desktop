@@ -224,18 +224,18 @@ Item {
         Column {
             objectName: "databaseSourcesSection"
             width: parent.width; visible: root.installed; spacing: 12
-            RowLayout { visible: root.width >= 520; width: parent.width; spacing: 8
-                Text { textFormat: Text.PlainText; text: I18n.t("全局数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                ActionButton { text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: sourcePicker.open() }
+            GridLayout { width: parent.width; columns: root.width < 520 ? 1 : 2; rowSpacing: 4; columnSpacing: 8
+                Text { objectName: "databaseGlobalHeading"; textFormat: Text.PlainText; text: I18n.t("全局数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
+                ActionButton { objectName: "databaseGlobalAddButton"; text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: sourcePicker.open() }
             }
-            Text { textFormat: Text.PlainText; text: I18n.t("所有启用数据库的本地对话均可直接提问，无需重复上传。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.Wrap; text: I18n.t("所有启用数据库的本地对话均可直接提问，无需重复上传。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
             Item { width: parent.width; implicitHeight: globalSources.implicitHeight
                 DatabaseSources { id: globalSources; width: parent.width; manager: root.db; scope: "global"; scopeId: "global"; canEdit: root.installed; onStarterClicked: (question, sourceId, sourceScope) => root.fillStarter(question, sourceId, sourceScope) }
                 DatabaseDropArea { objectName: "databaseGlobalDropArea"; anchors.fill: parent; scope: "global"; scopeId: "global" }
             }
             GridLayout { width: parent.width; columns: root.width < 520 ? 2 : 3; columnSpacing: 8; rowSpacing: 4
                 ColumnLayout { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.columnSpan: root.width < 520 ? 2 : 1; spacing: 3
-                    Text { textFormat: Text.PlainText; text: I18n.t("项目数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                    Text { objectName: "databaseProjectHeading"; textFormat: Text.PlainText; text: I18n.t("项目数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
                     Text { textFormat: Text.PlainText; text: I18n.t("同一项目下的对话共享，不同项目互不干扰"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; Layout.fillWidth: true }
                 }
                 Picker {
@@ -250,12 +250,12 @@ Item {
                 }
                 ActionButton { objectName: "databaseProjectAddButton"; text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: if (root.projectId) projectPicker.open() }
             }
-            Text { textFormat: Text.PlainText; visible: !projectId; text: I18n.t("未选择项目工作区，请先在主界面打开一个项目。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
+            Text { textFormat: Text.PlainText; visible: !projectId; width: parent.width; wrapMode: Text.Wrap; text: I18n.t("未选择项目工作区，请先在主界面打开一个项目。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
             Item { width: parent.width; implicitHeight: projectSources.implicitHeight
                 DatabaseSources { id: projectSources; width: parent.width; manager: root.db; scope: "project"; scopeId: root.projectId; canEdit: root.installed && !!root.projectId; emptyText: I18n.t("暂无数据表，拖入文件或点击「添加表格」导入 .xlsx、.xls 或 .csv。"); onStarterClicked: (question, sourceId, sourceScope) => root.fillStarter(question, sourceId, sourceScope) }
                 DatabaseDropArea { enabled: !!root.projectId; objectName: "databaseSettingsProjectDropArea"; anchors.fill: parent; scope: "project"; scopeId: root.projectId }
             }
-            Text { textFormat: Text.PlainText; visible: root.installed; Layout.fillWidth: true; text: I18n.t("数据与隐私说明：提问时仅将表结构及回答所需的查询片段发送给当前对话所选模型；底层索引存放在应用私有目录中。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; topPadding: 8 }
+            Text { textFormat: Text.PlainText; visible: root.installed; width: parent.width; text: I18n.t("数据与隐私说明：提问时仅将表结构及回答所需的查询片段发送给当前对话所选模型；底层索引存放在应用私有目录中。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; topPadding: 8 }
         }
     }
     FileDialog { id: projectPicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles; nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]; onAccepted: { for (const file of selectedFiles) { if (db && typeof db.addSource === "function") db.addSource(String(file), "project", root.projectId) } } }

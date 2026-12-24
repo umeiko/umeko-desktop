@@ -751,22 +751,19 @@ class DatabaseManager(QObject, SourceOperations):
         self._submit(fetch, done)
 
     def _poll(self):
-        active = False
         now = time.monotonic()
         for grant, deadline in tuple(self._starter_deadlines.items()):
             if now >= deadline:
                 self._release_build(grant)
-        for (scope, key), rows in tuple(self._rows.items()):
-            waiting = any(kind == scope and target == key and grant in self._starter_deadlines
-                          for grant, (kind, target, _source) in self._build_grants.items())
-            if self._building(rows) or waiting:
-                self._refresh(scope, key)
-                active = True
+        active = {(scope, key) for scope, key, _ in self._build_grants.values()}
+        active.update(pair for pair, rows in self._rows.items() if self._building(rows))
         if not self.daemon.live():
             self.close_builds()
-            active = False
+            active.clear()
         if not active:
             self.timer.stop()
+        for scope, key in active:
+            self._refresh(scope, key)
 
     @Slot(str, str, result='QVariantList')
     def sourcesFor(self, scope, scope_id):
@@ -1077,6 +1074,8 @@ class DatabaseManager(QObject, SourceOperations):
         self.close_builds()
         self.timer.stop()
         self.daemon.worker.submit(self.daemon.retire).result(timeout=10)
+        self.sourcesChanged.emit()
+        self.changed.emit()
 
     def close(self):
         self._closed = True

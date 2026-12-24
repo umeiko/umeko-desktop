@@ -29,6 +29,7 @@ def check_database_chips(case, backend, row, switch):
     again and returns the refreshed ``(row, switch)`` pair for the caller.
     """
 
+    english = backend.language == "en"
     menu = case._find("desktopPluginSessionMenu")
     case.assertIsNotNone(menu)
     case.assertGreaterEqual(float(menu.property("width")), 300.0)
@@ -43,7 +44,7 @@ def check_database_chips(case, backend, row, switch):
     case.assertLessEqual(content.x() + content.width(), left)
     case.assertGreaterEqual(left, -0.5)
     case.assertLessEqual(switch.mapToItem(row, switch.boundingRect().topRight()).x(), float(row.property("width")) + 0.5)
-    case.assertIn("1 项可用", case._all_text(row))
+    case.assertIn("1 ready" if english else "1 项可用", case._all_text(row))
 
     # The composer is behind the popup.  Close it before adding a fixture
     # spreadsheet and restore it after the pill transition is checked.
@@ -65,7 +66,7 @@ def check_database_chips(case, backend, row, switch):
     pill = _find_descendant(row_attachments, "databaseAttachmentUsagePill")
     case.assertIsNotNone(pill)
     case.assertTrue(bool(pill.property("visible")))
-    case.assertIn("数据库", case._all_text(pill))
+    case.assertIn("Database" if english else "数据库", case._all_text(pill))
     case._click(pill)
     QTest.qWait(300)
     usage_menu = pill.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
@@ -76,7 +77,7 @@ def check_database_chips(case, backend, row, switch):
     QTest.qWait(120)
     case.assertEqual(attachment.get("databaseUsage"), "ordinary")
     pill = _find_descendant(row_attachments, "databaseAttachmentUsagePill")
-    case.assertIn("普通附件", case._all_text(pill))
+    case.assertIn("Ordinary file" if english else "普通附件", case._all_text(pill))
 
     # Toggle back to make this helper verify both menu entries while restoring
     # the default state for subsequent checks.
@@ -99,4 +100,38 @@ def check_database_chips(case, backend, row, switch):
     case.assertIsNotNone(new_switch)
     QTest.qWait(450)
     return new_row, new_switch
+
+
+if __name__ == "__main__":
+    import json
+    import unittest
+    from unittest.mock import patch
+    from database_ui_offscreen import DatabaseWidgetOffscreenTests
+
+    class EnglishChipTest(DatabaseWidgetOffscreenTests):
+        def test_english_chips(self):
+            backend, profile, manager, warnings = self._create_database_app()
+            backend.dismissProviderWelcome()
+            backend.setLanguage("en")
+            home = backend.database.daemon.home
+            home.mkdir(parents=True, exist_ok=True)
+            (home / "bridge.json").write_text(json.dumps({
+                "scopes": {"global": [{"source_id": "sales", "state": "ready"}]}
+            }), encoding="utf8")
+            original = manager.paths
+            self.enterContext(patch.object(manager, "paths", side_effect=lambda key, **kw:
+                {"engine": "fixture", "weights": "fixture"} if key.startswith("data-qa-") else original(key, **kw)))
+            for asset in manager._rows.values():
+                asset["state"] = "installed"
+            manager.changed.emit()
+            manager.assetsChanged.emit()
+            QTest.qWait(550)
+            self._click(self._find("desktopPluginMenuButton"))
+            self._wait(lambda: self._find("openDesktopPlugin_database"), "Database menu")
+            QTest.qWait(450)
+            row = self._find("openDesktopPlugin_database")
+            check_database_chips(self, backend, row, _find_descendant(row, "databaseSessionSwitch"))
+            self.assertFalse(warnings, warnings)
+
+    unittest.main(defaultTest="EnglishChipTest.test_english_chips")
 

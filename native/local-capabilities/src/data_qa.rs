@@ -284,7 +284,7 @@ fn parse_ole_xls(bytes: &[u8]) -> Result<Vec<u8>> {
         }
         difat = u32at(sector, entries * 4).ok_or_else(|| anyhow!(INVALID))?;
     }
-    if difat != ENDOFCHAIN {
+    if num_difat != 0 && !matches!(difat, ENDOFCHAIN | FREESECT) {
         bail!(INVALID)
     }
     fat_ids.truncate(num_fat);
@@ -316,7 +316,12 @@ fn parse_ole_xls(bytes: &[u8]) -> Result<Vec<u8>> {
     let first_mini_fat = u32at(bytes, 60).ok_or_else(|| anyhow!(INVALID))?;
     let num_mini_fat = u32at(bytes, 64).ok_or_else(|| anyhow!(INVALID))? as usize;
     let root_start = u32at(&directory, 116).ok_or_else(|| anyhow!(INVALID))?;
-    let root_size = u64at(&directory, 120).ok_or_else(|| anyhow!(INVALID))?;
+    // MS-CFB 2.6.1: v3 writers may leave the high size DWORD uninitialized.
+    let stream_size = |entry: &[u8]| match major {
+        3 => u32at(entry, 120).map(u64::from),
+        _ => u64at(entry, 120),
+    };
+    let root_size = stream_size(&directory).ok_or_else(|| anyhow!(INVALID))?;
     let mut entries = Vec::new();
     for chunk in directory.chunks_exact(128) {
         let name_len = u16at(chunk, 64).ok_or_else(|| anyhow!(INVALID))? as usize;
@@ -333,7 +338,7 @@ fn parse_ole_xls(bytes: &[u8]) -> Result<Vec<u8>> {
         };
         let kind = chunk[66];
         let start = u32at(chunk, 116).ok_or_else(|| anyhow!(INVALID))?;
-        let size = u64at(chunk, 120).ok_or_else(|| anyhow!(INVALID))?;
+        let size = stream_size(chunk).ok_or_else(|| anyhow!(INVALID))?;
         entries.push((name, kind, start, size));
     }
     if entries.iter().any(|(name, _, _, _)| {
@@ -391,7 +396,7 @@ fn parse_ole_xls(bytes: &[u8]) -> Result<Vec<u8>> {
             let offset = id.checked_mul(64).ok_or_else(|| anyhow!(INVALID))?;
             result.extend_from_slice(
                 root_stream
-                    .get(offset..offset + 64)
+                    .get(offset..offset.checked_add(64).ok_or_else(|| anyhow!(INVALID))?)
                     .ok_or_else(|| anyhow!(INVALID))?,
             );
             current = *mini_fat.get(id).ok_or_else(|| anyhow!(INVALID))?;
@@ -695,6 +700,30 @@ mod tests {
         let error = table(&path).unwrap_err().to_string();
         assert!(error.ends_with("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。"));
         Ok(())
+    }
+
+    #[test]
+    fn accepts_v3_unused_stream_size_high_words() -> Result<()> {
+        let mut file = mini_xls(true, false);
+        for entry in [1024, 1024 + 128] {
+            put_u32(&mut file, entry + 124, 0xdead_beef);
+            inspect_xls(&file)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_unused_difat_on_small_workbooks() -> Result<()> {
+        let mut file = mini_xls(true, false);
+        put_u32(&mut file, 68, FREESECT);
+        inspect_xls(&file)?;
+        // One extension sector with no extra FAT entries.
+        let next = (file.len() / 512 - 1) as u32;
+        file.extend_from_slice(&[0xff; 512]);
+        put_u32(&mut file, 68, next);
+        put_u32(&mut file, 72, 1);
+        put_u32(&mut file, 512 + next as usize * 4, 0xffff_fffc);
+        inspect_xls(&file)
     }
 
     #[test]

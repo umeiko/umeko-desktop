@@ -125,6 +125,9 @@ class SourceOperations:
             if row is None:
                 self._release_build(grant)
                 continue
+            if row.get('pending_rebuild'):
+                self._starter_deadlines.pop(grant, None)
+                continue
             state = row.get('state')
             if state == 'ready':
                 if self._normalize_source(row).get('starters'):

@@ -7,14 +7,15 @@ import { createInterface } from 'node:readline';
 import { existsSync, mkdtempSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const bridge = join(root, 'runtime/releases/coding-1.5.2/bridge.mjs');
 const dummy = fileURLToPath(new URL('./database-dummy.mjs', import.meta.url));
 
 async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', options = {}) {
-  const work = mkdtempSync(join(tmpdir(), 'database-bridge-'));
+  const fixtureRoot = mkdtempSync(join(tmpdir(), 'database-bridge-'));
+  const work = join(fixtureRoot, 'work');
   const agentDir = join(work, 'agent');
   mkdirSync(agentDir, { recursive: true });
   const pidFile = join(work, 'dummy.pid');
@@ -44,12 +45,12 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', optio
   };
   t.after(async () => {
     if (child.exitCode === null && !child.killed) { const exit = once(child, 'exit'); send({ type: 'shutdown' }); await exit; }
-    rmSync(work, { recursive: true, force: true });
+    rmSync(fixtureRoot, { recursive: true, force: true });
   });
   const init = { type: 'inspect', gateway, token: 'fixture',
     workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
     models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {}, piCapabilities: {},
-    windowsSandbox: {}, databaseInstalled: true, databaseEnabled, skillsEnabled: false, ...options };
+    databasePrivateRoot: join(fixtureRoot, 'data-private'), windowsSandbox: {}, databaseInstalled: true, databaseEnabled, skillsEnabled: false, ...options };
   const initial = await command(init);
   const ready = initial.find(event => event.type === 'ready');
   assert.ok(ready, JSON.stringify(initial));
@@ -147,9 +148,25 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
   assert.ok(requests >= 2);
 });
 
-test('real bridge blocks an ordinary spreadsheet import before Database activation', async t => {
+const ordinaryReason = '用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。';
+function assertOrdinaryBlock(events) {
+  const blocked = events.find(event => event.type === 'tool' &&
+    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error');
+  assert.ok(blocked?.result?.includes(ordinaryReason), JSON.stringify(blocked));
+  assert.equal(events.some(event => event.type === 'database_activate'), false);
+}
+
+for (const [label, pathForTool] of [
+  ['absolute', path => path],
+  ['relative', () => 'ordinary.xlsx'],
+  ['file URL', path => pathToFileURL(path).href],
+  ['prefixed', () => '  @ ordinary.xlsx  '],
+  ...(process.platform === 'win32' ? [['Windows case and separators', path => path.toUpperCase().replaceAll('\\', '/')]] : []),
+  ['allowed', null],
+]) {
+test('real bridge spreadsheet import: ' + label, async t => {
   let requests = 0;
-  const ordinaryPath = join(tmpdir(), 'database-ordinary.xlsx');
+  let ordinaryPath;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
@@ -171,16 +188,24 @@ test('real bridge blocks an ordinary spreadsheet import before Database activati
   t.after(() => server.close());
   const fixture = await launch(t, true, gateway);
   const ordinary = join(fixture.work, 'ordinary.xlsx');
+  writeFileSync(ordinary, 'fixture');
+  ordinaryPath = pathForTool ? pathForTool(ordinary) : ordinary;
   const events = await fixture.command({ type: 'prompt', model: 'fake', text: 'import this file',
-    databaseOrdinaryFiles: [ordinary] });
-  const blocked = events.find(event => event.type === 'tool' &&
-    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error');
-  assert.ok(blocked, JSON.stringify(events));
-  assert.equal(events.some(event => event.type === 'database_activate'), false);
+    databaseOrdinaryFiles: pathForTool ? [ordinary] : [] }, event => {
+    if (event.type === 'database_activate') {
+      fixture.send({ type: 'database_activate_response', sessionId: event.sessionId, id: event.id,
+        descriptor: { launcher: process.execPath, args: [fileURLToPath(new URL('./database-fixture.mjs', import.meta.url))],
+          workspace: fixture.work, env: {} } });
+    }
+  });
+  if (pathForTool) assertOrdinaryBlock(events);
+  else assert.ok(events.some(event => event.type === 'database_activate'), JSON.stringify(events));
 });
+}
 
 async function startRunningDatabaseBridge(t) {
-  const work = mkdtempSync(join(tmpdir(), 'database-running-'));
+  const fixtureRoot = mkdtempSync(join(tmpdir(), 'database-running-'));
+  const work = join(fixtureRoot, 'work');
   const agentDir = join(work, 'agent');
   mkdirSync(agentDir, { recursive: true });
   writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {} }));
@@ -240,7 +265,7 @@ async function startRunningDatabaseBridge(t) {
   send({ type: 'inspect', gateway: `http://127.0.0.1:${server.address().port}/`, token: 'fixture',
     workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
     models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {},
-    windowsSandbox: {}, databaseInstalled: true, databaseEnabled: true, skillsEnabled: false });
+    databasePrivateRoot: join(fixtureRoot, 'data-private'), windowsSandbox: {}, databaseInstalled: true, databaseEnabled: true, skillsEnabled: false });
   await wait(() => events.some(event => event.type === 'ready'), 'ready');
   const sessionId = events.find(event => event.type === 'ready').session.id;
   t.after(async () => {
@@ -251,7 +276,7 @@ async function startRunningDatabaseBridge(t) {
     }
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
-    rmSync(work, { recursive: true, force: true });
+    rmSync(fixtureRoot, { recursive: true, force: true });
   });
   return { send, wait, events, requests, sessionId, ordinaryPath };
 }
@@ -264,7 +289,7 @@ test('real bridge blocks ordinary spreadsheet import on a running steer', async 
     databaseOrdinaryFiles: [run.ordinaryPath] });
   await run.wait(() => run.events.some(event => event.type === 'tool' &&
     event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error'), 'blocked steer import');
-  assert.equal(run.events.some(event => event.type === 'database_activate'), false);
+  assertOrdinaryBlock(run.events);
   run.send({ type: 'abort' });
 });
 
@@ -280,6 +305,6 @@ test('real bridge blocks ordinary spreadsheet import on a deferred running follo
     model: 'fake', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
   await run.wait(() => run.events.some(event => event.type === 'tool' &&
     event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error'), 'blocked follow-up import');
-  assert.equal(run.events.some(event => event.type === 'database_activate'), false);
+  assertOrdinaryBlock(run.events);
   run.send({ type: 'abort' });
 });

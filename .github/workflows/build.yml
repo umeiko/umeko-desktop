@@ -395,7 +395,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
-        run: .venv/Scripts/python.exe tests/database_ui_offscreen.py
+        run: |
+          .venv/Scripts/python.exe tests/database_ui_offscreen.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv/Scripts/python.exe tests/database_chips_offscreen.py
       - name: Verify long paths, native argv and running-tool layout
         shell: pwsh
         run: |
@@ -531,7 +534,10 @@ jobs:
             if [ "$RUNNER_OS" = Windows ]; then python_bin=.venv/Scripts/python.exe; fi
             # Linux discovery already exercised this host's native unit tests.
             if [ "$RUNNER_OS" != Linux ]; then "$python_bin" scripts/ci-native-tests.py; fi
-            if [ "$RUNNER_OS" = Windows ]; then "$python_bin" tests/database_ui_offscreen.py; fi
+            if [ "$RUNNER_OS" = Windows ]; then
+              "$python_bin" tests/database_ui_offscreen.py
+              "$python_bin" tests/database_chips_offscreen.py
+            fi
             "$python_bin" tests/input_method_ui_smoke.py
           }
           export -f verify_desktop

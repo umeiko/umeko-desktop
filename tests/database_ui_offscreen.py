@@ -139,11 +139,10 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             values.extend(self._all_text(child))
         return values
 
-    def test_database_routes_and_switch_are_real_qml_offscreen(self):
+    def _create_database_app(self):
         from app.local_capabilities import LocalCapabilities
         from app.storage import Store
         from main import create_application
-        from PySide6.QtQml import QQmlExpression, QQmlEngine
         import shiboken6
 
         cls = type(self)
@@ -173,6 +172,12 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
                                   source={"bytes": 1000}, paths={}, removable=False)
                          for key in ("data-qa-engine", "data-qa-bge-base-zh")}
         manager.changed.emit()
+        return b, profile, manager, warnings
+
+    def test_database_routes_and_switch_are_real_qml_offscreen(self):
+        from PySide6.QtQml import QQmlExpression, QQmlEngine
+        b, profile, manager, warnings = self._create_database_app()
+        window = self.window
         window.settings(0)
         QTest.qWait(550)
         self._click(self._find("settingsTab_15"))
@@ -185,6 +190,9 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         expr = QQmlExpression(QQmlEngine.contextForObject(title), title,
                               'I18n.t("sales.xls：数据库支持 .xlsx、.xls 和 .csv 文件。")')
         self.assertEqual(expr.evaluate()[0], "sales.xls: Database supports .xlsx, .xls, and .csv files.")
+        expr.setExpression('I18n.t("sales.xls：本地组件库正在迁移或清理，请稍后再试。")')
+        self.assertEqual(expr.evaluate()[0],
+                         "sales.xls: Local capabilities are being moved or removed. Please try again shortly.")
         b.setLanguage("zh")
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.rows])
@@ -330,8 +338,15 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertAlmostEqual(settings.width(), 350, delta=1)
         inside(settings, picker)
         add = self._find("databaseProjectAddButton")
-        inside(settings, add)
-        self.assertGreaterEqual(add.width() + 0.5, add.implicitWidth())
+        for scope in ("Global", "Project"):
+            heading = self._find(f"database{scope}Heading")
+            button = self._find(f"database{scope}AddButton")
+            self.assertEqual(heading.property("text"), f"{scope} data sources")
+            self.assertEqual(button.property("text"), "Add spreadsheet")
+            for control in (heading, button):
+                self.assertTrue(control.isVisible())
+                inside(settings, control)
+                self.assertGreaterEqual(control.width() + 0.5, control.implicitWidth())
         self.assertFalse(picker.mapRectToItem(settings, picker.boundingRect()).intersects(
             add.mapRectToItem(settings, add.boundingRect())))
         more = card.findChild(QObject, "databaseRowMore")

@@ -49,6 +49,25 @@ class DatabaseSourceTests(unittest.TestCase):
         self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=['总计是多少？'])])
         self.assertIsNone(grants.resolve(token))
 
+    def test_pending_rebuild_keeps_grant_despite_old_starters(self):
+        self.b._view.model, self.b._view.provider = 'm', 'p'
+        self.manager.rebuildSource('s', 'global', 'global')
+        token = base64.b64decode(self.request.call_args.kwargs['headers']['X-Rubik-KEY']).decode()
+        grants = self.b.private_server.data_grants
+        row = dict(source_id='s', state='ready', starters=['old'], pending_rebuild={'progress': 0.2})
+        self.manager.finish_builds('global', 'global', [row])
+        self.assertIsNotNone(grants.resolve(token))
+        row.pop('pending_rebuild')
+        self.manager.finish_builds('global', 'global', [row])
+        self.assertIsNone(grants.resolve(token))
+
+    def test_poll_before_first_source_refresh(self):
+        self.manager.daemon.live = Mock(return_value=True)
+        self.manager._build_grants['grant'] = ('global', 'global', 's')
+        self.manager._poll()
+        self.manager._refresh.assert_called_once_with('global', 'global')
+        self.manager.timer.stop.assert_not_called()
+
     def test_ready_without_starters_retains_grant_during_bounded_grace(self):
         self.b._view.model, self.b._view.provider = 'm', 'p'
         self.manager.rebuildSource('s', 'global', 'global')
@@ -101,7 +120,12 @@ class DatabaseSourceTests(unittest.TestCase):
         self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=[])])
         self.manager.daemon.retire = Mock()
         self.manager.daemon.worker.submit = Mock(return_value=NS(result=lambda timeout=None: None))
+        sources, status = Mock(), Mock()
+        self.manager.sourcesChanged.connect(sources)
+        self.manager.changed.connect(status)
         self.manager.retire_daemon()
+        sources.assert_called_once()
+        status.assert_called_once()
         self.manager.timer.stop.assert_called_once()
         self.assertFalse(self.manager._build_grants)
 

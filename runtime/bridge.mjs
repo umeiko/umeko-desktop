@@ -564,9 +564,15 @@ const databaseTransports = new Map();
 const databaseControls = new Map();
 let activeDatabaseOrdinaryFiles = new Set();
 let activeDatabaseTargetSource;
-function normalizeDatabasePath(value) {
+function normalizeDatabasePath(value, baseCwd) {
   if (typeof value !== "string" || !value) return "";
-  const resolved = canonicalPath(value).replace(/[\\/]+/g, process.platform === "win32" ? "\\" : "/");
+  let local = value.trim().replace(/^@/, "").trimStart();
+  if (!local) return "";
+  if (/^file:/i.test(local)) {
+    try { local = fileURLToPath(local); } catch { return ""; }
+  }
+  local = local.replace(/^~(?=[/\\]|$)/, () => homedir());
+  const resolved = canonicalPath(resolve(baseCwd, local)).replace(/[\\/]+/g, process.platform === "win32" ? "\\" : "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 // Server project files of a remote workspace session (remote-project-resources.mjs).
@@ -706,7 +712,7 @@ async function bindSession(session) {
     const call = args[0]?.toolCall;
     const toolArgs = args[0]?.args || call?.arguments || call?.args;
     if (call?.name === "mcp__umeko_database__add_data_file" &&
-        activeDatabaseOrdinaryFiles.has(normalizeDatabasePath(toolArgs?.path))) {
+        activeDatabaseOrdinaryFiles.has(normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd()))) {
       return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
     }
     const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
@@ -1982,7 +1988,9 @@ async function promptWithInterrupts(first) {
     // OCR consent can abort without dispatching the prompt.
     if (next.titleKey) titleKey = next.titleKey;
     const cancelled = () => closing || generation !== commandCancellation || currentRun?.cancelled;
-    activeDatabaseOrdinaryFiles = new Set((next.databaseOrdinaryFiles || []).map(normalizeDatabasePath).filter(Boolean));
+    const cwd = runtime.session.sessionManager.getCwd();
+    activeDatabaseOrdinaryFiles = new Set((next.databaseOrdinaryFiles || [])
+      .map(value => normalizeDatabasePath(value, cwd)).filter(Boolean));
     activeDatabaseTargetSource = next.databaseTargetSource &&
       typeof next.databaseTargetSource.sourceId === "string" ? { sourceId: next.databaseTargetSource.sourceId,
         ...(typeof next.databaseTargetSource.scope === "string" ? { scope: next.databaseTargetSource.scope } : {}) } : undefined;
