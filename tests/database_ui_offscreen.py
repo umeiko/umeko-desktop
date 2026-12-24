@@ -426,13 +426,44 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             send.assert_not_called()
         self.assertTrue({"当前会话", "当前项目", "全局", "资料库", "查询记录"}.issubset(self._all_text(pane)))
         self._click(self._find("databaseTab_1"))
-        for status, token in (("failed", "danger"), ("success", "accent")):
+        for status, token in (("failed", "danger"), ("ok", "accent")):
             b.database.handle_event(b._view, dict(type="database_trace", phase="end", id=status,
-                                                result={"sql": "select 42", "status": status}))
+                                                result={"sql": "SELECT region, SUM(amount) FROM sales GROUP BY region",
+                                                        "row_count": 3, "duration_ms": 1568,
+                                                        "csv_path": str(profile / "sales.csv"),
+                                                        "status": status}))
             self._wait(lambda: self._find("databaseBadge_" + status), status)
             badge = self._find("databaseBadge_" + status)
             expression = QQmlExpression(QQmlEngine.contextForObject(badge), badge, "Theme." + token)
             self.assertEqual(badge.property("color"), expression.evaluate()[0])
+        # Narrow English Query log card must never overlap row/duration meta with action buttons.
+        prev_w = window.width()
+        b.setLanguage("en")
+        window.setWidth(1060)
+        QTest.qWait(350)
+        self._wait(lambda: (m := self._find("databaseTraceMeta")) and m.isVisible() and
+                   (a := self._find("databaseTraceActions")) and a.isVisible(), "narrow trace card")
+        meta = self._find("databaseTraceMeta")
+        actions = self._find("databaseTraceActions")
+        self.assertTrue(meta.isVisible() and actions.isVisible())
+        card_frame = meta.parentItem().parentItem()
+        meta_rect = meta.mapRectToItem(card_frame, meta.boundingRect())
+        actions_rect = actions.mapRectToItem(card_frame, actions.boundingRect())
+        self.assertLessEqual(meta_rect.bottom(), actions_rect.top() + 0.5)
+        action_buttons = [b_item for name in ("databaseTraceCopySql", "databaseTraceOpenCsv", "databaseTraceOpenFolder")
+                          for b_item in [_find_descendant(actions, name)] if b_item and b_item.isVisible()]
+        self.assertEqual(len(action_buttons), 3)
+        rects = [btn.mapRectToItem(card_frame, btn.boundingRect()) for btn in action_buttons]
+        for btn, rect in zip(action_buttons, rects):
+            inside(card_frame, btn)
+            self.assertGreaterEqual(btn.width() + 0.5, btn.implicitWidth())
+            self.assertLessEqual(meta_rect.bottom(), rect.top() + 0.5)
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                self.assertFalse(rects[i].intersects(rects[j]))
+        b.setLanguage("zh")
+        window.setWidth(prev_w)
+        QTest.qWait(250)
         self._click(self._find("closeDatabasePaneButton"))
         self.assertTrue(b.database.sessionEnabled)
         self.assertTrue(b.database.firstQuerySucceeded)

@@ -1021,6 +1021,10 @@ class DatabaseManager(QObject, SourceOperations):
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(rows, ensure_ascii=False), 'utf8')
         tmp.replace(path)
+        if not self.firstQuerySucceeded and any(isinstance(r, dict) and r.get('status') in ('success', 'ok') for r in incoming):
+            self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
+            self.b.store.save()
+            self.changed.emit()
         self.tracesChanged.emit()
 
     def _capture(self, record, event):
@@ -1039,7 +1043,7 @@ class DatabaseManager(QObject, SourceOperations):
                    csv_path=data.get('csv_path') or data.get('csv'),
                    status=data.get('status') or ('failed' if event.get('isError') else
                            'clarification' if data.get('clarification') else 'success'))
-        if row['status'] == 'success' and not self.firstQuerySucceeded:
+        if row['status'] in ('success', 'ok') and not self.firstQuerySucceeded:
             self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
             self.b.store.save()
             self.changed.emit()

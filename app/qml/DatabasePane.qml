@@ -52,13 +52,12 @@ Item {
             onCurrentIndexChanged: if (currentIndex >= 0) root.tab = currentIndex
             background: Rectangle { color: Theme.bg; border.color: Theme.line; radius: 8 }
             Repeater {
-                model: [I18n.t("资料库"), I18n.t("查询记录")]
+                model: 2
                 TabButton {
                     id: tabButton
-                    required property string modelData
                     required property int index
                     objectName: "databaseTab_" + index
-                    text: modelData
+                    text: index === 0 ? I18n.t("资料库") : I18n.t("查询记录")
                     implicitHeight: Theme.control(34)
                     background: Rectangle {
                         radius: 6
@@ -136,11 +135,23 @@ Item {
                                     font.family: Theme.monoFont; font.pixelSize: Theme.font(10); color: Theme.ink; Layout.preferredHeight: contentHeight + 12
                                     background: Rectangle { color: Theme.bg; radius: 5; border.color: Theme.line }
                                 }
-                                RowLayout { Layout.fillWidth: true
-                                    Text { text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + (modelData.duration_ms || 0) + " ms"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.fillWidth: true }
-                                    ActionButton { visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: backend.database.copySql(modelData.sql) }
-                                    ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: root.previewCsv(modelData.csv_path || modelData.csv) }
-                                    ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("所在文件夹"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, true) }
+                                Text {
+                                    objectName: "databaseTraceMeta"
+                                    text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + (modelData.duration_ms || 0) + " ms"
+                                    color: Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(10)
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Flow {
+                                    objectName: "databaseTraceActions"
+                                    visible: !!modelData.sql || !!modelData.csv_path || !!modelData.csv
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    ActionButton { objectName: "databaseTraceCopySql"; visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: backend.database.copySql(modelData.sql) }
+                                    ActionButton { objectName: "databaseTraceOpenCsv"; visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: root.previewCsv(modelData.csv_path || modelData.csv) }
+                                    ActionButton { objectName: "databaseTraceOpenFolder"; visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("所在文件夹"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, true) }
                                 }
                             }
                         }

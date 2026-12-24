@@ -137,15 +137,34 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertEqual(manager.unavailableReason, '安全模式下数据库暂停使用。关闭安全模式后即可继续。')
 
     def test_successful_trace_marks_first_query(self):
+        for status in ('success', 'ok'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
+                backend = self.make_backend(td)
+                manager = DatabaseManager(backend)
+                self.addCleanup(manager.close)
+                record = backend._view
+                manager.handle_event(record, dict(type='database_trace', phase='start', id='first', args={'question': '总计'}))
+                manager.handle_event(record, dict(type='database_trace', phase='end', id='first',
+                                                   result=dict(run_id='run', sql='select 1', status=status)))
+                self.assertTrue(manager.firstQuerySucceeded)
+
+    def test_guide_and_first_success_persist_across_real_store_reload(self):
+        from app.storage import Store
         with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            store = Store(profile)
             backend = self.make_backend(td)
+            backend.store = store
             manager = DatabaseManager(backend)
             self.addCleanup(manager.close)
-            record = backend._view
-            manager.handle_event(record, dict(type='database_trace', phase='start', id='first', args={'question': '总计'}))
-            manager.handle_event(record, dict(type='database_trace', phase='end', id='first',
-                                               result=dict(run_id='run', sql='select 1', status='success')))
+            manager.setGuideDismissed(True)
+            manager.handle_event(backend._view, dict(type='database_trace', phase='end', id='ok-run',
+                                                     result=dict(run_id='run-ok', sql='select 1', status='ok')))
+            self.assertTrue(manager.guideDismissed)
             self.assertTrue(manager.firstQuerySucceeded)
+            reloaded = Store(profile)
+            self.assertTrue(reloaded.data['desktop']['databaseGuideDismissed'])
+            self.assertTrue(reloaded.data['desktop']['databaseFirstSuccess'])
 
     def test_cold_trace_read_accepts_list_and_object_forms(self):
         with tempfile.TemporaryDirectory() as td:
