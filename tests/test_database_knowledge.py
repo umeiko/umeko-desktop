@@ -144,6 +144,61 @@ class KnowledgePreviewTests(unittest.TestCase):
         callbacks[0][1]({"status": "ready"}, None)
         self.assertEqual(self.manager.knowledgePreview["status"], "cancelled")
 
+    def test_safe_mode_blocks_preflight_and_admin_before_wake(self):
+        self.b.store.data["agent"]["safeMode"] = True
+        with self.assertRaisesRegex(ValueError, "安全模式"):
+            KnowledgeOperations._knowledge_preflight(self.manager, "document-check", "book.docx")
+        with self.assertRaisesRegex(ValueError, "安全模式"):
+            self.manager._admin_work("global", "global", "POST", "/admin/scopes/global/rules", {})
+        self.manager.daemon.ensure.assert_not_called()
+
+    def test_fresh_session_admin_request_registers_temporary_scope(self):
+        self.manager._disk = {"bridge_version": "0.4.0", "capabilities": ["knowledge_v1"]}
+        self.manager.daemon.health_info = {"bridge_version": "0.4.0", "capabilities": ["knowledge_v1"]}
+        self.manager.daemon.request = Mock(return_value={"ok": True})
+        self.manager.daemon.register = Mock()
+        self.manager.daemon.revoke = Mock()
+        workdir = Path(self.temp.name) / "workspace"
+        self.manager._admin_work("session", "a" * 16, "POST", "/admin/sessions/" + "a" * 16 + "/rules", {},
+                                 workdir=workdir, workspace="b" * 16)
+        grant = self.manager.daemon.register.call_args.args[1]
+        self.assertEqual(grant[3], [{"id": "global", "kind": "global"}, {"id": "b" * 16, "kind": "project"}])
+        self.manager.daemon.revoke.assert_called_once_with("a" * 16, grant[0])
+
+    def test_live_business_error_does_not_set_start_error(self):
+        self.manager._start_end = Mock()
+        self.manager._knowledge_done("global", "global", None, RuntimeError("bad document"))
+        self.manager._start_end.assert_called_once_with(None)
+        self.manager._start_end.reset_mock()
+        self.manager._preview_tokens["t"] = {"grant": None, "kind": "rules"}
+        self.manager._preview_finish("t", error=RuntimeError("preview failed"))
+        self.manager._start_end.assert_called_once_with(None)
+
+    def test_preview_model_resolution_happens_before_grant(self):
+        self.b._view.model, self.b._view.provider = "model", "provider"
+        self.b.gateway.resolve.side_effect = KeyError("model")
+        headers, grant = self.manager._preview_headers("global", "global")
+        self.assertEqual(headers, {})
+        self.assertIsNone(grant)
+        self.assertFalse(self.manager._preview_grants)
+
+    def test_commit_state_closes_only_after_success_and_keeps_open_on_error(self):
+        self.manager._knowledge_previews["p1"] = {"kind": "rules"}
+        callbacks = {}
+        def submit(scope, key, method, path, body, timeout=30, headers=None, after=None, error_after=None):
+            callbacks.update(after=after, error_after=error_after)
+        self.manager._start_admin_async = submit
+        self.manager.commitKnowledgePreview("global", "global", "p1", [{"title": "t"}], "commit-1")
+        callbacks["after"]({})
+        self.assertEqual(self.manager.knowledgePreview["status"], "committed")
+        self.assertFalse(self.manager.knowledgePreview["visible"])
+        self.manager._knowledge_preview = {"visible": True, "status": "ready"}
+        self.manager.commitKnowledgePreview("global", "global", "p1", [{"title": "t"}], "commit-2")
+        callbacks["error_after"](RuntimeError("conflict"))
+        self.assertEqual(self.manager.knowledgePreview["status"], "error")
+        self.assertTrue(self.manager.knowledgePreview["visible"])
+        self.assertFalse(self.manager.knowledgePreview["submitting"])
+
 
 if __name__ == "__main__":
     unittest.main()

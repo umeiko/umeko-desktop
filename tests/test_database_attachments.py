@@ -167,6 +167,8 @@ class DatabaseAttachmentTests(unittest.TestCase):
             record.attachments = [item]
             db._key = Mock(return_value='a' * 16)
             db._submit = Mock()
+            db._knowledge_workspace = Mock(return_value=(Path(td) / 'ui-cwd', 'project-scope'))
+            db.upload_documents_for_turn = Mock(return_value=['guide.pdf'])
             db.refresh_session_sources = Mock()
             record.phase = 'running'
             self.assertFalse(host._send('inspect'))
@@ -176,6 +178,10 @@ class DatabaseAttachmentTests(unittest.TestCase):
             db._submit.assert_not_called()
             record.stop_token = ''
             self.assertTrue(host._send('inspect'))
+            work = db._submit.call_args.args[0]
+            work()
+            db.upload_documents_for_turn.assert_called_once_with(
+                record, [item], workdir=Path(td) / 'ui-cwd', workspace='project-scope')
             self.assertFalse(host._send('inspect'))
             db._submit.call_args.args[1](None, ValueError('empty'))
             host._command_pi.assert_not_called()
@@ -185,6 +191,25 @@ class DatabaseAttachmentTests(unittest.TestCase):
             db._submit.call_args.args[1](['guide.pdf'], None)
             self.assertEqual(host._command_pi.call_args.kwargs['databaseIndexedDocuments'], ['guide.pdf'])
             self.assertEqual(record.attachments, [])
+
+    def test_mixed_broken_table_rejects_before_document_upload(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bad = root / 'bad.xlsx'
+            doc = root / 'guide.md'
+            bad.write_bytes(b'broken')
+            doc.write_text('reference', encoding='utf8')
+            host = _SendHarness(root)
+            host._database.fail.add(bad.name)
+            host._database._submit = Mock()
+            host._database._knowledge_workspace = Mock(return_value=(root, 'project-scope'))
+            host._view.attachments = [
+                {'id': 'bad', 'name': bad.name, 'path': str(bad), 'kind': 'file', 'databaseUsage': 'database'},
+                {'id': 'doc', 'name': doc.name, 'path': str(doc), 'kind': 'file', 'databaseUsage': 'library'},
+            ]
+            self.assertFalse(host._send('inspect'))
+            self.assertEqual(host._database.preflight_calls, [[bad.name]])
+            host._database._submit.assert_not_called()
 
     def test_running_payload_carries_ordinary_paths_and_starter_target(self):
         record = SessionState()

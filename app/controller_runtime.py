@@ -618,6 +618,17 @@ class PiControllerMixin:
             self.toast.emit(database.unavailableReason or '当前对话已关闭数据库，打开上方开关即可继续查数。')
             return False
         database._key(record, True)
+        # Snapshot all UI-owned paths before entering the daemon worker. The
+        # callback may run after the user switches chats, and worker threads
+        # must never read Qt session state.
+        workspace_fn = getattr(database, '_knowledge_workspace', None)
+        workspace_snapshot = workspace_fn(record) if callable(workspace_fn) else None
+        if isinstance(workspace_snapshot, tuple) and len(workspace_snapshot) == 2:
+            workdir, workspace = workspace_snapshot
+        else:
+            workdir = Path(record.workspace or self.store.default_workspace).resolve()
+            scope_fn = getattr(database, 'scope_id', None)
+            workspace = scope_fn(workdir) if callable(scope_fn) else str(workdir)
         snapshot = [dict(item) for item in record.attachments]
         draft = record.draft
         record._database_upload_lock = True
@@ -638,7 +649,8 @@ class PiControllerMixin:
             database.cleanup_documents(record)
 
         batch = [dict(item) for item in documents]
-        database._submit(lambda: database.upload_documents_for_turn(record, batch), done)
+        database._submit(lambda: database.upload_documents_for_turn(
+            record, batch, workdir=workdir, workspace=workspace), done)
         return True
 
     def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False):
@@ -655,8 +667,6 @@ class PiControllerMixin:
                              if isinstance(item, dict)
                              and item.get('databaseUsage') in ('turn_ref', 'library')
                              and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES]
-        if pending_documents and not _database_documents_ready:
-            return self._stage_database_documents(record, text, steering, pending_documents)
         table_files = [item for item in attachments
                        if isinstance(item, dict)
                        and item.get('databaseUsage', 'database') == 'database'
@@ -702,6 +712,10 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
+        # Stage reference documents only after every synchronous send guard has
+        # passed. A rejected mixed attachment turn must not mutate the library.
+        if pending_documents and not _database_documents_ready:
+            return self._stage_database_documents(record, text, steering, pending_documents)
         if workspace != record.workspace:
             # Keep this draft's attachments and model selection when binding its first project.
             self._project_drafts.pop(record.workspace, None)

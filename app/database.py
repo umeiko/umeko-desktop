@@ -235,7 +235,7 @@ class SharedDataDaemon:
             try:
                 self.request('DELETE', f'/admin/sessions/{session}/documents/{doc_id}', timeout=30)
             except DatabaseRequestError as exc:
-                if exc.code not in ('document_not_found', 'doc_not_found'):
+                if exc.code not in ('document_not_found', 'doc_not_found', 'unknown_session'):
                     self.stale |= {(session, doc_id)}
                     continue
             except (OSError, HTTPException):
@@ -551,8 +551,10 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self._send(record, 'database_set_enabled', enabled=enabled)
         self.changed.emit()
 
-    def upload_documents_for_turn(self, record, items):
+    def upload_documents_for_turn(self, record, items, workdir=None, workspace=None):
         """FIFO worker transaction. Publish attachments only after the whole batch succeeds."""
+        if self.b.store.data['agent'].get('safeMode'):
+            raise ValueError('安全模式下数据库暂停使用。关闭安全模式后即可继续。')
         key = record.data_qa_id
         if not key or not self.supportsDocuments:
             raise ValueError('当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。')
@@ -567,7 +569,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                     raise ValueError('数据库服务请求失败')
                 self._knowledge_preflight('document-check', path)
                 doc = self._admin_work('session', key, 'POST', endpoint,
-                                       dict(path=path, display_name=name), timeout=180)
+                                       dict(path=path, display_name=name), timeout=180,
+                                       workdir=workdir, workspace=workspace)
                 doc_id = doc['id']
                 if item['databaseUsage'] == 'turn_ref':
                     self.daemon.track_document(key, doc_id)

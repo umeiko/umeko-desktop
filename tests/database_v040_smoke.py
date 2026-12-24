@@ -91,26 +91,29 @@ class Chat(BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def exercise(db, root, chat):
+def exercise(db, root, chat, key, workdir, workspace):
     daemon = db.daemon
-    key = db._key(db.b._view, True)
-    token = secrets.token_urlsafe(32)
-    exports = root / 'exports'
-    exports.mkdir()
     assert db.supportsDocuments and not daemon.live()
-    db.b._view.workspace = str(root / 'workspace')
-    daemon.activate(*db._engine_paths(), key, ('test', token, exports, []))
-    assert db.supportsKnowledgePreview and not db.engineVersionMismatch, daemon.health_info
-    print('cold + live handshake OK')
+    assert key not in daemon.active_tokens
     base = '/admin/sessions/' + key
 
     def admin(method, suffix, **body):
-        return db._admin_work('session', key, method, base + suffix, body, timeout=180)
+        return db._admin_work('session', key, method, base + suffix, body, timeout=180, workdir=workdir, workspace=workspace)
 
     names = db.upload_documents_for_turn(db.b._view, [
         dict(path=str(root / 'travel.docx'), databaseUsage='library'),
-        dict(path=str(root / 'guide.pdf'), databaseUsage='turn_ref')])
+        dict(path=str(root / 'guide.pdf'), databaseUsage='turn_ref')], workdir, workspace)
     assert names == ['travel.docx', 'guide.pdf']
+    assert db.supportsKnowledgePreview and not db.engineVersionMismatch, daemon.health_info
+    preview = admin('POST', '/knowledge/convert-preview', path=str(root / 'rules.json'), kind='rules')
+    assert preview['status'] == 'ready' and preview['items'] and chat.calls == 0
+    admin('DELETE', '/knowledge/previews/' + preview['preview_id'])
+    assert key not in daemon.active_tokens
+    print('cold + live handshake, fresh session upload + preview before activation OK')
+    token = secrets.token_urlsafe(32)
+    exports = root / 'exports'
+    exports.mkdir(exist_ok=True)
+    daemon.activate(*db._engine_paths(), key, ('test', token, exports, []))
     library = admin('GET', '/library')['documents']
     chat.doc = next(doc['id'] for doc in library if doc['display_name'] == names[0])
     pdf = next(doc['id'] for doc in library if doc['display_name'] == names[1])
@@ -195,11 +198,13 @@ if __name__ == '__main__':
         case = DatabaseManagerTests()
         backend = case.make_backend(root)
         backend.localCapabilities.paths.side_effect = lambda _: dict(engine=os.environ['RUBIK_V040_EXE'],
-                                                                      weights=os.environ['RUBIK_WEIGHTS'])
+                                                                      weights=os.environ.get('UMEKO_BGE_WEIGHTS') or os.environ['RUBIK_WEIGHTS'])
         backend.localCapabilities._request = partial(request_assets, Path(__file__).resolve().parents[1])
         db = DatabaseManager(backend)
         try:
-            row = db.daemon.worker.submit(exercise, db, root, chat).result()
+            backend._view.workspace = str(root / 'workspace')
+            key = db._key(backend._view, True)
+            row = db.daemon.worker.submit(exercise, db, root, chat, key, *db._knowledge_workspace(backend._view)).result()
             host_preview(db, root, chat)
             db.retire_daemon()
             assert not db.daemon.live()

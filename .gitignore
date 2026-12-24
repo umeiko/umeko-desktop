@@ -7,7 +7,6 @@ runtime/math-service.mjs
 runtime/releases/
 runtime/staging-*/
 build/
-native/local-capabilities/target/
 dist/
 release-assets/
 *.spec

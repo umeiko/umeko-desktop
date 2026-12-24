@@ -11,24 +11,34 @@ PidPopup {
     padding: 18
     width: Math.min(620, (parent?.width || 660) - 28)
     property var manager
-    property string hostScope: "session"
+    property bool hostActive: false
+    palette.base: Theme.bg
+    palette.text: Theme.ink
+    palette.button: Theme.surface
+    palette.buttonText: Theme.ink
+    palette.placeholderText: Theme.muted
     property var preview: ({})
     property string scope: "global"
     property string scopeId: "global"
     property var excluded: ({})
     property bool showWarnings: false
     property bool submitted: false
-    readonly property bool ready: preview.status === "ready" || preview.ready === true
+    readonly property bool ready: ["ready", "error"].includes(preview.status) || preview.ready === true
     readonly property bool fallback: preview.status === "needs_model_conversion" && preview.can_convert_with_model === true
     readonly property bool modelUsed: !!preview.forceModelConversion || /\.(docx|pdf|txt|md)$/i.test(preview.path || "")
     readonly property var selected: (preview.items || []).filter((_, i) => !excluded[i])
     readonly property bool needsSource: preview.kind === "descriptions" && selected.some(item => !item.logical_source_id)
     readonly property var tables: needsSource ? manager.sourcesFor(scope, scopeId).filter(s => s.state === "ready") : []
     function openFor(value, targetScope, targetId) {
+        if (visible && value.preview_id && value.preview_id === preview.preview_id && ready) {
+            submitted = !!value.submitting
+            preview = value
+            return
+        }
         scope = targetScope
         scopeId = targetId
         excluded = {}
-        submitted = false
+        submitted = !!value.submitting
         showWarnings = false
         preview = value
         source.currentIndex = tables.length === 1 ? 0 : -1
@@ -42,7 +52,7 @@ PidPopup {
                 if (root.visible) root.close()
                 return
             }
-            if ((v.scope === "session") === (root.hostScope === "session"))
+            if (root.hostActive)
                 root.openFor(v, v.scope, v.scope_id || "")
         }
     }
@@ -135,6 +145,7 @@ PidPopup {
             spacing: 8
             ActionButton {
                 objectName: "databasePreviewCancel"
+                enabled: !root.submitted
                 text: root.ready || root.fallback ? I18n.t("取消") : I18n.t("取消转换")
                 onClicked: {
                     root.manager.cancelKnowledgePreview(root.scope, root.scopeId, root.preview.preview_id || "")
@@ -159,7 +170,6 @@ PidPopup {
                         ? Object.assign({}, item, {logical_source_id: root.tables[source.currentIndex].source_id}) : item)
                     root.manager.commitKnowledgePreview(root.scope, root.scopeId, root.preview.preview_id,
                                                         items, root.preview.commit_id || "")
-                    root.close()
                 }
             }
         }

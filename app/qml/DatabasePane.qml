@@ -28,6 +28,13 @@ Item {
         const value = typeof state === "object" ? (state[key] || state[key.replace("_proposal", "")]) : state
         return value !== "dismissed" && value !== "accepted"
     }
+    function citationHeader(citation) {
+        const title = citation?.title || citation?.display_name || citation?.document_title || citation?.source_name || ""
+        const section = citation?.section || citation?.heading || ""
+        const verbatimLabel = I18n.t(citation?.verbatim === true ? "逐字核验" : "未逐字核验")
+        const inaccessibleLabel = citation?.accessible === false ? I18n.t("该引用来源当前不可访问") : ""
+        return [title, section, verbatimLabel, inaccessibleLabel].filter(Boolean).join(" · ")
+    }
     FileDialog {
         id: filePicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
         nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
@@ -53,7 +60,7 @@ Item {
         onAccepted: root.manager.startKnowledgePreview(kind, filePicker.targetScope, filePicker.targetId, String(selectedFile))
     }
     DatabaseRuleDialog { id: ruleDialog; manager: root.manager }
-    DatabasePreviewDialog { id: previewDialog; manager: root.manager }
+    DatabasePreviewDialog { id: previewDialog; manager: root.manager; hostActive: root.visible }
     FloatingMenu {
         id: materialMenu
         objectName: "databasePaneMaterialMenu"
@@ -180,7 +187,7 @@ Item {
                         delegate: Frame { required property var modelData; objectName: "databaseTraceCard_" + (modelData.id || modelData.run_id || modelData.status || index); width: traceBody.width; padding: 12; property bool citationExpanded: false; readonly property bool pureDocument: modelData.mode === "documents" && !modelData.sql; background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.line }
                             ColumnLayout { width: parent.width; spacing: 7
                                 RowLayout { Layout.fillWidth: true
-                                    Text { text: modelData.question || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); Layout.fillWidth: true; elide: Text.ElideRight }
+                                    Text { text: modelData.question || ""; textFormat: Text.PlainText; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); Layout.fillWidth: true; elide: Text.ElideRight }
                                     Label { objectName: "databaseBadge_" + modelData.status; text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : ["clarify", "clarification"].includes(modelData.status) ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: ["failed", "error"].includes(modelData.status) ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
                                 Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString(Qt.locale(I18n.language === "en" ? "en_US" : "zh_CN"), Locale.ShortFormat) : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
@@ -190,7 +197,7 @@ Item {
                                 ColumnLayout { visible: (modelData.citations || []).length > 0; Layout.fillWidth: true; spacing: 4
                                     Repeater { model: modelData.citations || []; delegate: Rectangle { required property var modelData; property bool expanded: false; Layout.fillWidth: true; implicitHeight: citationColumn.implicitHeight + 10; color: Theme.bg; radius: 5; border.color: Theme.line
                                         Column { id: citationColumn; width: parent.width - 12; x: 6; y: 5; spacing: 2
-                                            Text { width: parent.width; text: (modelData.title || modelData.display_name || modelData.document_title || modelData.source_name || "") + (modelData.heading ? " · " + modelData.heading : "") + " · " + I18n.t(modelData.verbatim === true ? "逐字核验" : "未逐字核验") + (modelData.accessible === false ? " · " + I18n.t("该引用来源当前不可访问") : ""); color: Theme.muted; font.pixelSize: Theme.font(9); wrapMode: Text.Wrap }
+                                            Text { objectName: "databaseCitationHeader"; width: parent.width; text: root.citationHeader(modelData); textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.font(9); wrapMode: Text.Wrap }
                                             Text { id: quoteText; width: parent.width; text: modelData.quote || modelData.text || ""; color: Theme.ink; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap; textFormat: Text.PlainText; maximumLineCount: expanded ? 2147483647 : 3; elide: Text.ElideRight }
                                             Text { visible: modelData.page_start !== undefined && modelData.page_start !== null; text: modelData.page_end !== undefined && modelData.page_end !== null && modelData.page_end !== modelData.page_start ? I18n.t("第 %1–%2 页").arg(modelData.page_start).arg(modelData.page_end) : I18n.t("第 %1 页").arg(modelData.page_start); color: Theme.muted; font.pixelSize: Theme.font(9) }
                                         }

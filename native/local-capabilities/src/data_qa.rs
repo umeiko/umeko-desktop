@@ -197,69 +197,181 @@ fn pdf_keyword(bytes: &[u8], offset: usize, keyword: &[u8]) -> bool {
         && (offset + keyword.len() == bytes.len() || pdf_delimiter(bytes[offset + keyword.len()]))
 }
 
-fn pdf_outside_streams(bytes: &[u8]) -> Vec<u8> {
-    // `/Encrypt` in compressed page text is data, not an encryption dictionary.
-    // Remove stream bodies before looking for PDF name tokens.
-    let mut outside = Vec::with_capacity(bytes.len());
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if pdf_keyword(bytes, pos, b"stream") {
-            outside.extend_from_slice(b"stream");
-            if let Some(end) = bytes[pos + 6..]
-                .windows(9)
-                .position(|window| window == b"endstream")
-            {
-                pos += 6 + end + 9;
-                continue;
-            }
-            break;
+#[derive(Clone, Copy)]
+enum PdfTokenKind {
+    Other,
+    DictionaryEnd,
+    Stream,
+}
+
+fn pdf_is_whitespace(byte: u8) -> bool {
+    matches!(byte, 0 | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+fn pdf_skip_layout(bytes: &[u8], mut pos: usize) -> usize {
+    loop {
+        while pos < bytes.len() && pdf_is_whitespace(bytes[pos]) {
+            pos += 1;
         }
-        outside.push(bytes[pos]);
+        if bytes.get(pos) != Some(&b'%') {
+            return pos;
+        }
+        while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
+            pos += 1;
+        }
+    }
+}
+
+fn pdf_skip_literal(bytes: &[u8], mut pos: usize) -> usize {
+    let mut depth = 1u32;
+    pos += 1;
+    while pos < bytes.len() && depth != 0 {
+        if bytes[pos] == b'\\' {
+            pos = pos.saturating_add(2);
+            continue;
+        }
+        depth = match bytes[pos] {
+            b'(' => depth.saturating_add(1),
+            b')' => depth.saturating_sub(1),
+            _ => depth,
+        };
         pos += 1;
     }
+    pos
+}
+
+fn pdf_skip_hex(bytes: &[u8], mut pos: usize) -> usize {
+    pos += 1;
+    while pos < bytes.len() && bytes[pos] != b'>' {
+        pos += 1;
+    }
+    pos.saturating_add(1)
+}
+
+fn pdf_next_token(bytes: &[u8], mut pos: usize) -> Option<(usize, usize, PdfTokenKind)> {
+    pos = pdf_skip_layout(bytes, pos);
+    if pos >= bytes.len() {
+        return None;
+    }
+    let start = pos;
+    if bytes[pos] == b'(' {
+        return Some((start, pdf_skip_literal(bytes, pos), PdfTokenKind::Other));
+    }
+    if bytes[pos] == b'<' && bytes.get(pos + 1) != Some(&b'<') {
+        return Some((start, pdf_skip_hex(bytes, pos), PdfTokenKind::Other));
+    }
+    if bytes[pos..].starts_with(b"<<") {
+        return Some((start, pos + 2, PdfTokenKind::Other));
+    }
+    if bytes[pos..].starts_with(b">>") {
+        return Some((start, pos + 2, PdfTokenKind::DictionaryEnd));
+    }
+    if pdf_delimiter(bytes[pos]) {
+        return Some((start, pos + 1, PdfTokenKind::Other));
+    }
+    while pos < bytes.len() && !pdf_delimiter(bytes[pos]) {
+        pos += 1;
+    }
+    let kind = if &bytes[start..pos] == b"stream" {
+        PdfTokenKind::Stream
+    } else {
+        PdfTokenKind::Other
+    };
+    Some((start, pos, kind))
+}
+
+fn pdf_stream_payload_start(bytes: &[u8], token_end: usize) -> Option<usize> {
+    if bytes[token_end..].starts_with(b"\r\n") {
+        Some(token_end + 2)
+    } else if bytes[token_end..].starts_with(b"\r") || bytes[token_end..].starts_with(b"\n") {
+        Some(token_end + 1)
+    } else {
+        None
+    }
+}
+
+fn pdf_dictionary_before_stream(bytes: &[u8], stream_start: usize) -> &[u8] {
+    let object_start = bytes[..stream_start]
+        .windows(3)
+        .rposition(|window| window == b"obj")
+        .map_or(0, |offset| offset + 3);
+    &bytes[object_start..stream_start]
+}
+
+fn pdf_stream_length(dictionary: &[u8]) -> Option<usize> {
+    let offset = dictionary
+        .windows(7)
+        .position(|window| window == b"/Length")?;
+    let mut pos = pdf_skip_layout(dictionary, offset + 7);
+    let start = pos;
+    while pos < dictionary.len() && dictionary[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    (pos > start)
+        .then(|| std::str::from_utf8(&dictionary[start..pos]).ok()?.parse().ok())
+        .flatten()
+}
+
+fn pdf_find_endstream(bytes: &[u8], payload_start: usize, length: Option<usize>) -> Option<usize> {
+    if let Some(length) = length {
+        let payload_end = payload_start.checked_add(length)?;
+        let marker = pdf_skip_layout(bytes, payload_end);
+        if pdf_keyword(bytes, marker, b"endstream") {
+            return Some(payload_end);
+        }
+    }
+    bytes[payload_start..]
+        .windows(9)
+        .position(|window| window == b"endstream")
+        .map(|offset| payload_start + offset)
+}
+
+fn pdf_stream_ranges(bytes: &[u8]) -> Vec<(usize, usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    let mut previous_dictionary_end = false;
+    while let Some((start, end, kind)) = pdf_next_token(bytes, pos) {
+        pos = end;
+        if matches!(kind, PdfTokenKind::Stream)
+            && previous_dictionary_end
+            && let Some(payload_start) = pdf_stream_payload_start(bytes, end)
+        {
+            let dictionary = pdf_dictionary_before_stream(bytes, start);
+            let Some(payload_end) = pdf_find_endstream(bytes, payload_start, pdf_stream_length(dictionary))
+            else {
+                break;
+            };
+            ranges.push((start, payload_start, payload_end));
+            pos = payload_end + 9;
+            previous_dictionary_end = false;
+            continue;
+        }
+        previous_dictionary_end = matches!(kind, PdfTokenKind::DictionaryEnd);
+    }
+    ranges
+}
+
+fn pdf_outside_streams(bytes: &[u8]) -> Vec<u8> {
+    // Remove only streams whose marker has a preceding `>>` dictionary
+    // terminator and a PDF line ending. Text such as `(revenue stream)` is a
+    // literal token and therefore remains visible to the lexer.
+    let mut outside = Vec::with_capacity(bytes.len());
+    let mut cursor = 0;
+    for (_, payload_start, payload_end) in pdf_stream_ranges(bytes) {
+        outside.extend_from_slice(&bytes[cursor..payload_start]);
+        cursor = payload_end;
+    }
+    outside.extend_from_slice(&bytes[cursor..]);
     outside
 }
 
 fn pdf_has_token(bytes: &[u8], token: &[u8]) -> bool {
     let mut pos = 0;
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'%' => {
-                // Comments may contain arbitrary text that looks like a name.
-                while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
-                    pos += 1;
-                }
-            }
-            b'(' => {
-                // Literal strings can contain escaped and nested parentheses.
-                let mut depth = 1u32;
-                pos += 1;
-                while pos < bytes.len() && depth != 0 {
-                    if bytes[pos] == b'\\' {
-                        pos = pos.saturating_add(2);
-                    } else {
-                        depth = match bytes[pos] {
-                            b'(' => depth.saturating_add(1),
-                            b')' => depth.saturating_sub(1),
-                            _ => depth,
-                        };
-                        pos += 1;
-                    }
-                }
-            }
-            b'<' if bytes.get(pos + 1) != Some(&b'<')
-                && bytes.get(pos.wrapping_sub(1)) != Some(&b'<') =>
-            {
-                // Hex strings are data, even when they decode to `/Encrypt`.
-                pos += 1;
-                while pos < bytes.len() && bytes[pos] != b'>' {
-                    pos += 1;
-                }
-                pos = pos.saturating_add(1);
-            }
-            _ if pdf_keyword(bytes, pos, token) => return true,
-            _ => pos += 1,
+    while let Some((start, end, _)) = pdf_next_token(bytes, pos) {
+        if pdf_keyword(bytes, start, token) {
+            return true;
         }
+        pos = end;
     }
     false
 }
@@ -267,37 +379,13 @@ fn pdf_has_token(bytes: &[u8], token: &[u8]) -> bool {
 fn pdf_objstm_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
     use flate2::read::ZlibDecoder;
     let mut streams = Vec::new();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if !pdf_keyword(bytes, pos, b"stream") {
-            pos += 1;
-            continue;
-        }
-        let dictionary_start = bytes[..pos]
-            .windows(3)
-            .rposition(|window| window == b"obj")
-            .map_or(0, |offset| offset + 3);
-        let dictionary = &bytes[dictionary_start..pos];
+    for (stream_start, payload_start, payload_end) in pdf_stream_ranges(bytes) {
+        let dictionary = pdf_dictionary_before_stream(bytes, stream_start);
         let is_objstm = pdf_has_token(dictionary, b"/Type")
             && dictionary.windows(7).any(|window| window == b"/ObjStm")
             && dictionary
                 .windows(12)
                 .any(|window| window == b"/FlateDecode");
-        let mut payload_start = pos + 6;
-        if bytes[payload_start..].starts_with(b"\r\n") {
-            payload_start += 2;
-        } else if bytes[payload_start..].starts_with(b"\r")
-            || bytes[payload_start..].starts_with(b"\n")
-        {
-            payload_start += 1;
-        }
-        let Some(relative_end) = bytes[payload_start..]
-            .windows(9)
-            .position(|window| window == b"endstream")
-        else {
-            break;
-        };
-        let payload_end = payload_start + relative_end;
         if is_objstm && payload_end.saturating_sub(payload_start) <= MAX_PDF_OBJSTM_BYTES as usize {
             let payload = &bytes[payload_start..payload_end];
             let mut decoder = ZlibDecoder::new(std::io::Cursor::new(payload));
@@ -311,7 +399,6 @@ fn pdf_objstm_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
                 streams.push(decoded);
             }
         }
-        pos = payload_end + 9;
     }
     streams
 }
@@ -1385,6 +1472,30 @@ mod tests {
         let locked = dir.path().join("objstm.pdf");
         fs::write(&locked, objstm)?;
         let request = check_request(dir.path(), "document-check", "", vec![locked]);
+        assert_eq!(
+            document_check(&request).unwrap_err().to_string(),
+            DOCUMENT_ENCRYPTED
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_lexer_keeps_literal_stream_text_and_finds_trailer_encrypt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let valid = dir.path().join("title.pdf");
+        fs::write(
+            &valid,
+            b"%PDF-1.7\n1 0 obj\n<< /Title (Quarterly revenue stream) >>\nendobj\n%%EOF",
+        )?;
+        let request = check_request(dir.path(), "document-check", "", vec![valid]);
+        assert_eq!(document_check(&request)?["ok"], true);
+
+        let encrypted = dir.path().join("encrypted-title.pdf");
+        fs::write(
+            &encrypted,
+            b"%PDF-1.7\n1 0 obj\n<< /Title (revenue stream) >>\nendobj\ntrailer\n<< /Encrypt 3 0 R >>\n%%EOF",
+        )?;
+        let request = check_request(dir.path(), "document-check", "", vec![encrypted]);
         assert_eq!(
             document_check(&request).unwrap_err().to_string(),
             DOCUMENT_ENCRYPTED

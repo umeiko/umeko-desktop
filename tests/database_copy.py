@@ -37,7 +37,7 @@ class DatabaseTranslations(unittest.TestCase):
         self.assertIn('"启动失败": "Startup failed"', english)
         keys = set(keys)
         missing = []
-        for path in [ROOT / "app/database.py", ROOT / "app/database_sources.py", ROOT / "app/local_capabilities.py",
+        for path in [ROOT / "app/database.py", ROOT / "app/database_sources.py", ROOT / "app/database_knowledge.py", ROOT / "app/local_capabilities.py",
                      *QML.glob("Database*.qml"), QML / "DesktopPluginMenu.qml",
                      QML / "LocalCapabilitiesDialog.qml", ROOT / "umeko-plugins/database/manifest.json",
                      ROOT / "native/local-capabilities/src/main.rs",
@@ -90,3 +90,7 @@ class DatabaseTranslations(unittest.TestCase):
             "请等待当前回答完成后，再发送包含参考文档的消息。", "仅显示表或字段说明",
         )
         self.assertEqual([key for key in phase2 if keys.count(key) != 1], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

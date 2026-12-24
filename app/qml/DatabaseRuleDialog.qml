@@ -21,6 +21,8 @@ PidPopup {
     palette.button: Theme.surface
     palette.buttonText: Theme.ink
     palette.placeholderText: Theme.muted
+    palette.highlight: Theme.accent
+    palette.highlightedText: Theme.bg
 
     function selectScope(kind, key, selected) {
         scope = kind

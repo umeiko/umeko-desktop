@@ -8,6 +8,7 @@ read-only URI and never call ``ensure``.
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import base64
 from .model_groups import GROUP_MODEL
@@ -61,7 +62,15 @@ class KnowledgeOperations(QObject):
             return QUrl(value).toLocalFile()
         return value
 
+    def _knowledge_workspace(self, record=None):
+        """Snapshot workspace paths on the Qt thread before worker submission."""
+        record = record or self._current()
+        workdir = Path(getattr(record, "workspace", "") or self.b.store.default_workspace).resolve()
+        return workdir, self.scope_id(workdir)
+
     def _knowledge_preflight(self, action, path, *, kind=None):
+        if self.b.store.data.get("agent", {}).get("safeMode"):
+            raise ValueError("安全模式下数据库暂停使用。关闭安全模式后即可继续。")
         self._engine_paths()
         paths = [self._local_path(path)]
         kwargs = dict(path=str(self.daemon.home), paths=paths)
@@ -70,7 +79,10 @@ class KnowledgeOperations(QObject):
         # LocalCapabilities performs this check without starting the engine.
         self.manager._request(self.manager._root, action, **kwargs)
 
-    def _admin_work(self, scope, key, method, path, body=None, timeout=30, headers=None):
+    def _admin_work(self, scope, key, method, path, body=None, timeout=30, headers=None,
+                    workdir=None, workspace=None):
+        if self.b.store.data.get("agent", {}).get("safeMode"):
+            raise ValueError("安全模式下数据库暂停使用。关闭安全模式后即可继续。")
         # Owner-scoped admin endpoints authenticate with the daemon token.
         # A chat registration would overwrite an in-flight session's read scopes.
         self.daemon.ensure(*self._engine_paths())
@@ -80,11 +92,33 @@ class KnowledgeOperations(QObject):
                      self.supportsKnowledgePreview if "/knowledge/" in path else self.supportsKnowledge)
         if not supported:
             raise ValueError("当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。")
-        return self.daemon.request(method, path, body, timeout=timeout, headers=headers)
+        temporary = False
+        generation = None
+        if scope == "session" and key not in self.daemon.active_tokens:
+            # Callers snapshot the active record before submitting work.  The
+            # fallback deliberately uses the stable store default and never
+            # reads QObject/session state from this worker thread.
+            if workdir is None:
+                workdir = Path(self.b.store.default_workspace).resolve()
+            if workspace is None:
+                workspace = self.scope_id(workdir)
+            generation = "admin-" + uuid4().hex
+            token = secrets.token_urlsafe(32)
+            exports = Path(workdir) / "exports" / key
+            scopes = [dict(id="global", kind="global"), dict(id=workspace, kind="project")]
+            self.daemon.register(key, (generation, token, exports, scopes))
+            temporary = True
+        try:
+            return self.daemon.request(method, path, body, timeout=timeout, headers=headers)
+        finally:
+            if temporary:
+                self.daemon.revoke(key, generation)
 
-    def _knowledge_done(self, scope, key, result, error, after=None):
-        self._start_end(error)
+    def _knowledge_done(self, scope, key, result, error, after=None, error_after=None):
+        self._start_end(error if not self.daemon.live() else None)
         if error:
+            if error_after:
+                error_after(error)
             self.b.toast.emit(str(error))
             return
         self._refresh_knowledge(scope, key)
@@ -239,11 +273,14 @@ class KnowledgeOperations(QObject):
         return [r for r in rows if not source_id or r.get("logical_source_id") == source_id]
 
     # ---- synchronous document admin operations ---------------------------
-    def _start_admin_async(self, scope, key, method, path, body, timeout=30, headers=None, after=None):
+    def _start_admin_async(self, scope, key, method, path, body, timeout=30, headers=None,
+                           after=None, error_after=None):
+        workdir, workspace = self._knowledge_workspace()
         self._start_begin()
         def work():
-            return self._admin_work(scope, key, method, path, body, timeout, headers)
-        self._submit(work, lambda result, error: self._knowledge_done(scope, key, result, error, after))
+            return self._admin_work(scope, key, method, path, body, timeout, headers,
+                                    workdir=workdir, workspace=workspace)
+        self._submit(work, lambda result, error: self._knowledge_done(scope, key, result, error, after, error_after))
 
     @Slot(str, str, str)
     @Slot(str, str, str, str)
@@ -346,6 +383,11 @@ class KnowledgeOperations(QObject):
         model, provider = getattr(record, "model", ""), getattr(record, "provider", "")
         if not model or (not provider and model != GROUP_MODEL):
             return {}, None
+        if model != GROUP_MODEL:
+            try:
+                self.b.gateway.resolve(model, provider)
+            except (KeyError, ValueError):
+                return {}, None
         server = self.b.private_server
         grant = "preview-" + uuid4().hex
         token = server.data_grants.issue(grant, provider, model)
@@ -368,6 +410,7 @@ class KnowledgeOperations(QObject):
             path = self._local_path(path)
             self._knowledge_preflight("rule-check", path, kind=kind)
             key = self._knowledge_key(scope, scope_id, create=True)
+            workdir, workspace = self._knowledge_workspace()
             body = {"kind": str(kind), "path": path}
             if logicalSourceId:
                 body["logical_source_id"] = str(logicalSourceId)
@@ -375,7 +418,8 @@ class KnowledgeOperations(QObject):
                 body["force_model_conversion"] = True
             token = uuid4().hex
             self._preview_tokens[token] = dict(scope=scope, key=key, kind=str(kind), grant=None,
-                                               preview_id=None, cancelled=False)
+                                               preview_id=None, cancelled=False, workdir=workdir,
+                                               workspace=workspace)
             self._knowledge_preview = dict(visible=True, kind=str(kind), scope=str(scope), scope_id=key, logical_source_id=logicalSourceId,
                                            path=path, forceModelConversion=bool(forceModelConversion),
                                            status="starting", preview_token=token)
@@ -392,7 +436,8 @@ class KnowledgeOperations(QObject):
             if hasattr(self, "_start_begin"):
                 self._start_begin()
             def work():
-                return self._admin_work(scope, key, "POST", self._knowledge_path(scope, key, "knowledge/convert-preview"), body, 180, headers)
+                return self._admin_work(scope, key, "POST", self._knowledge_path(scope, key, "knowledge/convert-preview"), body, 180, headers,
+                                        workdir=workdir, workspace=workspace)
             epoch = self._daemon_epoch
             def posted(result, error):
                 if token in self._preview_tokens:
@@ -415,7 +460,7 @@ class KnowledgeOperations(QObject):
         if grant:
             self._revoke_preview(grant)
         if hasattr(self, "_start_end"):
-            self._start_end(error)
+            self._start_end(error if not self.daemon.live() else None)
         if error:
             message = self._error_text(error)
             self._knowledge_preview = dict(self._knowledge_preview, status="failed", error=message, visible=True)
@@ -468,7 +513,8 @@ class KnowledgeOperations(QObject):
             return
         scope, key, preview_id = entry["scope"], entry["key"], entry["preview_id"]
         def work():
-            return self._admin_work(scope, key, "GET", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(str(preview_id), safe=""), None, 30)
+            return self._admin_work(scope, key, "GET", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(str(preview_id), safe=""), None, 30,
+                                    workdir=entry.get("workdir"), workspace=entry.get("workspace"))
         def done(result, error):
             if token not in self._preview_tokens:
                 return
@@ -490,6 +536,7 @@ class KnowledgeOperations(QObject):
     @Slot(str, str, str)
     def cancelKnowledgePreview(self, scope, scope_id, preview_id):
         key = self._knowledge_key(scope, scope_id, create=True)
+        workdir, workspace = self._knowledge_workspace()
         target = str(preview_id or "")
         active = None
         for token, entry in tuple(self._preview_tokens.items()):
@@ -506,7 +553,8 @@ class KnowledgeOperations(QObject):
                 self._start_end()
         if target and not target.startswith("request_"):
             def work():
-                return self._admin_work(scope, key, "DELETE", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(target, safe=""), None, 30)
+                return self._admin_work(scope, key, "DELETE", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(target, safe=""), None, 30,
+                                        workdir=workdir, workspace=workspace)
             def done(_result, error):
                 if error:
                     self.b.toast.emit(self._error_text(error))
@@ -524,7 +572,19 @@ class KnowledgeOperations(QObject):
                         raise ValueError("数据库服务请求失败")
             key = self._knowledge_key(scope, scope_id, create=True)
             body = {"commit_id": str(commitId or self._knowledge_preview.get("commit_id") or uuid4()), "items": list(items or [])}
-            self._start_admin_async(scope, key, "POST", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(str(preview_id), safe="") + "/commit", body, 180)
+            def committed(_result):
+                self._knowledge_preview = dict(self._knowledge_preview, status="committed",
+                                               visible=False, submitting=False)
+                self.knowledgePreviewChanged.emit()
+            def failed(error):
+                self._knowledge_preview = dict(self._knowledge_preview, status="error",
+                                               error=self._error_text(error), visible=True,
+                                               submitting=False)
+                self.knowledgePreviewChanged.emit()
+            self._knowledge_preview = dict(self._knowledge_preview, submitting=True)
+            self.knowledgePreviewChanged.emit()
+            self._start_admin_async(scope, key, "POST", self._knowledge_path(scope, key, "knowledge/previews") + "/" + quote(str(preview_id), safe="") + "/commit", body, 180,
+                                    after=committed, error_after=failed)
         except (ValueError, OSError, RuntimeError) as exc:
             self.b.toast.emit(str(exc))
 

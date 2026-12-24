@@ -3590,6 +3590,5 @@ var strings = {
   "导入预览已过期，请重新选择文件生成预览。": "This import preview has expired. Select the file again to generate a new preview.",
   "部分字段在当前数据表中未找到，已保留记录但暂不生效。": "Some columns were not found in the current table; saved for reference but inactive.",
   "请等待当前回答完成后，再发送包含参考文档的消息。": "Wait for the current response to finish before sending a message with Database reference documents.",
-  "仅显示表或字段说明": "Column descriptions",
-  "业务知识类型无效，请重新选择导入类型。": "Invalid business knowledge type. Select the import type again."
+  "仅显示表或字段说明": "Column descriptions"
 }

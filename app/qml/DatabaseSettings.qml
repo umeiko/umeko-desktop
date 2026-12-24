@@ -15,7 +15,8 @@ Item {
     readonly property bool phase2Writable: supportsDocuments && !db?.engineVersionMismatch
     property bool reopened: false
     readonly property bool guideExpanded: reopened || !(db?.guideDismissed || db?.firstQuerySucceeded)
-    readonly property int persistentSourceCount: globalSources.rows.length + projectSources.rows.length
+    readonly property int persistentSourceCount: globalSources.rows.length + globalSources.documentRows.length + globalSources.ruleRows.length
+                                                 + projectSources.rows.length + projectSources.documentRows.length + projectSources.ruleRows.length
     property string projectId: db?.workspaceScopeId || ""
     readonly property var projects: db?.projects || []
     function selectProject() {
@@ -58,7 +59,7 @@ Item {
         ContextAction { objectName: "databaseImportDescription"; text: I18n.t("导入表字段说明"); enabled: root.db.supportsKnowledgePreview && root.phase2Writable; onTriggered: descriptionPicker.open() }
     }
     DatabaseRuleDialog { id: ruleDialog; manager: root.db }
-    DatabasePreviewDialog { id: previewDialog; manager: root.db; hostScope: "settings" }
+    DatabasePreviewDialog { id: previewDialog; manager: root.db; hostActive: root.visible }
     FileDialog {
         id: zipPicker
         title: I18n.t("从本地文件导入…")

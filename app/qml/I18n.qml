@@ -46,7 +46,7 @@ QtObject {
         const petInstall = text.match(/^正在安装 ([a-z][a-z0-9-]{0,47})…$/)
         if (petInstall) return English.strings["正在安装 %1…"].arg(petInstall[1])
         if (Object.prototype.hasOwnProperty.call(English.strings, text)) return English.strings[text]
-        const preflight = text.match(/^(.+?)：(数据库支持 .+|数据库参考文档支持 .+|业务规则支持导入 .+|字段说明支持导入 .+|这个表格.+|这个文档文件.+|该文档.+|该 PDF.+|这个文件.+|安全模式下数据库.+|数据库的数据或组件文件夹路径太长.+|本地组件库正在迁移或清理，请稍后再试。)$/)
+        const preflight = text.match(/^(.+?)：(数据库支持 .+|数据库引擎已更新.+|当前本地数据引擎版本较旧.+|磁盘空间不足.+|数据库服务请求失败|数据库参考文档支持 .+|业务规则支持导入 .+|字段说明支持导入 .+|这个表格.+|这个文档文件.+|该文档.+|该 PDF.+|这个文件.+|安全模式下数据库.+|数据库的数据或组件文件夹路径太长.+|本地组件库正在迁移或清理，请稍后再试。)$/)
         if (preflight) return preflight[1] + ": " + t(preflight[2])
         const assetError = text.match(/^(.+ \/ [A-Za-z ]+ \()(.*\))$/)
         if (assetError && Object.prototype.hasOwnProperty.call(English.strings, assetError[1]))
