@@ -583,7 +583,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._voice_input = VoiceInputController(self)
         from .voice_cloning import VoiceCloning
         self._voice_cloning = VoiceCloning(self)
-        self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
         self._completion_sound_importing = False
@@ -702,6 +701,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .cowork import Cowork
         self._cowork = Cowork(self)
         self._local_occupancy = None
+        self._voice_input.stateChanged.connect(self._local_activity_changed)
         for source in (self._database, self._quote_mem, self._voice_cloning, self._cowork.study):
             source.changed.connect(self._local_activity_changed)
         self._voice_cloning.changed.connect(self._provider_plugins._drain_pending_refresh)
@@ -1038,7 +1038,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def _local_activity_changed(self):
         from .quotemem_service import SERVICE, ENGINE, WEIGHTS
-        snapshot = (self._database.building,
+        snapshot = (self._database.building, self._voice_input.active_provider,
                     *(self._quote_mem.occupancy_reason(key) for key in (SERVICE, ENGINE, WEIGHTS)),
                     *(self._voice_cloning.occupies(key) for key in ('speech-output', 'speech-qwen3')),
                     *(self._cowork.study.occupies(key) for key in ('presentation-video', 'pdf-translate')))

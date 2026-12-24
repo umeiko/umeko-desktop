@@ -332,6 +332,14 @@ class LocalCapabilityOccupancyTests(unittest.TestCase):
         del other['credentials']['engine_path']
         self.assertEqual(self.blocker('remove', 'asr-engine')['reason'], 'voice_input_running')
 
+    def test_cloud_voice_input_does_not_occupy_local_asr(self):
+        voice = self.host.voiceInput
+        voice.active = True
+        voice.active_provider = "cloud-asr"
+        self.assertFalse(self.blocker("remove", "asr-engine")["blocked"])
+        voice.active_provider = "asr"
+        self.assertEqual(self.blocker("remove", "asr-engine")["reason"], "voice_input_running")
+
     def test_target_account_states(self):
         for state, expected in [('running', 'image_running'), ('managing', 'provider_managing'),
                                 ('stopping', 'provider_stopping'), ('loaded', '')]:

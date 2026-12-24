@@ -388,9 +388,26 @@ class LocalCapabilities(QObject):
 
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
-        plugins.packageActivityChanged.connect(self.activityChanged)
+        plugins.packageActivityChanged.connect(self.notify_provider_activity)
         plugins.finished.connect(self._provider_finished)
         plugins.finished.connect(lambda *_: self.refreshRequested.emit())
+
+    @Slot()
+    def notify_provider_activity(self):
+        # Chat updates also signal packageActivityChanged. Only invalidate
+        # QML when the scope or state of a protected resource changes.
+        from .database import data_occupancy
+        if not hasattr(self.b, '_pool') or not hasattr(self.b, '_voice_input'):
+            return
+        accounts = tuple(dict.fromkeys(key for cap in PROVIDERS
+                                       for key in self._affected(cap, operation='installProvider')))
+        signature = (self._tasks(), self.b._models_busy(),
+                     data_occupancy(self.b._pool, self.b.database),
+                     tuple((key, self._activity(key), bool(self.b.providerPlugins._account_in_use(key)))
+                           for key in accounts))
+        if signature != getattr(self, '_provider_signature', None):
+            self._provider_signature = signature
+            self.activityChanged.emit()
 
     def _managed_accounts(self):
         accounts = {}
@@ -515,9 +532,10 @@ class LocalCapabilities(QObject):
         capability = self._capability(identifier)
         asset = identifier if identifier != capability else ''
 
-        def result(reason='', can_stop=False):
+        def result(reason='', stop_account=''):
             return dict(blocked=bool(reason and reason != 'webview_loaded'), reason=reason,
-                        message=MESSAGES.get(reason, ''), capability=capability, assetId=asset, canStop=can_stop)
+                        message=MESSAGES.get(reason, ''), capability=capability, assetId=asset,
+                        canStop=bool(stop_account), stopAccount=stop_account)
 
         if operation in ('moveRoot', 'setRoot'):
             for key in PACKAGES:
@@ -536,15 +554,15 @@ class LocalCapabilities(QObject):
         if reason := self._reason(capability, asset, operation):
             return result(reason)
         voice = getattr(self.b, 'voiceInput', None)
-        if capability == 'speech-input' and getattr(voice, 'active', False):
-            return result('voice_input_running', getattr(voice, 'active_provider', '') in self._affected(capability))
         if capability in ('speech-output', 'speech-qwen3'):
             cloning = getattr(self.b, 'voiceCloning', None)
             if cloning and (reason := cloning.occupancy_reason(capability, asset or None)):
                 return result(reason)
         for account in self._affected(capability, asset or None, operation):
-            if getattr(voice, 'active_provider', '') == account:
-                return result('voice_input_running', True)
+            # VoiceInput sets the frozen id before becoming active and
+            # returns an empty id outside the recording/transcription session.
+            if getattr(voice, 'active_provider', '') == account and getattr(voice, 'active', True):
+                return result('voice_input_running', account)
             state = self.b.providerPlugins.local_activity(account)
             if state == 'managing':
                 return result('provider_managing')
@@ -553,7 +571,7 @@ class LocalCapabilities(QObject):
             if state == 'running':
                 reason = {'speech': 'speech_running', 'image': 'image_running',
                           'transcription': 'voice_input_running'}[PROVIDERS[capability].kind]
-                return result(reason, True)
+                return result(reason, account)
             if self.b.providerPlugins._account_in_use(account):
                 return result('provider_running')
         return result()
@@ -573,9 +591,8 @@ class LocalCapabilities(QObject):
         for op in ('moveRoot', 'setRoot'):
             operations[op] = self.operation_blocker(op)
         return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
-                'tasks': self._tasks(), 'dataQaBusy': packages['data-qa']['blocked'],
-                'assetBlockers': assets, 'packageBlockers': packages, 'operationBlockers': operations,
-                'modelsBusy': self.b._models_busy()}
+                'tasks': self._tasks(),
+                'assetBlockers': assets, 'packageBlockers': packages, 'operationBlockers': operations}
 
     def _interrupt(self, identifiers):
         if self.b.voiceInput.active_provider in identifiers:
