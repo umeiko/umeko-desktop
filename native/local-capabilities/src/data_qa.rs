@@ -55,6 +55,9 @@ pub fn expanded(path: &Path) -> Result<u64> {
 }
 
 const INVALID: &str = "这个表格文件已损坏或无法读取，请检查文件后重试。";
+const TABLE_FORMAT: &str = "数据库支持 .xlsx、.xls 和 .csv 文件。";
+const ENCRYPTED: &str = "这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。";
+const EMPTY_TABLE: &str = "这个文件是空的，没有可学习的表格数据。";
 
 fn table(path: &Path) -> Result<()> {
     inspect_table(path).map_err(|err| {
@@ -72,8 +75,8 @@ fn inspect_table(path: &Path) -> Result<()> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "csv" | "xlsx") {
-        bail!("Database 支持 .xlsx 和 .csv 文件。.xls 等其他格式请先在 Excel 里另存为 .xlsx。")
+    if !matches!(ext.as_str(), "csv" | "xlsx" | "xls") {
+        bail!(TABLE_FORMAT)
     }
     let mut file = File::open(path)?;
     // File::read is allowed to return a short read even for a regular file.
@@ -88,7 +91,7 @@ fn inspect_table(path: &Path) -> Result<()> {
         read += n;
     }
     if read == 0 {
-        bail!("这个文件是空的，没有可学习的表格数据。")
+        bail!(EMPTY_TABLE)
     }
     if ext == "csv" {
         use std::io::Seek;
@@ -97,7 +100,7 @@ fn inspect_table(path: &Path) -> Result<()> {
         loop {
             let n = file.read(&mut buf)?;
             if n == 0 {
-                bail!("这个文件是空的，没有可学习的表格数据。")
+                bail!(EMPTY_TABLE)
             }
             if buf[..n]
                 .strip_prefix(b"\xef\xbb\xbf")
@@ -109,18 +112,21 @@ fn inspect_table(path: &Path) -> Result<()> {
             }
         }
     }
+    if ext == "xls" {
+        let bytes = fs::read(path).map_err(|_| anyhow!(INVALID))?;
+        return inspect_xls(&bytes);
+    }
     if head == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
-        bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
+        bail!(ENCRYPTED)
     }
     use std::io::Seek;
     file.rewind()?;
-    let mut book = zip::ZipArchive::new(file).map_err(|_| {
-        anyhow!("这个表格文件已损坏或无法读取，请检查文件后重试。")
-    })?;
+    let mut book = zip::ZipArchive::new(file)
+        .map_err(|_| anyhow!("这个表格文件已损坏或无法读取，请检查文件后重试。"))?;
     for i in 0..book.len() {
         let entry = book.by_index_raw(i)?;
         if entry.encrypted() {
-            bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
+            bail!(ENCRYPTED)
         }
     }
     if book.file_names().any(|name| {
@@ -129,13 +135,13 @@ fn inspect_table(path: &Path) -> Result<()> {
             || name.eq_ignore_ascii_case("xl/EncryptedPackage")
             || name.eq_ignore_ascii_case("xl/EncryptionInfo")
     }) {
-        bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
+        bail!(ENCRYPTED)
     }
     if !book
         .file_names()
         .any(|name| name.eq_ignore_ascii_case("xl/workbook.xml"))
     {
-        bail!("这个表格文件已损坏或无法读取，请检查文件后重试。")
+        bail!(INVALID)
     }
     for i in 0..book.len() {
         let name = book.by_index_raw(i)?.name().to_ascii_lowercase();
@@ -170,7 +176,349 @@ fn inspect_table(path: &Path) -> Result<()> {
                 .collect();
         }
     }
-    bail!("这个文件是空的，没有可学习的表格数据。")
+    bail!(EMPTY_TABLE)
+}
+
+const OLE_MAGIC: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const FREESECT: u32 = 0xffff_ffff;
+const ENDOFCHAIN: u32 = 0xffff_fffe;
+#[cfg(test)]
+const FATSECT: u32 = 0xffff_fffd;
+
+fn u16at(bytes: &[u8], offset: usize) -> Option<u16> {
+    bytes
+        .get(offset..offset.checked_add(2)?)
+        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+}
+
+fn u32at(bytes: &[u8], offset: usize) -> Option<u32> {
+    bytes
+        .get(offset..offset.checked_add(4)?)
+        .map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+}
+
+fn u64at(bytes: &[u8], offset: usize) -> Option<u64> {
+    let value = bytes.get(offset..offset.checked_add(8)?)?;
+    Some(u64::from_le_bytes(value.try_into().ok()?))
+}
+
+fn ole_sector(bytes: &[u8], sector: u32, size: usize) -> Option<&[u8]> {
+    let start = (sector as usize).checked_add(1)?.checked_mul(size)?;
+    bytes.get(start..start.checked_add(size)?)
+}
+
+fn ole_chain(start: u32, links: &[u32], max: usize) -> Option<Vec<u32>> {
+    if start == ENDOFCHAIN || start == FREESECT {
+        return Some(Vec::new());
+    }
+    let mut chain = Vec::new();
+    let mut current = start;
+    let mut seen = std::collections::BTreeSet::new();
+    while current != ENDOFCHAIN {
+        if current == FREESECT || !seen.insert(current) || chain.len() >= max {
+            return None;
+        }
+        let index = current as usize;
+        if index >= links.len() {
+            return None;
+        }
+        chain.push(current);
+        current = links[index];
+    }
+    Some(chain)
+}
+
+fn collect_sectors(bytes: &[u8], chain: &[u32], size: usize) -> Option<Vec<u8>> {
+    let mut result = Vec::with_capacity(chain.len().checked_mul(size)?);
+    for sector in chain {
+        result.extend_from_slice(ole_sector(bytes, *sector, size)?);
+    }
+    Some(result)
+}
+
+fn parse_ole_xls(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.len() < 512 || bytes[..8] != OLE_MAGIC {
+        bail!(INVALID)
+    }
+    let major = u16at(bytes, 26).ok_or_else(|| anyhow!(INVALID))?;
+    let sector_shift = u16at(bytes, 30).ok_or_else(|| anyhow!(INVALID))?;
+    let mini_shift = u16at(bytes, 32).ok_or_else(|| anyhow!(INVALID))?;
+    let sector_size = match (major, sector_shift) {
+        (3, 9) => 512usize,
+        (4, 12) => 4096usize,
+        _ => bail!(INVALID),
+    };
+    if mini_shift != 6 || u16at(bytes, 28) != Some(0xfffe) {
+        bail!(INVALID)
+    }
+    if bytes.len() < sector_size || !bytes.len().is_multiple_of(sector_size) {
+        bail!(INVALID)
+    }
+    let sector_count = (bytes.len() / sector_size).saturating_sub(1);
+    let num_fat = u32at(bytes, 44).ok_or_else(|| anyhow!(INVALID))? as usize;
+    if num_fat == 0 || num_fat > sector_count {
+        bail!(INVALID)
+    }
+    let first_difat = u32at(bytes, 68).ok_or_else(|| anyhow!(INVALID))?;
+    let num_difat = u32at(bytes, 72).ok_or_else(|| anyhow!(INVALID))? as usize;
+    let mut fat_ids = Vec::new();
+    for i in 0..109usize {
+        let id = u32at(bytes, 76 + i * 4).ok_or_else(|| anyhow!(INVALID))?;
+        if id != FREESECT {
+            fat_ids.push(id);
+        }
+    }
+    let mut difat = first_difat;
+    let mut seen_difat = std::collections::BTreeSet::new();
+    for _ in 0..num_difat {
+        if difat == ENDOFCHAIN || difat == FREESECT || !seen_difat.insert(difat) {
+            bail!(INVALID)
+        }
+        let sector = ole_sector(bytes, difat, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+        let entries = sector_size / 4 - 1;
+        for i in 0..entries {
+            let id = u32at(sector, i * 4).ok_or_else(|| anyhow!(INVALID))?;
+            if id != FREESECT {
+                fat_ids.push(id);
+            }
+        }
+        difat = u32at(sector, entries * 4).ok_or_else(|| anyhow!(INVALID))?;
+    }
+    if difat != ENDOFCHAIN {
+        bail!(INVALID)
+    }
+    fat_ids.truncate(num_fat);
+    if fat_ids.len() != num_fat
+        || fat_ids.iter().any(|id| *id as usize >= sector_count)
+        || fat_ids
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != fat_ids.len()
+    {
+        bail!(INVALID)
+    }
+    let mut fat = Vec::with_capacity(num_fat * (sector_size / 4));
+    for id in fat_ids {
+        let sector = ole_sector(bytes, id, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+        for i in 0..sector_size / 4 {
+            fat.push(u32at(sector, i * 4).ok_or_else(|| anyhow!(INVALID))?);
+        }
+    }
+    let first_dir = u32at(bytes, 48).ok_or_else(|| anyhow!(INVALID))?;
+    let dir_chain = ole_chain(first_dir, &fat, sector_count + 1).ok_or_else(|| anyhow!(INVALID))?;
+    let directory =
+        collect_sectors(bytes, &dir_chain, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+    if directory.len() < 128 {
+        bail!(INVALID)
+    }
+    let cutoff = u32at(bytes, 56).ok_or_else(|| anyhow!(INVALID))? as u64;
+    let first_mini_fat = u32at(bytes, 60).ok_or_else(|| anyhow!(INVALID))?;
+    let num_mini_fat = u32at(bytes, 64).ok_or_else(|| anyhow!(INVALID))? as usize;
+    let root_start = u32at(&directory, 116).ok_or_else(|| anyhow!(INVALID))?;
+    let root_size = u64at(&directory, 120).ok_or_else(|| anyhow!(INVALID))?;
+    let mut entries = Vec::new();
+    for chunk in directory.chunks_exact(128) {
+        let name_len = u16at(chunk, 64).ok_or_else(|| anyhow!(INVALID))? as usize;
+        let name = if name_len >= 2 && name_len <= 64 && name_len % 2 == 0 {
+            let units = (name_len - 2) / 2;
+            String::from_utf16(
+                &(0..units)
+                    .map(|i| u16at(chunk, i * 2).unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let kind = chunk[66];
+        let start = u32at(chunk, 116).ok_or_else(|| anyhow!(INVALID))?;
+        let size = u64at(chunk, 120).ok_or_else(|| anyhow!(INVALID))?;
+        entries.push((name, kind, start, size));
+    }
+    if entries.iter().any(|(name, _, _, _)| {
+        name.eq_ignore_ascii_case("EncryptedPackage") || name.eq_ignore_ascii_case("EncryptionInfo")
+    }) {
+        bail!(ENCRYPTED)
+    }
+    let workbook = entries
+        .iter()
+        .find(|(name, kind, _, _)| {
+            *kind == 2
+                && (name.eq_ignore_ascii_case("Workbook") || name.eq_ignore_ascii_case("Book"))
+        })
+        .cloned()
+        .ok_or_else(|| anyhow!(INVALID))?;
+    if workbook.3 > bytes.len() as u64 {
+        bail!(INVALID)
+    }
+    let workbook_data = if workbook.3 < cutoff {
+        if num_mini_fat == 0 || first_mini_fat == ENDOFCHAIN || root_start == ENDOFCHAIN {
+            bail!(INVALID)
+        }
+        let mini_fat_chain =
+            ole_chain(first_mini_fat, &fat, sector_count + 1).ok_or_else(|| anyhow!(INVALID))?;
+        if mini_fat_chain.len() != num_mini_fat {
+            bail!(INVALID)
+        }
+        let mini_fat_bytes =
+            collect_sectors(bytes, &mini_fat_chain, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+        let mini_fat = mini_fat_bytes
+            .chunks_exact(4)
+            .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        let root_chain =
+            ole_chain(root_start, &fat, sector_count + 1).ok_or_else(|| anyhow!(INVALID))?;
+        let mut root_stream =
+            collect_sectors(bytes, &root_chain, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+        if root_size > root_stream.len() as u64 {
+            bail!(INVALID)
+        }
+        root_stream.truncate(root_size as usize);
+        let mut result = Vec::with_capacity(workbook.3 as usize);
+        let mut current = workbook.2;
+        let needed: usize = workbook
+            .3
+            .div_ceil(64)
+            .try_into()
+            .map_err(|_| anyhow!(INVALID))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..needed {
+            if current == ENDOFCHAIN || !seen.insert(current) {
+                bail!(INVALID)
+            }
+            let id = current as usize;
+            let offset = id.checked_mul(64).ok_or_else(|| anyhow!(INVALID))?;
+            result.extend_from_slice(
+                root_stream
+                    .get(offset..offset + 64)
+                    .ok_or_else(|| anyhow!(INVALID))?,
+            );
+            current = *mini_fat.get(id).ok_or_else(|| anyhow!(INVALID))?;
+        }
+        if current != ENDOFCHAIN {
+            bail!(INVALID)
+        }
+        result.truncate(workbook.3 as usize);
+        result
+    } else {
+        let chain =
+            ole_chain(workbook.2, &fat, sector_count + 1).ok_or_else(|| anyhow!(INVALID))?;
+        let mut result =
+            collect_sectors(bytes, &chain, sector_size).ok_or_else(|| anyhow!(INVALID))?;
+        if workbook.3 > result.len() as u64 {
+            bail!(INVALID)
+        }
+        result.truncate(workbook.3 as usize);
+        result
+    };
+    Ok(workbook_data)
+}
+
+fn inspect_biff(workbook: &[u8]) -> Result<()> {
+    let bof_types = [0x0809u16, 0x0409, 0x0209, 0x0009];
+    let cell_records = [
+        0x0203u16, 0x027e, 0x00bd, 0x0204, 0x00fd, 0x00d6, 0x0205, 0x0006,
+    ];
+    let mut offset = 0usize;
+    let mut first = true;
+    let mut found_eof = false;
+    let mut nonempty_sst = false;
+    let mut sheets = Vec::new();
+    while offset < workbook.len() {
+        if workbook.len() - offset < 4 {
+            bail!(INVALID)
+        }
+        let kind = u16at(workbook, offset).ok_or_else(|| anyhow!(INVALID))?;
+        let length = u16at(workbook, offset + 2).ok_or_else(|| anyhow!(INVALID))? as usize;
+        let end = offset
+            .checked_add(4)
+            .and_then(|v| v.checked_add(length))
+            .ok_or_else(|| anyhow!(INVALID))?;
+        if end > workbook.len() {
+            bail!(INVALID)
+        }
+        let payload = &workbook[offset + 4..end];
+        if first {
+            if !bof_types.contains(&kind) {
+                bail!(INVALID)
+            }
+            first = false;
+        }
+        if kind == 0x002f {
+            bail!(ENCRYPTED)
+        }
+        if kind == 0x0085 && payload.len() >= 4 {
+            sheets.push(u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize);
+        }
+        if kind == 0x00fc && payload.len() >= 8 {
+            let total = u32::from_le_bytes(payload[..4].try_into().unwrap());
+            let unique = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+            nonempty_sst |= total != 0 || unique != 0;
+        }
+        if kind == 0x000a {
+            found_eof = true;
+            break;
+        }
+        offset = end;
+    }
+    if first || !found_eof {
+        bail!(INVALID)
+    }
+    if nonempty_sst {
+        return Ok(());
+    }
+    let mut has_cell = false;
+    let mut seen_sheets = std::collections::BTreeSet::new();
+    for start in sheets {
+        if !seen_sheets.insert(start) {
+            continue;
+        }
+        if start >= workbook.len() {
+            bail!(INVALID)
+        }
+        let mut pos = start;
+        let mut first = true;
+        let mut eof = false;
+        while pos < workbook.len() {
+            if workbook.len() - pos < 4 {
+                bail!(INVALID)
+            }
+            let kind = u16at(workbook, pos).ok_or_else(|| anyhow!(INVALID))?;
+            let length = u16at(workbook, pos + 2).ok_or_else(|| anyhow!(INVALID))? as usize;
+            let end = pos
+                .checked_add(4)
+                .and_then(|v| v.checked_add(length))
+                .ok_or_else(|| anyhow!(INVALID))?;
+            if end > workbook.len() {
+                bail!(INVALID)
+            }
+            if first {
+                if !bof_types.contains(&kind) {
+                    bail!(INVALID)
+                }
+                first = false;
+            }
+            if kind == 0x002f {
+                bail!(ENCRYPTED)
+            }
+            has_cell |= cell_records.contains(&kind);
+            pos = end;
+            if kind == 0x000a {
+                eof = true;
+                break;
+            }
+        }
+        if first || !eof {
+            bail!(INVALID)
+        }
+    }
+    if has_cell { Ok(()) } else { bail!(EMPTY_TABLE) }
+}
+
+fn inspect_xls(bytes: &[u8]) -> Result<()> {
+    let workbook = parse_ole_xls(bytes)?;
+    inspect_biff(&workbook)
 }
 
 pub fn preflight(req: &Request) -> Result<Value> {
@@ -194,7 +542,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
         .filter(|a| a.capability == "data-qa")
         .collect();
     if group.len() != 2 || group.iter().any(|a| store.variant(a).is_none()) {
-        bail!("本地 Database 引擎当前仅支持 Windows x64。")
+        bail!("本地数据库引擎当前仅支持 Windows x64。")
     }
     let mut matches = BTreeMap::new();
     for path in &req.paths {
@@ -203,7 +551,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
             .iter()
             .any(|a| store.variant(a).unwrap().1.bytes == bytes)
         {
-            bail!("这个文件不是 Database 需要的组件压缩包，或者版本不对。")
+            bail!("这个文件不是数据库需要的组件压缩包，或者版本不对。")
         }
         let digest = copy_hashed(File::open(path)?, io::sink(), bytes)?;
         let asset = group
@@ -212,7 +560,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
                 let s = store.variant(a).unwrap().1;
                 s.bytes == bytes && s.sha256 == digest.sha256
             })
-            .context("这个文件不是 Database 需要的组件压缩包，或者版本不对。")?;
+            .context("这个文件不是数据库需要的组件压缩包，或者版本不对。")?;
         matches.insert(asset.id.as_str(), path);
     }
     let mut missing = Vec::new();
@@ -236,20 +584,90 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn directory_entry(
+        bytes: &mut [u8],
+        offset: usize,
+        name: &str,
+        kind: u8,
+        start: u32,
+        size: u64,
+    ) {
+        let utf16: Vec<u16> = name.encode_utf16().collect();
+        for (index, unit) in utf16.iter().enumerate() {
+            put_u16(bytes, offset + index * 2, *unit);
+        }
+        put_u16(bytes, offset + utf16.len() * 2, 0);
+        put_u16(bytes, offset + 64, ((utf16.len() + 1) * 2) as u16);
+        bytes[offset + 66] = kind;
+        put_u32(bytes, offset + 116, start);
+        put_u64(bytes, offset + 120, size);
+    }
+
+    fn mini_xls(cell: bool, filepass: bool) -> Vec<u8> {
+        let sector = 512usize;
+        let mut file = vec![0u8; sector * 6];
+        file[..8].copy_from_slice(&OLE_MAGIC);
+        put_u16(&mut file, 26, 3);
+        put_u16(&mut file, 28, 0xfffe);
+        put_u16(&mut file, 30, 9);
+        put_u16(&mut file, 32, 6);
+        put_u32(&mut file, 44, 1);
+        put_u32(&mut file, 48, 1);
+        put_u32(&mut file, 60, 3);
+        put_u32(&mut file, 64, 1);
+        put_u32(&mut file, 56, 4096);
+        put_u32(&mut file, 68, ENDOFCHAIN);
+        for i in 0..109 {
+            put_u32(&mut file, 76 + i * 4, if i == 0 { 0 } else { FREESECT });
+        }
+        let fat = sector;
+        put_u32(&mut file, fat, FATSECT);
+        for i in 1..6 {
+            put_u32(&mut file, fat + i * 4, ENDOFCHAIN);
+        }
+        let directory = sector * 2;
+        directory_entry(&mut file, directory, "Root Entry", 5, 4, 512);
+        let mut records = vec![
+            0x09, 0x08, 4, 0, 6, 0, 5, 0, 0x85, 0, 8, 0, 0x18, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0, 0, 0,
+        ];
+        records.extend_from_slice(&[0x09, 0x08, 4, 0, 6, 0, 0, 0]);
+        if cell {
+            records.extend_from_slice(&[0x03, 0x02, 14, 0]);
+            records.extend_from_slice(&[0; 14]);
+        }
+        if filepass {
+            records.splice(8..8, [0x2f, 0, 0, 0]);
+        }
+        records.extend_from_slice(&[0x0a, 0, 0, 0]);
+        let workbook = sector * 5;
+        file[workbook..workbook + records.len()].copy_from_slice(&records);
+        directory_entry(
+            &mut file,
+            directory + 128,
+            "Workbook",
+            2,
+            0,
+            records.len() as u64,
+        );
+        put_u32(&mut file, sector * 4, ENDOFCHAIN);
+        file
+    }
     #[test]
     fn rejects_empty_password_and_legacy() -> Result<()> {
         let dir = tempfile::tempdir()?;
         for (name, data, reason) in [
-            (
-                "a.xls",
-                b"x".as_slice(),
-                "Database 支持 .xlsx 和 .csv 文件。.xls 等其他格式请先在 Excel 里另存为 .xlsx。",
-            ),
-            (
-                "a.csv",
-                b"  \n",
-                "这个文件是空的，没有可学习的表格数据。",
-            ),
+            ("a.xls", b"x".as_slice(), INVALID),
+            ("a.csv", b"  \n", "这个文件是空的，没有可学习的表格数据。"),
             (
                 "a.xlsx",
                 b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
@@ -269,10 +687,115 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("encrypted.xlsx");
         let bytes = include_bytes!("../tests/fixtures/encrypted.xlsx");
-        assert_eq!(&bytes[..8], &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+        assert_eq!(
+            &bytes[..8],
+            &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
+        );
         fs::write(&path, bytes)?;
         let error = table(&path).unwrap_err().to_string();
         assert!(error.ends_with("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。"));
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_nonempty_mini_fat_xls() -> Result<()> {
+        assert!(inspect_xls(&mini_xls(true, false)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_blank_boundsheet_only_xls() -> Result<()> {
+        assert_eq!(
+            inspect_xls(&mini_xls(false, false))
+                .unwrap_err()
+                .to_string(),
+            EMPTY_TABLE
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_biff_filepass_xls() -> Result<()> {
+        assert_eq!(
+            inspect_xls(&mini_xls(true, true)).unwrap_err().to_string(),
+            ENCRYPTED
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_corrupt_xls() {
+        for offset in [512 + 4, 512 + 12, 512 + 16, 512 * 4] {
+            let mut cyclic = mini_xls(true, false);
+            let id = if offset >= 2048 {
+                0
+            } else {
+                (offset - 512) / 4
+            };
+            put_u32(&mut cyclic, offset, id as u32);
+            assert_eq!(inspect_xls(&cyclic).unwrap_err().to_string(), INVALID);
+        }
+        let mut encrypted = mini_xls(true, false);
+        directory_entry(&mut encrypted, 1024 + 128, "EncryptionInfo", 2, 0, 32);
+        assert_eq!(inspect_xls(&encrypted).unwrap_err().to_string(), ENCRYPTED);
+        assert_eq!(inspect_xls(&[1, 2, 3]).unwrap_err().to_string(), INVALID);
+    }
+
+    #[test]
+    fn follows_multi_sector_difat_chain() -> Result<()> {
+        let sector = 512usize;
+        let fats = 238u32;
+        let difat_id = fats;
+        let difat2_id = difat_id + 1;
+        let directory_id = difat2_id + 1;
+        let workbook_id = directory_id + 1;
+        let mut file = vec![0u8; sector * (workbook_id as usize + 2)];
+        file[..8].copy_from_slice(&OLE_MAGIC);
+        put_u16(&mut file, 26, 3);
+        put_u16(&mut file, 28, 0xfffe);
+        put_u16(&mut file, 30, 9);
+        put_u16(&mut file, 32, 6);
+        put_u32(&mut file, 44, fats);
+        put_u32(&mut file, 48, directory_id);
+        put_u32(&mut file, 60, ENDOFCHAIN);
+        put_u32(&mut file, 64, 0);
+        put_u32(&mut file, 68, difat_id);
+        put_u32(&mut file, 72, 2);
+        for i in 0..109 {
+            put_u32(&mut file, 76 + i * 4, i as u32);
+        }
+        let difat = sector * (difat_id as usize + 1);
+        for i in 0..127 {
+            put_u32(&mut file, difat + i * 4, (109 + i) as u32);
+        }
+        put_u32(&mut file, difat + 508, difat2_id);
+        let difat2 = sector * (difat2_id as usize + 1);
+        put_u32(&mut file, difat2, 236);
+        put_u32(&mut file, difat2 + 4, 237);
+        for i in 2..127 {
+            put_u32(&mut file, difat2 + i * 4, FREESECT);
+        }
+        put_u32(&mut file, difat2 + 508, ENDOFCHAIN);
+        for id in 0..fats as usize {
+            let base = sector * (id + 1);
+            for i in 0..128 {
+                let target = (id * 128 + i) as u32;
+                let value = if target == directory_id || target == workbook_id {
+                    ENDOFCHAIN
+                } else if target < fats {
+                    FATSECT
+                } else {
+                    FREESECT
+                };
+                put_u32(&mut file, base + i * 4, value);
+            }
+        }
+        let directory = sector * (directory_id as usize + 1);
+        directory_entry(&mut file, directory, "Root Entry", 5, ENDOFCHAIN, 0);
+        directory_entry(&mut file, directory + 128, "Workbook", 2, workbook_id, 12);
+        let workbook = sector * (workbook_id as usize + 1);
+        file[workbook..workbook + 12].copy_from_slice(&[9, 8, 4, 0, 6, 0, 5, 0, 0x0a, 0, 0, 0]);
+        assert_eq!(inspect_xls(&file).unwrap_err().to_string(), EMPTY_TABLE);
         Ok(())
     }
 

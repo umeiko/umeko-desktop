@@ -3,7 +3,8 @@ import base64
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from types import SimpleNamespace as NS
 
 from app.database import DatabaseManager, DatabaseRequestError
 from tests import test_database
@@ -45,8 +46,64 @@ class DatabaseSourceTests(unittest.TestCase):
         grants = self.b.private_server.data_grants
         self.manager.finish_builds('global', 'global', [dict(source_id='s', state='learning')])
         self.assertEqual(grants.resolve(token)[1:], ('p', 'm'))
-        self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready')])
+        self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=['总计是多少？'])])
         self.assertIsNone(grants.resolve(token))
+
+    def test_ready_without_starters_retains_grant_during_bounded_grace(self):
+        self.b._view.model, self.b._view.provider = 'm', 'p'
+        self.manager.rebuildSource('s', 'global', 'global')
+        headers = self.request.call_args.kwargs['headers']
+        token = base64.b64decode(headers['X-Rubik-KEY']).decode()
+        grants = self.b.private_server.data_grants
+        self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=[])])
+        self.assertIsNotNone(grants.resolve(token))
+        self.assertFalse(self.manager.building)
+        with patch('app.database_sources.time.monotonic', return_value=100.0):
+            self.manager._starter_deadlines.clear()
+            self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=[])])
+        with patch('app.database_sources.time.monotonic', return_value=146.0):
+            self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=[])])
+        self.assertIsNone(grants.resolve(token))
+
+    def test_starter_poll_refreshes_ready_row_without_learning(self):
+        self.b._view.model, self.b._view.provider = 'm', 'p'
+        self.manager.daemon.live = Mock(return_value=True)
+        self.manager.rebuildSource('s', 'global', 'global')
+        ready = dict(source_id='s', state='ready', starters=[])
+        self.manager._rows['global', 'global'] = [ready]
+        self.manager.finish_builds('global', 'global', [ready])
+        self.assertEqual(self.manager.status, 'running')
+        del self.manager._refresh
+        self.request.return_value = {'sources': [dict(ready, suggested_questions=['总额是多少？'])]}
+        self.manager._poll()
+        self.request.assert_called_with('GET', '/admin/scopes/global/sources')
+        self.assertEqual(self.manager.sourcesFor('global', 'global')[0]['starters'], ['总额是多少？'])
+        self.assertFalse(self.manager._build_grants)
+        self.assertFalse(self.manager._starter_deadlines)
+
+    def test_startup_status_and_clean_recovery(self):
+        self.manager._start_begin()
+        self.assertEqual(self.manager.status, 'starting')
+        self.manager._start_end(RuntimeError('数据库服务启动失败'))
+        self.assertEqual(self.manager.status, 'error')
+        self.assertEqual(self.manager.lastError, '数据库服务启动失败')
+        self.manager.daemon.live = Mock(return_value=True)
+        self.manager._start_begin()
+        self.manager._start_end()
+        self.assertEqual(self.manager.status, 'running')
+        self.assertFalse(self.manager.lastError)
+        self.manager.daemon.live.return_value = False
+        self.assertEqual(self.manager.status, 'ready')
+
+    def test_retire_daemon_releases_starter_grace_and_timer(self):
+        self.b._view.model, self.b._view.provider = 'm', 'p'
+        self.manager.rebuildSource('s', 'global', 'global')
+        self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready', starters=[])])
+        self.manager.daemon.retire = Mock()
+        self.manager.daemon.worker.submit = Mock(return_value=NS(result=lambda timeout=None: None))
+        self.manager.retire_daemon()
+        self.manager.timer.stop.assert_called_once()
+        self.assertFalse(self.manager._build_grants)
 
     def test_duplicate_import_shows_rebuild_hint(self):
         self.request.side_effect = DatabaseRequestError(409, {'error': 'duplicate_source'})

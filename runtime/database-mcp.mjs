@@ -255,7 +255,20 @@ export class LazyDatabaseMcpTransport {
       }
     }
     if (this.closed) throw new Error('Database transport is closed');
-    await this.child.send(message, options);
+    await this.child.send(this.#withTargetSource(message), options);
+  }
+
+  #withTargetSource(message) {
+    const target = this.options.getTargetSource?.();
+    if (!target || message?.method !== 'tools/call' || message.params?.name !== 'ask') return message;
+    const sourceEmpty = message.params.arguments?.source === undefined ||
+      message.params.arguments?.source === null || message.params.arguments?.source === '';
+    const scopeEmpty = message.params.arguments?.scope === undefined ||
+      message.params.arguments?.scope === null || message.params.arguments?.scope === '';
+    if (!sourceEmpty || !target.sourceId) return message;
+    const argumentsValue = { ...message.params.arguments, source: target.sourceId };
+    if (scopeEmpty && target.scope) argumentsValue.scope = target.scope;
+    return { ...message, params: { ...message.params, arguments: argumentsValue } };
   }
 
   async #activate(signal) {

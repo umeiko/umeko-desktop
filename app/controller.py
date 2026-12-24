@@ -54,6 +54,7 @@ from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
+from .database import TABLE_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
@@ -809,6 +810,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _activate(self, record):
         self._session_preview.cancel()
         previous = self._view
+        if previous is not None and previous is not record:
+            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -989,6 +992,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def setDraft(self, text):
         self._view.draft = text
+        target = getattr(self._view, 'staged_starter', None)
+        if target:
+            question = target[0]
+            if not text.strip() or text.strip() != str(question).strip():
+                self._view.staged_starter = None
 
     @Property(str, notify=chatChanged)
     def greeting(self):
@@ -1949,18 +1957,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
-        table_files = [item for item in added
-                       if Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
-        if table_files and self.database.enabled_for(self._view):
-            try:
-                self.database.preflight(self._view, table_files)
-            except ValueError as error:
-                added_paths = {item.get('path') for item in table_files}
-                self._view.attachments = [item for item in self._view.attachments
-                                          if item.get('path') not in added_paths]
-                # Consume a rejected file paste so Qt does not insert its URI as text.
-                accepted = True
-                self.toast.emit(str(error))
+        if added and self.database.enabled_for(self._view):
+            # Validate each spreadsheet independently.  A bad workbook must
+            # not discard valid siblings from the same drop or paste batch.
+            for item in list(added):
+                if item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
+                    continue
+                try:
+                    self.database.preflight(self._view, [item])
+                except ValueError as error:
+                    self._view.attachments = [current for current in self._view.attachments
+                                              if current.get('id') != item.get('id')]
+                    added.remove(item)
+                    self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                else:
+                    item['databaseUsage'] = 'database'
         if accepted:
             # Remote project: upload the new local files to the server in the background.
             from .remote_attachments import service as remote_attachments
@@ -2086,6 +2097,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def removeAttachment(self, attachment_id):
         self._view.attachments = [item for item in self._view.attachments if item["id"] != attachment_id]
         self.attachmentsChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def setAttachmentDatabaseUsage(self, attachment_id, usage):
+        """Switch one spreadsheet between Database analysis and ordinary use."""
+        if usage not in ('database', 'ordinary'):
+            return False
+        item = next((row for row in self._view.attachments if row.get('id') == attachment_id), None)
+        if not item or item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
+            return False
+        if usage == 'database' and item.get('databaseUsage') == 'ordinary':
+            try:
+                self.database.preflight(self._view, [item])
+            except ValueError as error:
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
+        item['databaseUsage'] = usage
+        self.attachmentsChanged.emit()
+        return True
 
     @Property(str, notify=chatChanged)
     def activeSession(self):

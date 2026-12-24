@@ -1118,7 +1118,7 @@ fn run(request: Request) -> Result<Value> {
             for item in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
                 let (platform, source) = store
                     .variant(item)
-                    .context("本地 Database 引擎当前仅支持 Windows x64。")?;
+                    .context("本地数据库引擎当前仅支持 Windows x64。")?;
                 if store.installed(item, platform, source).is_err() {
                     missing = missing
                         .checked_add(source.bytes)

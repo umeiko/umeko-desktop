@@ -23,7 +23,7 @@ RowLayout {
         "quotemem-embedding": I18n.t("使用 Qwen3-Embedding 在本机生成检索向量"),
         "quick-ocr": I18n.t("提取图片和截图中的文字"),
         "complex-ocr": I18n.t("识别表格和复杂文档版面"),
-        "data-qa": I18n.t("在本机分析 Excel 与 CSV 表格并用自然语言查询数据"),
+        "data-qa": I18n.t("在本机分析 Excel（.xlsx、.xls）与 CSV 表格并用自然语言查询数据"),
         "pdf-translate": I18n.t("识别论文版面并翻译 PDF"),
         "speech-input": I18n.t("将语音转写为文字"),
         "speech-output": I18n.t("使用本地音色朗读文本"),

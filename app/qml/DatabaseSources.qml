@@ -10,8 +10,9 @@ Item {
     property string scope: "global"
     property string scopeId: "global"
     property bool canEdit: true
+    signal starterClicked(string question, string sourceId, string sourceScope)
     property int revision: 0
-    property string emptyText: I18n.t("暂无数据源，点击「添加表格」导入 .xlsx 或 .csv 文件。")
+    property string emptyText: I18n.t("暂无数据表，拖入文件或点击「添加表格」导入 .xlsx、.xls 或 .csv。")
     property var rows: {
         root.revision
         return manager ? manager.sourcesFor(scope, scopeId) : []
@@ -36,6 +37,7 @@ Item {
                 width: content.width
                 padding: 14
                 property bool expanded: false
+                property bool showMoreStarters: false
                 background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
                 ColumnLayout {
                     width: parent.width; spacing: 8
@@ -65,11 +67,58 @@ Item {
                             }
                         }
                     }
+                    ColumnLayout {
+                        visible: sourceCard.modelData.state === "ready"
+                        Layout.fillWidth: true
+                        spacing: 5
+                        Text { text: I18n.t("试试这样问"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); font.weight: Font.DemiBold }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 5
+                            property var starterRows: {
+                                const values = (sourceCard.modelData.starters || []).slice(0, 5)
+                                return values.length ? values : [I18n.t("这份表格包含哪些数据？")]
+                            }
+                            Repeater {
+                                model: parent.starterRows.slice(0, sourceCard.showMoreStarters ? 5 : 2)
+                                delegate: Button {
+                                    objectName: "databaseStarter_" + index
+                                    required property string modelData
+                                    required property int index
+                                    text: modelData
+                                    flat: true
+                                    padding: 5
+                                    implicitWidth: Math.min(300, Math.max(120, contentItem.implicitWidth + 20))
+                                    width: Math.min(implicitWidth, Math.max(0, parent.width))
+                                    implicitHeight: Theme.control(27)
+                                    background: Rectangle { radius: 7; color: parent.hovered ? Theme.hover : Theme.bg; border.color: Theme.line }
+                                    contentItem: Text { text: parent.text; width: Math.min(280, implicitWidth); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    onClicked: root.starterClicked(modelData, sourceCard.modelData.source_id || "", root.scope)
+                                }
+                            }
+                            ActionButton {
+                                visible: parent.starterRows.length > 2
+                                text: sourceCard.showMoreStarters ? I18n.t("收起问题") : I18n.t("查看更多")
+                                quiet: true
+                                onClicked: sourceCard.showMoreStarters = !sourceCard.showMoreStarters
+                            }
+                        }
+                    }
                     RowLayout { Layout.fillWidth: true; spacing: 6
                         ActionButton { text: sourceCard.expanded ? I18n.t("收起表结构") : I18n.t("查看表结构"); quiet: true; glyph: root.width < 540 ? "" : sourceCard.expanded ? "chevron-up" : "chevron-down"; onClicked: sourceCard.expanded = !sourceCard.expanded }
                         Item { Layout.fillWidth: true }
-                        ActionButton { objectName: "databaseRowRebuild"; visible: root.canEdit; text: I18n.t("刷新重建"); quiet: true; glyph: root.width < 540 ? "" : "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
-                        ActionButton { objectName: "databaseRowDelete"; visible: root.canEdit; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: root.width < 540 ? "" : "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
+                        ActionButton { objectName: "databaseRowRebuild"; visible: root.canEdit && root.width >= 460; text: I18n.t("刷新重建"); quiet: true; glyph: root.width < 540 ? "" : "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
+                        ActionButton { objectName: "databaseRowDelete"; visible: root.canEdit && root.width >= 460; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: root.width < 540 ? "" : "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
+                        ActionButton {
+                            id: moreActions
+                            objectName: "databaseRowMore"
+                            visible: root.canEdit && root.width < 460
+                            glyph: "more"
+                            quiet: true
+                            hint: I18n.t("更多操作")
+                            onClicked: rowMenu.openAt(moreActions.mapToItem(rowMenu.parent, 0, moreActions.height))
+                            HoverTip { active: moreActions.hovered; text: I18n.t("更多操作") }
+                        }
                     }
                     ColumnLayout { visible: sourceCard.expanded; Layout.fillWidth: true; spacing: 5
                         Repeater { model: sourceCard.modelData.tables || []
@@ -84,6 +133,12 @@ Item {
                             }
                         }
                     }
+                }
+                FloatingMenu {
+                    id: rowMenu
+                    objectName: "databaseRowMoreMenu"
+                    ContextAction { objectName: "databaseMenuRebuild"; text: I18n.t("刷新重建"); glyph: "refresh"; onTriggered: root.rebuild(sourceCard.modelData) }
+                    ContextAction { objectName: "databaseMenuDelete"; text: I18n.t("删除数据源"); glyph: "trash"; destructive: true; onTriggered: confirmDelete.openFor(sourceCard.modelData) }
                 }
             }
         }

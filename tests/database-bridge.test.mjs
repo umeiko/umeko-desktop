@@ -146,3 +146,140 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
   assert.ok(end.result.sql.length > 16000);
   assert.ok(requests >= 2);
 });
+
+test('real bridge blocks an ordinary spreadsheet import before Database activation', async t => {
+  let requests = 0;
+  const ordinaryPath = join(tmpdir(), 'database-ordinary.xlsx');
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const toolCall = requests++ === 0;
+    const chunks = toolCall ? [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'ordinary-call', type: 'function',
+        function: { name: 'mcp__umeko_database__add_data_file', arguments: JSON.stringify({ path: ordinaryPath }) } }] }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ] : [
+      { choices: [{ index: 0, delta: { role: 'assistant', content: 'done' }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop', usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 } }] },
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const chunk of chunks) res.write(`data: ${JSON.stringify({ id: 'fake', object: 'chat.completion.chunk', created: 1, model: body.model, ...chunk })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const gateway = `http://127.0.0.1:${server.address().port}/`;
+  t.after(() => server.close());
+  const fixture = await launch(t, true, gateway);
+  const ordinary = join(fixture.work, 'ordinary.xlsx');
+  const events = await fixture.command({ type: 'prompt', model: 'fake', text: 'import this file',
+    databaseOrdinaryFiles: [ordinary] });
+  const blocked = events.find(event => event.type === 'tool' &&
+    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error');
+  assert.ok(blocked, JSON.stringify(events));
+  assert.equal(events.some(event => event.type === 'database_activate'), false);
+});
+
+async function startRunningDatabaseBridge(t) {
+  const work = mkdtempSync(join(tmpdir(), 'database-running-'));
+  const agentDir = join(work, 'agent');
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {} }));
+  const ordinaryPath = join(work, 'ordinary.xlsx');
+  const requests = [];
+  let requestNumber = 0;
+  const chunk = (model, delta, finish = null) =>
+    `data: ${JSON.stringify({ id: 'running-db', object: 'chat.completion.chunk', created: 1, model,
+      choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const value of req) raw += value;
+    const body = JSON.parse(raw);
+    const number = ++requestNumber;
+    requests.push({ body, res });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (number === 1) {
+      res.write(chunk(body.model, { role: 'assistant', content: 'working' }));
+      return;
+    }
+    if (number === 2) {
+      res.end(chunk(body.model, { role: 'assistant', tool_calls: [{ index: 0, id: 'ordinary-running',
+        type: 'function', function: { name: 'mcp__umeko_database__add_data_file',
+          arguments: JSON.stringify({ path: ordinaryPath }) } }] }, 'tool_calls') + 'data: [DONE]\n\n');
+      return;
+    }
+    res.end(chunk(body.model, { role: 'assistant', content: 'done' }, 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const child = spawn(process.execPath, [bridge], { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const events = [];
+  let stderr = '';
+  child.stderr.on('data', value => { stderr += value; });
+  const send = value => child.stdin.write(JSON.stringify(value) + '\n');
+  const wait = async (predicate, label) => {
+    const deadline = Date.now() + 30000;
+    while (!predicate()) {
+      if (child.exitCode !== null) throw new Error(`bridge exited while waiting for ${label}: ${stderr}`);
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}: ${JSON.stringify(events.slice(-8))} ${stderr}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  void (async () => {
+    for (;;) {
+      const next = await lines.next();
+      if (next.done) return;
+      const event = JSON.parse(next.value);
+      events.push(event);
+      if (event.type === 'database_activate') {
+        send({ type: 'database_activate_response', sessionId: event.sessionId, id: event.id,
+          descriptor: { launcher: process.execPath, args: [fileURLToPath(new URL('./database-fixture.mjs', import.meta.url))],
+            workspace: work, env: {} } });
+      }
+    }
+  })();
+  send({ type: 'inspect', gateway: `http://127.0.0.1:${server.address().port}/`, token: 'fixture',
+    workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
+    models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {},
+    windowsSandbox: {}, databaseInstalled: true, databaseEnabled: true, skillsEnabled: false });
+  await wait(() => events.some(event => event.type === 'ready'), 'ready');
+  const sessionId = events.find(event => event.type === 'ready').session.id;
+  t.after(async () => {
+    for (const item of requests) if (!item.res.writableEnded) item.res.destroy();
+    if (child.exitCode === null) {
+      send({ type: 'shutdown' });
+      await once(child, 'exit');
+    }
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(work, { recursive: true, force: true });
+  });
+  return { send, wait, events, requests, sessionId, ordinaryPath };
+}
+
+test('real bridge blocks ordinary spreadsheet import on a running steer', async t => {
+  const run = await startRunningDatabaseBridge(t);
+  run.send({ type: 'prompt', model: 'fake', text: 'start a task' });
+  await run.wait(() => run.requests.length === 1 && run.events.some(event => event.type === 'delta'), 'running prompt');
+  run.send({ type: 'steer', model: 'fake', text: 'use ordinary file tools', messageId: 'steer-ordinary',
+    databaseOrdinaryFiles: [run.ordinaryPath] });
+  await run.wait(() => run.events.some(event => event.type === 'tool' &&
+    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error'), 'blocked steer import');
+  assert.equal(run.events.some(event => event.type === 'database_activate'), false);
+  run.send({ type: 'abort' });
+});
+
+test('real bridge blocks ordinary spreadsheet import on a deferred running follow-up', async t => {
+  const run = await startRunningDatabaseBridge(t);
+  run.send({ type: 'prompt', model: 'fake', text: 'start a task' });
+  await run.wait(() => run.requests.length === 1 && run.events.some(event => event.type === 'delta'), 'running prompt');
+  run.send({ type: 'follow-up', model: 'fake', text: 'use ordinary file tools', messageId: 'follow-ordinary',
+    databaseOrdinaryFiles: [run.ordinaryPath] });
+  await run.wait(() => run.events.some(event => event.type === 'queue' &&
+    event.items.some(item => item.databaseOrdinaryFiles?.length)), 'deferred follow-up');
+  run.requests[0].res.end('data: ' + JSON.stringify({ id: 'running-db', object: 'chat.completion.chunk', created: 1,
+    model: 'fake', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  await run.wait(() => run.events.some(event => event.type === 'tool' &&
+    event.name === 'mcp__umeko_database__add_data_file' && event.state === 'error'), 'blocked follow-up import');
+  assert.equal(run.events.some(event => event.type === 'database_activate'), false);
+  run.send({ type: 'abort' });
+});

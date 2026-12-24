@@ -150,7 +150,7 @@ export function privateDataBlock(policy, name, input, cwd) {
   const importing = name === 'mcp__umeko_database__add_data_file';
   if ((!sandbox?.enabled && !importing) || !input) return;
   const denied = {block:true, reason:policy.language === 'zh' ?
-    'Database 的内部数据目录不能直接访问。' : "Database's internal data folder cannot be accessed directly."};
+    '数据库的内部数据目录不能直接访问。' : "Database's internal data folder cannot be accessed directly."};
   if (!privateRoot) return importing ? denied : undefined;
   const base = cwd || policy.cwd || process.cwd();
   try {

@@ -28,6 +28,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_manifest_is_a_native_session_page(self):
         manifest = json.loads((ROOT / "umeko-plugins/database/manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["id"], "database")
+        self.assertEqual(manifest["name"], "数据库")
         self.assertEqual(manifest["lifecycle"], "session")
         self.assertEqual(manifest["page"], "native:database")
 
@@ -55,7 +56,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         QObject.__init__(manager)
         manager.b = None
         manager.closed = False
-        manager.entries = {"database": {"builtin": True, "page": "native:database", "name": "Database"}}
+        manager.entries = {"database": {"builtin": True, "page": "native:database", "name": "数据库"}}
         manager._page = ""
         manager._selection = ""
         manager._error = ""
@@ -177,8 +178,16 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self._click(self._find("settingsTab_15"))
         self._wait(lambda: self._find("databaseDownloadButton"), "onboarding")
         self.assertEqual(window.property("settingsTab"), 15)
-        self.assertEqual(self._find("workspacePageTitle").property("text"), "Database")
+        title = self._find("workspacePageTitle")
+        self.assertEqual(title.property("text"), "数据库")
+        b.setLanguage("en")
+        self._wait(lambda: title.property("text") == "Database", "English database title")
+        expr = QQmlExpression(QQmlEngine.contextForObject(title), title,
+                              'I18n.t("sales.xls：数据库支持 .xlsx、.xls 和 .csv 文件。")')
+        self.assertEqual(expr.evaluate()[0], "sales.xls: Database supports .xlsx, .xls, and .csv files.")
+        b.setLanguage("zh")
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
+        self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.rows])
         window.settings(0)
         self._find("settingsPage").openDatabaseSettings()
         self.assertEqual(window.property("settingsTab"), 15)
@@ -230,6 +239,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         manager.changed.emit()
         manager.assetsChanged.emit()
         self._wait(lambda: self._find("databaseDefaultSwitch").isVisible(), "installed")
+        self.assertEqual(self._find("databaseQuickStartPrimary").property("text"), "添加表格")
         local = str(profile / "local")
         b.store.data["projects"] = [{"id": "local", "name": "Local", "path": local}]
         with patch.object(b.database, "_remote_workspace", side_effect=lambda path: path != local):
@@ -262,11 +272,13 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         home.mkdir(parents=True, exist_ok=True)
         scopes = {
             "global": [{"source_id": "sales", "name": "sales.xlsx", "state": "ready",
+                        "starters": ["销售总额是多少？", "销量最高的是？", "按月汇总"],
                         "tables": [{"name": "Sales", "row_count": 120, "columns": [{"name": "total", "type": "REAL"}]}]}],
             active["id"]: [{"source_id": "orders", "name": "orders.csv", "state": "learning", "progress": 0.45}],
         }
         (home / "bridge.json").write_text(json.dumps({"scopes": scopes}), encoding="utf-8")
         b.database.sourcesChanged.emit()
+        b.database.changed.emit()
 
         def source_cards(container):
             def find_card(name):
@@ -289,7 +301,57 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             self.assertAlmostEqual(progress.property("value"), 0.45)
             return ready
 
+        def inside(parent, item):
+            left = item.mapToItem(parent, QPointF(0, 0)).x()
+            self.assertGreaterEqual(left, -0.5)
+            self.assertLessEqual(left + item.width(), parent.width() + 0.5)
+
+        def reveal(item):
+            ancestor = item.parentItem()
+            while ancestor:
+                if ancestor.property("contentY") is not None:
+                    y = item.mapToItem(ancestor, QPointF(0, 0)).y() + ancestor.property("contentY")
+                    limit = ancestor.property("contentHeight") - ancestor.height()
+                    ancestor.setProperty("contentY", max(0, min(limit, y - ancestor.height() / 2)))
+                    QTest.qWait(100)
+                    break
+                ancestor = ancestor.parentItem()
+
         card = source_cards(settings)
+        self.assertIn("用自己的表格回答问题", self._all_text(settings))
+        self.assertIn("试试这样问", self._all_text(card))
+        self.assertIn("销售总额是多少？", self._all_text(card))
+        self.assertNotIn("按月汇总", self._all_text(card))
+        loader = self._find("databaseTabLoader")
+        normal_width = loader.width()
+        b.setLanguage("en")
+        loader.setWidth(350)
+        QTest.qWait(400)
+        self.assertAlmostEqual(settings.width(), 350, delta=1)
+        inside(settings, picker)
+        add = self._find("databaseProjectAddButton")
+        inside(settings, add)
+        self.assertGreaterEqual(add.width() + 0.5, add.implicitWidth())
+        self.assertFalse(picker.mapRectToItem(settings, picker.boundingRect()).intersects(
+            add.mapRectToItem(settings, add.boundingRect())))
+        more = card.findChild(QObject, "databaseRowMore")
+        self.assertTrue(more.isVisible())
+        inside(card, more)
+        self.assertFalse(card.findChild(QObject, "databaseRowDelete").isVisible())
+        reveal(more)
+        self._click(more)
+        menu = card.findChild(QObject, "databaseRowMoreMenu")
+        self._wait(lambda: menu.property("opened"), "source overflow menu")
+        for action_name in ("databaseMenuRebuild", "databaseMenuDelete"):
+            action = self._find(action_name)
+            self.assertTrue(action.isVisible())
+            self.assertGreaterEqual(action.width() + 0.5, action.implicitWidth())
+        self.assertGreaterEqual(menu.property("width"), menu.property("widestAction") + 12)
+        menu.close()
+        loader.setWidth(normal_width)
+        b.setLanguage("zh")
+        QTest.qWait(350)
+        reveal(card)
         preview("database-zh-installed-sources")
         with patch.object(b.database, "rebuildSource") as rebuild:
             self._click(card.findChild(QObject, "databaseRowRebuild"))
@@ -304,7 +366,18 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
             delete.assert_called_once_with("sales", "global", "global")
         QTest.qWait(400)
-        window.setProperty("page", "chat")
+        prompt = self._find("promptInput")
+        prompt.setProperty("text", "existing draft")
+        chat = self._find("databaseQuickStartPrimary")
+        self.assertEqual(chat.property("text"), "去对话提问")
+        reveal(chat)
+        self._click(chat)
+        self._wait(lambda: self._find("databasePaneSessionSwitch"), "guide to chat")
+        self.assertEqual(window.property("page"), "chat")
+        self.assertEqual(prompt.property("text"), "existing draft")
+        QTest.qWait(450)
+        self._click(self._find("closeDatabasePaneButton"))
+        self._wait(lambda: b.desktopPlugins.page.get("id") != "database", "dismiss after guide")
         QTest.qWait(450)
         self.assertTrue(b.database.sessionEnabled)
         self._click(self._find("desktopPluginMenuButton"))
@@ -312,6 +385,8 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         row = self._find("openDesktopPlugin_database")
         switch = next(child for child in row.childItems() if child.objectName() == "databaseSessionSwitch")
         QTest.qWait(450)
+        from tests.database_chips_offscreen import check_database_chips
+        row, switch = check_database_chips(self, b, row, switch)
         self._click(switch)
         self.assertFalse(b.database.sessionEnabled)
         self.assertTrue(self._find("desktopPluginLauncher").property("popupVisible"))
@@ -324,8 +399,17 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self._click(self._find("databasePaneSessionSwitch"))
         self.assertTrue(b.database.sessionEnabled)
         pane = self._find("databasePane")
-        source_cards(pane)
-        self.assertTrue({"当前会话", "当前项目", "全局", "SQL 回溯"}.issubset(self._all_text(pane)))
+        ready = source_cards(pane)
+        from tests.database_chips_offscreen import _find_descendant
+        starter = _find_descendant(ready, "databaseStarter_0")
+        reveal(starter)
+        with patch.object(b, "_send") as send:
+            self._click(starter)
+            self._wait(lambda: prompt.property("text") == "销售总额是多少？", "starter fills composer")
+            self.assertEqual(b._view.staged_starter, ("销售总额是多少？", "sales", "global"))
+            self.assertTrue(prompt.hasActiveFocus())
+            send.assert_not_called()
+        self.assertTrue({"当前会话", "当前项目", "全局", "资料库", "查询记录"}.issubset(self._all_text(pane)))
         self._click(self._find("databaseTab_1"))
         for status, token in (("failed", "danger"), ("success", "accent")):
             b.database.handle_event(b._view, dict(type="database_trace", phase="end", id=status,
@@ -336,6 +420,25 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             self.assertEqual(badge.property("color"), expression.evaluate()[0])
         self._click(self._find("closeDatabasePaneButton"))
         self.assertTrue(b.database.sessionEnabled)
+        self.assertTrue(b.database.firstQuerySucceeded)
+        window.settings(15)
+        self._wait(lambda: self._find("databaseQuickStartReopen") and self._find("databaseQuickStartReopen").isVisible(), "collapsed guide")
+        self.assertFalse(self._find("databaseQuickStart").isVisible())
+        self._click(self._find("databaseQuickStartReopen"))
+        self.assertTrue(self._find("databaseQuickStart").isVisible())
+        # Returning through a Settings starter also opens the pane.
+        card = source_cards(self._find("databaseSettings"))
+        second_starter = _find_descendant(card, "databaseStarter_1")
+        reveal(second_starter)
+        self._click(second_starter)
+        self._wait(lambda: window.property("page") == "chat" and
+                   b.desktopPlugins.page.get("id") == "database", "settings starter")
+        self.assertEqual(prompt.property("text"), "销量最高的是？")
+        self.assertEqual(b._view.staged_starter, ("销量最高的是？", "sales", "global"))
+        b.setDraft("  销量最高的是？ ")
+        self.assertIsNotNone(b._view.staged_starter)
+        b.setDraft("新问题")
+        self.assertIsNone(b._view.staged_starter)
         self.assertFalse(warnings, warnings)
 
 

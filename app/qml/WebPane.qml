@@ -218,6 +218,9 @@ Rectangle {
     Connections {
         target: databaseSurface.item
         function onOpenSettingsRequested() { window.openDatabaseSettings() }
+        function onStarterClicked(question, sourceId, scope) {
+            window.fillDatabaseStarter(question, sourceId, scope)
+        }
         function onPreviewCsv(path) { pane.showDocument({path: path, kind: "file"}, "database") }
         function onClosed() { pane.dismiss() }
     }

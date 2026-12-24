@@ -430,4 +430,5 @@ try:
         print(surface, width, {count: (round(h), rows) for count, (h, rows) in heights.items()})
     print("COMPOSER_ATTACHMENTS_UI_OK")
 finally:
+    backend.close()
     app.quit()

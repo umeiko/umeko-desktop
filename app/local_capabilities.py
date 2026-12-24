@@ -789,7 +789,7 @@ class LocalCapabilities(QObject):
         if operation == 'import' and identifier == 'data-qa':
             files = self._import_files.pop(identifier, [])
             if not files:
-                raise ValueError('这个文件不是 Database 需要的组件压缩包，或者版本不对。')
+                raise ValueError('这个文件不是数据库需要的组件压缩包，或者版本不对。')
             return self._start(identifier, lambda root: self._request(root, 'import-batch', paths=files),
                                operation=operation)
         if operation == 'removeLegacy':
@@ -968,7 +968,7 @@ class LocalCapabilities(QObject):
         if not pool:
             return lambda: None
         if qa and qa.building:
-            raise ValueError('Database 正在运行，请先停止相关对话再卸载或迁移。')
+            raise ValueError('数据库正在运行，请先停止相关对话再卸载或迁移。')
         retire_idle(pool)
         from threading import Event
         exits = []

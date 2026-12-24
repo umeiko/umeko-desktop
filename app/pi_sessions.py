@@ -74,6 +74,7 @@ class SessionState:
     # Keeping this on the draft is important because a first send promotes the
     # temporary ``pending-*`` id to Pi's real UUID.
     database_enabled: bool | None = None
+    staged_starter: tuple[str, str, str] | None = None
     # Legacy per-session home id. DatabaseManager migrates this value while
     # preserving old private data during the transition from data_qa.
     data_qa_id: str = ""
@@ -119,7 +120,7 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
-    prompt_after_stop: tuple[str, bool] | None = None
+    prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     stale: bool = False
     mcp_reload_pending: bool = False
     crashed: bool = False

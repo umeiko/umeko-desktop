@@ -74,12 +74,15 @@ Flickable {
                 readonly property bool terminal: modelData.kind === "terminal"
                 readonly property bool uploading: !!chip.modelData.uploading
                 readonly property string folder: terminal ? modelData.initialFolder || "" : ""
+                readonly property bool databaseTable: !!backend.database && !!backend.database.sessionEnabled && !terminal && modelData.kind === "file" && /\.(xlsx|xls|csv)$/i.test(String(modelData.name || modelData.path || ""))
+                readonly property bool ordinaryDatabaseTable: databaseTable && modelData.databaseUsage === "ordinary"
+                readonly property real usagePillWidth: databaseTable ? (ordinaryDatabaseTable ? Theme.control(74) : Theme.control(56)) : 0
                 readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
                 readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
-                readonly property real available: Math.max(0, width - Theme.control(63))
+                readonly property real available: Math.max(0, width - Theme.control(63) - usagePillWidth - (databaseTable ? Theme.control(6) : 0))
                 readonly property bool showFolder: !!folder && attachmentFlow.width >= Theme.control(150)
                 objectName: terminal ? "terminalAttachment" : ""
-                width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + Theme.control(63)
+                width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + usagePillWidth + (databaseTable ? Theme.control(6) : 0) + Theme.control(63)
                 height: root.chipHeight
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
@@ -110,6 +113,59 @@ Flickable {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
                     font.weight: chip.terminal ? Font.DemiBold : Font.Normal
+                }
+                Rectangle {
+                    id: databaseUsagePill
+                    objectName: "databaseAttachmentUsagePill"
+                    visible: chip.databaseTable
+                    x: attachmentName.x + attachmentName.width + Theme.control(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: chip.usagePillWidth
+                    height: Theme.control(22)
+                    radius: height / 2
+                    color: chip.ordinaryDatabaseTable ? Theme.bg : Theme.accentBg
+                    border.color: chip.ordinaryDatabaseTable ? Theme.line : Theme.accent
+                    Accessible.role: Accessible.Button
+                    Accessible.name: I18n.t(chip.ordinaryDatabaseTable ? "普通附件" : "数据库")
+                    HoverHandler { id: databaseUsageHover; cursorShape: Qt.PointingHandCursor }
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.control(5)
+                        anchors.rightMargin: Theme.control(5)
+                        text: I18n.t(chip.ordinaryDatabaseTable ? "普通附件" : "数据库")
+                        color: chip.ordinaryDatabaseTable ? Theme.muted : Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(9, visible)
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    HoverTip {
+                        active: databaseUsageHover.hovered
+                        text: I18n.t(chip.ordinaryDatabaseTable ? "已设为普通附件，点击可切回数据库分析" : "将由数据库引擎建立索引并查询，点击可切换为普通附件")
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: databaseUsageMenu.openAt(databaseUsagePill.mapToItem(databaseUsageMenu.parent, 0, databaseUsagePill.height))
+                    }
+                }
+                FloatingMenu {
+                    id: databaseUsageMenu
+                    objectName: "databaseAttachmentUsageMenu"
+                    ContextAction {
+                        objectName: "useDatabaseAttachment"
+                        text: I18n.t("使用数据库分析")
+                        enabled: chip.databaseTable && chip.ordinaryDatabaseTable
+                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "database")
+                    }
+                    ContextAction {
+                        objectName: "useOrdinaryAttachment"
+                        text: I18n.t("作为普通附件")
+                        enabled: chip.databaseTable && !chip.ordinaryDatabaseTable
+                        onTriggered: backend.setAttachmentDatabaseUsage(chip.modelData.id, "ordinary")
+                    }
                 }
                 Row {
                     visible: chip.showFolder

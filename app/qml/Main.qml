@@ -361,6 +361,20 @@ ApplicationWindow {
     }
     function openVoiceInputSettings() { settings(13); Qt.callLater(settingsPage.openTranscriptionSettings) }
     function openSpeechSettings() { settings(13); Qt.callLater(settingsPage.openSpeechSettings) }
+    function openDatabaseChat() {
+        // groupPageOpen is derived from page.
+        window.page = "chat"
+        if (!backend.database.sessionSupported || backend.historyOnly || !backend.desktopPlugins.openPage("database")) {
+            backend.toast("当前会话暂不支持本地数据库，已切回对话页面。")
+            return false
+        }
+        return true
+    }
+    function fillDatabaseStarter(question, sourceId, scope) {
+        composer.setText(question)
+        backend.database.stageStarter(question, sourceId, scope)
+        composer.focusInput()
+    }
     function openDatabaseSettings() { settings(15) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
@@ -854,7 +868,7 @@ ApplicationWindow {
                             I18n.t("快捷键设置"),
                             I18n.t("多模态能力"),
                             I18n.t("长期记忆（QuoteMem）"),
-                            I18n.t("Database")
+                            I18n.t("数据库")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")

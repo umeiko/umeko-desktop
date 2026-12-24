@@ -27,10 +27,11 @@ from PySide6.QtCore import QObject, QTimer, Signal, Property, Slot
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 
 SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
+TABLE_SUFFIXES = ('.xlsx', '.xls', '.csv')
 # measured by the engine side, 2026-12-16; the bridge's START_ERROR is the final guard
 HOME_LIMIT, ENGINE_LIMIT, WEIGHTS_LIMIT, EXPORT_LIMIT = 104, 157, 244, 200
 HB_HOME_LIMIT = 94
-PATH_ERROR = 'Database 的数据或组件文件夹路径太长，Windows 无法创建需要的文件。请在 Umeko Desktop 设置的「Umeko 数据缓存目录」里把数据目录迁移到路径更短的文件夹（例如 C:\\Umeko）；如果另行设置过「本地能力管理 → 存储位置」，请一并迁移到路径更短的文件夹，然后再试。'
+PATH_ERROR = '数据库的数据或组件文件夹路径太长，Windows 无法创建需要的文件。请在 Umeko Desktop 设置的「Umeko 数据缓存目录」里把数据目录迁移到路径更短的文件夹（例如 C:\\Umeko）；如果另行设置过「本地能力管理 → 存储位置」，请一并迁移到路径更短的文件夹，然后再试。'
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
 SELECTORS = ('data-qa', *ASSETS)
 TOOLS = tuple('mcp__umeko_database__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
@@ -42,7 +43,7 @@ class DatabaseRequestError(RuntimeError):
     def __init__(self, status, payload):
         self.status = status
         self.payload = payload if isinstance(payload, dict) else {}
-        super().__init__(self.payload.get('error') or self.payload.get('message') or 'Database 服务请求失败')
+        super().__init__(self.payload.get('error') or self.payload.get('message') or '数据库服务请求失败')
 
 
 def path_fits(path, limit):
@@ -123,7 +124,7 @@ def data_busy(records):
 def retire_idle(pool):
     records = data_records(pool)
     if data_busy(records):
-        raise ValueError('Database 正在运行，请先停止相关对话再卸载或迁移。')
+        raise ValueError('数据库正在运行，请先停止相关对话再卸载或迁移。')
     for record in records:
         pool.retire(record)
         record.data_requested = False
@@ -179,16 +180,16 @@ class SharedDataDaemon:
         if isinstance(scopes, dict):
             scopes = [scopes]
         if not isinstance(scopes, (list, tuple)) or len(scopes) > 8:
-            raise ValueError('Database 服务请求失败')
+            raise ValueError('数据库服务请求失败')
         result = []
         seen = set()
         for row in scopes:
             if not isinstance(row, dict):
-                raise ValueError('Database 服务请求失败')
+                raise ValueError('数据库服务请求失败')
             key, kind = row.get('id'), row.get('kind')
             if (not isinstance(key, str) or not re.fullmatch('global|[0-9a-f]{12,32}', key)
                     or kind not in ('global', 'project') or (kind == 'global') != (key == 'global')):
-                raise ValueError('Database 服务请求失败')
+                raise ValueError('数据库服务请求失败')
             if key not in seen:
                 seen.add(key)
                 result.append(dict(id=key, kind=kind))
@@ -234,7 +235,7 @@ class SharedDataDaemon:
                 except (OSError, RuntimeError, HTTPException):
                     pass
             if cleanup(self.job)['remaining']:
-                raise RuntimeError('Database 服务未能完全退出')
+                raise RuntimeError('数据库服务未能完全退出')
         finally:
             close_handle(self.job)
             self.proc = self.job = self.port = self.admin = None
@@ -299,7 +300,7 @@ class SharedDataDaemon:
                     pass
                 self.proc.done.wait(.075)
             else:
-                raise RuntimeError('Database 服务启动失败')
+                raise RuntimeError('数据库服务启动失败')
             self._drain_pending_journal()
             for key, grant in self.active_tokens.items():
                 self.register(key, grant)
@@ -416,9 +417,13 @@ class DatabaseManager(QObject, SourceOperations):
         self._rows = {}
         self._pending = set()
         self._build_grants = {}
+        self._starter_deadlines = {}
         self._asks = {}
         self._writes = 0
         self._closed = False
+        self._daemon_epoch = 0
+        self._start_operations = 0
+        self._last_error = ''
         self._installed = self.installed
         if hasattr(self.manager, 'assetsChanged'):
             self.manager.assetsChanged.connect(self._assets)
@@ -428,6 +433,18 @@ class DatabaseManager(QObject, SourceOperations):
         self.renewal = QTimer(self)
         self.renewal.setInterval(300000)
         self.renewal.timeout.connect(self._renew)
+
+    def _start_begin(self):
+        self._start_operations += 1
+        self.changed.emit()
+
+    def _start_end(self, error=None):
+        self._start_operations = max(0, self._start_operations - 1)
+        if error:
+            self._last_error = str(error)
+        elif self.daemon.live():
+            self._last_error = ''
+        self.changed.emit()
 
     def _submit(self, fn, done):
         def complete(task):
@@ -501,6 +518,41 @@ class DatabaseManager(QObject, SourceOperations):
     def sessionSupported(self):
         return self._session_supported(self._current())
 
+    @Property(str, notify=changed)
+    def unavailableReason(self):
+        return self._unavailable_reason(self._current())
+
+    def _unavailable_reason(self, record):
+        workspace = getattr(record, 'workspace', '') if record else ''
+        if self._remote_workspace(workspace):
+            return '远程工作区暂不支持本地数据库。'
+        if record is not None and getattr(record, 'external_pi', False):
+            return '外部 Pi 会话暂不支持本地数据库。'
+        if self.b.store.data.get('agent', {}).get('safeMode'):
+            return '安全模式下数据库暂停使用。关闭安全模式后即可继续。'
+        return ''
+
+    @Property(str, notify=changed)
+    def lastError(self):
+        return self._last_error
+
+    @Property(bool, notify=changed)
+    def guideDismissed(self):
+        return bool(self.b.store.data.setdefault('desktop', {}).get('databaseGuideDismissed', False))
+
+    @Property(bool, notify=changed)
+    def firstQuerySucceeded(self):
+        return bool(self.b.store.data.setdefault('desktop', {}).get('databaseFirstSuccess', False))
+
+    @Slot(bool)
+    def setGuideDismissed(self, dismissed):
+        value = bool(dismissed)
+        desktop = self.b.store.data.setdefault('desktop', {})
+        if bool(desktop.get('databaseGuideDismissed', False)) != value:
+            desktop['databaseGuideDismissed'] = value
+            self.b.store.save()
+            self.changed.emit()
+
     def enabled_for(self, record):
         if not self._session_supported(record):
             return False
@@ -539,13 +591,30 @@ class DatabaseManager(QObject, SourceOperations):
 
     @property
     def building(self):
-        return self._writes > 0 or bool(self._build_grants) or any(self._building(rows) for rows in self._rows.values())
+        if self._writes or any(self._building(rows) for rows in self._rows.values()):
+            return True
+        for grant, (scope, key, source) in self._build_grants.items():
+            if grant in self._starter_deadlines:
+                continue
+            if source is None:
+                return True
+            rows = self._rows.get((scope, key), ())
+            row = next((item for item in rows if item.get('source_id') == source), None)
+            if row is None or row.get('state') not in ('ready', 'failed', 'paused'):
+                return True
+        return False
 
     @Property(str, notify=changed)
     def status(self):
+        if self._start_operations:
+            return 'starting'
         if self.building:
             return 'learning'
-        return 'running' if self.daemon.live() else 'dormant'
+        if self.daemon.live():
+            return 'running'
+        if self._last_error:
+            return 'error'
+        return 'ready'
 
     def scope_id(self, workspace=None):
         path = Path(workspace or self.b.store.default_workspace).resolve()
@@ -594,7 +663,7 @@ class DatabaseManager(QObject, SourceOperations):
                 return scope_id
             if not create:
                 return ''
-        raise ValueError('Database 服务请求失败')
+        raise ValueError('数据库服务请求失败')
 
     @staticmethod
     def _read(path, default):
@@ -622,13 +691,30 @@ class DatabaseManager(QObject, SourceOperations):
                          progress=v.get('progress', v.get('progress_pct', 0)),
                          state=v.get('state') or ('ready' if v.get('ready') else 'failed' if v.get('error') else 'paused')) for k, v in rows.items()
                     if isinstance(v, dict) and ('scope_id' in v or 'name' in v)]
-        return [r for r in rows if isinstance(r, dict)
-                and r.get('scope_id', r.get('session_id', 'global' if flat else key)) == key
-                and r.get('scope', scope) == scope] if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            return []
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get('scope_id', row.get('session_id', 'global' if flat else key)) != key:
+                continue
+            if row.get('scope', scope) != scope:
+                continue
+            result.append(self._normalize_source(row))
+        return result
 
     @staticmethod
     def _building(rows):
         return any(r.get('pending_rebuild') or r.get('state') in ('received', 'reading', 'learning', 'rebuilding', 'resuming') for r in rows)
+
+    @staticmethod
+    def _normalize_source(row):
+        if 'starters' not in row and 'suggested_questions' not in row:
+            return row
+        values = row.get('starters') or row.get('suggested_questions') or []
+        questions = [s for s in values if isinstance(s, str) and s.strip()] if isinstance(values, (list, tuple)) else []
+        return dict(row, starters=questions[:5])
 
     def refresh_session_sources(self, record):
         # A completed import changes bridge metadata before the next chat turn.
@@ -641,16 +727,20 @@ class DatabaseManager(QObject, SourceOperations):
         pair = (scope, key)
         if not key or pair in self._pending or not self.daemon.live():
             return
+        epoch = self._daemon_epoch
         self._pending.add(pair)
         group = 'sessions' if scope == 'session' else 'scopes'
         def fetch():
             return self.daemon.request('GET', f'/admin/{group}/{key}/sources')['sources']
         def done(rows, error):
+            if epoch != self._daemon_epoch:
+                return
             self._pending.discard(pair)
             if error:
                 self.finish_builds(scope, key, [])
                 return
             old = self._rows.get(pair)
+            rows = [self._normalize_source(row) for row in rows if isinstance(row, dict)]
             self._rows[pair] = rows
             self.finish_builds(scope, key, rows)
             if self._building(rows):
@@ -662,11 +752,20 @@ class DatabaseManager(QObject, SourceOperations):
 
     def _poll(self):
         active = False
+        now = time.monotonic()
+        for grant, deadline in tuple(self._starter_deadlines.items()):
+            if now >= deadline:
+                self._release_build(grant)
         for (scope, key), rows in tuple(self._rows.items()):
-            if self._building(rows) or self._build_grants:
+            waiting = any(kind == scope and target == key and grant in self._starter_deadlines
+                          for grant, (kind, target, _source) in self._build_grants.items())
+            if self._building(rows) or waiting:
                 self._refresh(scope, key)
                 active = True
-        if not active or not self.daemon.live():
+        if not self.daemon.live():
+            self.close_builds()
+            active = False
+        if not active:
             self.timer.stop()
 
     @Slot(str, str, result='QVariantList')
@@ -688,6 +787,16 @@ class DatabaseManager(QObject, SourceOperations):
     def projectSourceCount(self):
         return len(self.sourcesFor('project', self.workspaceScopeId))
 
+    @Property(int, notify=changed)
+    def readySourceCount(self):
+        total = 0
+        for scope, scope_id in (('session', self.sessionId),
+                                ('project', self.workspaceScopeId),
+                                ('global', 'global')):
+            total += sum(1 for row in self.sourcesFor(scope, scope_id)
+                         if isinstance(row, dict) and row.get('state') == 'ready')
+        return total
+
     @Slot(str, str, str)
     def addSource(self, path, scope, scope_id):
         self.mutate('add', scope, scope_id, path)
@@ -699,6 +808,14 @@ class DatabaseManager(QObject, SourceOperations):
     @Slot(str, str, str)
     def deleteSource(self, source_id, scope, scope_id):
         self.mutate('delete', scope, scope_id, source_id)
+
+    @Slot(str, str, str)
+    def stageStarter(self, question, source_id, scope):
+        record = self._current()
+        if not record:
+            return
+        record.staged_starter = (str(question), str(source_id), str(scope))
+
 
     @Slot(str, str)
     def refreshSources(self, scope, scope_id):
@@ -721,12 +838,13 @@ class DatabaseManager(QObject, SourceOperations):
 
     def _activate(self, record, generation):
         if not self.enabled_for(record):
-            raise ValueError('安全模式下 Database 暂停使用。关闭安全模式后即可继续。')
+            raise ValueError((self.unavailableReason if record is self._current() else self._unavailable_reason(record))
+                             or '当前对话已关闭数据库，打开上方开关即可继续查数。')
         engine, weights = self._engine_paths()
         work = Path(record.workspace or self.b.store.default_workspace).resolve()
         priv = self.private_root.resolve()
         if priv.is_relative_to(work) or work.is_relative_to(priv):
-            raise ValueError('当前工作区包含 Database 的内部数据目录，请换一个工作区。')
+            raise ValueError('当前工作区包含数据库的内部数据目录，请换一个工作区。')
         release(record)
         key = self._key(record, True)
         exports = work / 'exports' / key
@@ -734,14 +852,16 @@ class DatabaseManager(QObject, SourceOperations):
         scopes = [dict(id='global', kind='global'), dict(id=self.scope_id(work), kind='project')]
         record.data_generation = generation
         record.data_grant = (self.daemon, key, generation, session_token, exports)
+        self._start_begin()
         def activate():
             self.daemon.activate(engine, weights, key, (generation, session_token, exports, scopes))
         def ready(_, error):
+            self._start_end(error)
             if getattr(record, 'data_generation', None) != generation:
                 return
             try:
                 if error:
-                    raise RuntimeError('Database 服务启动失败')
+                    raise RuntimeError('数据库服务启动失败')
                 server = self.b.private_server
                 token = server.data_grants.issue(key, record.provider, record.model)
                 record.data_lease = (server, key, token)
@@ -760,6 +880,8 @@ class DatabaseManager(QObject, SourceOperations):
                 self.changed.emit()
                 self._history(record)
             except (RuntimeError, ValueError, OSError) as exc:
+                self._last_error = str(error or exc)
+                self.changed.emit()
                 release(record)
                 self._send(record, 'database_activate_response', id=generation, error=str(exc))
         self._submit(activate, ready)
@@ -770,6 +892,8 @@ class DatabaseManager(QObject, SourceOperations):
             try:
                 self._activate(record, event['id'])
             except (ValueError, RuntimeError, OSError) as exc:
+                self._last_error = str(exc)
+                self.changed.emit()
                 self._send(record, 'database_activate_response', id=event['id'], error=str(exc))
         elif kind == 'database_rollback':
             if event.get('id') == getattr(record, 'data_generation', None):
@@ -796,6 +920,7 @@ class DatabaseManager(QObject, SourceOperations):
         for record in self._records():
             if getattr(record, 'data_lease', None):
                 self.reset(record)
+        self._last_error = ''
         self.changed.emit()
         self.sourcesChanged.emit()
 
@@ -917,6 +1042,10 @@ class DatabaseManager(QObject, SourceOperations):
                    csv_path=data.get('csv_path') or data.get('csv'),
                    status=data.get('status') or ('failed' if event.get('isError') else
                            'clarification' if data.get('clarification') else 'success'))
+        if row['status'] == 'success' and not self.firstQuerySucceeded:
+            self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
+            self.b.store.save()
+            self.changed.emit()
         if data.get('run_id') or data.get('sql') or data.get('error'):
             self._merge(record, [row])
         self._history(record)
@@ -942,6 +1071,11 @@ class DatabaseManager(QObject, SourceOperations):
         self._submit(fetch, done)
 
     def retire_daemon(self):
+        self._daemon_epoch += 1
+        self._pending.clear()
+        self._rows.clear()
+        self.close_builds()
+        self.timer.stop()
         self.daemon.worker.submit(self.daemon.retire).result(timeout=10)
 
     def close(self):

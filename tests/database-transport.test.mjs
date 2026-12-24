@@ -40,6 +40,23 @@ test('materialized cancellation is forwarded once with its original reason', asy
   assert.deepEqual(child.sent.filter(m => m.method === message.method), [message]);
 });
 
+test('ask injects a staged source and scope without mutating the model message', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({
+    activate: async () => ({}), createChild: () => child,
+    getTargetSource: () => ({ sourceId: 'sales-source', scope: 'project' }),
+  });
+  t.after(() => transport.close());
+  await transport.start();
+  const message = call(8, 'keep this question unchanged');
+  await transport.send(message);
+  const forwarded = child.sent.find(item => item.method === 'tools/call');
+  assert.deepEqual(forwarded.params.arguments, {
+    question: 'keep this question unchanged', source: 'sales-source', scope: 'project',
+  });
+  assert.deepEqual(message.params.arguments, { question: 'keep this question unchanged' });
+});
+
 test('concurrent first calls wait for the complete child initialize handshake', async () => {
   let child;
   const output = [];

@@ -14,9 +14,13 @@ Item {
     signal closed()
     signal openSettingsRequested()
     signal previewCsv(string path)
+    signal starterClicked(string question, string sourceId, string scope)
+    function statusLabel(status) {
+        return ({ready: I18n.t("已就绪"), starting: I18n.t("正在启动"), learning: I18n.t("正在处理资料"), running: I18n.t("运行中"), error: I18n.t("启动失败")}[status] || I18n.t("已就绪"))
+    }
     FileDialog {
         id: filePicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
-        nameFilters: ["Excel/CSV (*.xlsx *.csv)", I18n.t("所有文件 (*)")]
+        nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
         property string targetScope: "session"; property string targetId: ""
         onAccepted: { for (const file of selectedFiles) { if (manager && typeof manager.addSource === "function") manager.addSource(String(file), targetScope, targetId) } }
     }
@@ -25,13 +29,15 @@ Item {
         spacing: 0
         Rectangle { id: headerRect; width: parent.width; height: Theme.control(52); color: Theme.surface; border.color: Theme.line
             RowLayout { anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
-                Text { text: "Database"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
+                Text { text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
                 Label {
-                    text: manager?.status === "running" ? I18n.t("运行中") : manager?.status === "learning" ? I18n.t("正在学习") : I18n.t("未启动（不占内存）")
-                    color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
+                    text: root.statusLabel(manager?.status || "ready")
+                    color: manager?.status === "error" ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
                     background: Rectangle { color: Theme.accentBg; radius: 8 }
+                    HoverHandler { id: statusHover }
+                    HoverTip { active: statusHover.hovered; text: manager?.status === "error" ? I18n.t("启动失败 · 查看原因") + (manager?.lastError ? "\n" + I18n.t(manager.lastError) : "") : manager?.status === "ready" ? I18n.t("已就绪 · 使用时自动启动") : parent.text }
                 }
-                Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: !backend.config.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
+                Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: manager.sessionSupported && !backend.config.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
                 ActionButton { objectName: "databasePaneSettingsButton"; glyph: "settings"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("设置"); onClicked: root.openSettingsRequested() }
                 ActionButton { objectName: "closeDatabasePaneButton"; glyph: "x"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("关闭"); onClicked: root.closed() }
             }
@@ -46,7 +52,7 @@ Item {
             onCurrentIndexChanged: if (currentIndex >= 0) root.tab = currentIndex
             background: Rectangle { color: Theme.bg; border.color: Theme.line; radius: 8 }
             Repeater {
-                model: [I18n.t("数据源"), I18n.t("SQL 回溯")]
+                model: [I18n.t("资料库"), I18n.t("查询记录")]
                 TabButton {
                     id: tabButton
                     required property string modelData
@@ -73,27 +79,41 @@ Item {
         StackLayout { width: parent.width; height: Math.max(0, parent.height - headerRect.height - tabs.height); currentIndex: root.tab
             Flickable { contentWidth: width; contentHeight: sourceBody.implicitHeight + 30; clip: true; boundsBehavior: Flickable.StopAtBounds
                 Column { id: sourceBody; x: 14; y: 14; width: parent.width - 28; spacing: 16
-                    Text { visible: !root.enabledForSession; width: parent.width; text: I18n.t("当前对话已关闭 Database，打开上方开关即可继续查数。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
-                    Column { width: parent.width; spacing: 7
+                    Text { visible: !!manager?.unavailableReason; width: parent.width; text: I18n.t(manager?.unavailableReason || ""); color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
+                    Text { visible: !manager?.unavailableReason && !root.enabledForSession; width: parent.width; text: I18n.t("当前对话已关闭数据库，打开上方开关即可继续查数。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
+                    Item { width: parent.width; implicitHeight: sessionScopeColumn.implicitHeight
+                        id: sessionScope
+                        Column { width: parent.width; spacing: 7
+                        id: sessionScopeColumn
                         RowLayout { width: parent.width
                             Text { text: I18n.t("当前会话"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold; Layout.fillWidth: true }
                             ActionButton { text: I18n.t("添加表格"); glyph: "plus"; quiet: true; enabled: root.enabledForSession; onClicked: { filePicker.targetScope = "session"; filePicker.targetId = manager?.sessionId || ""; filePicker.open() } }
                         }
-                        DatabaseSources { width: parent.width; manager: root.manager; scope: "session"; scopeId: manager?.sessionId || ""; canEdit: root.enabledForSession; emptyText: I18n.t("暂无当前会话表格，可直接拖入 .xlsx 或 .csv 文件提问。") }
+                        Text { width: parent.width; text: I18n.t("仅在当前对话中使用，删除对话时自动清理"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); elide: Text.ElideRight }
+                        DatabaseSources { id: sessionSources; width: parent.width; manager: root.manager; scope: "session"; scopeId: manager?.sessionId || ""; canEdit: root.enabledForSession; emptyText: I18n.t("暂无当前会话表格，可直接拖入 .xlsx、.xls 或 .csv 文件。"); onStarterClicked: (question, sourceId, sourceScope) => root.starterClicked(question, sourceId, sourceScope) }
+                        }
+                        DatabaseDropArea { manager: root.manager; enabled: root.enabledForSession; dashed: sessionSources.rows.length === 0; objectName: "databaseSessionDropArea"; anchors.fill: parent; scope: "session"; scopeId: root.manager?.sessionId || "" }
                     }
-                    Column { width: parent.width; spacing: 7
+                    Item { width: parent.width; implicitHeight: projectScopeColumn.implicitHeight
+                        id: projectScope
+                        Column { width: parent.width; spacing: 7
+                        id: projectScopeColumn
                         RowLayout { width: parent.width
                             Text { text: I18n.t("当前项目"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold; Layout.fillWidth: true }
                             ActionButton { text: I18n.t("添加表格"); glyph: "plus"; quiet: true; enabled: root.enabledForSession && !!root.workspaceId; onClicked: { filePicker.targetScope = "project"; filePicker.targetId = root.workspaceId; filePicker.open() } }
                         }
-                        DatabaseSources { width: parent.width; manager: root.manager; scope: "project"; scopeId: root.workspaceId; canEdit: root.enabledForSession && !!root.workspaceId; emptyText: I18n.t("暂无数据源，点击「添加表格」导入 .xlsx 或 .csv 文件。") }
+                        Text { width: parent.width; text: I18n.t("同一项目下的对话共享，不同项目互不干扰"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); elide: Text.ElideRight }
+                        DatabaseSources { id: projectSources; width: parent.width; manager: root.manager; scope: "project"; scopeId: root.workspaceId; canEdit: root.enabledForSession && !!root.workspaceId; emptyText: I18n.t("暂无数据表，拖入文件或点击「添加表格」导入 .xlsx、.xls 或 .csv。"); onStarterClicked: (question, sourceId, sourceScope) => root.starterClicked(question, sourceId, sourceScope) }
+                        }
+                        DatabaseDropArea { manager: root.manager; enabled: root.enabledForSession && !!root.workspaceId; dashed: projectSources.rows.length === 0; objectName: "databaseProjectDropArea"; anchors.fill: parent; scope: "project"; scopeId: root.workspaceId }
                     }
                     Column { width: parent.width; spacing: 7
                         RowLayout { width: parent.width
                             Text { text: I18n.t("全局"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold; Layout.fillWidth: true }
                             ActionButton { text: I18n.t("在设置中管理"); quiet: true; onClicked: root.openSettingsRequested() }
                         }
-                        DatabaseSources { width: parent.width; manager: root.manager; scope: "global"; scopeId: "global"; canEdit: false }
+                        Text { width: parent.width; text: I18n.t("所有启用数据库的本地对话通用"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); elide: Text.ElideRight }
+                        DatabaseSources { width: parent.width; manager: root.manager; scope: "global"; scopeId: "global"; canEdit: false; onStarterClicked: (question, sourceId, sourceScope) => root.starterClicked(question, sourceId, sourceScope) }
                     }
                 }
             }
@@ -125,7 +145,7 @@ Item {
                             }
                         }
                     }
-                    Text { visible: !traceBody.traces || traceBody.traces.length === 0; width: parent.width; text: I18n.t("本会话还没有 SQL 查询记录。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); horizontalAlignment: Text.AlignHCenter; topPadding: 20 }
+                    Text { visible: !traceBody.traces || traceBody.traces.length === 0; width: parent.width; text: I18n.t("本会话还没有查询记录。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); horizontalAlignment: Text.AlignHCenter; topPadding: 20 }
                 }
             }
         }

@@ -1436,7 +1436,7 @@
       "kind": "engines",
       "version": "0.3.0",
       "names": [
-        "Database 本地数据引擎",
+        "数据库本地数据引擎",
         "Database local data engine"
       ],
       "variants": {
@@ -1461,7 +1461,7 @@
       "kind": "weights",
       "version": "1.0.0",
       "names": [
-        "Database 中文向量模型",
+        "数据库中文向量模型",
         "Database Chinese embedding model"
       ],
       "variants": {
