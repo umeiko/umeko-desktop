@@ -5,6 +5,11 @@ import "web-page.js" as WebPage
 WebView {
     id: view
     objectName: "embeddedWebView"
+    readonly property color backdrop: Theme.surface
+    Component.onCompleted: {
+        if (Qt.platform.os === "windows" && view.window)
+            backend.installWebBackdrop(view.window, view)
+    }
     property string errorMessage: ""
     property bool followLinksInPlace: false
     property bool openLinksInTabs: false

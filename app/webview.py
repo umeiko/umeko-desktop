@@ -5,10 +5,41 @@ import os
 import sys
 from pathlib import Path
 from subprocess import SubprocessError
-from PySide6.QtCore import QCoreApplication, QLibraryInfo, qVersion
+from PySide6.QtCore import QCoreApplication, QEvent, QLibraryInfo, QObject, qVersion
+from PySide6.QtGui import QBackingStore, QPainter, QRegion
 
 _configuration = {"available": False}
 _libraries = []
+
+
+class WebBackdrop(QObject):
+    """Give Qt WebView's bare Windows host a background before WebView2 draws."""
+
+    def __init__(self, window, view):
+        super().__init__(view)
+        window.installEventFilter(self)
+
+    def eventFilter(self, window, event):
+        if event.type() != QEvent.Expose or not window.isExposed() or window.size().isEmpty():
+            return False
+
+        # The native child can be exposed before the first loadingChanged
+        # signal. Qt Quick rectangles behind it cannot paint its client area.
+        # Do not retain a window-sized buffer for every inactive browser tab.
+        color = self.parent().property('backdrop')
+        color.setAlpha(255)
+        store = QBackingStore(window)
+        store.resize(window.size())
+        area = QRegion(0, 0, window.width(), window.height())
+        store.beginPaint(area)
+        try:
+            with QPainter(store.paintDevice()) as painter:
+                painter.fillRect(area.boundingRect(), color)
+        finally:
+            store.endPaint()
+        store.flush(area)
+        return False
+
 
 def component_directory():
     return Path(os.environ.get('UMEKO_WEBVIEW_COMPONENT_DIR') or Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')/'umeko/components')

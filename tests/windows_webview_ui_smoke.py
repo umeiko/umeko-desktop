@@ -10,12 +10,14 @@ import threading
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ['QT_QPA_PLATFORM'] = 'windows'
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
+from PySide6.QtGui import QBackingStore
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -151,11 +153,24 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         controller.dismissProviderWelcome()
         pane, loader = find('webPane'), find('webSurfaceLoader')
         browser = find('webBrowser')
-        controller.webRequested.emit(url + '/preview', 'Preview')
-        QTest.qWait(50)
-        assert pane.property('moving') and loader.property('item') is None
-        wait(lambda: loader.property('item') is not None and not pane.property('moving'))
-        view = loader.property('item')
+        # Inspect the native host's own pixels, independent of when WebView2
+        # composites over them or another desktop window covers the CI runner.
+        paints = {}
+        class ObservedStore(QBackingStore):
+            def endPaint(self):
+                image = self.paintDevice()
+                paints.setdefault(int(self.window().winId()), image.pixelColor(image.rect().center()))
+                super().endPaint()
+
+        with patch('app.webview.QBackingStore', ObservedStore):
+            controller.webRequested.emit(url + '/preview', 'Preview')
+            QTest.qWait(50)
+            assert pane.property('moving') and loader.property('item') is None
+            wait(lambda: loader.property('item') is not None and not pane.property('moving'))
+            view = loader.property('item')
+            host = int(view.property('window').winId())
+            wait(lambda: host in paints)
+            assert paints[host].alpha() == 255 and paints[host] == pane.property('color'), paints
         wait(lambda: view.property('title') == 'Preview' and not view.property('loading'))
         wait(rendered)
         frame = wintypes.RECT()
