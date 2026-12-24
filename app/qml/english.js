@@ -92,6 +92,7 @@ var strings = {
   "索引保存在本机。提问时，会将表结构和相关资料片段发送给当前对话的模型。": "Indexes stay on this device. Queries share table schemas and relevant excerpts with the current chat model.",
   "下载并安装": "Download and install",
   "从本地文件导入…": "Import from files…",
+  "没有网络时，可在其他电脑下载引擎与向量模型压缩包并拷到本机，点击「从本地文件导入」同时选中两个文件即可（改名或顺序不同均不影响）。": "Without internet, download both the engine and embedding archives on another computer, copy them here, and select both with \"Import from files\". Renamed files and any order are fine.",
   "正在准备数据库组件：%1%": "Preparing Database components: %1%",
   "正在排队，等待前面的本地能力下载完成…": "Queued behind another local capability download…",
   "打开本地能力管理": "Open Local capability manager",
