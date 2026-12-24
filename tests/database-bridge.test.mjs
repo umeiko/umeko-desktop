@@ -266,7 +266,7 @@ async function startRunningDatabaseBridge(t) {
     workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
     models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {},
     databasePrivateRoot: join(fixtureRoot, 'data-private'), windowsSandbox: {}, databaseInstalled: true, databaseEnabled: true, skillsEnabled: false });
-  await wait(() => events.some(event => event.type === 'ready'), 'ready');
+  await wait(() => events.some(event => event.type === 'done' && event.action === 'inspect'), 'inspect done');
   const sessionId = events.find(event => event.type === 'ready').session.id;
   t.after(async () => {
     for (const item of requests) if (!item.res.writableEnded) item.res.destroy();

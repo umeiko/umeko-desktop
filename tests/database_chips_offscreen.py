@@ -5,6 +5,8 @@ creating another application.  This keeps the check on the same real QML
 window and backend state as the routing test.
 """
 
+from unittest.mock import patch
+
 from PySide6.QtCore import QObject
 from PySide6.QtTest import QTest
 
@@ -80,15 +82,19 @@ def check_database_chips(case, backend, row, switch):
     case.assertIn("Ordinary file" if english else "普通附件", case._all_text(pill))
 
     # Toggle back to make this helper verify both menu entries while restoring
-    # the default state for subsequent checks.
-    case._click(pill)
-    QTest.qWait(300)
-    usage_menu = pill.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
-    database = case._find("useDatabaseAttachment")
-    case.assertIsNotNone(database)
-    case._click(database)
-    QTest.qWait(120)
-    case.assertEqual(attachment.get("databaseUsage"), "database")
+    # the default state for subsequent checks.  Mock native preflight so UI
+    # smoke shards without a compiled helper or on long temp roots still check
+    # the QML menu -> controller -> preflight wiring deterministically.
+    with patch.object(backend.database, "preflight") as preflight:
+        case._click(pill)
+        QTest.qWait(300)
+        usage_menu = pill.parentItem().findChild(QObject, "databaseAttachmentUsageMenu")
+        database = case._find("useDatabaseAttachment")
+        case.assertIsNotNone(database)
+        case._click(database)
+        QTest.qWait(120)
+        preflight.assert_called_once()
+        case.assertEqual(attachment.get("databaseUsage"), "database")
     backend._view.attachments = []
     backend.attachmentsChanged.emit()
     QTest.qWait(120)

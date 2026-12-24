@@ -1,4 +1,5 @@
 """Exercise table-check through the packaged native helper, without Excel."""
+import os
 from pathlib import Path
 from struct import pack, pack_into
 from tempfile import TemporaryDirectory
@@ -44,6 +45,12 @@ def workbook(*, blank=False, password=False):
 
 
 class NativeXlsTests(unittest.TestCase):
+    def setUp(self):
+        exe = "umeko-local-capabilities.exe" if os.name == "nt" else "umeko-local-capabilities"
+        binary = Path(__file__).resolve().parents[1] / "build" / "local-capabilities" / exe
+        if not binary.is_file():
+            self.skipTest("native local capabilities helper is not built")
+
     def check_table(self, data):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

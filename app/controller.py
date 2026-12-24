@@ -1957,14 +1957,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
-        if added and self.database.enabled_for(self._view):
+        database = getattr(self, 'database', None)
+        if added and database is not None and database.enabled_for(self._view):
             # Validate each spreadsheet independently.  A bad workbook must
             # not discard valid siblings from the same drop or paste batch.
             for item in list(added):
                 if item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
                     continue
                 try:
-                    self.database.preflight(self._view, [item])
+                    database.preflight(self._view, [item])
                 except ValueError as error:
                     self._view.attachments = [current for current in self._view.attachments
                                               if current.get('id') != item.get('id')]
@@ -2107,8 +2108,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not item or item.get('kind') != 'file' or Path(item.get('path', '')).suffix.lower() not in TABLE_SUFFIXES:
             return False
         if usage == 'database' and item.get('databaseUsage') == 'ordinary':
+            database = getattr(self, 'database', None)
+            if database is None:
+                return False
             try:
-                self.database.preflight(self._view, [item])
+                database.preflight(self._view, [item])
             except ValueError as error:
                 self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
                 return False

@@ -15,6 +15,7 @@ COMMON = [
     'tests.test_database',
     'tests.test_database_gateway',
     'tests.test_database_sources',
+    'tests.test_database_xls',
     'tests.test_shared_daemon',
     'tests.test_data_location',
     'tests.test_pi_spool',
