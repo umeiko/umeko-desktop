@@ -34,7 +34,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
         host.store = SimpleNamespace(directory=Path(directory),
                                      data={'desktop': {'remoteWorkspaceEnabled': enabled}, 'providers': []})
         host.toast = Mock()
-        host._models_busy = lambda: False
+        host._models_busy = lambda provider_id=None: False
         manager = LocalCapabilities(host)
         manager._deployment = Mock()
         manager._deployment.startup_source.return_value = None
@@ -109,7 +109,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             host = Host()
             host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
-            host._models_busy = lambda: False
+            host._models_busy = lambda provider_id=None: False
             manager = LocalCapabilities(host)
             manager._deployment = Mock()
             manager._deployment.uninstall.return_value = {'capability': 'speech-input'}
@@ -122,7 +122,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
             manager._start_next_download()
             app.processEvents()
-            manager._deployment.uninstall.assert_called_once_with('speech-input')
+            manager._deployment.uninstall.assert_called_once_with('speech-input', owner=None)
             self.assertFalse(manager.busy)
             reopened = LocalCapabilities(host)
             reopened.start_automatic_assets()

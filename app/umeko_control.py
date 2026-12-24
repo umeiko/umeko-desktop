@@ -45,7 +45,11 @@ class UmekoControl(QObject):
         super().__init__(backend)
         self.b = backend
         self.operations = json.loads((backend.root/'runtime/umeko-operations.json').read_text(encoding='utf-8'))['operations']
-        self.operations = {name: spec for name, spec in self.operations.items() if 'python' in spec.get('editions', ['python'])}
+        self.operations = {
+            name: {**spec, **({'_local_action': name.split('.', 1)[1]} if spec.get('target') == 'local-capabilities' else {})}
+            for name, spec in self.operations.items()
+            if 'python' in spec.get('editions', ['python'])
+        }
         self.jobs = {}
         self.session_requests = SessionRequests(backend)
         self._dispatching = None
@@ -77,7 +81,26 @@ class UmekoControl(QObject):
     def _caller(self, key):
         return self.b._pool.records.get(key)
 
+    def _local_capability_blocker(self, spec, args):
+        """Use the LocalCapabilities occupancy predicate for Agent mutations.
+
+        Agent requests and the QML controller must see the same structured
+        blocker.  Read-only catalog requests have no occupancy side effects
+        and therefore bypass the predicate.
+        """
+        if spec.get('target') != 'local-capabilities':
+            return {}
+        action = spec.get('_local_action') or ''
+        if not action:
+            return {}
+        if action in ('list', 'get'):
+            return {}
+        return self.b.localCapabilities.operation_blocker(action, args.get('id'))
+
     def _blocked(self, spec, args, caller):
+        local_blocker = self._local_capability_blocker(spec, args)
+        if local_blocker.get('blocked'):
+            return True
         records = list(self.b._pool.records.values())
         mode = spec.get('idle')
         if mode == 'target':
@@ -517,10 +540,10 @@ class UmekoControl(QObject):
             action = operation.split('.', 1)[1]
             if action in ('list', 'get'):
                 return manager.snapshot(*values)
-            if spec.get('idle') and self._blocked(spec, args, caller):
-                if queue:
-                    return self._queue(operation, args, caller)
-                raise ValueError('请等待当前任务结束后管理供应商')
+            local_blocker = self._local_capability_blocker(spec, args)
+            if local_blocker.get('blocked'):
+                # Destructive requests must never be replayed against a replacement asset.
+                raise ValueError(local_blocker['message'])
             identifier = job_id or self._new_job(operation, 'running')
             if action == 'download' and caller:
                 self.jobs[identifier].update(assetCaller=caller.key, assetSelector=values[0])

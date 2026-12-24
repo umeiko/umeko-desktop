@@ -90,7 +90,8 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertEqual(controller.store.data['multimodal'], before)
                 controller._view.phase = 'running'
                 controller._view.provider = 'another-chat-account'
-                self.assertTrue(controller._models_busy(image_provider['id']))
+                self.assertFalse(controller._models_busy(image_provider['id']))
+                self.assertTrue(controller._models_busy('another-chat-account'))
                 self.assertFalse(controller.saveCustomMultimodalProvider('image', json.dumps({
                     'id': image_provider['id'], 'name': 'Changed during generation',
                     'baseUrl': image_provider['baseUrl'], 'model': 'test-image-model', 'key': ''})))

@@ -58,6 +58,43 @@ class LocalProviderDeployment:
             selected = next((row for row in accounts if row.get('accountLabel')), None)
         return selected
 
+    def affected_accounts(self, capability, asset_id=None, operation=None):
+        """Return every configured account that may resolve a managed asset path.
+
+        Account records intentionally contain no secret values.  A matching
+        local plugin is therefore conservatively included unless its declared
+        capability is unrelated.  This covers managed, legacy and currently
+        unselected accounts without keyring or filesystem access.
+        """
+        spec = PROVIDERS.get(capability)
+        if spec is None:
+            return []
+        kind = spec.kind
+        result = []
+        for record in self.b.store.data.get('providers', ()):
+            if record.get('pluginId') != spec.plugin:
+                continue
+            declared = set(record.get('generationCapabilities') or ())
+            if declared and kind not in declared and capability not in declared:
+                continue
+            if not record.get('localCapability') and operation not in ('removeLegacy', 'installProvider', 'deploy'):
+                # Only explicit, public path overrides prove independence. Missing
+                # credentials can fall back to the library on every invocation.
+                paths = record.get('credentials') or record.get('localPaths') or {}
+                fields = ('engine_path', 'model_directory') if spec.plugin in (ASR, TTS) else ()
+                if spec.plugin in (IMAGE, IMAGE_BF16):
+                    fields = ('archive_dir',)
+                if fields and all(self._external(paths.get(field)) for field in fields):
+                    continue
+            result.append(record['id'])
+        return list(dict.fromkeys(result))
+
+    def _external(self, raw):
+        if not raw:
+            return False
+        path = Path(raw)
+        return path.is_absolute() and '..' not in path.parts and not path.is_relative_to(self.manager._root)
+
     @staticmethod
     def can_upgrade(capability, account, version):
         if capability not in ('image-q8', 'image-bf16', 'speech-output', 'speech-qwen3') or not account or not version:
@@ -218,7 +255,7 @@ class LocalProviderDeployment:
             version, path = bundled
         return {'deployment': {'capability': capability, 'version': version, 'packagePath': str(path), 'voice': voice}}
 
-    def upgrade(self, capability, identifier, package):
+    def upgrade(self, capability, identifier, package, *, owner=None):
         # Updating an installed package must not sign in again, switch the active
         # model, reset the chosen speaker or turn a disabled tool back on.
         account = self.account(capability)
@@ -228,14 +265,15 @@ class LocalProviderDeployment:
             raise ValueError('本地能力版本已变化，请重新检查更新')
         if not self.plugins._import_zip(
                 Path(package['paths']['package']).as_uri(), spec.kind, expected=(spec.plugin, package['version']),
-                local_capability=capability, upgrade_account=identifier, background=True):
+                local_capability=capability, upgrade_account=identifier, background=True, owner=owner):
             raise ValueError(self.plugins.importError.get('message') or '本地供应商安装失败')
 
     def begin(self, deployment, *, automatic=False):
         capability = deployment['capability']
         spec = PROVIDERS[capability]
-        if self.b._models_busy():
-            raise ValueError('请等待当前任务结束后启用供应商')
+        blocker = self.manager.operation_blocker('deploy', capability)
+        if blocker['blocked']:
+            raise ValueError(blocker['message'])
         account = self.account(capability)
         previous = account or (self.legacy_account(capability, None) if spec.kind in ('image', 'speech') else None)
         upgrade = self.can_upgrade(capability, previous, deployment['version'])
@@ -341,7 +379,7 @@ class LocalProviderDeployment:
         return {'providerId': identifier, 'capability': capability, 'model': settings['model'],
                 **({'voice': settings['voice'], 'registeredVoices': [row['id'] for row in voices]} if spec.kind == 'speech' else {})}
 
-    def uninstall(self, capability):
+    def uninstall(self, capability, *, owner=None):
         spec = PROVIDERS[capability]
         account = self.account(capability)
         if not account:
@@ -349,14 +387,14 @@ class LocalProviderDeployment:
         identifier = account['id']
         # A manually created account may share the same ZIP. Keep its package.
         if len(self.plugins._accounts(spec.plugin, account['pluginVersion'])) > 1:
-            self.plugins.remove(identifier)
+            self.plugins.remove(identifier, owner=owner)
         else:
-            self.plugins.uninstall(spec.plugin, account['pluginVersion'])
+            self.plugins.uninstall(spec.plugin, account['pluginVersion'], owner=owner)
         if self.account(capability) is not None:
             raise ValueError('卸载失败，请检查供应商是否仍有任务运行')
         return {'capability': capability, 'providerId': identifier}
 
-    def unregister_removed_voice(self, row):
+    def unregister_removed_voice(self, row, *, owner=None):
         removed_model = {bangdream.ASSET: bangdream.MODEL, 'qwen3-tts-custom': QWEN_CUSTOM}.get(row['id'])
         if row.get('legacyPaths') or (not removed_model and not self.is_voice(row)):
             return
@@ -387,7 +425,7 @@ class LocalProviderDeployment:
                 return
             settings = {'models': models, 'speechVoiceLists': {model: remaining}}
             need_fallback = model == QWEN_BASE and not remaining and selected.get('voice') == voice
-        if not self.plugins.saveGenerationModels(account['id'], 'speech', json.dumps(settings)):
+        if not self.plugins.saveGenerationModels(account['id'], 'speech', json.dumps(settings), owner=owner):
             raise ValueError('组件已删除，但供应商的音色列表未能更新')
         if need_fallback and selected.get('providerId') == account['id'] and selected.get('model') == model:
             if (model != QWEN_BASE and QWEN_BASE in models and self.manager.paths('qwen3-tts-base')

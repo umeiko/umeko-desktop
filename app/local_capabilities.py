@@ -30,6 +30,31 @@ REMOVALS = ('remove', 'removeLegacy', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
 REMOTE_ENGINE_PREFIX = 'remote-engine-'
 DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
+MESSAGES = {
+    'data_building': 'Database 正在构建数据，完成后可删除。',
+    'data_session': 'Database 正在被相关对话使用，请先结束对应任务。',
+    'memory_running': '长期记忆服务正在运行，请先在设置中关闭后再操作。',
+    'memory_console': '长期记忆管理控制台正在打开，请稍后再操作。',
+    'voice_input_running': '正在使用语音输入，请先结束录音或识别。',
+    'speech_running': '正在生成语音，完成后可操作。',
+    'voice_cloning_running': '正在克隆音色，完成后可操作。',
+    'image_running': '正在生成图片，完成后可操作。',
+    'provider_managing': '供应商正在登录或刷新，请稍后操作。',
+    'provider_stopping': '正在释放本地能力，请稍后操作。',
+    'provider_running': '此能力正在使用，请等待调用结束或点击「停止能力占用」。',
+    'video_rendering': '正在生成演示视频，完成后可删除。',
+    'ocr_running': '正在识别文档，完成后可删除。',
+    'pdf_translating': '正在翻译 PDF，完成后可删除。',
+    'remote_uploading': '正在向远程主机上传引擎，完成后可删除。',
+    'webview_loaded': '内嵌网页预览组件已在当前运行中加载，删除后需重启应用生效。',
+    'queued_target_changed': '排队的删除目标版本或状态已变化，已取消旧删除请求。',
+    'data_operation_busy': '正在管理 Database 组件，请稍后再构建数据。',
+    'not_removable': '只能删除此资产库安装的组件',
+    'tasks': '请等待当前任务结束后管理供应商',
+}
+PACKAGES = (*PROVIDERS, *sorted(OCR_CAPABILITIES), 'data-qa', 'quotemem', 'quotemem-embedding',
+            'remote-engine', 'pdf-translate', 'presentation-video', 'html-preview', 'html-slides')
+PACKAGE_OWNERS = {spec.package: key for key, spec in PROVIDERS.items() if spec.package}
 
 
 def _diagnostic(event):
@@ -237,6 +262,10 @@ class LocalCapabilities(QObject):
         self._error = ''
         self._pending = None
         self._paused_accounts = ()
+        self._pause_owner = None
+        # Short-lived runtime integrations supply a reason per asset and notify activityChanged.
+        self.runtime_occupancy = {}
+        self.assetsChanged.connect(self.activityChanged)
         self._pending_login = None
         self._pending_automatic = False
         self._startup_speech = []
@@ -363,13 +392,112 @@ class LocalCapabilities(QObject):
             return 'running'
         return self.b.providerPlugins.local_activity(identifier)
 
+    def _capability(self, identifier):
+        return PACKAGE_OWNERS.get(identifier) or self._rows.get(identifier, {}).get('capability', identifier)
+
+    def blocks_capability(self, capability_id):
+        """Only operations changing this library or this capability exclude new consumers."""
+        return (self.activeOperation in ('moveRoot', 'setRoot') or
+                bool(self._migration.get('state') == 'waiting') or
+                (self.activeOperation not in ('', 'list', 'verify', 'checkUpdates') and
+                 self._capability(self.activeAsset) == capability_id))
+
+    def _affected(self, capability, asset=None, operation=None):
+        if capability not in PROVIDERS or not self.b.store.data.get('providers'):
+            return ()
+        return tuple(self._deployment.affected_accounts(capability, asset, operation))
+
+    def _root_accounts(self):
+        return tuple(dict.fromkeys(key for cap in PROVIDERS for key in self._affected(cap)))
+
+    def _tasks(self):
+        pool = getattr(self.b, '_pool', None)
+        return bool(pool and any(pool.protected(record) for record in pool.records.values()))
+
+    def _reason(self, capability, asset, operation):
+        if capability == 'data-qa':
+            from .database import data_occupancy
+            return data_occupancy(getattr(self.b, '_pool', None), getattr(self.b, 'database', None))
+        if capability in ('quotemem', 'quotemem-embedding'):
+            from .quotemem_service import SERVICE, ENGINE, WEIGHTS
+            memory = getattr(self.b, 'quoteMem', None)
+            keys = (asset,) if asset else ((SERVICE,) if capability == 'quotemem' else (ENGINE, WEIGHTS))
+            if memory:
+                return next((reason for key in keys if (reason := memory.occupancy_reason(key))), '')
+        if capability in ('presentation-video', 'pdf-translate'):
+            study = getattr(getattr(self.b, 'cowork', None), 'study', None)
+            if study:
+                return study.occupancy_reason(capability)
+        if hook := self.runtime_occupancy.get(capability):
+            return hook(asset)
+        return ''
+
+    def operation_blocker(self, operation, identifier=None):
+        """Read occupancy without starting services, reading credentials or retiring sessions."""
+        identifier = identifier or ''
+        capability = self._capability(identifier)
+        asset = identifier if identifier != capability else ''
+
+        def result(reason='', can_stop=False):
+            return dict(blocked=bool(reason and reason != 'webview_loaded'), reason=reason,
+                        message=MESSAGES.get(reason, ''), capability=capability, assetId=asset, canStop=can_stop)
+
+        if operation in ('moveRoot', 'setRoot'):
+            for key in PACKAGES:
+                blocker = self.operation_blocker('updatePackage', key)
+                if blocker['blocked']:
+                    return blocker
+            if self._tasks() or getattr(self.b, '_models_busy', lambda: False)():
+                return result('tasks')
+            return result()
+        if operation in ('download', 'verify'):
+            return result()
+        if operation == 'remove':
+            row = updates.managed_copy(self._rows.get(identifier, {}))
+            if not row.get('removable') or row.get('capability') in ('provider-package', 'html-slides'):
+                return result('not_removable')
+        if reason := self._reason(capability, asset, operation):
+            return result(reason)
+        voice = getattr(self.b, 'voiceInput', None)
+        if capability == 'speech-input' and getattr(voice, 'active', False):
+            return result('voice_input_running', getattr(voice, 'active_provider', '') in self._affected(capability))
+        if capability in ('speech-output', 'speech-qwen3'):
+            cloning = getattr(self.b, 'voiceCloning', None)
+            if cloning and (reason := cloning.occupancy_reason(capability, asset or None)):
+                return result(reason)
+        for account in self._affected(capability, asset or None, operation):
+            if getattr(voice, 'active_provider', '') == account:
+                return result('voice_input_running', True)
+            state = self.b.providerPlugins.local_activity(account)
+            if state == 'managing':
+                return result('provider_managing')
+            if state == 'stopping':
+                return result('provider_stopping')
+            if state == 'running':
+                reason = {'speech': 'speech_running', 'image': 'image_running',
+                          'transcription': 'voice_input_running'}[PROVIDERS[capability].kind]
+                return result(reason, True)
+            if self.b.providerPlugins._account_in_use(account):
+                return result('provider_running')
+        return result()
+
     @Property('QVariantMap', notify=activityChanged)
     def activity(self):
-        from .database import data_busy, data_records
-        pool = self.b._pool
+        packages = {key: self.operation_blocker('updatePackage', key) for key in PACKAGES}
+        assets = {key: self.operation_blocker('remove', key) for key in self._rows}
+        operations = {'remove': assets, 'updatePackage': packages,
+                      'update': {**packages, **{k: self.operation_blocker('update', k) for k in self._rows}},
+                      'removeLegacy': {k: self.operation_blocker('removeLegacy', k)
+                                       for k, row in self._rows.items() if row.get('legacyPaths')},
+                      'deploy': {k: self.operation_blocker('deploy', k)
+                                 for k, row in self._rows.items() if row.get('kind') == 'weights'}}
+        for op in ('installProvider', 'uninstallProvider'):
+            operations[op] = {key: self.operation_blocker(op, key) for key in PROVIDERS}
+        for op in ('moveRoot', 'setRoot'):
+            operations[op] = self.operation_blocker(op)
         return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
-                'tasks': any(pool.protected(record) for record in pool.records.values()),
-                'dataQaBusy': data_busy(data_records(pool)) or bool(getattr(getattr(self.b, 'database', None), 'building', False)),
+                'tasks': self._tasks(), 'dataQaBusy': packages['data-qa']['blocked'],
+                'assetBlockers': assets, 'packageBlockers': packages, 'operationBlockers': operations,
                 'modelsBusy': self.b._models_busy()}
 
     def _interrupt(self, identifiers):
@@ -564,7 +692,9 @@ class LocalCapabilities(QObject):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         if pause:
-            self.b.providerPlugins.pause_local(pause)
+            owner = object()
+            self.b.providerPlugins.pause_local(pause, owner=owner)
+            self._pause_owner = owner
             self._paused_accounts = pause
         root = self._root
         download = operation in DOWNLOAD_OPERATIONS
@@ -731,38 +861,36 @@ class LocalCapabilities(QObject):
     def enqueue(self, operation, identifier, path=''):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+        if operation == 'updatePackage':
+            operation = 'update'
+        if operation in (*REMOVALS, 'update', 'deploy', 'installProvider', 'import'):
+            blocker = self.operation_blocker(operation, identifier)
+            if blocker['blocked']:
+                raise ValueError(blocker['message'])
         if operation == 'update':
             # A row action targets one asset, but still needs its owning account
             # for activity checks, pausing, and activation of the verified ZIP.
-            capability = self._rows.get(identifier, {}).get('capability', identifier)
+            capability = self._capability(identifier)
             plan = self.availableUpdates.get(capability, {})
             if identifier != capability:
                 plan = {identifier: plan[identifier]} if identifier in plan else {}
             if not plan:
                 raise ValueError('本地能力版本已变化，请重新检查更新')
-            account = self._managed_accounts().get(capability)
-            if account and self._activity(account) not in ('', 'loaded'):
-                raise ValueError('本地能力正在使用，请等待当前调用结束')
             self._cancel_startup_speech(capability)
             for key in (capability, *plan):
                 self._download_failed.pop(key, None)
             return self._start(identifier, lambda root, report: updates.download(
                 self, root, plan, self._online, report), operation=operation,
-                pause=(account,) if account else ())
+                pause=self._affected(capability, identifier if identifier != capability else None, operation))
         if operation in ('installProvider', 'uninstallProvider', 'deploy'):
             weight = self._rows.get(identifier, {}) if operation == 'deploy' else {}
             capability = weight.get('capability', '') if operation == 'deploy' else identifier
             if capability not in PROVIDERS or (operation == 'deploy' and weight.get('kind') != 'weights'):
                 raise ValueError('未知本地供应商或权重 / Unknown local Provider or weight')
-            if self.b._models_busy():
-                raise ValueError('请等待当前任务结束后管理供应商')
             if operation == 'uninstallProvider':
-                account = self._managed_accounts().get(capability)
-                if account and self._activity(account) == 'running':
-                    raise ValueError('本地能力正在使用，请等待当前调用结束')
                 self._cancel_startup_speech(capability)
                 return self._start(identifier, lambda root: {'uninstall': capability}, operation=operation,
-                                   pause=(account,) if account else ())
+                                   pause=self._affected(capability, operation=operation))
             provider = next((row for row in self.providerRows if row['id'] == capability), {})
             if not provider.get('available'):
                 raise ValueError('当前平台没有可安装的本地供应商')
@@ -797,20 +925,7 @@ class LocalCapabilities(QObject):
             paths = row.get('legacyPaths', {})
             if not paths:
                 raise ValueError('没有可删除的旧版文件')
-            spec = PROVIDERS.get(row.get('capability', ''))
-            if self.b._models_busy() or (spec and any(
-                account.get('pluginId') == spec.plugin and self.b.providerPlugins._account_in_use(account['id'])
-                for account in self.b.store.data['providers']
-            )):
-                raise ValueError('请等待当前任务结束后删除旧版组件')
-            managed = self._managed_accounts().get(row.get('capability', ''))
-            legacy = (self._deployment.legacy_account(row['capability'], None)
-                      if row.get('capability') in PROVIDERS else None)
-            pause = tuple(dict.fromkeys(
-                acc for acc in (managed, legacy['id'] if legacy else '') if acc
-            ))
-            if any(self._activity(acc) == 'running' for acc in pause):
-                raise ValueError('本地能力正在使用，请等待当前调用结束')
+            pause = self._affected(row['capability'], identifier, operation)
 
             def remove_legacy(_root):
                 remove_legacy_asset(identifier, paths, profile=self.b.store.directory)
@@ -819,25 +934,11 @@ class LocalCapabilities(QObject):
             return self._start(identifier, remove_legacy, operation=operation, pause=pause)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
-        memory = getattr(self.b, 'quoteMem', None)
-        if operation in ('import', 'remove') and memory and memory.occupies(identifier):
-            raise ValueError('请先在设置中关闭长期记忆，再更换或删除此组件')
         if operation == 'download':
             return self._download_asset(identifier)
         if operation == 'remove':
             row = updates.managed_copy(self._rows.get(identifier, {}))
             finish = self._data_retirement() if row.get('capability') == 'data-qa' else None
-            if not row.get('removable') or row['capability'] == 'provider-package':
-                raise ValueError('只能删除此资产库安装的组件')
-            spec = PROVIDERS.get(row['capability'])
-            if self.b._models_busy() or (spec and any(
-                account.get('pluginId') == spec.plugin and self.b.providerPlugins._account_in_use(account['id'])
-                for account in self.b.store.data['providers']
-            )):
-                raise ValueError('请等待当前任务结束后删除本地组件')
-            account = self._managed_accounts().get(row['capability'])
-            if account and self._activity(account) == 'running':
-                raise ValueError('本地能力正在使用，请等待当前调用结束')
             if identifier in STARTUP_SPEECH.get(row['capability'], ()):
                 self._cancel_startup_speech(row['capability'])
             def remove(root):
@@ -846,7 +947,7 @@ class LocalCapabilities(QObject):
                 options = {'installedVersion': row['installedVersion']} if row['installedVersion'] else {}
                 return {'asset': self._request(root, 'remove', id=identifier, **options), 'removed': identifier}
             return self._start(identifier, remove, operation=operation,
-                pause=(account,) if account else ())
+                pause=self._affected(row['capability'], identifier, operation))
         arguments = {'id': identifier}
         if operation == 'verify':
             installed = updates.managed_copy(self._rows.get(identifier, {}))
@@ -895,12 +996,24 @@ class LocalCapabilities(QObject):
 
     @Slot(str, str)
     def stopCapability(self, capability, identifier):
-        if not identifier or self._managed_accounts().get(capability) != identifier:
+        if not identifier or identifier not in self._affected(capability):
             self._error = '供应商已变更，请重新选择'
         else:
             self._error = ''
             self._interrupt((identifier,))
         self.changed.emit()
+
+    def _removal_target(self, operation, identifier):
+        row = updates.managed_copy(self._rows.get(identifier, {}))
+        if operation == 'uninstallProvider':
+            affected = set(self._affected(identifier, operation=operation))
+            accounts = tuple(sorted((a['id'], a.get('pluginVersion', ''), a.get('localCapability', ''))
+                                    for a in self.b.store.data['providers']
+                                    if a['id'] in affected))
+            return self._root, accounts
+        if operation == 'removeLegacy':
+            return self._root, tuple(sorted(row.get('legacyPaths', {}).items()))
+        return self._root, row.get('directory'), row['installedVersion'], row.get('removable'), row.get('state')
 
     @Slot(str, str)
     @Slot(str, str, str)
@@ -917,9 +1030,8 @@ class LocalCapabilities(QObject):
             if self.busy and operation in (*DOWNLOAD_OPERATIONS, *REMOVALS):
                 if identifier != self._download_active and identifier not in self._download_queue:
                     self._download_queue[identifier] = operation
-                    if operation == 'remove':
-                        local = updates.managed_copy(self._rows.get(identifier, {}))
-                        self._queued_removals[identifier] = (self._root, local['installedVersion'])
+                    if operation in REMOVALS:
+                        self._queued_removals[identifier] = self._removal_target(operation, identifier)
                     self._download_failed.pop(identifier, None)
                     self.downloadsChanged.emit()
                 return
@@ -968,11 +1080,9 @@ class LocalCapabilities(QObject):
         if not pool:
             return lambda: None
         if qa and qa.building:
-            raise ValueError('Database 正在运行，请先停止相关对话再卸载或迁移。')
-        retire_idle(pool)
-        from threading import Event
+            raise ValueError(MESSAGES['data_building'])
         exits = []
-        for process in tuple(getattr(pool, 'retiring', ())):
+        for process in retire_idle(pool):
             event = Event()
             process.finished.connect(lambda *_, e=event: e.set())
             if process.state() != process.ProcessState.NotRunning:
@@ -987,11 +1097,13 @@ class LocalCapabilities(QObject):
 
     def _check_memory_move(self):
         memory = getattr(self.b, 'quoteMem', None)
-        if memory and memory.occupies('quotemem-service'):
-            raise ValueError('请先在设置中关闭长期记忆，再迁移本地能力目录')
+        if memory and (reason := memory.occupancy_reason('quotemem-service')):
+            raise ValueError(MESSAGES[reason])
 
     def change_root(self, path):
-        self._check_memory_move()
+        blocker = self.operation_blocker('setRoot')
+        if blocker['blocked']:
+            raise ValueError(blocker['message'])
         if self.busy or self._migration.get('state') == 'waiting':
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         target = local_path(path) if path else self.default_root
@@ -1005,7 +1117,7 @@ class LocalCapabilities(QObject):
                 snapshot = self._request(target, 'initialize')
                 self._save_root(snapshot, target)
             return {'selectedRoot': str(target), 'snapshot': snapshot}
-        return self._start('', select, operation='setRoot')
+        return self._start('', select, operation='setRoot', pause=self._root_accounts())
 
     @Slot(str, result=str)
     def migrationDestination(self, url):
@@ -1066,7 +1178,10 @@ class LocalCapabilities(QObject):
         if self.busy or not self._speech_deployment_idle():
             self._migration_timer.start(1000)
             return
-        accounts = tuple(self._managed_accounts().values())
+        if self.operation_blocker('moveRoot')['blocked']:
+            self._migration_timer.start(1000)
+            return
+        accounts = self._root_accounts()
         if any(self._activity(key) == 'stopping' for key in accounts):
             self._migration_timer.start(250)
             return
@@ -1108,7 +1223,6 @@ class LocalCapabilities(QObject):
             if result['ok']:
                 value = dict(result['value'])
                 snapshot = value.pop('snapshot')
-                self._resume_accounts()
                 if 'updates' in value:
                     self._online = value.pop('updates')
                     self._checked = True
@@ -1133,7 +1247,7 @@ class LocalCapabilities(QObject):
                         self._scan_legacy_assets(snapshot)
                     return
                 if capability := value.get('uninstall'):
-                    result['value'] = self._deployment.uninstall(capability)
+                    result['value'] = self._deployment.uninstall(capability, owner=self._pause_owner)
                     self._set_startup_asset(capability, False)
                 if identifier := value.get('removed'):
                     row = self._rows[identifier]
@@ -1141,7 +1255,7 @@ class LocalCapabilities(QObject):
                         self._set_startup_asset(row['capability'], False)
                     if row['capability'] == 'remote-engine':
                         self._set_startup_asset(identifier, False)
-                    self._deployment.unregister_removed_voice(row)
+                    self._deployment.unregister_removed_voice(row, owner=self._pause_owner)
                 if not self._pending_automatic and self.activeOperation in ('download', 'import'):
                     for key in tuple(self._disabled_startup):
                         row = self._rows.get(key, {})
@@ -1150,6 +1264,8 @@ class LocalCapabilities(QObject):
                             self._set_startup_asset(key, True)
         except Exception as exc:
             result = self._completion_error(exc)
+        finally:
+            self._resume_accounts()
         self._finish_operation(name, result)
         if snapshot is not None and result['ok']:
             self._scan_legacy_assets(snapshot)
@@ -1166,7 +1282,7 @@ class LocalCapabilities(QObject):
         try:
             for key, item in plan.items():
                 if item['providerId']:
-                    self._deployment.upgrade(item['capability'], item['providerId'], rows[key])
+                    self._deployment.upgrade(item['capability'], item['providerId'], rows[key], owner=self._pause_owner)
         except Exception:
             if pins:
                 self._write_settings(self._root, self._disabled_startup)
@@ -1236,7 +1352,8 @@ class LocalCapabilities(QObject):
 
     def _resume_accounts(self):
         if self._paused_accounts:
-            self.b.providerPlugins.resume_local(self._paused_accounts)
+            self.b.providerPlugins.resume_local(self._paused_accounts, owner=self._pause_owner)
+            self._pause_owner = None
             self._paused_accounts = ()
 
     def _finish_operation(self, name, result):
@@ -1285,10 +1402,8 @@ class LocalCapabilities(QObject):
             self.downloadsChanged.emit()
             try:
                 target = self._queued_removals.pop(identifier, None)
-                if operation == 'remove' and target:
-                    local = updates.managed_copy(self._rows.get(identifier, {}))
-                    if target != (self._root, local['installedVersion']):
-                        raise ValueError('本地组件已变化，请重新选择要删除的版本')
+                if operation in REMOVALS and target != self._removal_target(operation, identifier):
+                    raise ValueError(MESSAGES['queued_target_changed'])
                 self.enqueue(operation, identifier)
                 return
             except (ValueError, OSError, RuntimeError) as error:

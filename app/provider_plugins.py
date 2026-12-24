@@ -201,6 +201,10 @@ class ProviderPlugins(QObject):
         self.lock = threading.RLock()
         self.clients, self.leases, self.busy, self.status = {}, {}, set(), {}
         self._paused_local = set()
+        # A pause is a management transaction lease.  Keep ownership separate
+        # from the compatibility set above so old callers can still inspect it.
+        self._pause_owners = {}
+        self._legacy_pause_owner = object()
         self._stopping_local = set()
         self._metadata_lock = threading.Lock()
         self._manifest_cache, self._secret_stores = {}, {}
@@ -307,9 +311,18 @@ class ProviderPlugins(QObject):
     def importError(self):
         return self._import_error
 
-    def _account_in_use(self, provider_id):
-        return (provider_id in self.busy or provider_id in self._paused_local or provider_id in self._stopping_local
-                or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id))
+    def _voice_cloning_uses(self, provider_id):
+        cloning = getattr(self.c, 'voiceCloning', None)
+        if not cloning:
+            return False
+        return cloning.occupies(asset_id=provider_id)
+
+    def _account_in_use(self, provider_id, owner=None):
+        paused = provider_id in self._paused_local
+        owned_pause = paused and owner is not None and self._pause_owners.get(provider_id) == owner
+        return (provider_id in self.busy or (paused and not owned_pause) or provider_id in self._stopping_local
+                or self.leases.get(provider_id, 0) or self._voice_cloning_uses(provider_id)
+                or self.c._models_busy(provider_id))
 
     def local_activity(self, identifier):
         if identifier in self._stopping_local or identifier in self._paused_local:
@@ -339,7 +352,7 @@ class ProviderPlugins(QObject):
 
     def _finish_stop(self, identifier):
         with self.lock:
-            client = self._detach_client(identifier)
+            client = self._detach_client(identifier, preserve_refresh=True)
         try:
             if client is not None:
                 client.close()
@@ -349,27 +362,43 @@ class ProviderPlugins(QObject):
             with self.lock:
                 self._stopping_local.discard(identifier)
             self._leaseActivityChanged.emit()
+            self.refreshReady.emit(identifier)
 
-    def pause_local(self, identifiers):
+    def pause_local(self, identifiers, owner=None):
+        if owner is None:
+            owner = self._legacy_pause_owner
         with self.lock:
-            if any(self._account_in_use(key) for key in identifiers):
-                raise ProviderError("本地能力正在使用，请等待当前调用结束")
-            self._paused_local.update(identifiers)
+            if any(self._account_in_use(key, owner=owner) for key in identifiers):
+                raise ProviderError("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
+            for key in identifiers:
+                previous = self._pause_owners.get(key)
+                if previous is not None and previous != owner:
+                    raise ProviderError("本地能力正在停用，请稍后重试")
+                self._paused_local.add(key)
+                self._pause_owners[key] = owner
         self.packageActivityChanged.emit()
+        return owner
 
     def close_paused_clients(self, identifiers):
         for identifier in identifiers:
             with self.lock:
                 if identifier not in self._paused_local:
                     raise ProviderError("本地能力未停用")
-                client = self._detach_client(identifier)
+                client = self._detach_client(identifier, preserve_refresh=True)
             if client is not None:
                 client.close()
 
-    def resume_local(self, identifiers):
+    def resume_local(self, identifiers, owner=None):
+        if owner is None:
+            owner = self._legacy_pause_owner
         with self.lock:
-            self._paused_local.difference_update(identifiers)
+            for key in identifiers:
+                if self._pause_owners.get(key) == owner:
+                    self._paused_local.discard(key)
+                    self._pause_owners.pop(key, None)
         self.packageActivityChanged.emit()
+        for key in identifiers:
+            self._drain_refresh(key)
 
     @Property('QStringList', notify=packageActivityChanged)
     def busyPackages(self):
@@ -550,10 +579,12 @@ class ProviderPlugins(QObject):
             raise ProviderError("应用正在关闭")
 
     @contextmanager
-    def _lease(self, provider_id, management=False):
+    def _lease(self, provider_id, management=False, owner=None):
         with self.lock:
             if self.closed: raise ProviderError("应用正在关闭")
-            if provider_id in self._paused_local or provider_id in self._stopping_local:
+            if provider_id in self._paused_local and (not management or owner != self._pause_owners.get(provider_id)):
+                raise ProviderError("本地能力正在停用，请稍后重试")
+            if provider_id in self._stopping_local:
                 raise ProviderError("本地能力正在停用，请稍后重试")
             if provider_id in self.busy and not management: raise ProviderError("供应商正在登录或刷新，请稍后重试")
             count = self.leases.get(provider_id, 0) + 1
@@ -663,14 +694,15 @@ class ProviderPlugins(QObject):
                     except Exception:
                         pass
 
-    def _idle(self, provider_id):
+    def _idle(self, provider_id, owner=None):
         if self.closed: raise ProviderError("应用正在关闭")
-        if self._account_in_use(provider_id):
+        if self._account_in_use(provider_id, owner=owner):
             raise ProviderError("该供应商仍有任务运行，结束后可修改")
 
-    def _detach_client(self, provider_id):
+    def _detach_client(self, provider_id, *, preserve_refresh=False):
         self._client_tokens.pop(provider_id, None)
-        self._pending_refresh.pop(provider_id, None)
+        if not preserve_refresh:
+            self._pending_refresh.pop(provider_id, None)
         return self.clients.pop(provider_id, None)
 
     def _invalidate(self, provider_id):
@@ -793,11 +825,12 @@ class ProviderPlugins(QObject):
             return
 
     def _drain_refresh(self, provider_id):
-        if (provider_id not in self._pending_refresh or provider_id in self.busy
-                or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id)): return
-        message = self._pending_refresh.pop(provider_id)
-        self._submit(provider_id, "refresh", lambda client: {
-            "models": client.list_models(refresh=True), "message": message})
+        with self.lock:
+            if self.closed or provider_id not in self._pending_refresh or self._account_in_use(provider_id):
+                return
+            message = self._pending_refresh.pop(provider_id)
+            self._submit(provider_id, "refresh", lambda client: {
+                "models": client.list_models(refresh=True), "message": message})
 
     @Slot()
     def _drain_pending_refresh(self):
@@ -1003,7 +1036,8 @@ class ProviderPlugins(QObject):
         return self._import_zip(url, kind)
 
     def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True,
-                    expected=None, local_capability='', display_name='', upgrade_account='', background=False):
+                    expected=None, local_capability='', display_name='', upgrade_account='', background=False,
+                    owner=None):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
@@ -1035,7 +1069,7 @@ class ProviderPlugins(QObject):
                     if (not local_capability or expected is None or upgrade['pluginId'] != manifest['id']
                             or _version(upgrade['pluginVersion']) >= _version(manifest['version'])):
                         raise ProviderError('当前供应商账号无法升级到这个版本')
-                    self._idle(upgrade_account)
+                    self._idle(upgrade_account, owner=owner)
                     config = self._config_path(upgrade_account)
                     if config.exists():
                         validate_config(json.loads(config.read_text(encoding='utf-8')), schema)
@@ -1336,13 +1370,13 @@ class ProviderPlugins(QObject):
             return False
 
     @Slot(str, str, str, result=bool)
-    def saveGenerationModels(self, provider_id, kind, raw, *, background=False):
+    def saveGenerationModels(self, provider_id, kind, raw, *, background=False, owner=None):
         try:
             value = json.loads(raw)
             models = model_ids(value.get('models') if isinstance(value, dict) else value)
             edits = value.get('speechVoiceLists', {}) if kind == 'speech' and isinstance(value, dict) else {}
             with self.lock:
-                self._idle(provider_id)
+                self._idle(provider_id, owner=owner)
                 record = self._record(provider_id)
                 if kind not in record.get('generationCapabilities', []):
                     raise ProviderError('这个 ZIP 不支持当前的多模态类型')
@@ -1375,10 +1409,10 @@ class ProviderPlugins(QObject):
             return False
 
     @Slot(str)
-    def remove(self, provider_id):
+    def remove(self, provider_id, *, owner=None):
         try:
             with self.lock:
-                self._idle(provider_id)
+                self._idle(provider_id, owner=owner)
                 data = self.c.store.data
                 previous = data["providers"]
                 selection = {key: data[key] for key in ("selectedProvider", "selectedModel", "multimodal") if key in data}
@@ -1406,12 +1440,12 @@ class ProviderPlugins(QObject):
         except (RuntimeError, OSError) as exc: self.c.toast.emit(str(exc))
 
     @Slot(str, str, result=bool)
-    def uninstall(self, plugin_id, version):
+    def uninstall(self, plugin_id, version, *, owner=None):
         try:
             with self.lock:
                 path = self.require_package(plugin_id, version)
                 accounts = self._accounts(plugin_id, version)
-                for account in accounts: self._idle(account["id"])
+                for account in accounts: self._idle(account["id"], owner=owner)
                 data = self.c.store.data
                 previous = data["providers"]
                 selection = {key: data[key] for key in ("selectedProvider", "selectedModel", "multimodal") if key in data}

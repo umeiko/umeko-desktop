@@ -701,6 +701,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        self._local_occupancy = None
+        for source in (self._database, self._quote_mem, self._voice_cloning, self._cowork.study):
+            source.changed.connect(self._local_activity_changed)
+        self._voice_cloning.changed.connect(self._provider_plugins._drain_pending_refresh)
         self._cowork.resourceJobFinished.connect(self._umeko_control._worker_finished)
         from .composer_assist import ComposerAssist
         self._composer_assist = ComposerAssist(self)
@@ -1031,15 +1035,47 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
             "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending}
 
-    def _models_busy(self, provider_id=None):
-        generation_accounts = {row.get('providerId') for row in self.store.data.get('multimodal', {}).values()}
-        group_providers = {member.get("provider") for member in self.store.data.get("modelGroup", {}).get("members", ())}
-        return any((record.busy or record.async_compaction_running or (record.provider == GROUP_PROVIDER and record.subagents_active)) and
-                   (provider_id is None or record.provider == provider_id or
-                    self._compaction_model(record).get("provider") == provider_id or
-                    (record.provider == GROUP_PROVIDER and provider_id in group_providers) or
-                    (record.pending_selection and record.pending_selection[0] == provider_id) or provider_id in generation_accounts)
+    @Slot()
+    def _local_activity_changed(self):
+        from .quotemem_service import SERVICE, ENGINE, WEIGHTS
+        snapshot = (self._database.building,
+                    *(self._quote_mem.occupancy_reason(key) for key in (SERVICE, ENGINE, WEIGHTS)),
+                    *(self._voice_cloning.occupies(key) for key in ('speech-output', 'speech-qwen3')),
+                    *(self._cowork.study.occupies(key) for key in ('presentation-video', 'pdf-translate')))
+        if snapshot != self._local_occupancy:
+            self._local_occupancy = snapshot
+            self._local_capabilities.activityChanged.emit()
+
+    def _any_model_task_busy(self):
+        """Whether any chat/model turn currently owns a session."""
+        return any(record.busy or record.async_compaction_running
+                   or (record.provider == GROUP_PROVIDER and record.subagents_active)
                    for record in self._pool.records.values())
+
+    def _chat_provider_busy(self, provider_id):
+        """Whether a live or protected chat session depends on ``provider_id``."""
+        group_providers = {member.get("provider") for member in self.store.data.get("modelGroup", {}).get("members", ())}
+        for record in self._pool.records.values():
+            active = (record.busy or record.async_compaction_running
+                      or (record.provider == GROUP_PROVIDER and record.subagents_active)
+                      or self._pool.protected(record))
+            if not active:
+                continue
+            if (record.provider == provider_id
+                    or self._compaction_model(record).get("provider") == provider_id
+                    or (record.provider == GROUP_PROVIDER and provider_id in group_providers)
+                    or (record.pending_selection and record.pending_selection[0] == provider_id)):
+                return True
+        return False
+
+    def _models_busy(self, provider_id=None):
+        """Compatibility entry point for chat and migration callers.
+
+        Multimodal account IDs intentionally do not participate in this
+        provider-level predicate.  Their occupancy is tracked by the provider
+        plugin and local-capability managers.
+        """
+        return self._any_model_task_busy() if provider_id is None else self._chat_provider_busy(provider_id)
 
     @Property("QVariantList", notify=changed)
     def requestHeaders(self):
