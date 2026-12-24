@@ -377,7 +377,6 @@
         "method": "manage",
         "scope": "session"
       }
-    },
-    "prompt": "For tasks that require waiting, scheduled timing, or recurring triggers, use scheduled_task to schedule a wake-up for this session or a specified target session."
+    }
   }
 }

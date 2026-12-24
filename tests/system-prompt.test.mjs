@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createSystemPromptController } from '../runtime/system-prompt.mjs';
+import { createUmekoControl } from '../runtime/umeko-control.mjs';
 import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
 } from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
@@ -27,7 +28,7 @@ async function sandbox(t) {
 }
 
 async function fixture(t, root, { name = 'workspace', skills = ['alpha'], content = 'Workspace rules.\n',
-  controller: useController = true, enabled = true, extensionFactories = [], appendSources, append, widgetPrompts,
+  controller: useController = true, enabled = true, extensionFactories = [], appendSources, append, widgetPrompts, tools = ['read'],
 } = {}) {
   const cwd = join(root, name);
   const agentDir = join(root, 'agent');
@@ -55,7 +56,7 @@ async function fixture(t, root, { name = 'workspace', skills = ['alpha'], conten
   });
   await resourceLoader.reload();
   const { session } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager,
-    sessionManager: SessionManager.inMemory(cwd), tools: ['read'], model });
+    sessionManager: SessionManager.inMemory(cwd), tools, model });
   t.after(() => session.dispose());
   // The stream function below is entirely local; the SDK's ordinary configuration gate
   // must not require or consult a user's provider credential for this fixture.
@@ -407,18 +408,27 @@ test('Widget declarations are literal text, not file paths or templates', async 
   assert.doesNotMatch(runtime.captured.at(-1).prompt, /PRIVATE_FILE_CONTENT_MUST_NOT_BE_LOADED/);
 });
 
-test('Scheduled Tasks guidance reaches the model once and is removed on disable', async (t) => {
+test('only the active scheduled_task gets a Widget tool snippet, with no separate prompt', async (t) => {
   const root = await sandbox(t);
   const manifest = JSON.parse(await readFile(new URL('../umeko-plugins/scheduled-tasks/manifest.json', import.meta.url), 'utf8'));
-  const runtime = await fixture(t, root, { enabled: false, widgetPrompts: [
-    { id: manifest.id, name: manifest.name, text: manifest.agent.prompt },
+  assert.equal(manifest.agent.prompt, undefined);
+  const method = manifest.agent.tools.scheduled_task.method;
+  const control = createUmekoControl({ getBoundWidgetTools: () => [
+    { name: 'scheduled_task', ...manifest.agent.methods[method] },
+    { name: 'widget_example', description: 'Example', parameters: { type: 'object', properties: {} } },
   ] });
+  const runtime = await fixture(t, root, {
+    enabled: false, tools: ['read', 'scheduled_task', 'widget_example'],
+    extensionFactories: [(pi) => control.widgetToolsExtension(pi)],
+  });
+  assert.ok(runtime.session.getActiveToolNames().includes('widget_example'));
   await runtime.session.prompt('Schedule a wake-up task.');
-  assert.equal(runtime.captured.at(-1).prompt.split(manifest.agent.prompt).length, 2);
-  const source = find(runtime.controller.refresh(), (node) => node.contributionKind === 'widget-prompt');
-  assert.equal(source.originalText, manifest.agent.prompt);
-  assert.equal(source.effectiveText, manifest.agent.prompt);
-  runtime.controller.setWidgetPrompts([]);
-  await runtime.session.prompt('The Widget is now disabled.');
-  assert.ok(!runtime.captured.at(-1).prompt.includes(manifest.agent.prompt));
+  const prompt = runtime.captured.at(-1).prompt;
+  const tools = prompt.match(/<tools>([\s\S]*?)<\/tools>/)[1];
+  assert.match(tools, /^- scheduled_task: .*wake-up/m);
+  assert.equal(prompt.match(/scheduled_task/g).length, 1);
+  assert.doesNotMatch(tools, /widget_example/);
+  runtime.session.setActiveToolsByName(['read', 'widget_example']);
+  await runtime.session.prompt('The tool is now disabled.');
+  assert.doesNotMatch(runtime.captured.at(-1).prompt, /scheduled_task/);
 });

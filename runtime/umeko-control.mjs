@@ -79,6 +79,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       for (const tool of getBoundWidgetTools()) {
         pi.registerTool({
           name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters, exposure: 'direct',
+          ...(tool.name === 'scheduled_task' ? {
+            promptSnippet: 'Schedule one-time or recurring reminders and wake-ups for this session or a specified target.',
+          } : {}),
           execute: async (_id, args, signal) => {
             const result = await this.request('widget_tools.call', {name: tool.name, arguments: args}, signal);
             // A delivered final IM reply is already the user-visible answer.

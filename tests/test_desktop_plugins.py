@@ -168,23 +168,16 @@ class DesktopPluginTests(unittest.TestCase):
             owner.global_agent='global-agent'
             self.assertEqual(manager.prompt_sources(owner),[])
 
-    def test_scheduled_task_guidance_follows_widget_enablement(self):
+    def test_scheduled_task_has_no_standalone_widget_prompt(self):
         manager = self.manager
         record = self.host._view
-        self.assertIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
+        self.assertNotIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
         self.assertEqual(manager.bridge.direct_tools(record)['scheduled-tasks'], ['scheduled_task'])
         record.pi_capabilities = {'preset':'minimal'}
         self.assertNotIn('scheduled-tasks', manager.bridge.direct_tools(record))
         record.pi_capabilities = {}
-        with patch.object(manager, 'start', side_effect=AssertionError('Prompt lookup must not start a worker')):
-            sources = manager.prompt_sources(record)
-            prompt = next(row['text'] for row in sources if row['id'] == 'scheduled-tasks')
-            self.assertIn('wake-up', prompt)
-            self.assertIn('scheduled_task', prompt)
-            record.global_agent = 'connected-agent'
-            self.assertEqual(manager.prompt_sources(record), sources)
-            manager.settings.setdefault('enabled', {})['scheduled-tasks'] = False
-            self.assertNotIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
+        manager.settings.setdefault('enabled', {})['scheduled-tasks'] = False
+        self.assertNotIn('scheduled-tasks', manager.bridge.direct_tools(record))
 
     def test_withheld_task_records_stay_hidden_with_saved_opt_in_and_preserve_data(self):
         self.manager.close()
