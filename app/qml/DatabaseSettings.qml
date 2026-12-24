@@ -220,7 +220,7 @@ Item {
                 }
             }
         }
-        ActionButton { objectName: "databaseQuickStartReopen"; visible: root.installed && !root.guideExpanded; text: I18n.t("使用引导"); quiet: true; onClicked: { root.reopened = !!db.firstQuerySucceeded; if (db && typeof db.setGuideDismissed === "function") db.setGuideDismissed(false) } }
+        ActionButton { objectName: "databaseQuickStartReopen"; visible: root.installed && !root.guideExpanded; text: I18n.t("使用引导"); quiet: true; onClicked: { root.reopened = true; if (db && typeof db.setGuideDismissed === "function") db.setGuideDismissed(false) } }
         Column {
             objectName: "databaseSourcesSection"
             width: parent.width; visible: root.installed; spacing: 12
