@@ -14,11 +14,13 @@ Item {
     property bool requestHeadersOpen: false
     property string pendingPluginId: ""
     property bool pendingPluginImport: false
+    property bool pendingPluginGitImport: false
     readonly property bool widgetSettingsOpen: tab === 7 || tab === 9
     property string editId: ""
     function openPluginManagement(identifier) {
         pendingPluginId = identifier || ""
         pendingPluginImport = false
+        pendingPluginGitImport = false
         if (tab !== 7) tabSelected(7)
         else if (pluginsTabLoader.item && pendingPluginId) {
             pluginsTabLoader.item.selectedId = pendingPluginId
@@ -27,10 +29,20 @@ Item {
     }
     function openPluginImport() {
         pendingPluginImport = true
+        pendingPluginGitImport = false
         if (tab !== 7) tabSelected(7)
         else if (pluginsTabLoader.item) {
             pendingPluginImport = false
             Qt.callLater(() => pluginsTabLoader.item.openImport())
+        }
+    }
+    function openPluginGitImport() {
+        pendingPluginGitImport = true
+        pendingPluginImport = false
+        if (tab !== 7) tabSelected(7)
+        else if (pluginsTabLoader.item) {
+            pendingPluginGitImport = false
+            Qt.callLater(() => pluginsTabLoader.item.openGitImport())
         }
     }
     function openMultimodalCategory(kind) {
@@ -915,6 +927,10 @@ Item {
                         if (root.pendingPluginImport) {
                             root.pendingPluginImport = false
                             Qt.callLater(() => item.openImport())
+                        }
+                        if (root.pendingPluginGitImport) {
+                            root.pendingPluginGitImport = false
+                            Qt.callLater(() => item.openGitImport())
                         }
                     }
                     sourceComponent: DesktopPluginsPage {

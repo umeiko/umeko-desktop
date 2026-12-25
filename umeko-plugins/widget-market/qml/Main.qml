@@ -13,20 +13,38 @@ FocusScope {
     property bool initialized: false
     property int epoch: 0
     property var rows: []
+    property var sources: []
+    property string activeSourceId: ""
+    property string sourceError: ""
     property var pending: ({})
     property var localStates: ({})
     property var stagedTokens: ({})
     property var localDigests: ({})
     property string query: ""
     property string selectedId: ""
-    readonly property var selected: rows.find(row => row.id === selectedId) || null
-    readonly property var entries: rows.filter(row => ((row.name || row.id) + " " + (row.description || "")).toLowerCase().indexOf(query.toLowerCase()) >= 0)
+    property string selectedSourceId: ""
+    readonly property var selected: rows.find(row => row.id === selectedId && (!selectedSourceId || (row.sourceId || "official") === selectedSourceId)) || rows.find(row => row.id === selectedId) || null
+    readonly property var entries: rows.filter(row => {
+        if (activeSourceId && (row.sourceId || "official") !== activeSourceId) return false
+        return ((row.name || row.id) + " " + (row.description || "") + " " + (row.sourceName || "")).toLowerCase().indexOf(query.toLowerCase()) >= 0
+    })
     property string notice: ""
     property bool noticeError: false
     readonly property bool loading: Object.keys(pending).some(key => pending[key].operation === "market.list")
+    readonly property bool managingSource: Object.keys(pending).some(key => pending[key].operation === "market.addSource" || pending[key].operation === "market.removeSource")
     readonly property bool working: Object.keys(pending).some(key => pending[key].operation !== "market.discard")
 
     function t(zh, en) { return sdk.language.indexOf("zh") === 0 ? zh : en }
+    function rowKey(row) {
+        if (!row) return ""
+        const src = row.sourceId || "official"
+        return src === "official" ? row.id : (src + ":" + row.id)
+    }
+    function rowObjectSuffix(row) {
+        if (!row) return ""
+        const src = row.sourceId || "official"
+        return src === "official" ? row.id : (src + "_" + row.id)
+    }
     function localDate(value) {
         if (!value) return "—"
         const date = new Date(value)
@@ -35,14 +53,14 @@ FocusScope {
         const day = String(date.getDate()).padStart(2, "0")
         return String(date.getFullYear()).padStart(4, "0") + "-" + month + "-" + day
     }
-    function setState(id, state, reason) {
+    function setState(key, state, reason) {
         const next = Object.assign({}, localStates)
-        if (state) next[id] = {state: state, reason: reason || ""}
-        else delete next[id]
+        if (state) next[key] = {state: state, reason: reason || ""}
+        else delete next[key]
         localStates = next
     }
     function stateText(row) {
-        const local = localStates[row.id]
+        const local = localStates[rowKey(row)]
         if (local && local.state === "installing") return t("正在安装…", "Installing…")
         if (local && local.state === "uninstalling") return t("正在卸载…", "Uninstalling…")
         if (local && local.state === "failed") return t("失败", "Failed")
@@ -59,15 +77,30 @@ FocusScope {
     function activate(row) {
         if (!row || working || !sdk.active || row.builtin) return
         selectedId = row.id
+        selectedSourceId = row.sourceId || "official"
         if (row.state !== "installed") install(row)
-        else request(chatEnabled(row) ? "market.open" : "market.enable", {id: row.id}, row.id)
+        else request(chatEnabled(row) ? "market.open" : "market.enable", {id: row.id}, rowKey(row))
     }
     function browse(target) {
-        if (!working) request("market.browse", target === "readme" ? {target: target, id: selectedId} : {target: target})
+        if (working) return
+        if (target === "readme") {
+            const args = {target: target, id: selectedId}
+            if (selected && selected.sourceId && selected.sourceId !== "official") args.sourceId = selected.sourceId
+            request("market.browse", args)
+        } else {
+            const args = {target: target}
+            if (activeSourceId && activeSourceId !== "official") args.sourceId = activeSourceId
+            request("market.browse", args)
+        }
     }
     function digestText(row) {
         if (!row) return ""
-        const verified = localDigests[row.id] !== undefined ? localDigests[row.id] : row.digestVerified
+        if (row.sourceKind === "git") {
+            const commit = row.commit ? String(row.commit).slice(0, 12) : "—"
+            return t("来自自定义 Git 源：", "Custom Git source: ") + (row.sourceName || "") + " (" + commit + ")"
+        }
+        const key = rowKey(row)
+        const verified = localDigests[key] !== undefined ? localDigests[key] : row.digestVerified
         if (verified === true) return t("校验值已核对", "Digest verified")
         if (verified === false) return t("发布源未提供校验值，无法核对", "No release digest is available to verify")
         return t("安装时核对校验值", "Digest is checked during installation")
@@ -85,6 +118,7 @@ FocusScope {
         if (code === "response") return t("发布源返回的响应无效，请稍后刷新。", "The release source returned an invalid response. Refresh again later.")
         if (code === "source") return t("暂时无法访问 Widget 列表，请稍后刷新。", "The Widget list is unavailable. Refresh again later.")
         if (code === "metadata") return t("部分 Widget 的说明暂时无法读取。", "Some Widget descriptions could not be loaded.")
+        if (code === "custom-source") return result.warning ? String(result.warning) : t("部分自定义仓库暂时无法刷新。", "Some custom repositories could not be refreshed.")
         if (code === "rate-limit") {
             const limit = result.rateLimit || {}
             const after = limit.retryAfter !== undefined ? limit.retryAfter : limit["retry-after"]
@@ -144,13 +178,29 @@ FocusScope {
     }
     function install(row) {
         if (!sdk.active || working) return
-        setState(row.id, "installing")
-        request("market.prepare", {id: row.id}, row.id)
+        const key = rowKey(row)
+        setState(key, "installing")
+        const args = {id: row.id}
+        if (row.sourceId && row.sourceId !== "official") args.sourceId = row.sourceId
+        request("market.prepare", args, key)
     }
     function uninstall(row) {
         if (!sdk.active || working) return
-        setState(row.id, "uninstalling")
-        request("market.uninstall", {id: row.id}, row.id)
+        const key = rowKey(row)
+        setState(key, "uninstalling")
+        request("market.uninstall", {id: row.id}, key)
+    }
+    function addCustomSource(name, url) {
+        if (!sdk.active || working) return
+        const cleanUrl = String(url || "").trim()
+        if (!cleanUrl) { sourceError = t("请输入自定义 Git 仓库地址。", "Enter a custom Git repository URL."); return }
+        sourceError = ""
+        request("market.addSource", {url: cleanUrl, name: String(name || "").trim()})
+    }
+    function removeCustomSource(sourceId) {
+        if (!sdk.active || working || !sourceId || sourceId === "official") return
+        sourceError = ""
+        request("market.removeSource", {id: sourceId})
     }
     Component.onCompleted: initialize()
     Component.onDestruction: Object.keys(stagedTokens).forEach(token => discard(token))
@@ -196,18 +246,49 @@ FocusScope {
             }
         }
         RowLayout {
-            Layout.fillWidth: true
+            Layout.fillWidth: true; spacing: 6 * root.sdk.scale
             SmallButton {
                 id: sourceButton; objectName: "widgetMarketSource"; Layout.fillWidth: true
-                text: root.t("来自 umeko-desktop-widgets", "From umeko-desktop-widgets")
+                text: {
+                    const active = root.sources.find(s => s.id === root.activeSourceId)
+                    return active ? (root.t("来自 ", "From ") + active.name) : root.t("来自 umeko-desktop-widgets", "From umeko-desktop-widgets")
+                }
                 enabled: root.sdk.active && !root.working
                 background: Item { }
                 contentItem: Label { text: sourceButton.text; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(10) }
                 onClicked: root.browse("repository")
             }
             SmallButton {
+                objectName: "widgetMarketSourcesButton"
+                text: root.t("仓库源", "Sources") + (root.sources.length > 1 ? " (" + root.sources.length + ")" : "")
+                enabled: root.sdk.active && !root.working
+                onClicked: { root.sourceError = ""; sourcesDialog.open() }
+            }
+            SmallButton {
                 objectName: "widgetMarketImportLocal"; text: root.t("导入本地 ZIP", "Import local ZIP")
                 enabled: root.sdk.active && !root.working; onClicked: root.request("market.importLocal", {})
+            }
+        }
+        Flow {
+            objectName: "widgetMarketSourceFilter"
+            Layout.fillWidth: true
+            spacing: 5 * root.sdk.scale
+            visible: root.sources.length > 1
+            SmallButton {
+                objectName: "widgetMarketSourceChip_all"
+                text: root.t("全部来源", "All sources")
+                selected: root.activeSourceId === ""
+                onClicked: root.activeSourceId = ""
+            }
+            Repeater {
+                model: root.sources
+                delegate: SmallButton {
+                    required property var modelData
+                    objectName: "widgetMarketSourceChip_" + modelData.id
+                    text: modelData.builtin ? root.t("官方仓库", "Official") : modelData.name
+                    selected: root.activeSourceId === modelData.id
+                    onClicked: root.activeSourceId = modelData.id
+                }
             }
         }
         Label {
@@ -233,16 +314,16 @@ FocusScope {
                 SplitView.preferredHeight: marketSplit.height * .58; SplitView.minimumHeight: Math.min(100 * root.sdk.scale, marketSplit.height * .25)
                 clip: true; reuseItems: true; spacing: 0; model: root.entries; currentIndex: 0; boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                onCurrentIndexChanged: { const row = root.entries[currentIndex]; if (row) root.selectedId = row.id }
+                onCurrentIndexChanged: { const row = root.entries[currentIndex]; if (row) { root.selectedId = row.id; root.selectedSourceId = row.sourceId || "official" } }
                 Keys.onReturnPressed: { const row = root.entries[currentIndex]; if (row) root.activate(row) }
                 delegate: Rectangle {
                     id: entry; required property var modelData; required property int index
-                    objectName: "widgetMarketRow_" + modelData.id
-                    readonly property var local: root.localStates[modelData.id] || ({})
+                    objectName: "widgetMarketRow_" + root.rowObjectSuffix(modelData)
+                    readonly property var local: root.localStates[root.rowKey(modelData)] || ({})
                     width: list.width; height: 64 * root.sdk.scale
-                    color: root.selectedId === modelData.id ? root.sdk.colors.accentBg : hover.hovered ? root.sdk.colors.hover : "transparent"
+                    color: root.selectedId === modelData.id && (!root.selectedSourceId || (modelData.sourceId || "official") === root.selectedSourceId) ? root.sdk.colors.accentBg : hover.hovered ? root.sdk.colors.hover : "transparent"
                     HoverHandler { id: hover }
-                    MouseArea { anchors.fill: parent; onClicked: { list.currentIndex = entry.index; root.selectedId = entry.modelData.id; list.forceActiveFocus() } }
+                    MouseArea { anchors.fill: parent; onClicked: { list.currentIndex = entry.index; root.selectedId = entry.modelData.id; root.selectedSourceId = entry.modelData.sourceId || "official"; list.forceActiveFocus() } }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 4 * root.sdk.scale; anchors.rightMargin: 6 * root.sdk.scale; spacing: 8 * root.sdk.scale
                         Umeko.WidgetIcon { plugin: entry.modelData; Layout.preferredWidth: 20 * root.sdk.scale; Layout.preferredHeight: 20 * root.sdk.scale }
@@ -250,7 +331,7 @@ FocusScope {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2 * root.sdk.scale
                             Label { Layout.fillWidth: true; text: entry.modelData.name || entry.modelData.id; font.pixelSize: Umeko.Theme.font(11) }
                             Label {
-                                objectName: "widgetMarketDescription_" + entry.modelData.id
+                                objectName: "widgetMarketDescription_" + root.rowObjectSuffix(entry.modelData)
                                 Layout.fillWidth: true; text: entry.modelData.description || ""; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(10)
                             }
                             RowLayout {
@@ -260,16 +341,27 @@ FocusScope {
                                     Layout.preferredHeight: 17 * root.sdk.scale; Layout.preferredWidth: Math.min(badge.implicitWidth + 10 * root.sdk.scale, Math.max(0, parent.width - 50 * root.sdk.scale))
                                     color: "transparent"; border.color: root.sdk.colors.line; radius: 3 * root.sdk.scale
                                     Label {
-                                        id: badge; objectName: "widgetMarketState_" + entry.modelData.id
+                                        id: badge; objectName: "widgetMarketState_" + root.rowObjectSuffix(entry.modelData)
                                         anchors.fill: parent; anchors.leftMargin: 5 * root.sdk.scale; anchors.rightMargin: 5 * root.sdk.scale
                                         text: root.stateText(entry.modelData); color: entry.local.state === "failed" ? root.sdk.colors.danger : root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(9)
+                                    }
+                                }
+                                Rectangle {
+                                    visible: entry.modelData.sourceKind === "git"
+                                    Layout.preferredHeight: 17 * root.sdk.scale
+                                    Layout.preferredWidth: Math.min(sourceBadge.implicitWidth + 10 * root.sdk.scale, 110 * root.sdk.scale)
+                                    color: root.sdk.colors.accentBg; border.color: root.sdk.colors.line; radius: 3 * root.sdk.scale
+                                    Label {
+                                        id: sourceBadge
+                                        anchors.fill: parent; anchors.leftMargin: 5 * root.sdk.scale; anchors.rightMargin: 5 * root.sdk.scale
+                                        text: entry.modelData.sourceName || "Git"; color: root.sdk.colors.accent; font.pixelSize: Umeko.Theme.font(9)
                                     }
                                 }
                                 Item { Layout.fillWidth: true }
                             }
                         }
                         SmallButton {
-                            objectName: "widgetMarketAction_" + entry.modelData.id
+                            objectName: "widgetMarketAction_" + root.rowObjectSuffix(entry.modelData)
                             visible: !entry.modelData.builtin; text: root.actionText(entry.modelData)
                             Layout.preferredWidth: implicitWidth; Layout.maximumWidth: Math.max(100 * root.sdk.scale, list.width * .42)
                             enabled: root.sdk.active && !root.working
@@ -337,11 +429,84 @@ FocusScope {
                                 text: root.digestText(root.selected); wrapMode: Text.Wrap; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(10)
                             }
                             Label {
-                                objectName: "widgetMarketDetailState"; width: parent.width; visible: !!root.selected && (root.localStates[root.selectedId] || {}).state === "failed"
-                                text: root.selected ? (root.localStates[root.selectedId] || {}).reason || "" : ""; wrapMode: Text.Wrap; elide: Text.ElideNone; color: root.sdk.colors.danger; font.pixelSize: Umeko.Theme.font(10)
+                                objectName: "widgetMarketDetailState"; width: parent.width; visible: !!root.selected && (root.localStates[root.rowKey(root.selected)] || {}).state === "failed"
+                                text: root.selected ? (root.localStates[root.rowKey(root.selected)] || {}).reason || "" : ""; wrapMode: Text.Wrap; elide: Text.ElideNone; color: root.sdk.colors.danger; font.pixelSize: Umeko.Theme.font(10)
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    Popup {
+        id: sourcesDialog; objectName: "widgetMarketSourcesDialog"
+        parent: root; anchors.centerIn: parent
+        width: Math.min(440 * root.sdk.scale, Math.max(240, root.width - 24))
+        height: Math.min(460 * root.sdk.scale, Math.max(220, root.height - 24))
+        padding: 14 * root.sdk.scale; modal: true; focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle { color: root.sdk.colors.surface; radius: 10; border.color: root.sdk.colors.line }
+        contentItem: ColumnLayout {
+            spacing: 10 * root.sdk.scale
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; font.bold: true; font.pixelSize: Umeko.Theme.font(13); text: root.t("Widget 仓库源", "Widget Repository Sources") }
+                SmallButton { objectName: "widgetMarketImportGit"; text: root.t("直接从 Git 安装", "Install Git URL"); enabled: !root.working; onClicked: { sourcesDialog.close(); root.request("market.importGit", {}) } }
+                SmallButton { text: root.t("关闭", "Close"); onClicked: sourcesDialog.close() }
+            }
+            ListView {
+                id: sourceList
+                objectName: "widgetMarketSourceList"
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6 * root.sdk.scale
+                model: root.sources
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Rectangle {
+                    required property var modelData
+                    objectName: "widgetMarketSourceRow_" + modelData.id
+                    width: sourceList.width; height: 48 * root.sdk.scale; radius: 6
+                    color: root.sdk.colors.bg; border.color: root.sdk.colors.line
+                    RowLayout {
+                        anchors { fill: parent; margins: 8 * root.sdk.scale }
+                        spacing: 6 * root.sdk.scale
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 2
+                            Label { Layout.fillWidth: true; font.bold: true; font.pixelSize: Umeko.Theme.font(11); text: modelData.name + (modelData.builtin ? root.t("（官方）", " (Official)") : "") }
+                            Label { Layout.fillWidth: true; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(9); elide: Text.ElideMiddle; text: modelData.displayUrl || modelData.url || "" }
+                        }
+                        SmallButton {
+                            objectName: "widgetMarketSourceRemove_" + modelData.id
+                            visible: !modelData.builtin; text: root.t("移除", "Remove")
+                            enabled: !root.working
+                            onClicked: root.removeCustomSource(modelData.id)
+                        }
+                    }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: root.sdk.colors.line }
+            Label { Layout.fillWidth: true; font.bold: true; font.pixelSize: Umeko.Theme.font(11); text: root.t("添加自定义 Git 仓库源", "Add custom Git repository") }
+            Input {
+                id: sourceNameInput; objectName: "widgetMarketSourceNameInput"; Layout.fillWidth: true
+                placeholderText: root.t("名称（可选）", "Name (optional)")
+                enabled: !root.working
+            }
+            Input {
+                id: sourceUrlInput; objectName: "widgetMarketSourceUrlInput"; Layout.fillWidth: true
+                placeholderText: "https://example.org/team/widgets.git#main"
+                enabled: !root.working
+                onAccepted: root.addCustomSource(sourceNameInput.text, sourceUrlInput.text)
+            }
+            Label {
+                objectName: "widgetMarketSourceError"; Layout.fillWidth: true; visible: root.sourceError !== ""
+                text: root.sourceError; color: root.sdk.colors.danger; wrapMode: Text.Wrap; elide: Text.ElideNone; font.pixelSize: Umeko.Theme.font(10)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                SmallButton {
+                    objectName: "widgetMarketSourceAddButton"
+                    text: root.managingSource ? root.t("正在验证…", "Checking…") : root.t("添加仓库", "Add source")
+                    enabled: !root.working && sourceUrlInput.text.trim().length > 0
+                    onClicked: root.addCustomSource(sourceNameInput.text, sourceUrlInput.text)
                 }
             }
         }
@@ -375,17 +540,34 @@ FocusScope {
             }
             const declined = value && (value.status === "declined" || value.declined || result.declined)
             if (!value || !value.ok || declined) {
-                if (entry.rowId) root.setState(entry.rowId, "failed", root.failure(value))
+                if (entry.operation === "market.addSource" || entry.operation === "market.removeSource") {
+                    root.sourceError = root.failure(value)
+                } else if (entry.rowId) root.setState(entry.rowId, "failed", root.failure(value))
                 else if (current) { root.notice = root.failure(value); root.noticeError = true }
                 return
             }
             if (entry.operation === "market.list") {
                 if (!current) return
                 const returned = result.rows || []
+                if (Array.isArray(result.sources)) root.sources = result.sources
                 if (returned.length || !result.warningCode || !root.rows.length) root.rows = returned
-                if (!root.selected) root.selectedId = root.rows.length ? root.rows[0].id : ""
+                if (!root.selected) {
+                    root.selectedId = root.rows.length ? root.rows[0].id : ""
+                    root.selectedSourceId = root.rows.length ? (root.rows[0].sourceId || "official") : ""
+                }
                 root.notice = root.warningText(result)
                 root.noticeError = !!result.warningCode && result.warningCode !== "metadata"
+            } else if (entry.operation === "market.addSource") {
+                if (Array.isArray(result.sources)) root.sources = result.sources
+                sourceNameInput.text = ""
+                sourceUrlInput.text = ""
+                root.sourceError = ""
+                Qt.callLater(() => { if (root.sdk.active) root.load(false) })
+            } else if (entry.operation === "market.removeSource") {
+                if (Array.isArray(result.sources)) root.sources = result.sources
+                if (root.activeSourceId === entry.args.id) root.activeSourceId = ""
+                root.sourceError = ""
+                Qt.callLater(() => { if (root.sdk.active) root.load(false) })
             } else if (entry.operation === "market.prepare") {
                 if (!result.token) {
                     root.setState(entry.rowId, "failed", root.t("未收到有效的安装包。", "No valid installation package was returned."))

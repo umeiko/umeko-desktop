@@ -351,9 +351,12 @@ def main():
         if (resources/'umeko-plugins'/identifier).exists():
             raise RuntimeError('Withheld Widget was bundled: ' + identifier)
     with zipfile.ZipFile(resources/'desktop-plugin-resources/umeko-plugin-sdk.zip') as sdk:
-        if any(name.startswith('examples/'+identifier+'/') for name in sdk.namelist()
+        names = set(sdk.namelist())
+        if any(name.startswith('examples/'+identifier+'/') for name in names
                for identifier in WITHHELD_BUILTIN_WIDGETS):
             raise RuntimeError('Withheld Widget leaked into SDK examples')
+        if 'examples/custom-starter/manifest.json' not in names:
+            raise RuntimeError('SDK package is missing examples/custom-starter/manifest.json')
     skill_source = resources / 'bundled-skills/sources.json'
     skills = json.loads(skill_source.read_text(encoding='utf-8'))
     if len(skills) != 9 or any(not (skill_source.parent / row['name'] / 'SKILL.md').is_file() for row in skills):

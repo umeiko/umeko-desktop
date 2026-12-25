@@ -139,6 +139,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    controller.desktopPlugins.attach_qml_engine(engine)
     from app.window_chrome import NativeWindowChrome
     from app.quick_wake import QuickWake
     quick_wake = QuickWake(controller)

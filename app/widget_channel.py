@@ -116,10 +116,46 @@ class WidgetChannel(QObject):
             try:document=str(self.document(identifier))
             except ValueError:document=''
             rows.append({'id':identifier,'name':entry['name'],'version':entry['version'],'summary':entry.get('summary',''),
-                'lifecycle':entry['lifecycle'],'enabled':entry['enabled'],'active':active,'open':self.m._page==identifier and (caller is None or caller is self.b._view),'running':entry['running'],'starting':entry['starting'],
+                'builtin':bool(entry.get('builtin')),'lifecycle':entry['lifecycle'],'enabled':entry['enabled'],'active':active,'open':self.m._page==identifier and (caller is None or caller is self.b._view),'running':entry['running'],'starting':entry['starting'],
+                'hotReload':entry.get('hotReload',False),'uiRevision':entry.get('uiRevision',0),'reloadError':entry.get('reloadError',''),'pageType':entry.get('pageType','qml'),
                 'document':document,'methods':list(entry.get('agent',{}).get('methods',{})),
                 'directTools':direct.get(identifier, [])})
         return rows
+
+    def _validate_agent_output_path(self, raw_path, target, *, require_zip=False):
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError('path 必须是本机绝对路径')
+        text = raw_path.strip()
+        if text.startswith('\\\\') or text.startswith('//'):
+            raise ValueError('不支持网络共享路径（UNC）')
+        path = Path(text).expanduser()
+        if path.drive.startswith('\\\\') or path.drive.startswith('//'):
+            raise ValueError('不支持网络共享路径（UNC）')
+        if not path.is_absolute():
+            raise ValueError('path 必须是本机绝对路径')
+        if require_zip and path.suffix.lower() != '.zip':
+            raise ValueError('导出目标路径必须以 .zip 结尾')
+        try:
+            resolved = self.m._resolve_output_path(path)
+            app_root = self.b.root.resolve(strict=True)
+            store_root = self.b.store.directory.resolve()
+        except OSError as error:
+            raise ValueError('无法校验目标路径安全性') from error
+        for protected in (app_root, store_root):
+            if resolved == protected or resolved.is_relative_to(protected):
+                raise ValueError('不能写入应用安装目录或配置目录内部')
+        sandbox = getattr(self.b, 'windowsSandbox', None)
+        if sandbox is not None and sandbox.state.get('enabled'):
+            ws = getattr(target, 'workspace', '') or ''
+            if not ws:
+                raise ValueError('Windows 沙箱模式下需要有效工作区才能导出或创建脚手架')
+            try:
+                ws_root = Path(ws).resolve(strict=True)
+            except OSError as error:
+                raise ValueError('当前会话工作区不可用') from error
+            if resolved != ws_root and not resolved.is_relative_to(ws_root):
+                raise ValueError('Windows 沙箱模式下，路径必须位于当前会话工作区内')
+        return path
 
     def sdk_path(self):
         for relative in ('desktop-plugin-resources/umeko-plugin-sdk.zip','build/desktop-plugin-resources/umeko-plugin-sdk.zip'):
@@ -131,10 +167,14 @@ class WidgetChannel(QObject):
         target=caller or self.b._view
         name=operation.removeprefix('widgets.')
         identifier=args.get('id','')
-        if target is not self.b._view and name not in ('list','resource','messages','result') and not (name in ('docs','call') and self.m.application(identifier)):
+        if target is not self.b._view and name not in ('list','resource','messages','result','status') and not (name in ('docs','call') and self.m.application(identifier)):
             raise ValueError('会话级 Widget 接口绑定当前显示的主会话，请切回该会话后调用')
         state=self.remember(target)
         if name=='list':return {'widgets':self.list(bool(args.get('activeOnly',False)),target),'sessionId':target.id}
+        if name=='status':
+            if identifier:
+                return {'widget':self.m.reload_status(identifier)}
+            return {'widgets':[self.m.reload_status(k) for k in sorted(self.m.entries)]}
         if name=='resource':return {'path':str(self.sdk_path())}
         if name=='docs':
             entry=self.require(identifier);path=self.document(identifier)
@@ -202,6 +242,30 @@ class WidgetChannel(QObject):
             self.require(identifier)
             if not self.m.uninstall(identifier):raise ValueError('不能卸载内置 Widget，或当前正在管理插件')
             return {'status':'applied'}
+        elif name=='hotReload':
+            self.require(identifier);value=args.get('enabled')
+            if type(value) is not bool:raise ValueError('enabled 必须是布尔值')
+            if not self.m.setHotReload(identifier,value):raise ValueError(self.m.status or '内置 Widget 不支持热重载')
+            return {'status':'applied','id':identifier,'hotReload':self.m.hot_reload_enabled(identifier),'packageDir':str(self.m.path(identifier))}
+        elif name=='reload':
+            self.require(identifier);mode=args.get('mode','auto')
+            result=self.m.reload_widget(identifier,mode=mode)
+            if not result.get('ok'):raise ValueError(result.get('error','Widget 重载失败'))
+            return {'status':'applied',**result}
+        elif name=='export':
+            self.require(identifier)
+            path=self._validate_agent_output_path(args.get('path',''),target,require_zip=True)
+            exported=self.m.export_package(identifier,path,overwrite=False)
+            return {'status':'applied','id':identifier,'version':exported['manifest']['version'],'path':exported['path'],'files':exported['files'],'size':exported['size']}
+        elif name=='scaffold':
+            path=self._validate_agent_output_path(args.get('path',''),target,require_zip=False)
+            if self.m.is_builtin(identifier):raise ValueError('不能使用内置 Widget ID')
+            import sys
+            sdk=str(self.b.root/'plugin-runtime')
+            if sdk not in sys.path:sys.path.insert(0,sdk)
+            from umeko_plugin_sdk.packages import scaffold_widget
+            created=scaffold_widget(path,identifier,name=args.get('name',''),ui=args.get('ui','qml'),lifecycle=args.get('lifecycle','session'))
+            return {'status':'applied','id':created['manifest']['id'],'version':created['manifest']['version'],'path':created['path']}
         elif name=='exportSdk':
             path=Path(args.get('path','')).expanduser()
             if not path.is_absolute():raise ValueError('path 必须是本机绝对路径')
