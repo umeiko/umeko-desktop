@@ -37,7 +37,14 @@ def find(name):
 
 def click(name):
     item = find(name)
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
+    point = item.mapToScene(item.boundingRect().center())
+    if point.y() < 0 or point.y() >= window.height():
+        flick = find('settingsScroll').property('contentItem')
+        target_y = item.mapToItem(flick, item.boundingRect().center()).y()
+        flick.setProperty('contentY', max(0, min(target_y - flick.height() / 2, flick.property('contentHeight') - flick.height())))
+        QTest.qWait(80)
+        point = item.mapToScene(item.boundingRect().center())
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point.toPoint())
     QTest.qWait(160)
 
 

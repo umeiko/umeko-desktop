@@ -118,7 +118,7 @@ DEFAULTS = {
     "trustedDirectImWidgets": [],
     "projects": [], "activeProject": "", "removedProjects": [], "sessionMeta": {},
     "fontFamily": "",
-    "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "character": "yanami", "previousCharacter": "yanami",
+    "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "themeVariant": "", "themeRepositories": [], "character": "yanami", "previousCharacter": "yanami",
     "selectedProvider": "", "selectedModel": "", "selectedModelGroup": False,
     "modelGroup": {"enabled": False, "members": [], "routing": "failover"},
     "providers": [],
@@ -276,6 +276,10 @@ class Store:
             self.data["providers"] = []
         if not isinstance(self.data.get("modelGroup"), dict):
             self.data["modelGroup"] = copy.deepcopy(DEFAULTS["modelGroup"])
+        if self.data.get("themeVariant") not in ("", "light", "dark"):
+            self.data["themeVariant"] = ""
+        if not isinstance(self.data.get("themeRepositories"), list):
+            self.data["themeRepositories"] = []
         # Retain the encrypted references read from disk. Ordinary UI saves
         # must not rewrite unchanged secrets through Secret Service/Keychain.
         self._namespace = hashlib.sha256(str(self.directory.resolve()).encode()).hexdigest()[:24]

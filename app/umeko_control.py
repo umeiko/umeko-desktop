@@ -565,6 +565,20 @@ class UmekoControl(QObject):
             return {'status': 'accepted', 'jobId': identifier}
         if spec.get('target') == 'wallpaper':
             return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
+        if spec.get('target') == 'theme-marketplace':
+            marketplace = b.themeMarketplace
+            if operation == 'themes.catalog':
+                return {
+                    'selected': b.config['theme'],
+                    'items': marketplace.catalog.list_catalog_items(b.customThemes, b.config['theme'], values[0]),
+                }
+            if operation == 'themes.repos':
+                return {'repositories': marketplace.catalog.repositories()}
+            if operation == 'themes.installFromCatalog':
+                theme_id, repo_id = values[0], values[1] or 'official'
+                return self._appearance_job(
+                    operation, job_id, lambda completed: marketplace.start_install(repo_id, theme_id, completed),
+                )
         if operation == 'desktop.importCompletionSound':
             path = Path(values[0]).expanduser()
             if not path.is_absolute():
@@ -633,6 +647,25 @@ class UmekoControl(QObject):
             validate_patch(values[0])
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
+        if operation == 'themes.export':
+            from .theme_packages import _check_export_destination
+            valid_ids = {*BASES, *[t['id'] for t in b.customThemes], *[t['id'][len('custom:'):] for t in b.customThemes if t['id'].startswith('custom:')]}
+            if args['id'] not in valid_ids:
+                raise ValueError('Theme ID does not exist')
+            export_path = Path(args['path']).expanduser()
+            if not export_path.is_absolute():
+                raise ValueError('请提供 Umeko 所在设备上的本地绝对路径')
+            _check_export_destination(export_path)
+            messages = []
+            capture = lambda message: messages.append(message)
+            b.toast.connect(capture)
+            try:
+                ok = b.exportTheme(args['id'], str(export_path))
+            finally:
+                b.toast.disconnect(capture)
+            if not ok:
+                raise ValueError(messages[-1] if messages else '主题导出失败')
+            return {'status': 'applied', 'path': str(export_path), 'messages': messages}
         if operation == 'items.pin':
             items = b.store.data['projects'] if args['kind'] == 'project' else self._sessions() if args['kind'] == 'session' else []
             if not any(item['id'] == args['id'] for item in items): raise ValueError('Pin target does not exist')

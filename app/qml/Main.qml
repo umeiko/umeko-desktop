@@ -861,7 +861,7 @@ ApplicationWindow {
         Rectangle { anchors.fill: parent; color: Theme.bg }
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: sidebar.width; visible: width > 0.5; color: Theme.sidebar
+            width: sidebar.width; visible: width > 0.5; color: Theme.sidebarFill
             Rectangle { width: 1; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; color: Theme.line }
         }
         Rectangle {
@@ -1107,7 +1107,7 @@ ApplicationWindow {
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
         visible: width > 0.5; clip: true
         anchors.top: header.bottom; anchors.bottom: parent.bottom
-        color: Theme.sidebar
+        color: Theme.sidebarFill
         // Only reveal the list scroll bar while the pointer is in the panel.
         HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
         Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: Theme.line }

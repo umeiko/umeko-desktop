@@ -60,8 +60,9 @@ from .database import TABLE_SUFFIXES, check_tables
 
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
-from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
-from .theme_packages import prepare_theme_package
+from .themes import BASES, BASE_PALETTES, LIMIT as THEME_LIMIT, theme_library, read_theme
+from .theme_packages import export_theme_package, unpack_theme_package
+from .theme_catalog import ThemeMarketplace
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
@@ -524,6 +525,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._imported_fonts = restore_fonts(self.store.directory)
         self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
+        self._theme_marketplace = ThemeMarketplace(self)
         self.store.external_change = self._settings_changed_externally
         self._remote_environments = RemoteEnvironments(self.store, self.remoteEnvironmentsChanged.emit)
         self._remote_service = RemoteServiceClient(self)
@@ -3764,14 +3766,61 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def setDark(self, value):
         self.setTheme("dark" if value else "white")
 
+    def _effective_dark(self, theme_id, custom=None, *, variant=None):
+        if custom is None:
+            custom = next((row for row in self.customThemes if row["id"] == theme_id), None)
+        if custom:
+            variants = custom.get("variants") if isinstance(custom.get("variants"), dict) else {}
+            active_variant = self.store.data.get("themeVariant", "") if variant is None else variant
+            if active_variant in ("light", "dark") and active_variant in variants:
+                return active_variant == "dark"
+            return custom["base"] == "dark"
+        return theme_id == "dark"
+
+    def _has_paired_variants(self, row):
+        variants = row.get("variants") if (row and isinstance(row.get("variants"), dict)) else {}
+        return bool(variants.get("light") and variants.get("dark"))
+
     @Slot(str)
     def setTheme(self, value):
         custom = next((row for row in self.customThemes if row["id"] == value), None)
         if value not in BASES and not custom:
             return
-        self.store.data.update(theme=value, dark=(custom["base"] if custom else value) == "dark")
+        previous_theme = self.store.data.get("theme", "white")
+        # Reset variant when switching to a different theme so one skin's light/dark choice never leaks to another.
+        if value == previous_theme and self._has_paired_variants(custom):
+            variant = self.store.data.get("themeVariant", "")
+            if variant not in ("light", "dark"):
+                variant = ""
+        else:
+            variant = ""
+        self.store.data.update(
+            theme=value,
+            themeVariant=variant,
+            dark=self._effective_dark(value, custom, variant=variant),
+        )
         self.store.save()
         self.changed.emit()
+        self._theme_marketplace.sync_state()
+
+    @Slot(str)
+    def setThemeVariant(self, variant):
+        if variant not in ("", "light", "dark"):
+            return
+        custom = next((row for row in self.customThemes if row["id"] == self.store.data.get("theme")), None)
+        if variant and not self._has_paired_variants(custom):
+            return
+        self.store.data.update(
+            themeVariant=variant,
+            dark=self._effective_dark(self.store.data.get("theme", "white"), custom, variant=variant),
+        )
+        self.store.save()
+        self.changed.emit()
+        self._theme_marketplace.sync_state()
+
+    @Property(QObject, constant=True)
+    def themeMarketplace(self):
+        return self._theme_marketplace
 
     @Slot(str)
     def setFontFamily(self, name):
@@ -3816,30 +3865,93 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantList', notify=changed)
     def customThemes(self):
-        return [dict(row, id='custom:' + row['id']) for row in theme_library(self.store.data.get('themes'))]
+        rows = []
+        catalog = getattr(self, '_theme_marketplace', None)
+        for row in theme_library(self.store.data.get('themes')):
+            item = dict(row, id='custom:' + row['id'])
+            variants = row.get('variants') if isinstance(row.get('variants'), dict) else {}
+            item['hasVariants'] = bool(variants.get('light') and variants.get('dark'))
+            if catalog is not None:
+                assets = catalog.catalog.theme_asset_info(row['id'])
+                if assets['previewUrl']:
+                    item['previewUrl'] = assets['previewUrl']
+            rows.append(item)
+        return rows
 
     @Property('QVariantMap', notify=changed)
     def themeStyle(self):
-        return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
+        selected = self.store.data.get('theme', 'white')
+        if not isinstance(selected, str) or not selected.startswith('custom:'):
+            return {}
+        raw_id = selected[len('custom:'):]
+        current = next((row for row in theme_library(self.store.data.get('themes')) if row['id'] == raw_id), None)
+        if not current:
+            return {}
+        style = dict(current, id=selected)
+        has_pair = self._has_paired_variants(style)
+        style['hasVariants'] = has_pair
+        preferred = self.store.data.get('themeVariant', '')
+        if has_pair and preferred in ('light', 'dark'):
+            style['activeVariant'] = preferred
+        return style
 
     def _theme_config(self, item):
         rows = theme_library(self.store.data.get('themes'))
         if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
             raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
+        target_id = 'custom:' + item['id']
+        # Only preserve themeVariant when updating the currently active theme and it still provides paired variants.
+        if self.store.data.get('theme') == target_id and self._has_paired_variants(item):
+            variant = self.store.data.get('themeVariant', '')
+            if variant not in ('light', 'dark'):
+                variant = ''
+        else:
+            variant = ''
+        dark = (variant == 'dark') if variant else (item['base'] == 'dark')
         return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
-                'theme': 'custom:' + item['id'], 'dark': item['base'] == 'dark'}
+                'theme': target_id, 'themeVariant': variant, 'dark': dark}
 
     def import_theme_package(self, path, completed):
+        staged = {'preview': None, 'theme_id': '', 'has_wallpaper': False, 'wallpaper_config': None}
+
         def finish(error):
-            if error:
-                self.toast.emit('主题导入失败：' + error)
-            else:
-                self.changed.emit()
-                self.toast.emit('主题和聊天背景已导入')
-            completed(error)
+            preview = staged.pop('preview', None)
+            try:
+                if error:
+                    self.toast.emit('主题导入失败：' + error)
+                else:
+                    tid = staged.get('theme_id', '')
+                    if tid:
+                        wp_source = None
+                        if staged.get('has_wallpaper'):
+                            stored_wp = self.chatWallpaper._stored()
+                            if stored_wp.get('asset'):
+                                cand = self.chatWallpaper._directory / stored_wp['asset']
+                                if cand.is_file():
+                                    wp_source = cand
+                        self._theme_marketplace.catalog.save_theme_assets(
+                            tid,
+                            preview_source=preview[1] if preview is not None else None,
+                            wallpaper_source=wp_source,
+                            wallpaper_config=staged.get('wallpaper_config') if wp_source is not None else None,
+                            replace=True,
+                        )
+                        self._theme_marketplace.catalog.forget_installed(tid)
+                    self.changed.emit()
+                    self._theme_marketplace.sync_state()
+                    self.toast.emit('主题和聊天背景已导入' if staged.get('has_wallpaper') else '主题包已导入并应用')
+                completed(error)
+            finally:
+                if preview is not None:
+                    preview[0].cleanup()
 
         def prepare(directory):
-            return prepare_theme_package(path, directory)
+            unpacked = unpack_theme_package(path, directory)
+            staged['preview'] = unpacked['preview']
+            staged['theme_id'] = unpacked['theme']['id']
+            staged['has_wallpaper'] = unpacked['wallpaper'] is not None
+            staged['wallpaper_config'] = unpacked['wallpaper_config']
+            return unpacked['wallpaper'], unpacked['wallpaper_config'], unpacked['theme']
 
         self.chatWallpaper.prepare_replacement(prepare, finish, self._theme_config)
 
@@ -3851,14 +3963,49 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if path.suffix.lower() == '.zip':
                 self.import_theme_package(path, lambda error: None)
                 return True
-            self.store.data.update(self._theme_config(read_theme(path)))
+            item = read_theme(path)
+            self.store.data.update(self._theme_config(item))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous
             self.toast.emit('主题导入失败：' + str(error))
             return False
+        self._theme_marketplace.catalog.remove_theme_assets(item['id'])
+        self._theme_marketplace.catalog.forget_installed(item['id'])
         self.changed.emit()
+        self._theme_marketplace.sync_state()
         self.toast.emit('主题已导入并应用')
+        return True
+
+    @Slot(str, str, result=bool)
+    def exportTheme(self, theme_id, destination_url):
+        try:
+            dest_text = QUrl(destination_url).toLocalFile() or str(destination_url or '').strip()
+            if not dest_text:
+                raise ValueError('请指定导出文件路径')
+            dest = Path(dest_text).expanduser()
+            raw_id = theme_id[len('custom:'):] if isinstance(theme_id, str) and theme_id.startswith('custom:') else str(theme_id or '')
+            theme = next((row for row in theme_library(self.store.data.get('themes')) if row['id'] == raw_id), None)
+            if theme is None:
+                if raw_id in BASES:
+                    theme = {
+                        'format': 'umeko-theme', 'version': 1, 'id': raw_id + '-copy',
+                        'name': raw_id, 'base': raw_id, 'colors': dict(BASE_PALETTES[raw_id]),
+                    }
+                else:
+                    raise ValueError('未找到要导出的自定义主题')
+            assets = self._theme_marketplace.catalog.theme_asset_info(theme['id'])
+            export_theme_package(
+                theme,
+                dest,
+                preview_path=assets['previewPath'],
+                wallpaper_path=assets['wallpaperPath'],
+                wallpaper_config=assets['wallpaperConfig'],
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            self.toast.emit('主题导出失败：' + str(error))
+            return False
+        self.toast.emit('主题已导出：' + dest.name)
         return True
 
     @Slot(str)
@@ -3867,15 +4014,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not item:
             return
         previous = dict(self.store.data)
+        raw_id = theme_id[len('custom:'):] if theme_id.startswith('custom:') else theme_id
         self.store.data['themes'] = [row for row in theme_library(self.store.data.get('themes')) if 'custom:' + row['id'] != theme_id]
         if self.store.data['theme'] == theme_id:
-            self.store.data.update(theme=item['base'], dark=item['base'] == 'dark')
+            self.store.data.update(theme=item['base'], themeVariant='', dark=item['base'] == 'dark')
         try:
             self.store.save()
         except (OSError, RuntimeError):
             self.store.data = previous
             return self.toast.emit('无法保存主题设置')
+        self._theme_marketplace.catalog.remove_theme_assets(raw_id)
+        self._theme_marketplace.catalog.forget_installed(raw_id)
         self.changed.emit()
+        self._theme_marketplace.sync_state()
 
     @Slot()
     def copyThemePrompt(self):
@@ -5226,6 +5377,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
+        self._theme_marketplace.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
