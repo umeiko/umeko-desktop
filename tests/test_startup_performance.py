@@ -22,7 +22,12 @@ from app import pi_runtime
 from app.bundled_skills import install_bundled
 from app.controller import Controller
 from app.pi_runtime import PACKAGE, RELEASE_NAME, is_runtime_verified, verify_runtime
-from app.startup_scheduler import StartupScheduler, record_startup_phase, set_process_start
+from app.startup_scheduler import (
+    StartupScheduler,
+    diagnostics_enabled,
+    record_startup_phase,
+    set_process_start,
+)
 from app.update import AppUpdater, start_update_cleanup, stop_update_cleanup
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,13 +117,38 @@ class StartupSchedulerTests(unittest.TestCase):
     def test_structured_startup_diagnostics_emitted_only_when_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_file = Path(tmp) / 'diag.log'
+            dedicated_log = Path(tmp) / 'startup-only.log'
             set_process_start()
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop('UMEKO_DIAGNOSTICS', None)
+                os.environ.pop('UMEKO_STARTUP_DIAGNOSTICS', None)
+                self.assertFalse(diagnostics_enabled())
                 self.assertIsNone(record_startup_phase('silent_phase', duration_ms=1.2))
                 self.assertFalse(log_file.exists())
 
-            with patch.dict(os.environ, {'UMEKO_DIAGNOSTICS': str(log_file)}):
+            # UMEKO_DIAGNOSTICS alone (as used by scripts/ci-smoke.py) must NOT receive STARTUP_PHASE lines.
+            for disabled_val in (None, '', '0', 'false', 'False', 'off'):
+                with patch.dict(os.environ, {'UMEKO_DIAGNOSTICS': str(log_file)}, clear=False):
+                    if disabled_val is None:
+                        os.environ.pop('UMEKO_STARTUP_DIAGNOSTICS', None)
+                    else:
+                        os.environ['UMEKO_STARTUP_DIAGNOSTICS'] = disabled_val
+                    self.assertFalse(diagnostics_enabled())
+                    self.assertIsNone(record_startup_phase('must_not_emit', duration_ms=1.2))
+                    self.assertFalse(log_file.exists())
+
+            # Truthy UMEKO_STARTUP_DIAGNOSTICS without UMEKO_DIAGNOSTICS is a safe no-op.
+            with patch.dict(os.environ, {'UMEKO_STARTUP_DIAGNOSTICS': 'true'}, clear=False):
+                os.environ.pop('UMEKO_DIAGNOSTICS', None)
+                self.assertFalse(diagnostics_enabled())
+                self.assertIsNone(record_startup_phase('no_target', duration_ms=0.5))
+
+            # Explicit opt-in with UMEKO_STARTUP_DIAGNOSTICS=1 writes to UMEKO_DIAGNOSTICS.
+            with patch.dict(os.environ, {
+                'UMEKO_DIAGNOSTICS': str(log_file),
+                'UMEKO_STARTUP_DIAGNOSTICS': '1',
+            }):
+                self.assertTrue(diagnostics_enabled())
                 scheduler = StartupScheduler(phase1_delay_ms=10, phase2_delay_ms=20, phase3_delay_ms=30)
                 try:
                     scheduler.schedule(1, 'sample', lambda: None)
@@ -133,6 +163,18 @@ class StartupSchedulerTests(unittest.TestCase):
             self.assertIn('STARTUP_PHASE name=phase3_deferred_maintenance', text)
             self.assertIn('elapsed_ms=', text)
             self.assertIn('duration_ms=', text)
+
+            # A file path in UMEKO_STARTUP_DIAGNOSTICS appends there without touching UMEKO_DIAGNOSTICS.
+            untouched_diag = Path(tmp) / 'ci-smoke-diag.log'
+            with patch.dict(os.environ, {
+                'UMEKO_DIAGNOSTICS': str(untouched_diag),
+                'UMEKO_STARTUP_DIAGNOSTICS': str(dedicated_log),
+            }):
+                self.assertTrue(diagnostics_enabled())
+                line = record_startup_phase('dedicated_phase', duration_ms=2.5)
+                self.assertIsNotNone(line)
+            self.assertFalse(untouched_diag.exists())
+            self.assertIn('STARTUP_PHASE name=dedicated_phase', dedicated_log.read_text(encoding='utf-8'))
 
 
 class AsyncKernelVerificationTests(unittest.TestCase):
@@ -569,13 +611,14 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
             work = Path(tmp)
             profile = work / 'profile'
             diag = work / 'startup-diag.log'
-            env = {
+            base_env = {
                 **os.environ,
                 'QT_QPA_PLATFORM': 'offscreen',
                 'QT_QUICK_BACKEND': 'software',
                 'UMEKO_PET_TEST_MUTE': '1',
                 'UMEKO_DATA_DIR': str(profile),
                 'UMEKO_DIAGNOSTICS': str(diag),
+                'UMEKO_STARTUP_DIAGNOSTICS': '1',
                 'UMEKO_STARTUP_PHASE1_DELAY_MS': '20',
                 'UMEKO_STARTUP_PHASE2_DELAY_MS': '50',
                 'UMEKO_STARTUP_PHASE3_DELAY_MS': '90',
@@ -585,7 +628,7 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
             res = subprocess.run(
                 [sys.executable, str(ROOT / 'main.py'), '--smoke'],
                 cwd=ROOT,
-                env=env,
+                env=base_env,
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
@@ -607,6 +650,25 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                 'phase3_deferred_maintenance',
             ):
                 self.assertIn(f'STARTUP_PHASE name={phase}', text, f'Missing phase {phase} in:\n{text}')
+
+            # Without UMEKO_STARTUP_DIAGNOSTICS, --smoke must keep UMEKO_DIAGNOSTICS clean for ci-smoke.py.
+            clean_diag = work / 'clean-smoke-diag.log'
+            clean_env = {**base_env, 'UMEKO_DIAGNOSTICS': str(clean_diag)}
+            clean_env.pop('UMEKO_STARTUP_DIAGNOSTICS', None)
+            res_clean = subprocess.run(
+                [sys.executable, str(ROOT / 'main.py'), '--smoke'],
+                cwd=ROOT,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                timeout=30,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            self.assertEqual(res_clean.returncode, 0, res_clean.stderr)
+            clean_text = clean_diag.read_text(encoding='utf-8')
+            self.assertIn('QML_READY', clean_text)
+            self.assertNotIn('STARTUP_PHASE', clean_text)
 
     def test_bundled_skills_fast_path_skips_lock_when_already_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -700,6 +762,7 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                 try:
                     with patch.dict(os.environ, {
                         'UMEKO_DIAGNOSTICS': str(diag),
+                        'UMEKO_STARTUP_DIAGNOSTICS': '1',
                         'UMEKO_CLEANUP_BATCH_SIZE': '32',
                         'UMEKO_CLEANUP_YIELD_MS': '0',
                     }):

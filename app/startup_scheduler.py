@@ -30,8 +30,28 @@ def process_start() -> float:
     return _PROCESS_START
 
 
+_FALSE_TOKENS = frozenset(("0", "false", "no", "off"))
+_TRUE_TOKENS = frozenset(("1", "true", "yes"))
+
+
+def _diagnostics_target() -> str | None:
+    raw = os.environ.get("UMEKO_STARTUP_DIAGNOSTICS")
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    lowered = stripped.lower()
+    if lowered in _FALSE_TOKENS:
+        return None
+    if lowered in _TRUE_TOKENS:
+        target = (os.environ.get("UMEKO_DIAGNOSTICS") or "").strip()
+        return target or None
+    return stripped
+
+
 def diagnostics_enabled() -> bool:
-    return bool(os.environ.get("UMEKO_DIAGNOSTICS"))
+    return _diagnostics_target() is not None
 
 
 def _format_value(value) -> str:
@@ -44,8 +64,8 @@ def _format_value(value) -> str:
 
 
 def record_startup_phase(name: str, *, duration_ms: float | None = None, **fields) -> str | None:
-    """Emit a structured STARTUP_PHASE line when UMEKO_DIAGNOSTICS is active."""
-    target = os.environ.get("UMEKO_DIAGNOSTICS")
+    """Emit a structured STARTUP_PHASE line when UMEKO_STARTUP_DIAGNOSTICS is opted in."""
+    target = _diagnostics_target()
     if not target:
         return None
     elapsed_ms = max(0.0, (time.monotonic() - _PROCESS_START) * 1000.0)
