@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -569,7 +571,33 @@ def test():
                     assert (folder / 'index.json').is_file()
                     click('studyOpenArtifact_' + study.artifacts[0]['id'])
                     click('studyBackHome')
-            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
+                    if role == 'media':
+                        clip = folder / 'output' / 'sample.MP4'
+                        ffmpeg = shutil.which('ffmpeg')
+                        if ffmpeg:
+                            subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                                            'color=royalblue:s=320x180:r=10:d=8', '-c:v', 'mpeg4', str(clip)],
+                                           check=True, timeout=15)
+                        else:
+                            clip.write_bytes(b'icon only')
+                        study.refreshFiles('output')
+                        wait(lambda: not study.refreshing and len(study.artifacts) == 2, 'refresh video')
+                        video = next(row for row in study.artifacts if row['name'] == clip.name)
+                        icon = 'studyArtifactIcon_' + video['id']
+                        wait(lambda: find(icon) and find(icon).isVisible(), icon)
+                        assert find(icon).property('artwork') == 'file-video'
+                        if ffmpeg:
+                            click('studyOpenArtifact_' + video['id'])
+                            wait(lambda: find('studyVideoPlayer') and find('studyVideoPlayer').property('playing'),
+                                 'start video without another click')
+                            assert find('studyVideoPlayer').width() == window.width()
+                            assert find('studyBuddyWidget').property('route') == 'home'
+                            click('studyVideoPicture')
+                            wait(lambda: not find('studyVideoPlayer').property('playing'), 'pause video')
+                            QTest.keyClick(window, Qt.Key_Escape)
+                            wait(lambda: not find('studyVideoPlayer'), 'unload video')
+                            assert find(icon).isVisible()
+            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'StudyVideoPlayer.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:
             window.hide()

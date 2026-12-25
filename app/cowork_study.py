@@ -20,7 +20,8 @@ from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from .briefing_tasks import VideoTask
-from .briefing_video import VideoSession, encoder_versions, local_video_tools, narrators, render_video
+from .briefing_speech import NEWS_STYLE, SAMPLING
+from .briefing_video import BroadcastCheck, VideoSession, encoder_versions, local_video_tools, narrators, render_video
 from .document_preview import DocumentPreview, document_kind
 from .cowork_briefing import (
     BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, add_briefing_source, briefing_output_name,
@@ -33,6 +34,8 @@ from .cowork_builder import action_inputs
 from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
                                document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
+from .multimodal_settings import QWEN_BASE
+from .multimodal_understanding import VIDEO_TYPES
 from .platform_support import shared_app_directory
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
@@ -1093,7 +1096,7 @@ class CoworkStudy(QObject):
     def _open_file(self, row, path):
         if path.suffix.lower() in IMAGE_TYPES:
             return {**row, 'imageUrl': QUrl.fromLocalFile(str(path)).toString()}
-        if path.suffix.lower() == '.mp4':
+        if path.suffix.lower() in VIDEO_TYPES:
             return {**row, 'videoUrl': QUrl.fromLocalFile(str(path)).toString()}
         if path.suffix.lower() == '.pdf' and self.b.webviewAvailable:
             self._preview.load(str(path), 'pdf')
@@ -1681,18 +1684,31 @@ class CoworkStudy(QObject):
         if voice['capability'] == 'speech-qwen3':
             parameters['language'] = QWEN_LANGUAGES[task.language]
 
-        def synthesize(text):
+        def synthesize(text, *, seed=None):
             if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
                 raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
-            items = self.b.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text, parameters)
+            options = parameters
+            if seed is not None:
+                options = {**parameters, **SAMPLING, 'seed': seed}
+                if voice['model'] != QWEN_BASE:
+                    options['instruct'] = NEWS_STYLE
+            items = self.b.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text, options)
             return items[0]['data'] if isinstance(items, list) and len(items) == 1 else None
 
-        self.b._job('briefing-video:' + identifier, lambda: render_video(
-            task.script, task.destination, task.workspace, synthesize, cancelled,
-            max_seconds=task.max_seconds, language=task.language, voice_key=task.voice,
-            prepare=prepare,
-            template=self.b.root / 'cowork-skills' / BRIEFING_SKILL / 'assets/video.html',
-            progress=progress))
+        def render():
+            review = None
+            if voice['capability'] == 'speech-qwen3' and task.language == 'zh':
+                assets = self.b.localCapabilities
+                review = BroadcastCheck(assets.paths('asr-engine').get('engine'),
+                                        assets.paths('asr-weights').get('models'))
+            return render_video(
+                task.script, task.destination, task.workspace, synthesize, cancelled,
+                max_seconds=task.max_seconds, language=task.language, voice_key=task.voice,
+                prepare=prepare, broadcast=review,
+                template=self.b.root / 'cowork-skills' / BRIEFING_SKILL / 'assets/video.html',
+                progress=progress)
+
+        self.b._job('briefing-video:' + identifier, render)
 
     def _on_briefing_video(self, name, result):
         prefix = 'briefing-video:'
