@@ -166,7 +166,12 @@ class ReasoningDiscovery(QObject):
     def sync_active(self):
         if self.closed or self.c._closing:
             return
-        if self.update_activity():
+        activity_changed = self.update_activity()
+        # A text delta doesn't invalidate model settings. Still drain any
+        # pending discovery jobs if a model just became idle.
+        if not activity_changed and getattr(self.c, '_stream_projection', False):
+            return
+        if activity_changed:
             for key, task in list(self.pending.items()):
                 if not self._busy(*key):
                     self.pending.pop(key)

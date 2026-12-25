@@ -26,7 +26,7 @@ from pathlib import Path
 from socketserver import TCPServer
 
 from .integration import Completion, IntegrationRequired
-from .model_capabilities import normalize_audio_input, normalize_model, normalize_video_input, normalize_vision
+from .model_capabilities import normalize_audio_input, normalize_capabilities, normalize_video_input, normalize_vision
 from .protocols import response_events, collect_openai, anthropic_events_to_openai, openai_events_to_anthropic, chat_completion_messages
 from .openai_responses import responses_request, responses_events
 from .request_diagnostics import RequestDiagnostics, RequestFailure
@@ -333,7 +333,7 @@ class Gateway:
             for model in p["models"]:
                 if not include_hidden and model.get("hidden") is True:
                     continue
-                metadata = normalize_model(model)
+                metadata = normalize_capabilities(model)
                 input_modalities = ["text"]
                 if metadata["vision"]:
                     input_modalities.append("image")

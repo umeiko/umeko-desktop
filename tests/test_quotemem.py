@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Signal
 
 from app import quotemem_service
 from app.gateway import Gateway, LocalServer
@@ -203,6 +203,43 @@ class MemorySettingsTests(unittest.TestCase):
                 supervise.assert_called_once()
             finally:
                 settings.close()
+
+    def test_only_the_live_services_readiness_can_schedule_retirement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Backend(Path(tmp))
+            backend.quote_mem_ready = Mock()
+            settings = QuoteMem(backend)
+            stop = settings._stop = threading.Event()
+            settings._update(threading.Event(), 'ready', {})
+            settings._update(stop, 'finished', 'failed to start')
+            backend.quote_mem_ready.assert_not_called()
+            stop = settings._stop = threading.Event()
+            settings._update(stop, 'ready', {'url': 'active'})
+            backend.quote_mem_ready.assert_called_once_with(settings._target[1]['quotemem-service'], stop)
+            settings._update(stop, 'finished', 'exited before cleanup')
+            self.assertTrue(stop.is_set())
+
+    def test_service_upgrade_keeps_the_current_client_until_chat_is_idle(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Backend(Path(tmp))
+            backend._pool = SimpleNamespace(records={'chat': object()}, protected=Mock(return_value=True))
+            backend.paths = lambda asset: {'engine': 'old'} if asset == 'quotemem-service' else {}
+            settings = QuoteMem(backend)
+            settings._thread = Mock()
+            settings._thread.is_alive.return_value = True
+            settings._stop = threading.Event()
+            settings._client = {'url': 'active'}
+            backend.paths = lambda asset: {'engine': 'new'} if asset == 'quotemem-service' else {}
+            backend.assetsChanged.emit()
+            self.assertTrue(settings.state['updatePending'])
+            self.assertEqual(settings._client, {'url': 'active'})
+            self.assertFalse(settings._stop.is_set())
+            backend._pool.protected.return_value = False
+            settings.refresh()
+            self.assertFalse(settings.state['updatePending'])
+            self.assertTrue(settings._stop.is_set())
+            self.assertFalse(settings._client)
 
     def test_injection_previews_are_transient_bounded_and_scoped_to_session_and_service(self):
         with tempfile.TemporaryDirectory() as tmp:

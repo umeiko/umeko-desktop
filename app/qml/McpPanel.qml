@@ -10,7 +10,7 @@ ColumnLayout {
     property string globalSaved: ""
     property string projectSaved: ""
     property string loadedContext: ""
-    readonly property string agentDirectory: backend.config.agent.agentDir
+    readonly property string agentDirectory: UiSettings.agent.agentDir
     readonly property string contextKey: JSON.stringify([agentDirectory, backend.workspacePath])
     readonly property bool dirty: globalDraft !== globalSaved || projectDraft !== projectSaved || editor.text !== (scope === "global" ? globalSaved : projectSaved)
     readonly property var servers: visible ? (backend.agentResources.mcp || []) : []

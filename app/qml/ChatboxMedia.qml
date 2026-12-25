@@ -48,7 +48,7 @@ Column {
                 if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item, root.dataSource)
                 else if (previewable && root.Window.window) root.Window.window.previewChatDocument(
                     sheet ? Object.assign({}, item, {kind:"xlsx"}) : item, "", root.selectionController?.dataSource)
-                else if (inlineImage && root.Window.window) root.Window.window.previewChatImage(item, root.items)
+                else if ((inlineImage || item.kind === "video") && root.Window.window) root.Window.window.previewChatImage(item, root.items)
                 else backend.openChatboxPath(item.path, false)
             }
             Column {
@@ -96,8 +96,11 @@ Column {
                         }
                     }
                     Text {
-                        id: previewTag; visible: backend.cowork.active && card.previewable
-                        text: backend.language === "en" ? "Preview" : "预览"; color: Theme.accent
+                        id: previewTag
+                        visible: card.item.kind === "video" || (backend.cowork.active && card.previewable)
+                        text: card.item.kind === "video" ? (backend.language === "en" ? "Play" : "播放")
+                              : (backend.language === "en" ? "Preview" : "预览")
+                        color: Theme.accent
                         anchors.right: parent.right; anchors.rightMargin: 9; anchors.verticalCenter: parent.verticalCenter
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
                     }

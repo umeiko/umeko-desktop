@@ -1,6 +1,7 @@
 """Checking, staging, and activating compatible local capability updates."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -10,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QObject, Signal
 from app.local_capabilities import LocalCapabilities
 from app.local_capability_updates import available, read_pins
 from app.multimodal_settings import QWEN_TTS
+from app.quotemem_updates import SERVICE
 
 
 KEY = 'qwen3-tts-engine'
@@ -65,6 +67,141 @@ class UpdateTests(unittest.TestCase):
         with patch('app.local_capabilities.system_proxy', return_value=''):
             self.manager.checkUpdates()
         self.assertTrue(self.manager.updatesChecked, self.manager.error)
+
+    def memory(self, latest='0.6.6'):
+        m = self.manager
+        old = dict(asset(SERVICE, '0.6.5'), capability='quotemem', kind='engines', paths={'engine': 'old'})
+        new = dict(old, version=latest, paths={'engine': 'new'})
+        pin = dict(PIN, version=latest, url=f'https://github.com/QuoteMem/QuoteMem/releases/download/v{latest}/'
+                   f'QuoteMem-{latest}-macos-arm64.dmg')
+        m._rows[SERVICE] = old
+        m.prepare.return_value = {'assets': [new]}
+        m._request.side_effect = lambda root, op, **kw: {
+            'check-quotemem': {'latest': latest, 'updates': {SERVICE: pin}},
+            'check-updates': {'updates': {KEY: PIN}},
+            'verify': new,
+            'list': {'root': str(root), 'platform': 'macos-arm64', 'assets': [new, asset()]}
+        }[op]
+        self.enterContext(patch('app.quotemem_updates.system_proxy', return_value=''))
+        self.enterContext(patch('app.local_capabilities.system_proxy', return_value=''))
+        return m
+
+    def test_direct_release_check_manual_only_and_independent_of_desktop_catalog(self):
+        m = self.memory()
+        m.checkUpdates()
+        self.assertEqual(set(m.availableUpdates), {GROUP, 'quotemem'})
+        m.checkQuoteMemUpdate()
+        self.assertEqual(m.quoteMemUpdate['available'], '0.6.6')
+        self.assertEqual(m._online[KEY], PIN)
+        self.assertEqual(m.paths(SERVICE)['engine'], 'old')
+        m.prepare.assert_not_called()
+        self.assertFalse(m.config_file.exists())
+
+    def test_only_primary_desktop_with_installed_service_runs_auto_update(self):
+        m = self.memory()
+        auto = m._quote_updates
+        auto._tick()
+        m._request.assert_not_called()
+        m._rows[SERVICE]['state'] = 'missing'
+        m.start_automatic_assets()
+        auto._tick()
+        m._request.assert_not_called()
+        m._rows[SERVICE]['previousPaths'] = {'0.6.2': {'engine': 'legacy'}}
+        self.assertEqual(m.paths(SERVICE)['engine'], 'legacy')
+        self.assertEqual(m.quoteMemUpdate['installed'], '0.6.2')
+        m._download_queue['unrelated'] = 'download'
+        auto._tick()
+        m._request.assert_not_called()
+        m._download_queue.clear()
+        auto._tick()
+        self.app.processEvents()
+        self.assertEqual(m.paths(SERVICE)['engine'], 'new')
+        self.assertEqual(read_pins(m.config_file)[SERVICE]['version'], '0.6.6')
+        self.assertEqual(m.prepare.call_count, 1)
+        self.assertEqual(m.prepare.call_args.args[0], SERVICE)
+        self.assertIn('verify', [call.args[1] for call in m._request.call_args_list])
+        self.assertEqual(auto.timer.interval(), 24 * 3600 * 1000)
+        self.assertNotIn('quoteMem', self.host.store.data)
+
+    def test_memory_opt_out_survives_restart_and_manual_update_is_still_possible(self):
+        m = self.memory()
+        m.setQuoteMemAutoUpdate(False)
+        m.start_automatic_assets()
+        m._quote_updates._tick()
+        m._request.assert_not_called()
+        m.checkQuoteMemUpdate()
+        m.perform('update', SERVICE)
+        self.assertEqual(m.paths(SERVICE)['engine'], 'new')
+        self.assertFalse(LocalCapabilities(self.host).quoteMemUpdate['enabled'])
+
+    def test_memory_check_and_verification_failures_leave_service_and_settings_intact(self):
+        m = self.memory()
+        m.start_automatic_assets()
+        with patch.object(m, '_request', side_effect=ValueError('offline')):
+            m._quote_updates._tick()
+        self.assertTrue(m.quoteMemUpdate['error'])
+        self.assertFalse(m.error)
+        self.host.toast.emit.assert_not_called()
+        request = m._request.side_effect
+        def fail_verify(root, op, **kw):
+            if op == 'verify':
+                raise ValueError('invalid package')
+            return request(root, op, **kw)
+        m._request.side_effect = fail_verify
+        m._quote_updates._tick()
+        self.app.processEvents()
+        self.assertIn('invalid package', m.quoteMemUpdate['error'])
+        self.assertFalse(m.config_file.exists())
+        self.assertEqual(m.paths(SERVICE)['engine'], 'old')
+        self.host.toast.emit.assert_not_called()
+
+    def test_memory_minor_upgrade_requires_manual_action_and_catalog_outage_is_independent(self):
+        m = self.memory('0.7.0')
+        m.start_automatic_assets()
+        m._quote_updates._tick()
+        self.app.processEvents()
+        self.assertTrue(m.quoteMemUpdate['manual'])
+        m.prepare.assert_not_called()
+        m._request.side_effect = [ValueError('catalog offline'), {'latest': '0.6.5', 'updates': {}}]
+        m.checkUpdates()
+        self.assertEqual(m.error, 'catalog offline')
+        self.assertEqual(m.quoteMemUpdate['latest'], '0.6.5')
+        self.assertFalse(m.quoteMemUpdate['available'])
+
+    def test_memory_cleanup_requires_matching_ready_service_and_retries_only_when_idle(self):
+        m = self.memory()
+        stop = Event()
+        self.host._pool = SimpleNamespace(protected=Mock(return_value=True), records={'chat': object()})
+        cleaner = m._quote_updates
+        m.quote_mem_ready({'engine': 'different'}, stop)
+        self.assertFalse(cleaner.cleanup_timer.isActive())
+        m.quote_mem_ready(m.paths(SERVICE), stop)
+        cleaner._cleanup()
+        m._request.assert_not_called()
+        self.host._pool.protected.return_value = False
+        m._request.side_effect = [{'deferredVersions': ['0.6.2']}, {'deferredVersions': []}]
+        cleaner._cleanup()
+        self.assertTrue(m.quoteMemUpdate['cleanupDeferred'])
+        self.assertEqual(cleaner.cleanup_timer.interval(), 60000)
+        m._request.assert_called_once_with(m._root, 'cleanup-quotemem', installedVersion='0.6.5', path='old')
+        cleaner._cleanup()
+        self.assertFalse(m.quoteMemUpdate['cleanupDeferred'])
+        stop.set()
+        cleaner._cleanup()
+        self.assertEqual(m._request.call_count, 2)
+        self.host.toast.emit.assert_not_called()
+
+    def test_memory_cleanup_never_follows_a_library_or_version_switch(self):
+        m = self.memory()
+        self.host._pool = SimpleNamespace(records={})
+        m.quote_mem_ready(m.paths(SERVICE), Event())
+        previous = m._root
+        m._root = previous / 'elsewhere'
+        m._quote_updates._cleanup()
+        m._root = previous
+        m._rows[SERVICE]['version'] = '0.6.7'
+        m._quote_updates._cleanup()
+        m._request.assert_not_called()
 
     def test_check_has_no_side_effects_update_reuses_the_disabled_account_and_persists_only_installed_assets(self):
         m = self.manager

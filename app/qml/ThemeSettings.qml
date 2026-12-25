@@ -120,8 +120,8 @@ SectionCard {
                     Rectangle {
                         objectName: "theme_" + choice.modelData.id
                         Layout.fillWidth: true; height: 136; radius: Math.max(4, Math.round(10 * choice.rScale)); color: choice.palette.bg
-                        border.color: backend.config.theme === choice.modelData.id ? Theme.accent : hover.containsMouse ? Theme.accent : Theme.line
-                        border.width: backend.config.theme === choice.modelData.id ? 2 : 1
+                        border.color: UiSettings.theme === choice.modelData.id ? Theme.accent : hover.containsMouse ? Theme.accent : Theme.line
+                        border.width: UiSettings.theme === choice.modelData.id ? 2 : 1
                         clip: true
                         Rectangle { x: 2; y: 2; width: parent.width * 0.22; height: parent.height - 4; radius: Math.max(3, Math.round(8 * choice.rScale)); color: choice.palette.sidebar }
                         Rectangle { x: parent.width * 0.32; y: 72; width: parent.width * 0.55; height: 36; radius: Math.max(3, Math.round(6 * choice.rScale)); color: choice.palette.surface; border.color: choice.palette.line
@@ -151,7 +151,7 @@ SectionCard {
                             text: I18n.language === "en" && choice.modelData.englishName ? choice.modelData.englishName : choice.modelData.name
                             textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true
                         }
-                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: backend.config.theme === choice.modelData.id }
+                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: UiSettings.theme === choice.modelData.id }
                         ActionButton {
                             objectName: "exportTheme_" + choice.modelData.id
                             glyph: "download"; quiet: true

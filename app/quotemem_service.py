@@ -329,9 +329,27 @@ def start_embedding(stack, paths, stop):
     raise ValueError('Haidass 向量引擎启动失败，请校验引擎与权重')
 
 
+def _hold_installation(stack, engine):
+    """Keep the version in use until the service and its children have exited."""
+    version = next((p for p in Path(engine).parents if p.parent.name == SERVICE), None)
+    if version is None:
+        return
+    # Windows file sharing excludes the cleaner's exclusive open. On macOS
+    # use a shared flock, paired with Rust's nonblocking exclusive lock.
+    lock = version / '.install.lock'
+    # Legacy copies without this marker are never cleanup candidates.
+    if not lock.is_file():
+        return
+    handle = stack.enter_context(lock.open('rb'))
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+
 def supervise(gateway, root, config, credentials, paths, stop, publish):
     """One worker owns both children and the temporary scoped listener."""
     with ExitStack() as stack:
+        _hold_installation(stack, paths[SERVICE]['engine'])
         data = root / store_name(config)
         # QuoteMem creates the store itself with platform-specific private permissions.
         root.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -17,7 +17,6 @@ import uuid
 from collections import deque
 from pathlib import Path
 from dataclasses import replace
-from types import SimpleNamespace
 
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
@@ -422,7 +421,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantList', notify=reasoningDetectionChanged)
     def pluginSessionModels(self):
         return [{'providerId': row['providerID'], 'model': row['id'], 'label': row['owned_by'] + ' / ' + row['id'],
-                 'reasoningLevels': self._reasoning_levels(SimpleNamespace(model=row['id'], provider=row['providerID']))}
+                 'reasoningLevels': row['reasoningLevels']}
                 for row in self.gateway.models()]
 
     @Slot(str, str, str, str, result=bool)
@@ -811,7 +810,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
 
-    def _activate(self, record):
+    def _activate(self, record, *, existing_project=False):
         self._session_preview.cancel()
         previous = self._view
         if previous is not None and previous is not record:
@@ -876,8 +875,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
         cowork_changed = previous.cowork != record.cowork or (
             record.cowork and previous.workspace != record.workspace)
+        # An existing project's draft has no session id. It needs the same
+        # workspace notification as an existing saved session.
         if (model_changed or projects_changed
-                or (workspace_changed and (not record.id or not record.workspace))
+                or (workspace_changed and (not record.workspace or (not record.id and not existing_project)))
                 or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
         elif workspace_changed or cowork_changed:
@@ -1060,6 +1061,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return validate(self.store.data.get('requestHeaders', []))
         except ValueError:
             return validate([])
+
+    @Property("QVariantMap", notify=changed)
+    def interfaceSettings(self):
+        """Small, credential-free settings shared by ordinary QML controls."""
+        data = self.store.data
+        return {key: copy.deepcopy(data[key]) for key in ('agent', 'ui', 'fontFamily', 'theme')} | {
+            'server': {k: v for k, v in data['server'].items() if k != 'keys'}}
+
+    @Property("QVariantList", notify=changed)
+    def modelPickerProviders(self):
+        hide_internal = isinstance(self.adapter, UnconfiguredAdapter)
+        return [{'id': p['id'], 'name': p['name'], 'api': p['api'],
+                 'generationOnly': bool(p.get('generationOnly')),
+                 'models': [{'upstream': m.get('upstream', ''), 'alias': m['alias']}
+                            for m in p['models'] if m.get('hidden') is not True]}
+                for p in self.store.data['providers'] if not (hide_internal and p['api'] == 'internal')]
 
     @Property("QVariantMap", notify=changed)
     def config(self):
@@ -1908,8 +1925,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if is_remote:
                 remote_projects.check_folder(self, project)
             return True
-        project = self._ensure_project(str(resolved), reopen=True)
-        self._use_project(project, fresh=fresh)
+        project = self._use_project(str(resolved), fresh=fresh)
         if is_remote:
             remote_projects.check_folder(self, project)
         return True
@@ -3006,16 +3022,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        self._use_project(self._ensure_project(str(path), reopen=True))
+        self._use_project(str(path))
         return True
 
-    def _use_project(self, project, *, fresh=False):
+    def _use_project(self, path, *, fresh=False):
+        # _ensure_project may register a new project or restore a removed one
+        # before _activate can take its own snapshot.
+        data = self.store.data
+        previous = (len(data['projects']), len(data['removedProjects']))
+        project = self._ensure_project(path, reopen=True)
+        existing = previous == (len(data['projects']), len(data['removedProjects']))
         self._collapsed_projects.discard(project["id"])
         record = self._project_drafts.get(project["path"])
         if fresh or record is None or record.messages or record.busy:
             record = self._new_view(project["path"])
             self._project_drafts[project["path"]] = record
-        self._activate(record)
+        self._activate(record, existing_project=existing)
+        return project
 
     @staticmethod
     def _normalize_remote_workspace_path(remote_path: str, platform: str) -> str:

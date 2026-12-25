@@ -65,7 +65,7 @@ PidPopup {
     readonly property bool canUpdate: Object.keys(currentUpdates).length > 0
     readonly property bool updateEnabled: canUpdate && (!providerActivity || providerActivity === "loaded")
         && !downloadPending(packageId) && !components.some(asset => downloadPending(asset.id))
-    readonly property bool checking: manager.activeOperation === "checkUpdates"
+    readonly property bool checking: ["checkUpdates", "checkQuoteMem"].includes(manager.activeOperation)
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
     readonly property var activity: visible ? manager.activity : ({ providers: {} })

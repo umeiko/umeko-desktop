@@ -2,7 +2,7 @@
 
 var ITEMS = [
     { id: "quotemem", title: "长期记忆（QuoteMem）", titleEn: "Long-term memory (QuoteMem)", category: "模型与能力", categoryEn: "Models & capabilities",
-      keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 embedding haidass quotemem memory", tab: 14, target: "quoteMemSettings" },
+      keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 自动更新 检查更新 embedding haidass quotemem memory release", tab: 14, target: "quoteMemSettings" },
     { id: "database", title: "数据库（表格、文档与业务规则问答）", titleEn: "Database (Spreadsheets, Docs & Rules Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
     { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",
@@ -127,8 +127,8 @@ var ITEMS = [
     { id: "local-capabilities", title: "本地能力管理 (引擎与权重)", titleEn: "Local capabilities", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "本地模型 引擎 权重 asr tts 生图 cowork 远程引擎 remote engine 下载",
       tab: 11, target: "openLocalCapabilities" },
-    { id: "cowork", title: "Cowork 协作模式 (实验性)", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "cowork 角色 目录 侧栏 实验性",
+    { id: "cowork", title: "Cowork 协作模式", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
+      keywords: "cowork 协同办公 角色 目录 侧栏",
       tab: 11, target: "desktopCoworkEnabled" },
     { id: "external-pi", title: "外部 Pi 运行时 (实验性)", titleEn: "External Pi runtime", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "external pi 外部 pi login oauth omp cli 实验性",

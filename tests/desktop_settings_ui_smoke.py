@@ -98,7 +98,8 @@ try:
     assert not find('openCoworkButton').isVisible()
     assert Store(store.directory).data['desktop']['coworkEnabled'] is False
     click('desktopCoworkEnabled')
-    assert find('coworkSidebarExperimentalBadge').isVisible()
+    assert find('openCoworkButton').isVisible()
+    assert find('coworkSidebarExperimentalBadge') is None
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert not find('remoteEngineStartupHint').isVisible()

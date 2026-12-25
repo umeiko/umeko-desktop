@@ -103,16 +103,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         click('localCapabilityCategory_all')
         manager._rows['quick-ocr-engine']['state'] = 'installed'
         manager._rows['quick-ocr-engine']['version'] = '0.1.0'
-        manager._request = Mock(return_value={'updates': {'quick-ocr-engine': {
-            'version': '0.2.0', 'bytes': 2345, 'url': 'https://github.com/'}}})
+        manager._request = Mock(side_effect=lambda root, op, **kw:
+            {'latest': '0.6.5', 'updates': {}} if op == 'check-quotemem' else
+            {'updates': {'quick-ocr-engine': {
+                'version': '0.2.0', 'bytes': 2345, 'url': 'https://github.com/'}}})
         manager._catalog_snapshot = lambda root: None
-        with patch('app.local_capabilities.system_proxy', return_value=''):
+        with patch('app.local_capabilities.system_proxy', return_value=''), \
+                patch('app.quotemem_updates.system_proxy', return_value=''):
             click('checkLocalCapabilityUpdates')
             for _ in range(60):
                 if not manager.busy:
                     break
                 QTest.qWait(50)
         assert manager.updatesChecked and manager._rows['quick-ocr-engine']['version'] == '0.1.0'
+        assert manager.quoteMemUpdate['latest'] == '0.6.5'
         click('localCapabilityCategory_updates')
         assert results.property('count') == 1
         click('localCapabilityPackage_quick-ocr')

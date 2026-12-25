@@ -67,8 +67,6 @@ function stripQuoted(command) {
 }
 
 const REASONS = {
- '1a':['Recursive deletion targets a root, system, home or Umeko data path.','递归删除的目标是磁盘根目录、系统目录、用户主目录或 Umeko 数据。'],
- '1b':['Recursive deletion targets a root, system, home or Umeko data path.','递归删除的目标是磁盘根目录、系统目录、用户主目录或 Umeko 数据。'],
  '2a':['This command formats, erases or changes a disk or partition.','此命令会格式化、擦除或修改磁盘或分区。'],
  '2b':['This command writes directly to a raw disk device.','此命令会直接写入原始磁盘设备。'],
  '3':['This command shuts down, restarts or logs off the computer.','此命令会关机、重启或注销计算机。'],
@@ -82,7 +80,7 @@ const REASONS = {
  '7':['This file operation writes inside a system directory.','此文件操作会写入系统目录。'],
  ask:['Ask mode requires approval for this modifying tool call.','询问模式要求先批准此次修改操作。'],
 };
-const decision = id => ({category:Number(id[0]) || 0, ruleId:id, reason:REASONS[id][0]});
+const decision = (id, [reason, reasonZh] = REASONS[id]) => ({category:Number(id[0]) || 0, ruleId:id, reason, reasonZh});
 
 function environment(context) {
  const env = {...process.env,...context.env};
@@ -393,6 +391,27 @@ function forcePush(args,context) {
  return [barePushDestination(tail,context)].flat().some(protectedBranch);
 }
 
+function deletionDecision(id, targets, context) {
+ const matched = [...new Set(targets.filter(target => protectedPath(target, context)))];
+ if (!matched.length) return null;
+ // Show operands as written. Normalization can expand private environment values
+ // and strips the trailing separator that distinguishes C:\ from C:.
+ const root = matched.find(target => /^(?:[a-z]:[\\/]|\/)/i.test(target) &&
+   !/[$%`]/.test(target) && /^(?:[a-z]:|\/|(?:[a-z]:)?\/\*)$/i.test(normalizePath(target,context)));
+ // Keep each operand on one line so it cannot inject another approval section.
+ const display = target => target.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,
+   c => '\\u' + c.codePointAt(0).toString(16).padStart(4,'0'));
+ if (root) return decision(id, [
+   `Recursive deletion at the root “${display(root)}” could affect every file under it.`,
+   `递归删除的目标包含根目录「${display(root)}」，可能影响该目录下的所有文件。`,
+ ]);
+ const paths = matched.map(display).join('\n');
+ return decision(id, [
+   `This command requests recursive deletion of the protected paths below, including their files and subfolders.\n${paths}`,
+   `此命令请求递归删除以下受保护的路径，包括其中的文件和子目录。\n${paths}`,
+ ]);
+}
+
 function classifyInvocation(call,context,depth) {
  const {name:n,args:a,raw}=call,lower=a.map(v=>v.toLowerCase());
  // Supported literal shell wrappers recurse only on their command argument.
@@ -407,8 +426,12 @@ function classifyInvocation(call,context,depth) {
  // WINDOWS_ROOT_WIPE is reused as an early family cue; parsed target semantics
  // extend it to quoted and normalized paths without its upstream substring scan.
  const windowsDelete=WINDOWS_ROOT_WIPE.test(raw)||(['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n)&&(psRecursive||windowsRecursive));
- if(n==='rm'&&unixRecursive&&targets.some(p=>protectedPath(p,context)))return decision('1a');
- if(windowsDelete&&['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n)&&targets.some(p=>protectedPath(p,context)))return decision('1b');
+ const deletionRule = n==='rm'&&unixRecursive ? '1a'
+   : windowsDelete&&['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n) ? '1b' : null;
+ if(deletionRule){
+   const hit=deletionDecision(deletionRule,targets,context);
+   if(hit)return hit;
+ }
  const help=a.some(v=>/^(?:--help|--version|-h|\/\?|\/?help)$/i.test(v));
  if(n==='diskpart')return decision('2a');
  if(!help){
@@ -616,7 +639,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          : generation ? (language==='zh'
          ? `将提示词或文本发送到 ${destination} 生成${name==='image_gen'?'图片':name==='video_gen'?'视频':'语音'}，可能产生费用。文件保存在当前工作目录，已有文件不会被覆盖。`
          : `Send the prompt or text to ${destination} to generate ${name==='image_gen'?'images':name==='video_gen'?'video':'speech'}; this may incur charges. Save files in the current workspace without overwriting existing files.`)
-         : extraReason||REASONS[hit.ruleId]?.[language==='zh'?1:0]||hit.reason;
+         : extraReason||(language==='zh' && hit.reasonZh)||hit.reason;
        const approvalInput=name==='image_gen'&&input.seed==='random'?JSON.stringify({...input,seed:undefined}):
          name==='remote_files'||name==='remote_command'?JSON.stringify(input):original;
        if(!ctx.hasUI||!ctx.ui?.confirm){

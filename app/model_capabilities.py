@@ -117,7 +117,8 @@ def normalize_video_input(model: dict, previous: dict | None = None) -> dict:
     return {"videoInput": video_input, "videoInputAuto": automatic}
 
 
-def normalize_model(model: dict, previous: dict | None = None) -> dict:
+def normalize_capabilities(model: dict, previous: dict | None = None) -> dict:
+    """Projection used by the model catalog, without copying probe histories."""
     context = normalize_context(model, previous)
     prev = previous or {}
     apply_patch = model.get('applyPatch', prev.get('applyPatch', False))
@@ -131,5 +132,9 @@ def normalize_model(model: dict, previous: dict | None = None) -> dict:
         extra.update(normalize_audio_input(model, previous))
     if "videoInput" in model or "videoInputAuto" in model or "videoInput" in prev or "videoInputAuto" in prev:
         extra.update(normalize_video_input(model, previous))
-    return {**context, **normalize_vision(model, previous), **extra, **normalize_reasoning(model, previous),
+    return {**context, **normalize_vision(model, previous), **extra,
             **({'applyPatch': True} if apply_patch else {}), **({'hidden': True} if hidden else {})}
+
+
+def normalize_model(model: dict, previous: dict | None = None) -> dict:
+    return {**normalize_capabilities(model, previous), **normalize_reasoning(model, previous)}

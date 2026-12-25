@@ -1095,6 +1095,8 @@ fn run(request: Request) -> Result<Value> {
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
         "check-updates" => updates::check(&request, &store, &catalog),
+        "check-quotemem" => updates::check_quotemem(&request, &store, &catalog),
+        "cleanup-quotemem" => updates::cleanup::run(&request, &store, &catalog),
         "initialize" | "list" => {
             if request.operation == "initialize" {
                 for kind in ["engines", "weights"] {

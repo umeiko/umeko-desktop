@@ -49,7 +49,7 @@ QtObject {
     }
     readonly property real densityScale: density === "compact" ? 0.88 : density === "comfortable" ? 1.12 : 1.0
     readonly property string skinFontFamily: (typeof tokens.fontFamily === "string" && tokens.fontFamily.length > 0 && tokens.fontFamily.length <= 64) ? tokens.fontFamily : ""
-    readonly property string fontFamily: backend.config.fontFamily || skinFontFamily || Qt.application.font.family
+    readonly property string fontFamily: UiSettings.fontFamily || skinFontFamily || Qt.application.font.family
     readonly property string monoFont: {
         const available = Qt.fontFamilies()
         for (const name of ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"]) {
@@ -68,7 +68,7 @@ QtObject {
     function control(size) { return Math.round(size * Math.max(1, fontScale)) }
     function radius(size) { return Math.max(2, Math.round(size * radiusScale)) }
     function space(size) { return Math.max(2, Math.round(size * densityScale)) }
-    readonly property string base: style.base || backend.config.theme
+    readonly property string base: style.base || UiSettings.theme
     readonly property bool dark: activeVariant ? (activeVariant === "dark") : (base === "dark")
     readonly property bool yanami: base === "yanami" && activeVariant !== "dark"
     readonly property string defaultWallpaper: base === "lemon-yellow" ? String(Qt.resolvedUrl("wallpapers/lemon-yellow.png")) : ""

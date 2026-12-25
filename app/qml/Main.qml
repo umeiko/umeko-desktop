@@ -149,7 +149,7 @@ ApplicationWindow {
             window.settingsTab=8;window.page="settings"
         }
     }
-    readonly property bool mediaOverlayActive: imageViewer.visible || chatDrop.containsDrag
+    readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
@@ -524,6 +524,10 @@ ApplicationWindow {
     }
     // Request id of the server file being fetched for a remote chat item.
     property string remoteOpenRequest: ""
+    function previewVideo(item) {
+        remoteOpenRequest = ""
+        videoViewer.show(item)
+    }
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
@@ -533,6 +537,7 @@ ApplicationWindow {
         // server file is fetched.
         if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath && !backend.remoteFiles.useCopy(item)) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
+        if (info.kind === "video") { previewVideo(info); return }
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
         else backend.openChatboxPath(item.path, false)
@@ -540,6 +545,7 @@ ApplicationWindow {
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
     onPageChanged: {
+        if (videoViewer.visible) videoViewer.close()
         if (page !== "chat") {
             cancelSidebarSelection()
             webPane.dismiss()
@@ -564,7 +570,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -587,12 +593,14 @@ ApplicationWindow {
             if (requestId !== window.remoteOpenRequest) return
             window.remoteOpenRequest = ""
             if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
+            else if (info.kind === "video") window.previewVideo(info)
             else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
             else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
+            if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
             const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
@@ -609,6 +617,7 @@ ApplicationWindow {
             // Task records keep a remote project's files by server path; preview them from the server.
             if (widget === "task-records" && backend.remoteProjectConfig.previewRecordedFile(path, title)) return
             const info = backend.chatboxFileInfo(path)
+            if (info.kind === "video") { window.previewChatImage(info); return }
             if (info.kind === "image") {
                 if (info.preview) window.previewChatImage(info)
                 else backend.toast(info.previewNote)
@@ -725,6 +734,8 @@ ApplicationWindow {
     }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
+    VideoPreview { id: videoViewer }
+    onVisibleChanged: if (!visible && videoViewer?.visible) videoViewer.close()
 
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
@@ -810,15 +821,6 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                id: coworkHeaderBadge
-                objectName: "coworkHeaderExperimentalBadge"
-                visible: window.page === "chat" && backend.cowork.active
-                anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
-                height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
-                Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
-            }
-            Rectangle {
                 id: externalPiHeaderBadge
                 objectName: "externalPiHeaderBadge"
                 visible: window.page === "chat" && !backend.cowork.active && backend.activeExternalPi
@@ -874,7 +876,6 @@ ApplicationWindow {
                                                 : windowControls.visible ? windowControls.x - 16
                                                 : header.width - 16
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
-                                                  + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
                 width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
@@ -1807,17 +1808,17 @@ ApplicationWindow {
                 x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 9; width: parent.width - 52; height: 29
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-                Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + backend.config.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
+                Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: window.settings(1) }
             }
             ActionButton {
                 id: coworkButton; objectName: "openCoworkButton"
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
-                width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
+                width: settingsButton.width; height: Math.max(Theme.control(40), modeLabel.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
                 text: backend.cowork.active ? I18n.t("返回 Umeko") : I18n.t("协同办公")
                 Accessible.name: text
-                hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
+                hint: text
                 onClicked: window.openCowork()
                 background: Rectangle {
                     radius: 8
@@ -1834,27 +1835,13 @@ ApplicationWindow {
                         sourceSize: Qt.size(width, height)
                         fillMode: Image.PreserveAspectFit
                     }
-                    TextMetrics { id: modeLabelMetrics; font: modeLabel.font; text: modeLabel.text }
-                    Flow {
-                        id: modeContent
+                    Text {
+                        id: modeLabel; objectName: "coworkSidebarModeLabel"
                         anchors.left: modeGlyph.right; anchors.leftMargin: 8
                         anchors.right: parent.right; anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
-                        Item {
-                            width: Math.min(modeContent.width, Math.ceil(modeLabelMetrics.advanceWidth) + 4)
-                            height: Math.max(modeLabel.implicitHeight, coworkBadge.visible ? coworkBadge.implicitHeight : 0)
-                            Text {
-                                id: modeLabel; objectName: "coworkSidebarModeLabel"
-                                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
-                            }
-                        }
-                        ExperimentalBadge {
-                            id: coworkBadge; objectName: "coworkSidebarExperimentalBadge"
-                            visible: !backend.cowork.active
-                        }
+                        text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
                     }
                 }
             }
@@ -2300,7 +2287,7 @@ ApplicationWindow {
                 color: Theme.muted
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
             }
-            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !imageViewer.visible }
+            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !window.mediaOverlayActive }
             ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible && !backend.historyOnly; chatWindow: window }
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation

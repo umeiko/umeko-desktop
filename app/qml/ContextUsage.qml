@@ -180,12 +180,12 @@ Item {
                         Toggle {
                             id: asyncCompactionToggle
                             objectName: "asyncAutoCompactionToggle"
-                            checked: backend.config.agent.asyncAutoCompaction === true
-                            enabled: backend.config.agent.autoCompaction !== false
+                            checked: UiSettings.agent.asyncAutoCompaction === true
+                            enabled: UiSettings.agent.autoCompaction !== false
                             Accessible.name: I18n.t("异步自动压缩")
                             onClicked: {
                                 const value = checked
-                                checked = Qt.binding(function() { return backend.config.agent.asyncAutoCompaction === true })
+                                checked = Qt.binding(function() { return UiSettings.agent.asyncAutoCompaction === true })
                                 backend.setAsyncAutoCompaction(value)
                             }
                         }
@@ -194,7 +194,7 @@ Item {
                         font.family: Theme.fontFamily
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        text: backend.config.agent.autoCompaction === false
+                        text: UiSettings.agent.autoCompaction === false
                             ? I18n.t("需先在设置中开启自动压缩上下文。")
                             : I18n.t("上下文接近阈值时在后台自动压缩，不打断当前对话。")
                         color: Theme.muted
