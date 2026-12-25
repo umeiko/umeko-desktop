@@ -68,9 +68,14 @@ Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例
 
 | 操作 | 参数与含义 |
 | --- | --- |
-| `widgets.import` | `path`：导入本机 ZIP，后台验证和安装 |
+| `widgets.import` | `path`：导入本机 ZIP，后台验证和安装（更新已启用的自定义 Widget 时保留启用状态并自动重载） |
 | `widgets.enable` | `id`、`enabled`：全局启用或停用 |
 | `widgets.activate` | `id`、`enabled`：在当前聊天激活或停用 |
+| `widgets.status` | 可选 `id`，查询运行态、热重载开关、`uiRevision`、自定义包目录与最新校验/后台/QML 报错 |
+| `widgets.hotReload` | `id`、`enabled`：为自定义 Widget 开启或关闭文件监听热重载（内置 Widget 禁止） |
+| `widgets.reload` | `id`、可选 `mode`（`auto`/`ui`/`full`）：立即热重载自定义 Widget；`ui` 仅刷新界面不重启后台 |
+| `widgets.export` | `id`、`path`：将已安装的自定义 Widget 导出为可直接重导入的标准化 ZIP（跳过 `__pycache__`/`.git` 并拒绝符号链接） |
+| `widgets.scaffold` | `path`、`id`、可选 `name`/`ui`（`qml` 或 `html`）/`lifecycle`：在空目录生成可热重载自定义 Widget 模板 |
 | `widgets.open` / `widgets.close` | 前者传 `id` 打开页面；后者关闭当前 Widget 页面 |
 | `widgets.config` | `id`、完整 `config` 对象，后台校验保存 |
 | `widgets.uninstall` | `id`，卸载用户安装的包 |
@@ -145,7 +150,8 @@ def create_plugin(context):
 | `sdk.session` / `context.session` | 当前会话 `id`、实例 `token`、标题、工作区、忙碌状态；宿主随会话变化同步 |
 | `session.read` 权限 | 额外提供最近 8 条消息的角色和文本，每条最多 2000 字符 |
 | `sdk.config` / `context.config` | 按插件 schema 验证后的配置 |
-| `sdk.colors`、`sdk.scale`、`sdk.language`、`sdk.active` | 页面主题、字号缩放、当前界面语言（`zh` / `en`）和当前是否可交互 |
+| `sdk.colors`、`sdk.theme`、`sdk.scale`、`sdk.language`、`sdk.active` | 页面主题色板与完整主题 token（含字体、字号/图标/控件缩放辅助方法）、当前界面语言（`zh` / `en`）和当前是否可交互 |
+| `sdk.uiRevision`、`sdk.hotReload`、`sdk.assetUrl(rel)`、`sdk.reload()` | 自定义 Widget 热重载版本、热重载状态、带版本缓存破坏的包内静态资源 URL 与手动重载方法（内置 Widget 禁止热重载） |
 | `sdk.chatMessageComponent` | 聊天侧栏页面的宿主消息组件，复用主聊天的 Markdown、代码高亮、思考和工具过程渲染。Loader 加载后设置 `message`（含 `activity`）、`messageIndex`、`assistantName`、`portrait`、`replyPortrait`（可选）、`busy`、`last`；由 Widget 提供有界消息数据。 |
 | `context.resolve_workspace(relative)` | 在授权工作区内解析文件路径，要求 `workspace.read` |
 | `context.state_dir` | 按插件和会话划分的持久状态目录 |
@@ -265,6 +271,21 @@ finally:
 应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
 
 宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。
+
+## 自定义 Widget 热重载、界面自由度与共享
+
+- **内置 Widget 严格不可变**：官方内置 Widget 在后端管理器与打包层均受保护，禁止被外部 ZIP/Git 覆盖、禁止开启热重载、禁止通过开发接口编辑、重载、导出或卸载。
+- **实时热重载与无锁监听**：在「插件管理」或侧栏面板标题栏为自定义 Widget 开启「开发热重载」，或由 Agent 调用 `widgets.hotReload` 启用。宿主以 250ms 防抖的无锁递归快照监听自定义包目录（在 Windows 上不锁定文件夹，自动感知新增子目录与删改文件）：
+  - **纯界面修改**（`.qml`、`.js`、`.css`、`.html`、图片/字体或非清单 `.json`）：清空 QML 组件缓存并原地刷新页面（含相对导入的子组件 `.qml`/`.js`），**不重启** Python 后台进程、**不重置** `enabled` 状态。
+  - **后台或清单修改**（`manifest.json`、`config.json`、`config.schema.json`、`.py`、`AGENT.md`）：重新校验清单后仅平滑重启该 Widget 进程、刷新工具声明并重载界面，**保持原启用状态**。通过 ZIP/Git 更新已启用的自定义 Widget 同样保留启用状态。
+  - **容错与自动恢复**：若热重载后出现 QML 语法错、清单校验错或 Python 启动异常，Widget 面板内显示可读错误卡片与「重载」按钮，绝不影响主窗口与其他会话；修复并保存文件后自动恢复渲染。Agent 可通过 `widgets.status` 读取 `error`/`manifestError`/`workerError`/`uiError`。
+- **更高前端自由度**：
+  - 自定义 QML 页面除多文件相对组件与 JS 模块外，还可使用完整的 `sdk.theme`（`base`/`dark`/`fontFamily`/`monoFont`/`colors`/`font()`/`icon()`/`control()`）及 `sdk.assetUrl(relativePath)`。
+  - 自定义 Widget 也支持将 `page` 设为包内 `.html`/`.htm` 页面（如 `web/index.html`），通过仅绑定回环地址且带随机令牌的本地桥接脚本 `/_umeko/sdk.js`（暴露 `window.umeko.call/saveConfig/getState/onEvent/reload` 与 `--umeko-*` CSS 变量）与 Python 后台双向通信，并支持 HTML/CSS/JS 热重载。
+  - 使用 `python -m umeko_plugin_sdk init <dir> --id <id> [--ui qml|html]` 或 `widgets.scaffold` 可一键生成可热重载模板；SDK 导出包也附带 `examples/custom-starter`。
+- **一键导出 ZIP 与自定义 Git 市场源**：
+  - 在「插件管理」点击「导出 ZIP」或调用 `widgets.export` 可将任意已安装自定义 Widget 打包为标准化 ZIP（自动跳过 `__pycache__`、`*.pyc`、`.git`、`.DS_Store`，严格拒绝符号链接与目录联接），可直接重导入分享。
+  - 在内置「Widget 市场」中点击「仓库源」可添加、管理、移除自定义 Git 仓库源（支持 `widgets/<id>/manifest.json` 多插件仓库与根目录 `manifest.json` 单插件仓库，复用纯数据 Git 安全拉取并拒绝本机/元数据 SSRF 与不安全协议），也支持直接从 Git URL 安装。
 
 ## 桌宠形象语音包
 

@@ -109,6 +109,20 @@ Column {
         width: parent.width
         RowLayout {
             width: parent.width; spacing: 8
+            Text { text: I18n.t("自动生成会话标题"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("新会话发送有效消息后，使用当前模型自动总结简洁标题。独立于推荐后续提问，可在侧栏右键或双击顶部标题随时重命名。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopAutoTitleEnabled"
+                checked: backend.desktopSettings.autoTitleEnabled !== false
+                Accessible.name: I18n.t("自动生成会话标题")
+                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.autoTitleEnabled !== false }); backend.saveDesktopSettings(JSON.stringify({autoTitleEnabled:value})) }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
             Text { text: I18n.t("显示语音输入按钮"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
             ActionButton {
                 text: I18n.t("配置语音转写")
@@ -304,6 +318,24 @@ Column {
         }
     }
     GroupHeading { text: I18n.t("启动与系统") }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("重新打开后自动续接中断的任务"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("因应用关闭、崩溃或更新重启而中断的任务，重新打开 Umeko 后会自动打开原会话并续接执行；等待工具确认的任务仅打开原会话，不会自动批准。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopAutoResumeInterruptedTasks"
+                checked: backend.desktopSettings.autoResumeInterruptedTasks !== false
+                Accessible.name: I18n.t("重新打开后自动续接中断的任务")
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(function() { return backend.desktopSettings.autoResumeInterruptedTasks !== false })
+                    backend.saveDesktopSettings(JSON.stringify({autoResumeInterruptedTasks: value}))
+                }
+            }
+        }
+    }
     SectionCard {
         width: parent.width
         ColumnLayout {

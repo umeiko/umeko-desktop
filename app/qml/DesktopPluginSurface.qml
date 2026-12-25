@@ -9,17 +9,54 @@ FocusScope {
     property var manager: backend.desktopPlugins
     property bool live: true
     readonly property var page: manager.page
+    property string loadedUrl: ""
+    property int loadedRevision: -1
+    property string loadedPageId: ""
+    property string uiLoadError: ""
+    property string webLoadError: ""
+    property bool webEverLive: false
+    property string webActivePageId: ""
+    property int reloadTicket: 0
+    readonly property bool isHtmlPage: !root.page.builtin && root.page.pageType === "html"
+    readonly property string effectiveError: root.page.error || (root.isHtmlPage
+        ? (root.webLoadError || (webContent.status === Loader.Error ? I18n.t("网页组件加载失败，请检查内置网页视图设置。") : ""))
+        : (root.uiLoadError || (content.status === Loader.Error ? I18n.t("插件页面加载失败，请检查 QML 文件") : "")))
+
+    QtObject {
+        id: themeTokens
+        readonly property string base: Theme.base
+        readonly property bool dark: Theme.dark
+        readonly property string fontFamily: Theme.fontFamily
+        readonly property string monoFont: Theme.monoFont
+        readonly property real fontScale: Theme.fontScale
+        readonly property bool lineIcons: Theme.lineIcons
+        readonly property var colors: bridge.colors
+        function font(size) { return Theme.font(size, true) }
+        function icon(size) { return Theme.icon(size) }
+        function control(size) { return Theme.control(size) }
+    }
+
     QtObject {
         id: bridge
         readonly property var session: root.manager.session
         readonly property var config: root.page.config || ({})
-        readonly property var colors: ({bg:Theme.bg,surface:Theme.surface,ink:Theme.ink,muted:Theme.muted,line:Theme.line,hover:Theme.hover,accent:Theme.accent,accentBg:Theme.accentBg,danger:Theme.danger,dark:Theme.dark})
+        readonly property var colors: ({
+            bg: Theme.bg, surface: Theme.surface, sidebar: Theme.sidebar, userBubble: Theme.userBubble,
+            ink: Theme.ink, muted: Theme.muted, line: Theme.line, hover: Theme.hover,
+            accent: Theme.accent, accentBg: Theme.accentBg, selectionBg: Theme.selectionBg,
+            selectionText: Theme.selectionText, button: Theme.button, buttonText: Theme.buttonText,
+            danger: Theme.danger, dark: Theme.dark
+        })
+        readonly property var theme: themeTokens
         readonly property bool lineIcons: Theme.lineIcons
         readonly property real scale: Theme.fontScale
         readonly property string language: I18n.language
         readonly property string revealPath: root.page.selection || ""
         readonly property string petAssistantSettingsTarget: root.page.id === "global-agents" ? root.page.selection || "" : ""
         readonly property bool active: root.live
+        readonly property int uiRevision: Number(root.page.uiRevision || 0)
+        readonly property bool hotReload: !!root.page.hotReload
+        readonly property string pageType: root.page.pageType || "qml"
         readonly property var hostCapabilities: root.manager.hostServices.capabilities
         readonly property var conversation: root.manager.agentConversation
         readonly property Component conversationComponent: conversationRenderer
@@ -36,6 +73,8 @@ FocusScope {
         function requestHost(operation,args) { return root.manager.requestHost(operation,JSON.stringify(args || {})) }
         function saveConfig(value) { return root.manager.saveConfig(root.page.id,JSON.stringify(value)) }
         function copyText(text) { backend.copy(text) }
+        function assetUrl(relativePath) { return root.page.id ? root.manager.assetUrl(root.page.id, String(relativePath || "")) : "" }
+        function reload() { return !root.page.builtin && root.page.id ? root.manager.reloadWidget(root.page.id) : false }
         function downloadAction(action, path) {
             return root.live ? root.manager.downloadAction(action, path) : "请重新打开插件"
         }
@@ -55,6 +94,99 @@ FocusScope {
             if (root.live && root.page.id === "global-agents" && root.Window.window) root.Window.window.openVoiceInputSettings()
         }
     }
+
+    function syncPage() {
+        const pageId = root.page.id || ""
+        const url = root.page.url || ""
+        const rev = Number(root.page.uiRevision || 0)
+        const html = root.isHtmlPage
+        if (!pageId || !url || html) {
+            reloadTimer.stop()
+            content.setSource("")
+            content.active = false
+            root.loadedUrl = ""
+            root.loadedPageId = html ? pageId : ""
+            root.loadedRevision = html ? rev : -1
+            root.uiLoadError = ""
+            if (!html || !root.page.webUrl || root.webActivePageId !== pageId) {
+                root.webEverLive = false
+                root.webLoadError = ""
+                root.webActivePageId = html ? pageId : ""
+            } else if (webContent.item && root.page.webUrl) {
+                const target = root.page.webUrl + "?rev=" + rev
+                if (String(webContent.item.url) !== target) {
+                    root.webLoadError = ""
+                    webContent.item.errorMessage = ""
+                    webContent.item.url = target
+                }
+            }
+            return
+        }
+        root.webEverLive = false
+        root.webLoadError = ""
+        root.webActivePageId = ""
+        if (root.page.builtin) {
+            reloadTimer.stop()
+            root.uiLoadError = ""
+            content.asynchronous = true
+            content.active = true
+            if (String(content.source) !== url || root.loadedPageId !== pageId) {
+                root.loadedUrl = url
+                root.loadedPageId = pageId
+                root.loadedRevision = rev
+                content.setSource(url, {sdk: bridge})
+            }
+            return
+        }
+        if (url === root.loadedUrl && rev === root.loadedRevision && pageId === root.loadedPageId) return
+        const needsCacheClear = root.loadedUrl !== "" || rev > 0
+        root.loadedUrl = url
+        root.loadedPageId = pageId
+        root.loadedRevision = rev
+        root.uiLoadError = ""
+        if (!needsCacheClear) {
+            const err = root.manager.checkQmlPage(root, pageId, url)
+            if (err) {
+                root.uiLoadError = err
+                content.setSource("")
+                content.active = false
+                return
+            }
+            content.asynchronous = false
+            content.active = true
+            content.setSource(url, {sdk: bridge})
+            return
+        }
+        const ticket = ++root.reloadTicket
+        content.setSource("")
+        content.active = false
+        reloadTimer.targetId = pageId
+        reloadTimer.targetUrl = url
+        reloadTimer.ticket = ticket
+        reloadTimer.restart()
+    }
+
+    Timer {
+        id: reloadTimer
+        interval: 1
+        property string targetId: ""
+        property string targetUrl: ""
+        property int ticket: 0
+        onTriggered: {
+            if (ticket !== root.reloadTicket || (root.page.id || "") !== targetId || (root.page.url || "") !== targetUrl) return
+            root.manager.clearQmlCache(root)
+            const err = root.manager.checkQmlPage(root, targetId, targetUrl)
+            if (err) {
+                root.uiLoadError = err
+                return
+            }
+            root.uiLoadError = ""
+            content.asynchronous = false
+            content.active = true
+            content.setSource(targetUrl, {sdk: bridge})
+        }
+    }
+
     Component { id: conversationRenderer; AgentConversationPane {} }
     Component { id: usageRenderer; ContextUsage {} }
     Component { id: chatMessageRenderer; WidgetChatMessage {} }
@@ -67,12 +199,57 @@ FocusScope {
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: panelConfirmation.visible ? panelConfirmation.top : parent.bottom }
         asynchronous: true
         enabled: !panelConfirmation.visible
-        visible: !root.page.error
-        Component.onCompleted: if (root.page.url) setSource(root.page.url,{sdk:bridge})
-        Connections {target:root.manager;function onPageChanged() {
-            if (!root.page.url) content.source=""
-            else if (String(content.source)!==root.page.url) content.setSource(root.page.url,{sdk:bridge})
-        }}
+        visible: !root.isHtmlPage && !root.effectiveError
+        onStatusChanged: {
+            if (status === Loader.Error && !root.page.builtin && root.page.id && !root.uiLoadError) {
+                const msg = I18n.t("插件页面加载失败，请检查 QML 文件")
+                root.uiLoadError = msg
+                root.manager.reportUiError(root.page.id, msg)
+            }
+        }
+        Component.onCompleted: root.syncPage()
+        Connections {target:root.manager;function onPageChanged() { root.syncPage() }}
+    }
+    // WebView2 needs a settled, visible native parent on first load, and once
+    // initialized must not be torn down when the pane resizes or overlays open.
+    Timer {
+        interval: 0
+        running: root.isHtmlPage && root.live && !!backend.webviewAvailable && !!root.page.webUrl && !root.page.error && !root.webEverLive
+        onTriggered: {
+            root.webActivePageId = root.page.id || ""
+            root.webEverLive = true
+        }
+    }
+    Loader {
+        id: webContent; objectName: "desktopPluginWebLoader"
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: panelConfirmation.visible ? panelConfirmation.top : parent.bottom }
+        active: root.isHtmlPage && !!backend.webviewAvailable && !!root.page.webUrl && root.webEverLive && !root.page.error
+        visible: active && root.live && !root.effectiveError
+        source: active ? "WebSurface.qml" : ""
+        onStatusChanged: {
+            if (status === Loader.Error && root.isHtmlPage) {
+                root.webLoadError = I18n.t("网页组件加载失败，请检查内置网页视图设置。")
+            }
+        }
+        onLoaded: {
+            root.webLoadError = ""
+            if (item && root.page.webUrl) {
+                item.errorMessage = ""
+                item.url = root.page.webUrl + "?rev=" + Number(root.page.uiRevision || 0)
+            }
+        }
+    }
+    Connections {
+        target: webContent.item
+        ignoreUnknownSignals: true
+        function onErrorMessageChanged() {
+            root.webLoadError = webContent.item ? String(webContent.item.errorMessage || "") : ""
+        }
+    }
+    ColumnLayout {
+        anchors.centerIn: parent; width: Math.max(0, parent.width - 48); spacing: 10
+        visible: root.isHtmlPage && !root.effectiveError && !backend.webviewAvailable
+        Text { font.family: Theme.fontFamily; text: I18n.t("此自定义 Widget 使用 HTML 网页界面，请在常规设置中启用内置网页视图后打开。"); textFormat: Text.PlainText; color: Theme.muted; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true; font.pixelSize: Theme.font(12, visible) }
     }
     Rectangle {
         id: panelConfirmation; objectName: "widgetPanelConfirmation"
@@ -117,10 +294,53 @@ FocusScope {
             }
         }
     }
-    ColumnLayout {
-        anchors.centerIn: parent; width: Math.max(0,parent.width-48); spacing:14
-        visible: !!root.page.error || content.status===Loader.Error
-        Text { font.family: Theme.fontFamily;text:root.page.error || I18n.t("插件页面加载失败，请检查 QML 文件");textFormat:Text.PlainText;color:Theme.muted;wrapMode:Text.Wrap;Layout.fillWidth:true;font.pixelSize: Theme.font(12, visible)}
-        ActionButton {text:I18n.t("重试");onClicked:root.manager.openPage(root.page.id)}
+    Rectangle {
+        id: errorCard; objectName: "desktopPluginErrorCard"
+        anchors.centerIn: parent
+        width: Math.min(440, Math.max(0, parent.width - 36))
+        implicitHeight: Math.min(Math.max(120, parent.height - 40), errorCardLayout.implicitHeight + 32)
+        height: implicitHeight
+        radius: 12; color: Theme.bg; border.color: Theme.danger
+        visible: !!root.effectiveError
+        ColumnLayout {
+            id: errorCardLayout
+            anchors { fill: parent; margins: 16 }
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Glyph { name: "alert-triangle"; color: Theme.danger; width: Theme.icon(16); height: width }
+                Text { font.family: Theme.fontFamily; text: I18n.t("Widget 加载失败"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.maximumHeight: Math.max(72, root.height * 0.45)
+                Layout.preferredHeight: Math.min(Layout.maximumHeight, Math.max(44, errorDetailText.implicitHeight + 12))
+                clip: true
+                contentWidth: availableWidth
+                TextEdit {
+                    id: errorDetailText; objectName: "desktopPluginErrorMessage"
+                    width: parent.width
+                    text: root.effectiveError
+                    textFormat: TextEdit.PlainText
+                    readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
+                    color: Theme.ink; font.family: Theme.monoFont; font.pixelSize: Theme.font(11, visible)
+                }
+            }
+            Text {
+                visible: !root.page.builtin && !!root.page.hotReload
+                font.family: Theme.fontFamily; text: I18n.t("已开启热重载，保存修复后的文件后将自动恢复。"); textFormat: Text.PlainText
+                color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true; font.pixelSize: Theme.font(10, visible)
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    objectName: "desktopPluginErrorReloadButton"
+                    text: I18n.t(root.page.builtin ? "重试" : "重载")
+                    glyph: "refresh-cw"
+                    onClicked: root.page.builtin ? root.manager.openPage(root.page.id) : root.manager.reloadWidget(root.page.id)
+                }
+            }
+        }
     }
 }

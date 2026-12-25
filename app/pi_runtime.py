@@ -1,6 +1,7 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -9,10 +10,27 @@ import sys
 import tempfile
 from pathlib import Path
 from .filesystem_paths import filesystem_path, ordinary_path
+from .project_info import VERSION as APP_VERSION
 
 PACKAGE = "@earendil-works/pi-coding-agent"
 PINNED_VERSION = "1.5.2"
 RELEASE_NAME = "coding-" + PINNED_VERSION
+VERIFICATION_STAMP = ".umeko-verified.json"
+VERIFICATION_STAMP_VERSION = 2
+_PATCHED_RUNTIME_TARGETS = (
+    "manifest.json",
+    "bridge.mjs",
+    "node_modules/@earendil-works/pi-ai/dist/utils/retry.js",
+    "node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/powershell.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js",
+    "node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
+    "node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
+)
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CATALOG = '''// Umeko provider policy. Native coding-agent implementation is unchanged.
 import { createModels } from "../models.js";
@@ -584,9 +602,147 @@ def patch_read_tool(release: Path, bridge_source: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
-def verify_runtime(release: Path, bridge_source: Path):
+def _stat_signature(path: Path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return [info.st_size, info.st_mtime_ns]
+
+
+def _bridge_source_entries(runtime_dir: Path):
+    entries = []
+    try:
+        top = sorted(runtime_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return entries
+    for entry in top:
+        if entry.suffix in (".mjs", ".json") and entry.is_file():
+            sig = _stat_signature(entry)
+            if sig is not None:
+                entries.append([entry.name, sig[0], sig[1]])
+    for subdir_name in ("skills", "umeko-docs"):
+        subdir = runtime_dir / subdir_name
+        if not subdir.is_dir():
+            continue
+        files = sorted(p for p in subdir.rglob("*") if p.is_file())
+        for file in files:
+            sig = _stat_signature(file)
+            if sig is not None:
+                entries.append([file.relative_to(runtime_dir).as_posix(), sig[0], sig[1]])
+    return entries
+
+
+def _release_copied_entries(release_dir: Path):
+    entries = []
+    try:
+        top = sorted(release_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return entries
+    for entry in top:
+        if entry.name == VERIFICATION_STAMP:
+            continue
+        if entry.suffix in (".mjs", ".json") and entry.is_file():
+            sig = _stat_signature(entry)
+            if sig is not None:
+                entries.append([entry.name, sig[0], sig[1]])
+    for rel in ("node_modules/parse5/package.json", "node_modules/parse5/node_modules/entities/package.json"):
+        sig = _stat_signature(release_dir / rel)
+        entries.append([rel, sig[0] if sig else -1, sig[1] if sig else -1])
+    return entries
+
+
+def runtime_verification_fingerprint(release: Path, bridge_source: Path) -> str | None:
+    """Compute a fast stat-based fingerprint of the kernel and bridge sources."""
+    release_fs = filesystem_path(release)
+    bridge_fs = filesystem_path(bridge_source)
+    manifest_sig = _stat_signature(release_fs / "manifest.json")
+    if manifest_sig is None:
+        return None
+    module_sig = _stat_signature(Path(__file__))
+    if module_sig is None:
+        return None
+    try:
+        node_path = Path(node_executable())
+        node_sig = _stat_signature(node_path)
+    except (OSError, RuntimeError):
+        return None
+    if node_sig is None:
+        return None
+    targets = []
+    for rel in _PATCHED_RUNTIME_TARGETS:
+        sig = _stat_signature(release_fs / rel)
+        targets.append([rel, sig[0] if sig else -1, sig[1] if sig else -1])
+    payload = {
+        "stampVersion": VERIFICATION_STAMP_VERSION,
+        "appVersion": APP_VERSION,
+        "runtimeModule": module_sig,
+        "package": PACKAGE,
+        "projection": 2,
+        "manifest": manifest_sig,
+        "node": [str(node_path), node_sig[0], node_sig[1]],
+        "bridgeSources": _bridge_source_entries(bridge_fs.parent),
+        "releaseFiles": _release_copied_entries(release_fs),
+        "targets": targets,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def is_runtime_verified(release: Path, bridge_source: Path) -> bool:
+    """Return True when this exact kernel and bridge source set already passed verification."""
+    release_fs = filesystem_path(release)
+    stamp_file = release_fs / VERIFICATION_STAMP
+    if not stamp_file.is_file() or not (release_fs / "bridge.mjs").is_file():
+        return False
+    try:
+        saved = json.loads(stamp_file.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict) or saved.get("stampVersion") != VERIFICATION_STAMP_VERSION:
+            return False
+        manifest = json.loads((release_fs / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("package") != PACKAGE or manifest.get("projection") != 2:
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    expected = runtime_verification_fingerprint(release, bridge_source)
+    return bool(expected) and saved.get("fingerprint") == expected
+
+
+def _write_verification_stamp(release: Path, bridge_source: Path) -> None:
+    fingerprint = runtime_verification_fingerprint(release, bridge_source)
+    if not fingerprint:
+        return
+    release_fs = filesystem_path(release)
+    stamp_file = release_fs / VERIFICATION_STAMP
+    data = json.dumps(
+        {
+            "stampVersion": VERIFICATION_STAMP_VERSION,
+            "appVersion": APP_VERSION,
+            "fingerprint": fingerprint,
+        },
+        separators=(",", ":"),
+    )
+    try:
+        descriptor, temporary = tempfile.mkstemp(prefix="." + VERIFICATION_STAMP + ".", dir=release_fs)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(data)
+            os.replace(temporary, stamp_file)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool = False):
+    if skip_if_verified and is_runtime_verified(release, bridge_source):
+        return
     node_release = ordinary_path(release)
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
+    try:
+        (release / VERIFICATION_STAMP).unlink(missing_ok=True)
+    except OSError:
+        pass
     manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("package") != PACKAGE or manifest.get("projection") != 2:
         raise RuntimeError("旧 Agent Core 内核不能用于完整 Pi Coding Agent")
@@ -656,6 +812,7 @@ def verify_runtime(release: Path, bridge_source: Path):
                          env=environment, creationflags=CREATE_NO_WINDOW)
     if result.returncode or '"ok":true' not in result.stdout:
         raise RuntimeError("新版本未通过完整 Pi 兼容性验证；已保留原有内核。" + result.stderr[-350:])
+    _write_verification_stamp(node_release, ordinary_path(bridge_source))
 
 
 def installed_version(release: Path):

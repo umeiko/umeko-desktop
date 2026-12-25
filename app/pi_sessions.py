@@ -83,6 +83,8 @@ class SessionState:
     title: str = "新会话"
     initial_title: str = ""
     home_fallback: bool = False
+    pending_manual_title: str = ""
+    previous_manual_title: str = ""
     messages: list = field(default_factory=list)
     history: list = field(default_factory=list)
     tree: list = field(default_factory=list)
@@ -103,6 +105,7 @@ class SessionState:
     phase: str = "idle"
     action: str = ""
     prompt_started: float | None = None
+    prompt_started_at: int = 0
     prepared_task: str = ""
     task_attempt: int = 0
     task_record_error: bool = False
@@ -126,6 +129,11 @@ class SessionState:
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    recovery_pending_queue: list = field(default_factory=list)
+    resume_queued_inputs: list = field(default_factory=list)
+    resume_inflight_queue: dict = field(default_factory=dict)
+    resume_followup_after_done: list = field(default_factory=list)
+    active_tool_ids: set = field(default_factory=set)
     background_jobs: list = field(default_factory=list)
     background_jobs_session: str = ""
     background_job_reporting: bool = False

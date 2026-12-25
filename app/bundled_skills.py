@@ -44,21 +44,36 @@ def describe_bundled(rows, agent_dir, source=None):
             continue
 
 
-def install_bundled(source: Path, agent_dir: Path):
-    if not (source / 'sources.json').is_file():
+def install_bundled(source: Path, agent_dir: Path, *, cancelled=None):
+    sources_file = source / 'sources.json'
+    if not sources_file.is_file() or (cancelled is not None and cancelled()):
+        return
+    rows = json.loads(sources_file.read_text(encoding='utf-8'))
+    ledger = agent_dir / '.umeko-bundled-skills.json'
+    # Fast path: skip lock acquisition and directory writes once every bundled
+    # skill is already recorded in the ledger (steady-state launches).
+    if ledger.is_file():
+        try:
+            seen_fast = json.loads(ledger.read_text(encoding='utf-8'))
+            if isinstance(seen_fast, dict) and all(row['name'] in seen_fast for row in rows):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if cancelled is not None and cancelled():
         return
     agent_dir.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(agent_dir / '.umeko-skills.lock'))
     if not lock.tryLock(0):
         return
     try:
-        ledger = agent_dir / '.umeko-bundled-skills.json'
         seen = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else {}
         if not isinstance(seen, dict):
             raise ValueError('Invalid bundled Skill installation ledger')
         destination = agent_dir / 'skills'
         destination.mkdir(exist_ok=True)
-        for row in json.loads((source / 'sources.json').read_text(encoding='utf-8')):
+        for row in rows:
+            if cancelled is not None and cancelled():
+                break
             name = row['name']
             if name in seen:
                 continue

@@ -30,6 +30,8 @@ store.data.update(selectedProvider='internal', selectedModel='fixture', provider
 store.data['agent']['agentDir'] = str(base/'agent')
 store.save()
 app, engine, backend = create_application()
+# Keep scheduled pet greetings out of the fixture's model requests.
+backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
 window = engine.rootObjects()[0]
 manager = backend.desktopPlugins
 out = ROOT/'build/im-bot-ui'

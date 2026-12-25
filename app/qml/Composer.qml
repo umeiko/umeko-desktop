@@ -101,7 +101,7 @@ Item {
         // bottom-anchored composer moves after its first layout pass.
         maximumHeight: Math.min(Theme.control(360), Math.max(Theme.control(66), root.y + root.parent.mapToItem(null, 0, 0).y - 90))
         visible: root.slashVisible
-        entries: backend.slashCommands.entries
+        entries: root.slashVisible ? backend.slashCommands.entries : []
         loading: backend.slashCommands.loading
         query: prompt.text
         onChosen: entry => root.chooseSlash(entry)

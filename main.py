@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
+
+_PROCESS_START = time.monotonic()
 
 if __name__ == '__main__':
     cli_flag = sys.argv[1:2] == ['--umeko-cli']
@@ -58,7 +61,11 @@ from PySide6.QtWidgets import QApplication
 
 from app.controller import Controller
 from app.project_info import VERSION
+from app.startup_scheduler import record_startup_phase, set_process_start
 from app.syntax_highlight import register_text_types
+
+set_process_start(_PROCESS_START)
+record_startup_phase("process_start", duration_ms=0.0)
 
 
 def diagnostic(message):
@@ -71,6 +78,7 @@ def diagnostic(message):
 
 
 def create_application(data_location=None, *, owns_profile_lock=False):
+    stage_t0 = time.monotonic()
     configure_qml_gc()
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     from app.webview import configure, configure_engine
@@ -97,6 +105,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     app.setOrganizationName("Umeko")
     app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
+    record_startup_phase("qt_app_ready", duration_ms=(time.monotonic() - stage_t0) * 1000.0)
     if "--install-update" in sys.argv:
         from app.update import UpdateInstaller
         installer = UpdateInstaller(root, sys.argv[sys.argv.index("--install-update") + 1])
@@ -108,7 +117,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         app.aboutToQuit.connect(installer.cleanupOnQuit)
         QTimer.singleShot(0, installer.begin)
         return app, engine, installer
+    ctrl_t0 = time.monotonic()
     controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
+    record_startup_phase("controller_init", duration_ms=(time.monotonic() - ctrl_t0) * 1000.0)
     if data_location.unavailable is not None:
         message = ('The saved data directory is unavailable. Umeko started in the default directory.'
                    if controller.language == 'en' else '已保存的数据目录不可用，Umeko 已使用默认目录启动。')
@@ -121,11 +132,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     launch_error = os.environ.pop('UMEKO_PREVIEW_LAUNCH_ERROR', '')
     if launch_error:
         QTimer.singleShot(0, lambda: controller.toast.emit(launch_error))
-    from app.bundled_skills import install_bundled
-    try:
-        install_bundled(root / 'bundled-skills', Path(controller.store.data['agent'].get('agentDir') or os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi/agent'))
-    except (OSError, ValueError) as error:
-        print('Bundled Skills could not be installed:', error, file=sys.stderr)
+    controller._schedule_bundled_skills(root / 'bundled-skills')
     saved_family = controller.store.data.get("fontFamily", "")
     if saved_family:
         font = app.font()
@@ -134,11 +141,13 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     register_text_types()
     from app.terminal_view import register_terminal_types
     register_terminal_types()
+    qml_t0 = time.monotonic()
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(root / "app/qml"))
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    controller.desktopPlugins.attach_qml_engine(engine)
     from app.window_chrome import NativeWindowChrome
     from app.quick_wake import QuickWake
     quick_wake = QuickWake(controller)
@@ -155,6 +164,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     if not engine.rootObjects():
         controller.close()
         raise RuntimeError("QML 界面加载失败")
+    record_startup_phase("qml_loaded", duration_ms=(time.monotonic() - qml_t0) * 1000.0)
     controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
     from app.font_shortcuts import WindowFontShortcuts
     controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)
@@ -192,12 +202,17 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     controller._task_notifications.reminderActivated.connect(lambda identifier: desktop.pet.openReminders(identifier, False))
     controller._system_tray.remindersRequested.connect(lambda: desktop.pet.openReminders('', False))
     desktop.reminders.start()
+    scheduler = controller._startup_scheduler
     if '--remote-environments-smoke' not in sys.argv and '--remote-workdir-smoke' not in sys.argv:
         from app.login_session import start_login_proxy
         QTimer.singleShot(0, lambda: start_login_proxy(controller, sys.argv))
-        from app.update import start_update_cleanup
-        QTimer.singleShot(0, lambda: start_update_cleanup(root, controller.store.directory))
-    QTimer.singleShot(150, controller.loadNativeIndex)
+        def run_deferred_update_cleanup():
+            import app.update as _update
+            _update.start_update_cleanup(root, controller.store.directory)
+        scheduler.schedule(3, 'update_cleanup', run_deferred_update_cleanup)
+    scheduler.schedule(1, 'native_session_index', controller.loadNativeIndex)
+    scheduler.arm_fallback(reset=True)
+    record_startup_phase("application_created", duration_ms=(time.monotonic() - stage_t0) * 1000.0)
     return app, engine, controller
 
 
@@ -276,6 +291,7 @@ if __name__ == "__main__":
         except OSError as error:
             diagnostic(f"Terminal host unavailable: {error}")
     diagnostic("QML_READY")
+    record_startup_phase("qml_ready")
     preview_url=os.environ.get('UMEKO_WEB_PREVIEW_URL') if '--demo' in sys.argv else ''
     if preview_url: QTimer.singleShot(800, lambda: controller.webRequested.emit(preview_url,'Preview'))
     if remote_smoke:
@@ -285,9 +301,10 @@ if __name__ == "__main__":
         from app.remote_workdir_smoke import start
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
-        controller.appAbout.startAutomaticChecks()
+        scheduler = controller._startup_scheduler
+        scheduler.schedule(3, 'auto_update_check', controller.appAbout.startAutomaticChecks)
         if instance_lock is not None and '--cli-host' not in sys.argv:
-            controller.localCapabilities.start_automatic_assets()
+            scheduler.schedule(2, 'automatic_local_assets', controller.localCapabilities.start_automatic_assets)
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

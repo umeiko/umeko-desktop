@@ -602,33 +602,38 @@ class Cowork(QObject):
         default = self._default_folder_path() if any(count > 1 for count in instance_counts.values()) else ''
         labels = {identifier: self._instance_label(role, default) for identifier, role in self.profiles.items()
                   if instance_counts[role['typeId']] > 1}
-        for session in self.b._sessions:
-            identifier = session.get('cowork')
-            role = self.profiles.get(identifier)
-            if not role:
-                continue
-            session_id = session['id']
-            saved_ids.add(session_id)
-            meta = metadata.get(session_id, {})
-            if bool(meta.get('archived')) != archived_view:
-                continue
-            row = {
-                **self._conversation_row(role, session['workspace'], session['title']),
-                'id': session_id, 'kind': 'session', 'archived': archived_view,
-                'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
-                **self.b._session_flags(session_id),
-            }
-            # Additional capabilities do not change the owning instance or
-            # create additional sidebar rows. Older sessions have no list.
-            extra = meta.get('coworkCapabilities')
-            if isinstance(extra, list):
-                keys = dict.fromkeys(key for key in extra if isinstance(key, str)
-                                     and key != role['typeId'] and key in self.categories)
-                if keys:
-                    row['extraFeatures'] = [self._local(self.categories[key]['name']) for key in keys]
-            if not archived_view:
-                recent.append(row)
-            grouped.setdefault(role['typeId'], []).append(row)
+        previous_lookup = getattr(self.b, '_session_lookup', None)
+        self.b._session_lookup = {s['id']: s for s in self.b._sessions if isinstance(s, dict) and isinstance(s.get('id'), str) and s['id']}
+        try:
+            for session in self.b._sessions:
+                identifier = session.get('cowork')
+                role = self.profiles.get(identifier)
+                if not role:
+                    continue
+                session_id = session['id']
+                saved_ids.add(session_id)
+                meta = metadata.get(session_id, {})
+                if bool(meta.get('archived')) != archived_view:
+                    continue
+                row = {
+                    **self._conversation_row(role, session['workspace'], session['title']),
+                    'id': session_id, 'kind': 'session', 'archived': archived_view,
+                    'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
+                    **self.b._session_flags(session_id),
+                }
+                # Additional capabilities do not change the owning instance or
+                # create additional sidebar rows. Older sessions have no list.
+                extra = meta.get('coworkCapabilities')
+                if isinstance(extra, list):
+                    keys = dict.fromkeys(key for key in extra if isinstance(key, str)
+                                         and key != role['typeId'] and key in self.categories)
+                    if keys:
+                        row['extraFeatures'] = [self._local(self.categories[key]['name']) for key in keys]
+                if not archived_view:
+                    recent.append(row)
+                grouped.setdefault(role['typeId'], []).append(row)
+        finally:
+            self.b._session_lookup = previous_lookup
         self._visible_drafts = {}
         drafts = {}
         recent_drafts = []
@@ -1626,11 +1631,15 @@ class Cowork(QObject):
         self.resourcesChanged.emit()
 
         def work():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_release = getattr(self.b, '_release', release)
             variables = set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', text))
             environment = {**self.b._mcp_environment(extra=(path,), ordinary=False),
                            **{name: os.environ[name] for name in variables if name in os.environ}}
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(release / 'bridge.mjs'), '--cowork-mcp-tools'],
+            result = run_managed([node_executable(), str(current_release / 'bridge.mjs'), '--cowork-mcp-tools'],
                 input=json.dumps({'text': text, 'scopeDir': str(directory), 'cwd': str(cwd),
                                   'agentDir': str(agent_dir), 'env': environment}),
                 capture_output=True, text=True, encoding='utf-8', timeout=20,

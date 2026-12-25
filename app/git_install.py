@@ -66,6 +66,44 @@ _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"}
 _RESERVED_NAMES.update(f"COM{i}" for i in range(1, 10))
 _RESERVED_NAMES.update(f"LPT{i}" for i in range(1, 10))
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_LDH_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_SHELL_META = frozenset(";|&$`()<>\\'\"")
+
+
+def _validate_url_host(parsed) -> None:
+    raw_host_port = parsed.netloc.rsplit("@", 1)[-1]
+    if raw_host_port.startswith("["):
+        end = raw_host_port.find("]")
+        if end < 0:
+            raise ValueError("Git 地址缺少有效主机名。")
+        raw_host = raw_host_port[1:end]
+        bracketed = True
+    else:
+        raw_host = raw_host_port.split(":", 1)[0]
+        bracketed = False
+    host = parsed.hostname or ""
+    if (not host or not raw_host or host.startswith("-")
+            or "%" in raw_host or "%" in host
+            or any(ch.isspace() for ch in raw_host + host)
+            or _bad_text(raw_host + host)
+            or any(ch in _SHELL_META for ch in raw_host + host)):
+        raise ValueError("Git 地址缺少有效主机名。")
+    if bracketed:
+        try:
+            ipaddress.IPv6Address(raw_host)
+        except ValueError as exc:
+            raise ValueError("Git 地址缺少有效主机名。") from exc
+        return
+    try:
+        ipaddress.IPv4Address(host)
+        return
+    except ValueError:
+        pass
+    candidate = host[:-1] if host.endswith(".") else host
+    if not candidate or len(candidate) > 253:
+        raise ValueError("Git 地址缺少有效主机名。")
+    if any(not _LDH_LABEL_RE.fullmatch(label) for label in candidate.split(".")):
+        raise ValueError("Git 地址缺少有效主机名。")
 
 
 def _bad_text(value: str) -> bool:
@@ -242,6 +280,7 @@ def parse_git_source(value: str | GitSource) -> GitSource:
             or any(c.isspace() for c in parsed.netloc)
             or _bad_text(unquote(parsed.netloc))):
         raise ValueError("Git 地址缺少有效主机名。")
+    _validate_url_host(parsed)
     if parsed.query:
         raise ValueError("Git 地址不支持查询参数。")
     tree = _parse_tree_path(parsed)
@@ -386,13 +425,14 @@ def _environment(source_url: str, global_config: Path, template_dir: Path) -> di
     return env
 
 
-def _command(git: str, hooks: Path, args: list[str], *, follow_redirects: bool = True) -> list[str]:
+def _command(git: str, hooks: Path, args: list[str], *, follow_redirects: bool | str = "initial") -> list[str]:
+    redirect_policy = ("initial" if follow_redirects else "false") if isinstance(follow_redirects, bool) else str(follow_redirects)
     config = [
         ("core.hooksPath", str(hooks)),
         ("core.fsmonitor", "false"),
         ("core.symlinks", "false"),
         ("protocol.allow", "never"),
-        ("http.followRedirects", "initial" if follow_redirects else "false"),
+        ("http.followRedirects", redirect_policy),
         ("credential.helper", ""),
         ("protocol.https.allow", "always"),
         ("protocol.ssh.allow", "always"),
@@ -516,14 +556,14 @@ def _close_process_pipes(process, reader):
 
 def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: Path,
              cancel, timeout: float, progress: Callable[[str], None],
-             progress_detail=None, *, follow_redirects: bool = True) -> str:
+             progress_detail=None, *, follow_redirects: bool | str = "initial") -> str:
     if _cancelled(cancel):
         raise GitInstallCancelled("Git 安装已取消。")
     streaming = bool(args and args[0] in {"fetch", "checkout"})
     command_args = list(args)
     if streaming and "--progress" not in command_args:
         command_args.insert(1, "--progress")
-    command = _command(git, hooks, command_args, follow_redirects=follow_redirects) if not follow_redirects else _command(git, hooks, command_args)
+    command = _command(git, hooks, command_args, follow_redirects=follow_redirects)
     # _environment strips inherited Git variables. Only the test transport
     # injects an SSH adapter after isolation.
     if env.get("GIT_SSH_COMMAND"):
@@ -752,7 +792,8 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
                      progress: Optional[Callable[[str], None]] = None,
                      progress_detail=None,
                      parent: str | os.PathLike | None = None,
-                     timeout: float = 180) -> tuple[str, str, str, str]:
+                     timeout: float = 180,
+                     follow_redirects: bool = True) -> tuple[str, str, str, str]:
     """Fetch one shallow Git revision into a disposable, data-only staging tree."""
     parsed = parse_git_source(source)
     git = find_git()
@@ -767,6 +808,7 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
     hooks = staging / ".hooks"
     isolated_config = staging / "gitconfig"
     timeout += time.monotonic()
+    redirect_kwargs = {} if follow_redirects else {"follow_redirects": "false"}
     try:
         hooks.mkdir(mode=0o500)
         hooks.chmod(0o500)
@@ -774,19 +816,19 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
         progress("准备 Git 环境")
         env = _environment(parsed.url, isolated_config, hooks)
         _run_git(git, hooks, ["init", "--quiet", "--", str(repo)], env, staging,
-                 cancel, timeout, progress, progress_detail)
+                 cancel, timeout, progress, progress_detail, **redirect_kwargs)
         progress("正在获取 Git 仓库")
         wanted = parsed.ref or "HEAD"
         _run_git(git, hooks, ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
-                 env, repo, cancel, timeout, progress, progress_detail)
+                 env, repo, cancel, timeout, progress, progress_detail, **redirect_kwargs)
         progress("正在检出 Git 内容")
         index = _run_git(git, hooks, ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD"], env,
-                         repo, cancel, timeout, progress, progress_detail)
+                         repo, cancel, timeout, progress, progress_detail, **redirect_kwargs)
         _check_index_for_symlinks(index)
         _run_git(git, hooks, ["checkout", "--detach", "--force", "FETCH_HEAD"], env, repo,
-                 cancel, timeout, progress, progress_detail)
+                 cancel, timeout, progress, progress_detail, **redirect_kwargs)
         resolved = _run_git(git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], env,
-                            repo, cancel, timeout, progress, progress_detail).strip().splitlines()[-1]
+                            repo, cancel, timeout, progress, progress_detail, **redirect_kwargs).strip().splitlines()[-1]
         if not _HEX_RE.fullmatch(resolved):
             raise GitInstallError("Git 未返回有效提交。")
         _check_tree(repo)

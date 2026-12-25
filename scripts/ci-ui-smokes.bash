@@ -196,6 +196,7 @@ smokes=(
   tests/session_workspace_ui_smoke.py
   tests/subagent_queue_ui_smoke.py
   tests/sidebar_highlight_ui_smoke.py
+  tests/sidebar_elapsed_status_ui_smoke.py
   tests/clipboard_paste_ui_smoke.py
   tests/browser_menus_ui_smoke.py
   tests/desktop_pet_drag_ui_smoke.py
@@ -219,6 +220,7 @@ smokes=(
   tests/reasoning_auto_ui_smoke.py
   tests/remote_chatbox_preview_ui_smoke.py
   tests/conversation_titles_ui_smoke.py
+  tests/auto_title_rename_ui_smoke.py
   tests/composer_running_ui_smoke.py
   tests/quotemem_settings_ui_smoke.py
   tests/local_capabilities_ui_smoke.py

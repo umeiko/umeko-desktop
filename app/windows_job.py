@@ -1,10 +1,13 @@
 """Windows Job Objects for managed desktop children and supervised commands."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import io
 import logging
 import subprocess
 import sys
+import tempfile
 import threading
 import weakref
 from ctypes import wintypes as w
@@ -16,6 +19,9 @@ JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
+PROCESS_SET_INFORMATION = 0x0200
+IDLE_PRIORITY_CLASS = 0x00000040
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 ERROR_INVALID_PARAMETER = 87
 
 _job_lock = threading.Lock()
@@ -44,6 +50,7 @@ if sys.platform == "win32":
     close_handle = api("CloseHandle", boolean, handle)
     assign_job = api("AssignProcessToJobObject", boolean, handle, handle)
     open_process = api("OpenProcess", handle, dword, boolean, dword)
+    set_priority_class = api("SetPriorityClass", boolean, handle, dword)
 
     def expect(result):
         if not result:
@@ -166,6 +173,28 @@ def assign_subprocess(process):
     return False
 
 
+def set_process_priority(pid, priority_class=IDLE_PRIORITY_CLASS):
+    """Lower CPU/scheduling priority of a managed background worker process."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        process_handle = open_process(PROCESS_SET_INFORMATION, False, pid)
+        if not process_handle:
+            return False
+        try:
+            return bool(set_priority_class(process_handle, priority_class))
+        except OSError:
+            return False
+        finally:
+            close_handle(process_handle)
+    import os
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, 19)
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
 def manage_qprocess(process):
     """Assign a managed QProcess child as soon as Qt starts it.
 
@@ -188,36 +217,124 @@ def manage_qprocess(process):
     return process
 
 
+def manage_low_priority_qprocess(process, *, priority_class=IDLE_PRIORITY_CLASS):
+    """Assign a managed QProcess child to the desktop Job and lower its priority."""
+    manage_qprocess(process)
+    if process is not None:
+        ref = weakref.ref(process)
+
+        def lower_priority():
+            proc = ref()
+            if proc is not None:
+                set_process_priority(proc.processId(), priority_class)
+
+        process.started.connect(lower_priority)
+        pid = process.processId()
+        if isinstance(pid, int) and pid > 0:
+            set_process_priority(pid, priority_class)
+    return process
+
+
 def run_managed(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs):
-    """Drop-in subprocess.run equivalent that assigns Windows children to the Job."""
+    """Drop-in subprocess.run equivalent that assigns Windows children to the Job.
+
+    On Windows, uses temporary files and ``process.wait()`` instead of anonymous
+    ``subprocess.PIPE`` + ``communicate()`` so concurrent ``QProcess.start()``
+    calls (which inherit open handles on Windows) cannot hold pipe write ends
+    open and stall ``communicate()`` forever after the child exits.
+    """
     if sys.platform != "win32":
         return subprocess.run(
             *popenargs, input=input, capture_output=capture_output,
             timeout=timeout, check=check, **kwargs,
         )
-    if input is not None:
-        if kwargs.get("stdin") is not None:
-            raise ValueError("stdin and input arguments may not both be used.")
-        kwargs["stdin"] = subprocess.PIPE
-    if capture_output:
-        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
-            raise ValueError("stdout and stderr arguments may not be used with capture_output.")
-        kwargs["stdout"] = subprocess.PIPE
-        kwargs["stderr"] = subprocess.PIPE
-    with subprocess.Popen(*popenargs, **kwargs) as process:
-        assign_subprocess(process)
+    if input is not None and kwargs.get("stdin") is not None:
+        raise ValueError("stdin and input arguments may not both be used.")
+    if capture_output and (kwargs.get("stdout") is not None or kwargs.get("stderr") is not None):
+        raise ValueError("stdout and stderr arguments may not be used with capture_output.")
+
+    encoding = kwargs.get("encoding")
+    errors = kwargs.get("errors")
+    text_mode = bool(
+        encoding
+        or errors
+        or kwargs.get("text")
+        or kwargs.get("universal_newlines")
+    )
+    capture_stdout = capture_output or kwargs.get("stdout") == subprocess.PIPE
+    capture_stderr = capture_output or kwargs.get("stderr") == subprocess.PIPE
+
+    def _read_capture(tmp, *, timeout_fallback=False):
+        if tmp is None:
+            return None
+        tmp.seek(0)
+        if not text_mode:
+            return tmp.read()
+        wrapper = io.TextIOWrapper(tmp, encoding=encoding, errors=errors)
         try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            exc.output, exc.stderr = process.communicate()
-            raise
-        except BaseException:
-            process.kill()
-            raise
-        retcode = process.poll()
-        if check and retcode:
-            raise subprocess.CalledProcessError(retcode, process.args, output=stdout, stderr=stderr)
+            return wrapper.read()
+        except UnicodeDecodeError:
+            if not timeout_fallback:
+                raise
+            wrapper.detach()
+            tmp.seek(0)
+            fallback = io.TextIOWrapper(tmp, encoding=encoding, errors="replace")
+            try:
+                return fallback.read()
+            finally:
+                fallback.detach()
+        finally:
+            try:
+                wrapper.detach()
+            except ValueError:
+                pass
+
+    with contextlib.ExitStack() as stack:
+        stdin_tmp = None
+        stdout_tmp = None
+        stderr_tmp = None
+        if input is not None:
+            stdin_tmp = stack.enter_context(tempfile.TemporaryFile())
+            if text_mode:
+                wrapper = io.TextIOWrapper(stdin_tmp, encoding=encoding, errors=errors)
+                try:
+                    wrapper.write(input)
+                    wrapper.flush()
+                finally:
+                    wrapper.detach()
+            else:
+                stdin_tmp.write(input)
+            stdin_tmp.flush()
+            stdin_tmp.seek(0)
+            kwargs["stdin"] = stdin_tmp
+        elif kwargs.get("stdin") == subprocess.PIPE:
+            stdin_tmp = stack.enter_context(tempfile.TemporaryFile())
+            kwargs["stdin"] = stdin_tmp
+        if capture_stdout:
+            stdout_tmp = stack.enter_context(tempfile.TemporaryFile())
+            kwargs["stdout"] = stdout_tmp
+        if capture_stderr:
+            stderr_tmp = stack.enter_context(tempfile.TemporaryFile())
+            kwargs["stderr"] = stderr_tmp
+
+        with subprocess.Popen(*popenargs, **kwargs) as process:
+            assign_subprocess(process)
+            try:
+                retcode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                process.kill()
+                process.wait()
+                exc.output = _read_capture(stdout_tmp, timeout_fallback=True)
+                exc.stderr = _read_capture(stderr_tmp, timeout_fallback=True)
+                raise
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+        stdout = _read_capture(stdout_tmp)
+        stderr = _read_capture(stderr_tmp)
+    if check and retcode:
+        raise subprocess.CalledProcessError(retcode, process.args, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(process.args, retcode, stdout, stderr)
 
 

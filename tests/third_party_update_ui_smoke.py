@@ -156,16 +156,16 @@ try:
     assert saved["update"]["channel"] == "custom"
     assert saved["update"]["customUrl"] == gw_url
 
-    # Check & download real package from live gateway
+    # Check triggers silent background download from live gateway automatically by default
     with patch("app.app_about.system_proxy", return_value=""), patch("app.update_proxy.system_proxy", return_value=""):
         click("checkAppUpdatesButton")
         wait_for(lambda: not backend.appAbout.busy and backend.appAbout.release.get("state") == "available")
         assert "v99.2.0" in find("appUpdateStatus").property("text")
         assert "Third-party release" in find("appReleaseNotes").property("text")
 
-        click("downloadAppUpdateButton")
         wait_for(lambda: backend.appAbout.download.get("state") == "ready")
         assert find("installAppUpdateButton").isVisible()
+        assert find("installAppUpdateButton").property("text") == "重启更新"
 
     # Verify gateway analytics recorded the real UI download
     stats_req = urllib.request.Request(gw_url + "/api/admin/stats", headers={"Authorization": f"Basic {auth}"})

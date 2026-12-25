@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     objectName: "coworkHome"
-    required property var service
+    property var service: backend.cowork
     signal createRequested(string typeId)
     signal editTypeRequested(string typeId)
     signal openInstanceRequested(string instanceId)

@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .app_changelog import read_version_and_changelog
 from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
 from .session_requests import SessionRequests
@@ -94,6 +95,8 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
+        if spec.get('method') == 'renameSession' and args.get('id'):
+            return args['id'] in self.b._management_jobs or args['id'] in self.b._session_files.pending
         return False
 
     def allows_ocr_asset_request(self, caller, request):
@@ -385,14 +388,27 @@ class UmekoControl(QObject):
                 if not {'string':isinstance(value,str),'boolean':type(value) is bool,'integer':type(value) is int,'json':isinstance(value,dict)}[kind]:raise ValueError(name+' must be '+kind)
                 values[name]=value
             sandbox = getattr(b, 'windowsSandbox', None)
-            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open') or (
+            if sandbox is not None and sandbox.state['enabled']:
+                if operation == 'widgets.import':
+                    raise ValueError('Importing custom Widgets is disabled while the Windows sandbox is enabled.')
+                if operation == 'widgets.hotReload' and values['enabled']:
+                    raise ValueError('Enabling Widget hot-reload is disabled while the Windows sandbox is enabled.')
+            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open', 'widgets.reload') or (
                 operation in ('widgets.enable', 'widgets.activate') and values['enabled'])
             if sandbox is not None and sandbox.state['enabled'] and starts_widget_code:
                 identifier = values['id']
                 plugin = b.desktopPlugins.entries.get(identifier, {})
+                perms = set(plugin.get('permissions', []))
+                if operation == 'widgets.reload' and identifier in b.desktopPlugins.entries and not b.desktopPlugins.is_builtin(identifier):
+                    try:
+                        disk_manifest = json.loads((b.desktopPlugins.path(identifier) / 'manifest.json').read_text(encoding='utf-8-sig'))
+                        if isinstance(disk_manifest, dict) and isinstance(disk_manifest.get('permissions'), list):
+                            perms.update(p for p in disk_manifest['permissions'] if isinstance(p, str))
+                    except (OSError, ValueError):
+                        pass
                 terminal_read = (identifier == 'terminal' and operation == 'widgets.call'
                                  and values['method'] in ('list', 'read', 'interrupt'))
-                if 'process.execute' in plugin.get('permissions', []) and not terminal_read:
+                if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
             return b.desktopPlugins.bridge.execute(operation,values,caller,self)
         if operation == 'operations.list':
@@ -495,6 +511,16 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if operation == 'system.changelog':
+            version, limit, include_notes, max_chars = values
+            return read_version_and_changelog(
+                b.root,
+                kernel_version=getattr(b, 'kernelVersion', ''),
+                version=version,
+                limit=limit,
+                include_notes=include_notes,
+                max_chars=max_chars,
+            )
         if spec.get('target') == 'cowork':
             from .cowork_builder import manage
             if not spec.get('async'):
