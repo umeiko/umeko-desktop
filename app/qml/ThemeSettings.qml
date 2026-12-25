@@ -128,16 +128,19 @@ SectionCard {
                             Rectangle { x: 12; y: 12; width: parent.width * 0.44; height: 3; radius: 1; color: choice.palette.muted }
                         }
                         Rectangle { x: parent.width * 0.54; y: 30; width: 22; height: 22; radius: Math.max(3, Math.round(8 * choice.rScale)); color: choice.palette.button }
-                        Image {
+                        Loader {
                             anchors.fill: parent
                             anchors.margins: 2
-                            visible: !!(choice.modelData.previewUrl) && status === Image.Ready
-                            source: choice.modelData.previewUrl || ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            smooth: true
-                            sourceSize.width: 320
-                            sourceSize.height: 200
+                            active: choice.isCustom && !!(choice.modelData.previewUrl)
+                            sourceComponent: Image {
+                                visible: status === Image.Ready
+                                source: choice.modelData.previewUrl || ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                smooth: true
+                                sourceSize.width: 320
+                                sourceSize.height: 200
+                            }
                         }
                         MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: backend.setTheme(choice.modelData.id) }
                     }
