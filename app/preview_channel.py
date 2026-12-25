@@ -198,5 +198,5 @@ class PreviewChannel(QObject):
             self._status = {'state': 'error', 'message': '无法启动所选通道，当前应用保持运行。', 'detail': str(error)}
             self.changed.emit()
             return
-        self.controller.close()
+        self.controller.close(reason='update_restart')
         QGuiApplication.instance().quit()

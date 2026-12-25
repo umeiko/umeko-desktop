@@ -126,6 +126,10 @@ class SessionState:
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    resume_queued_inputs: list = field(default_factory=list)
+    resume_inflight_queue: dict = field(default_factory=dict)
+    resume_followup_after_done: list = field(default_factory=list)
+    active_tool_ids: set = field(default_factory=set)
     background_jobs: list = field(default_factory=list)
     background_jobs_session: str = ""
     background_job_reporting: bool = False

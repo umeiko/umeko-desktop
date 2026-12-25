@@ -247,7 +247,7 @@ class AppUpdater(QObject):
                 self.publish(state='error', message='无法确认安装交接，当前程序保持运行：' + str(error), busy=False)
                 return
             self.publish(message='正在停止所有 Agent 并保存工作记录…')
-            self.controller.close()
+            self.controller.close(reason='update_restart')
             QGuiApplication.instance().quit()
         elif time.monotonic() > self.deadline:
             self.timer.stop()

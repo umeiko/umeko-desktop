@@ -444,6 +444,8 @@ class SessionFiles(QObject):
             clear_current = b._view.id in ids or bool(context['project'] and not value['errors'] and b.store.data['activeProject'] == context['project'])
             self.deleted.update(ids)
             b.quoteMem.clear_injections(ids)
+            if getattr(b, '_task_recovery', None) is not None:
+                b._task_recovery.clear_sessions(ids)
             b._desktop_plugins.global_agents.forget_sessions(ids, [record.key for record in context['records']])
             b._sessions = [row for row in b._sessions if row['id'] not in ids]
             if getattr(b, '_session_group', None):

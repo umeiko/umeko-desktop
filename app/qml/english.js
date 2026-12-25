@@ -2568,6 +2568,7 @@ var strings = {
   "收起右侧": "Collapse right",
   "安装更新？": "Install update?",
   "将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，未完成任务需重新发起。": "All agents will stop and Umeko will close. History and settings are saved; unfinished tasks must be restarted.",
+  "将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，重新打开后将自动续接中断的任务。": "All agents will stop and Umeko will close. History and settings are saved, and interrupted tasks will automatically resume after reopening.",
   "停止并安装": "Stop and install",
   "安装新版本": "Install update",
   "取消下载": "Cancel download",
@@ -3608,5 +3609,9 @@ var strings = {
   "导入预览已过期，请重新选择文件生成预览。": "This import preview has expired. Select the file again to generate a new preview.",
   "部分字段在当前数据表中未找到，已保留记录但暂不生效。": "Some columns were not found in the current table; saved for reference but inactive.",
   "请等待当前回答完成后，再发送包含参考文档的消息。": "Wait for the current response to finish before sending a message with Database reference documents.",
-  "仅显示表或字段说明": "Column descriptions"
+  "仅显示表或字段说明": "Column descriptions",
+  "重新打开后自动续接中断的任务": "Automatically resume interrupted tasks on reopen",
+  "因应用关闭、崩溃或更新重启而中断的任务，重新打开 Umeko 后会自动打开原会话并续接执行；等待工具确认的任务仅打开原会话，不会自动批准。": "Tasks interrupted by closing, crashing, or updating Umeko will reopen their conversations and resume automatically. Tasks waiting for tool approval only reopen the conversation and are never auto-approved.",
+  "已自动续接上次中断的任务": "Automatically resumed interrupted task",
+  "上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。": "The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue."
 }
