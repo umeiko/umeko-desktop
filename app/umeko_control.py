@@ -95,6 +95,8 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
+        if spec.get('method') == 'renameSession' and args.get('id'):
+            return args['id'] in self.b._management_jobs or args['id'] in self.b._session_files.pending
         return False
 
     def allows_ocr_asset_request(self, caller, request):

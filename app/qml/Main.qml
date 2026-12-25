@@ -39,7 +39,6 @@ ApplicationWindow {
                  && !window.sidebarLayoutCollapsed && !window.searchVisible
         onTriggered: window.sidebarNowMs = Date.now()
     }
-    onVisibleChanged: if (visible) sidebarNowMs = Date.now()
     onVisibilityChanged: if (visible && visibility !== Window.Minimized) sidebarNowMs = Date.now()
     onSidebarLayoutCollapsedChanged: if (!sidebarLayoutCollapsed) sidebarNowMs = Date.now()
     onSearchVisibleChanged: if (!searchVisible) sidebarNowMs = Date.now()
@@ -462,6 +461,18 @@ ApplicationWindow {
         searchVisible = true; searchFocusPending = true
     }
     readonly property bool coworkEmpty: backend.cowork.active && !backend.cowork.activeRole
+    readonly property bool canRenameActiveSession: window.page === "chat"
+        && !window.groupPageOpen
+        && !window.coworkEmpty
+        && !window.sidebarSwitching
+        && !backend.historyOnly
+        && !backend.cowork.builderMode
+        && !backend.sessionFiles.busy
+        && backend.activeSession.length > 0
+    function openActiveSessionRename() {
+        if (!canRenameActiveSession) return
+        sidebarMenus.renameSession(backend.activeSession, backend.sessionTitle)
+    }
     readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
     property string studySidebarInstance: ""
     property bool studySidebarExpanded: true
@@ -583,11 +594,41 @@ ApplicationWindow {
         : webPane.sideInputFocused ? "side" : webPane.subagentInputFocused ? "subagent" : "main"
     Shortcut { sequence: "Ctrl+,"; onActivated: window.settings(0) }
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
+    Shortcut {
+        objectName: "renameSessionShortcut"
+        sequence: "F2"
+        enabled: window.canRenameActiveSession
+            && !window.searchVisible
+            && !sidebarMenus.modalOpen
+            && !coworkLauncher.visible
+            && !coworkSessionLoader.item?.visible
+            && !coworkEditorLoader.item?.visible
+            && !modelPopup.visible
+            && !subagentMatrix.visible
+            && !workspacePicker.visible
+            && !skinCatalogDialog.visible
+            && !window.localCapabilitiesVisible
+            && !window.wallpaperDialogVisible
+            && !window.mediaOverlayActive
+            && !chatCover.visible
+            && !requestInspector.visible
+            && !welcomeOverlay.visible
+            && !composer.slashVisible
+            && !composer.backgroundJobDetailsVisible
+            && !webPane.sideInputFocused
+            && !webPane.subagentInputFocused
+            && !webPane.pluginInputFocused
+            && activeFocusItem?.objectName !== "globalAgentInput"
+            && backend.pendingApproval.id === undefined
+            && backend.sideChat.pendingApproval.id === undefined
+            && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+        onActivated: window.openActiveSessionRename()
+    }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -752,7 +793,10 @@ ApplicationWindow {
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
     VideoPreview { id: videoViewer }
-    onVisibleChanged: if (!visible && videoViewer?.visible) videoViewer.close()
+    onVisibleChanged: {
+        if (visible) sidebarNowMs = Date.now()
+        else if (videoViewer?.visible) videoViewer.close()
+    }
 
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
@@ -858,10 +902,17 @@ ApplicationWindow {
                 font.family: Theme.fontFamily; text: "/"; color: Theme.line
                 font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
             }
+            TextMetrics {
+                id: headerTitleMetrics
+                font: workspacePageTitleText.font
+                text: workspacePageTitleText.text
+            }
             Text {
+                id: workspacePageTitleText
                 objectName: "workspacePageTitle"
                 visible: window.page !== "chat" || !window.coworkEmpty
                 font.family: Theme.fontFamily
+                textFormat: Text.PlainText
                 text: {
                     if (window.groupPageOpen)
                         return (backend.language === "en" ? "Group chat" : "群聊")
@@ -896,8 +947,41 @@ ApplicationWindow {
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                width: Math.max(0, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                readonly property real availableTitleSpace: Math.max(0, rightEdge - headerTitleRow.x - prefixWidth)
+                readonly property bool showHeaderRenameButton: window.canRenameActiveSession && availableTitleSpace >= 76
+                readonly property real renameReserve: showHeaderRenameButton ? headerRenameButton.width + headerTitleRow.spacing : 0
+                readonly property real maxTitleWidth: Math.max(0, Math.min(320, availableTitleSpace - renameReserve))
+                width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(Math.min(40, maxTitleWidth), Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
+                MouseArea {
+                    id: headerTitleMouse
+                    objectName: "headerTitleRenameArea"
+                    anchors.fill: parent
+                    anchors.topMargin: -4; anchors.bottomMargin: -4
+                    enabled: window.canRenameActiveSession
+                    hoverEnabled: enabled
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onDoubleClicked: window.openActiveSessionRename()
+                }
+                HoverTip {
+                    active: headerTitleMouse.containsMouse && window.canRenameActiveSession
+                    text: I18n.t("双击重命名会话（F2）")
+                }
+            }
+            ActionButton {
+                id: headerRenameButton
+                objectName: "headerRenameSessionButton"
+                visible: workspacePageTitleText.showHeaderRenameButton
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.control(26); height: Theme.control(26)
+                implicitWidth: width; implicitHeight: height
+                quiet: true
+                glyph: "edit"
+                hint: I18n.t("重命名会话（F2）")
+                Accessible.name: I18n.t("重命名会话")
+                opacity: (headerTitleMouse.containsMouse || hovered || activeFocus) ? 1.0 : 0.45
+                Behavior on opacity { NumberAnimation { duration: 120 } }
+                onClicked: window.openActiveSessionRename()
             }
         }
 

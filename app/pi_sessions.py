@@ -83,6 +83,8 @@ class SessionState:
     title: str = "新会话"
     initial_title: str = ""
     home_fallback: bool = False
+    pending_manual_title: str = ""
+    previous_manual_title: str = ""
     messages: list = field(default_factory=list)
     history: list = field(default_factory=list)
     tree: list = field(default_factory=list)

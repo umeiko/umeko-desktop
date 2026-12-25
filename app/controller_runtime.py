@@ -489,8 +489,19 @@ class PiControllerMixin:
             metadata["dataQaId"] = record.data_qa_id
         if record.external_pi:
             metadata["runtime"] = "external-pi"
+        if old_metadata and ("titleFallback" in old_metadata or "titleManual" in old_metadata):
+            save_store = getattr(self.store, "save", None)
+            if callable(save_store):
+                try:
+                    save_store()
+                except OSError:
+                    pass
         record.file = info.get("file") or record.file
-        record.title = info.get("title") or record.title
+        pending_title = getattr(record, "pending_manual_title", "")
+        if pending_title:
+            record.title = pending_title
+        else:
+            record.title = info.get("title") or record.title
         workspace = info.get('workspace')
         if not record.cowork and self._ungrouped_import(record.id, workspace, record.workspace):
             record.workspace = ''
@@ -1045,12 +1056,26 @@ class PiControllerMixin:
         if terminal_record is not None and not model:
             return False
         record.model, record.provider = model, provider
-        from .conversation_titles import eligible
-        # Respect the existing opt-out for extra composer model requests.
+        from .conversation_titles import eligible, title_input_for_turn
+        meta_before = self.store.data['sessionMeta'].get(record.id) if record.id else None
+        is_fresh_turn = not record.messages and not record.transcript and not record.history and not record.file
+        auto_title_enabled = self.store.data.get('desktop', {}).get('autoTitleEnabled', True) is not False
         # Programmatic sends also use _send but have no matching user draft.
-        first = (use_composer and eligible(record, self.store.data['sessionMeta'].get(record.id))
-                 and record.draft.strip() == user_text
-                 and self.store.data.get('desktop', {}).get('composerSuggestions', True))
+        composer_text_match = use_composer and record.draft.strip() == user_text
+        title_text = title_input_for_turn(record, user_text) if composer_text_match else ''
+        want_title = (
+            auto_title_enabled
+            and hasattr(self, "_titles")
+            and composer_text_match
+            and bool(title_text)
+            and eligible(record, meta_before, allow_backfill=True)
+        )
+        track_fallback = (
+            auto_title_enabled
+            and use_composer
+            and is_fresh_turn
+            and eligible(record, meta_before, allow_backfill=False)
+        )
         if not record.id:
             record.id = "pending-" + record.key
         if record.database_enabled is not None:
@@ -1059,7 +1084,18 @@ class PiControllerMixin:
             self.store.data["sessionMeta"].setdefault(record.id, {})["dataQaId"] = record.data_qa_id
         if not _auto_resume and not record.messages and not record.transcript and not record.initial_title:
             title = user_text or "、".join(item.get("name", "") for item in attachments)
-            record.title = " ".join((title or text).split())[:28]
+            record.title = " ".join((title or text).split())[:28].strip()
+        if track_fallback:
+            meta = self.store.data["sessionMeta"].setdefault(record.id, {})
+            if not meta.get("titleManual") and not meta.get("titleAutoDone"):
+                meta["titleFallback"] = record.title
+                if not record.id.startswith("pending-"):
+                    save_store = getattr(self.store, "save", None)
+                    if callable(save_store):
+                        try:
+                            save_store()
+                        except OSError:
+                            pass
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
@@ -1073,8 +1109,10 @@ class PiControllerMixin:
                 tracking["quoteMem"] = {**client, "text": user_text}
         if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
-        if first:
-            tracking.update(titleKey=record.key, fallbackTitle=record.title)
+        if track_fallback or (is_fresh_turn and record.title):
+            tracking["fallbackTitle"] = record.title
+        if want_title:
+            tracking["titleKey"] = record.key
         delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
             # A background report run can start before the desktop sees it;
@@ -1087,8 +1125,8 @@ class PiControllerMixin:
         record.database_clarification = ''
         if self._command_pi("prompt", record=record, text=text, images=images, _auto_resume=_auto_resume, **turn_input, **tracking):
             self._consume_database_starter(record, had_starter_target)
-            if first:
-                self._titles.start(record, user_text)
+            if want_title:
+                self._titles.start(record, title_text)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -1233,6 +1271,34 @@ class PiControllerMixin:
         if kind == "auto-title":
             self._titles.accept(record, event)
             return
+        if kind == "rename":
+            acked = event.get("title", "")
+            if event.get("ok"):
+                if getattr(record, "pending_manual_title", "") == acked:
+                    record.pending_manual_title = ""
+                    record.previous_manual_title = ""
+                if acked and not getattr(record, "pending_manual_title", ""):
+                    record.title = acked
+                    if record.home_fallback or record.initial_title:
+                        record.initial_title = record.title
+                    self._index_record(record)
+                    self._save_session()
+                    self.chatChanged.emit()
+            else:
+                if getattr(record, "pending_manual_title", "") and (not acked or record.pending_manual_title == acked):
+                    previous = getattr(record, "previous_manual_title", "")
+                    record.pending_manual_title = ""
+                    record.previous_manual_title = ""
+                    if previous:
+                        record.title = previous
+                        if record.home_fallback or record.initial_title:
+                            record.initial_title = previous
+                        self._index_record(record)
+                        self._save_session()
+                        self.chatChanged.emit()
+                if visible and event.get("error"):
+                    self.toast.emit(str(event["error"]))
+            return
         if (kind in ("error", "exit") or event.get("stopReason") == "error") and hasattr(self, "_titles"):
             self._titles.cancel(record)
         if kind == "tool_args_preparing":
@@ -1295,7 +1361,12 @@ class PiControllerMixin:
             return
         if kind in ('warm_error', 'exit') and getattr(record, 'prewarming', False):
             command = record.warm_command
+            pending_title = getattr(record, 'pending_manual_title', '')
+            record.pending_manual_title = ''
+            record.previous_manual_title = ''
             self._pool.retire(record)
+            if pending_title and record.id and not record.id.startswith('pending-') and not command:
+                self._session_action('rename', record.id, title=pending_title)
             if not command:
                 return
             kind = 'exit'
@@ -1943,6 +2014,8 @@ class PiControllerMixin:
                 self._subagents.process_ready(record)
                 self._side_chat.process_ready(record)
             if kind == "exit":
+                record.pending_manual_title = ""
+                record.previous_manual_title = ""
                 self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
