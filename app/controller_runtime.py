@@ -61,14 +61,48 @@ def _inject_async_compaction_notice(record):
     record.messages.append(notice)
 
 
+def _record_set(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = set()
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
+def _record_list(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = []
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
+def _record_dict(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = {}
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
 class PiControllerMixin:
     def _is_recoverable_record(self, record):
         if record is None or getattr(record, 'history_only', False):
             return False
-        if (record.global_agent or record.cowork or getattr(record, 'cowork_builder', '')
-                or record.im_channel or record.terminal_owned or getattr(record, 'external_pi', False)):
+        if (getattr(record, 'global_agent', '') or getattr(record, 'cowork', '')
+                or getattr(record, 'cowork_builder', '') or getattr(record, 'im_channel', '')
+                or getattr(record, 'terminal_owned', False) or getattr(record, 'external_pi', False)):
             return False
-        meta = self.store.data.get('sessionMeta', {}).get(record.id, {})
+        meta = self.store.data.get('sessionMeta', {}).get(getattr(record, 'id', ''), {})
         if meta.get('pluginSession') or meta.get('archived') or meta.get('runtime') == 'external-pi':
             return False
         return True
@@ -105,7 +139,7 @@ class PiControllerMixin:
                 break
         return {
             'sessionId': record.id,
-            'sessionKey': record.key,
+            'sessionKey': getattr(record, 'key', ''),
             'sessionFile': record.file,
             'workspace': record.workspace,
             'provider': record.provider,
@@ -127,21 +161,24 @@ class PiControllerMixin:
         record._recovery_queued_cache = snapshot
         recovery.update_state(
             record.id,
-            session_key=record.key,
+            session_key=getattr(record, 'key', ''),
             queued_inputs=snapshot,
         )
 
     def _flush_resume_queued_inputs(self, record):
-        if not getattr(record, 'resume_queued_inputs', None) or record.phase != 'running' or record.cancelled:
+        queued = getattr(record, 'resume_queued_inputs', None)
+        if not queued or record.phase != 'running' or record.cancelled:
             return
-        while record.resume_queued_inputs and record.phase == 'running' and not record.cancelled:
-            item = record.resume_queued_inputs.pop(0)
+        inflight = _record_dict(record, 'resume_inflight_queue')
+        after_done = _record_list(record, 'resume_followup_after_done')
+        while queued and record.phase == 'running' and not record.cancelled:
+            item = queued.pop(0)
             text = item.get('text', '') if isinstance(item, dict) else str(item)
             mode = item.get('mode', 'followUp') if isinstance(item, dict) else 'followUp'
             if not text.strip():
                 continue
             msg_id = uuid.uuid4().hex
-            record.resume_inflight_queue[msg_id] = {'text': text, 'mode': mode}
+            inflight[msg_id] = {'text': text, 'mode': mode}
             ok = self._send(
                 text,
                 steering=False,
@@ -151,34 +188,36 @@ class PiControllerMixin:
                 _message_id=msg_id,
             )
             if not ok:
-                record.resume_inflight_queue.pop(msg_id, None)
-                record.resume_followup_after_done.append({'text': text, 'mode': mode})
+                inflight.pop(msg_id, None)
+                after_done.append({'text': text, 'mode': mode})
         self._sync_recovery_queue(record)
 
     def _schedule_resume_followup(self, record):
-        if self._closing or record.cancelled or record.failed or not record.resume_followup_after_done:
+        if self._closing or record.cancelled or record.failed or not getattr(record, 'resume_followup_after_done', None):
             return
         def dispatch():
-            if self._closing or record.cancelled or record.failed or record.busy or not record.resume_followup_after_done:
+            after_done = getattr(record, 'resume_followup_after_done', None)
+            if self._closing or record.cancelled or record.failed or record.busy or not after_done:
                 return
-            if self._pool.records.get(record.key) is not record:
+            if self._pool.records.get(getattr(record, 'key', None)) is not record:
                 return
             item = None
             text = ''
-            while record.resume_followup_after_done:
-                candidate = record.resume_followup_after_done.pop(0)
+            while after_done:
+                candidate = after_done.pop(0)
                 raw = candidate.get('text', '') if isinstance(candidate, dict) else str(candidate)
                 if raw.strip():
                     item, text = candidate, raw
                     break
             if item is None:
                 return
-            if record.resume_followup_after_done:
-                record.resume_queued_inputs = list(record.resume_followup_after_done) + list(record.resume_queued_inputs)
-                record.resume_followup_after_done.clear()
+            queued = _record_list(record, 'resume_queued_inputs')
+            if after_done:
+                queued[:] = list(after_done) + list(queued)
+                after_done.clear()
             if not self._send(text, workflow_record=record, use_composer=False):
-                self._restore_queued(record, [item, *record.resume_queued_inputs])
-                record.resume_queued_inputs.clear()
+                self._restore_queued(record, [item, *queued])
+                queued.clear()
         QTimer.singleShot(0, self, dispatch)
 
     @staticmethod
@@ -456,7 +495,7 @@ class PiControllerMixin:
             recovery.bind_session(
                 old_id,
                 record.id,
-                session_key=record.key,
+                session_key=getattr(record, 'key', ''),
                 session_file=record.file,
                 workspace=record.workspace,
                 title=record.title,
@@ -706,9 +745,12 @@ class PiControllerMixin:
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
         record.preparing_tools = []
-        record.active_tool_ids.clear()
-        record.recovery_pending_queue.clear()
-        record.resume_inflight_queue.clear()
+        if getattr(record, 'active_tool_ids', None):
+            record.active_tool_ids.clear()
+        if getattr(record, 'recovery_pending_queue', None):
+            record.recovery_pending_queue.clear()
+        if getattr(record, 'resume_inflight_queue', None):
+            record.resume_inflight_queue.clear()
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
@@ -732,7 +774,7 @@ class PiControllerMixin:
             record._recovery_queued_cache = queued_snapshot
             recovery.record_turn_started(
                 record.id,
-                session_key=record.key,
+                session_key=getattr(record, 'key', ''),
                 session_file=record.file,
                 workspace=record.workspace,
                 provider=record.provider,
@@ -760,7 +802,7 @@ class PiControllerMixin:
         except (RuntimeError, OSError) as error:
             record.phase, record.failed = "idle", True
             if track_recovery:
-                recovery.clear_session(record.id, session_key=record.key)
+                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
             self._finish_turn(record, failed=True)
             record.prompt_started = None
             self.toast.emit(str(error))
@@ -966,7 +1008,7 @@ class PiControllerMixin:
             if terminal_record is None and not hold:
                 queue_mode = "steering" if (steering or native_steer) else "followUp"
                 if _message_id is None:
-                    record.recovery_pending_queue.append({"text": text, "mode": queue_mode})
+                    _record_list(record, "recovery_pending_queue").append({"text": text, "mode": queue_mode})
                 self._sync_recovery_queue(record)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
@@ -1341,7 +1383,7 @@ class PiControllerMixin:
                 if recovery is not None and self._is_recoverable_record(record):
                     recovery.record_turn_started(
                         record.id,
-                        session_key=record.key,
+                        session_key=getattr(record, 'key', ''),
                         session_file=record.file,
                         workspace=record.workspace,
                         provider=record.provider,
@@ -1349,7 +1391,7 @@ class PiControllerMixin:
                         title=record.title,
                         queued_inputs=self._recovery_queued_snapshot(record),
                         awaiting_approval=bool(record.approval),
-                        tool_running=bool(record.active_tool_ids),
+                        tool_running=bool(getattr(record, 'active_tool_ids', None)),
                         preserve_prompt=True,
                     )
         elif kind == "external_pi_info":
@@ -1421,10 +1463,11 @@ class PiControllerMixin:
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
             text = event["text"]
-            if record.resume_inflight_queue:
-                for inflight_id, inflight_item in list(record.resume_inflight_queue.items()):
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            if inflight_queue:
+                for inflight_id, inflight_item in list(inflight_queue.items()):
                     if inflight_item.get("text") == text:
-                        record.resume_inflight_queue.pop(inflight_id, None)
+                        inflight_queue.pop(inflight_id, None)
                         break
             if record.optimistic_user:
                 record.optimistic_user = False
@@ -1437,7 +1480,7 @@ class PiControllerMixin:
                         message["timestamp"] = event["timestamp"]
                         transcript = True
                         break
-            if record.resume_queued_inputs and record.phase == "running" and not record.cancelled:
+            if getattr(record, "resume_queued_inputs", None) and record.phase == "running" and not record.cancelled:
                 self._flush_resume_queued_inputs(record)
         elif kind == "assistant_start":
             if event.get("retry") and record.messages and (record.messages[-1]["role"] == "assistant" and record.messages[-1].get("customType") != "umeko-compaction") and not record.messages[-1].get("tools"):
@@ -1449,29 +1492,32 @@ class PiControllerMixin:
             if record.messages and event.get("timestamp"):
                 record.messages[-1]["timestamp"] = event["timestamp"]
                 transcript = True
-            if record.resume_queued_inputs and record.phase == "running" and not record.cancelled:
+            if getattr(record, "resume_queued_inputs", None) and record.phase == "running" and not record.cancelled:
                 self._flush_resume_queued_inputs(record)
-            if getattr(record, "_recovery_tool_running", False) and not record.active_tool_ids:
+            if getattr(record, "_recovery_tool_running", False) and not getattr(record, "active_tool_ids", None):
                 record._recovery_tool_running = False
                 recovery = getattr(self, "_task_recovery", None)
                 if recovery is not None and self._is_recoverable_record(record):
-                    recovery.update_state(record.id, session_key=record.key, tool_running=False)
+                    recovery.update_state(record.id, session_key=getattr(record, "key", ""), tool_running=False)
         elif kind == "queue":
             record.queue = event.get("items", [{"text": text, "mode": "steering"} for text in event.get("steering", [])] + [{"text": text, "mode": "followUp"} for text in event.get("followUp", [])])
-            record.recovery_pending_queue.clear()
-            if record.resume_inflight_queue:
+            if getattr(record, "recovery_pending_queue", None):
+                record.recovery_pending_queue.clear()
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            if inflight_queue:
                 queued_ids = {item.get("id") for item in record.queue if isinstance(item, dict) and item.get("id")}
-                for inflight_id in list(record.resume_inflight_queue):
+                for inflight_id in list(inflight_queue):
                     if inflight_id in queued_ids:
-                        record.resume_inflight_queue.pop(inflight_id, None)
+                        inflight_queue.pop(inflight_id, None)
             self._sync_recovery_queue(record)
         elif kind == "queue_edited":
             self._restore_queued(record, [event["text"]], event.get("images"))
         elif kind == "queue_rejected":
             rejected_id = event.get("messageId", "")
-            inflight = record.resume_inflight_queue.pop(rejected_id, None) if rejected_id else None
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            inflight = inflight_queue.pop(rejected_id, None) if (rejected_id and inflight_queue) else None
             if inflight is not None and not record.cancelled and not record.failed:
-                record.resume_followup_after_done.append(inflight)
+                _record_list(record, "resume_followup_after_done").append(inflight)
                 if record.phase == "idle":
                     self._schedule_resume_followup(record)
                 return
@@ -1555,17 +1601,18 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             tool_call_id = event.get("id") or event.get("toolCallId") or ""
+            active_tools = _record_set(record, "active_tool_ids")
             if tool_call_id:
                 if event.get("state") == "running":
-                    record.active_tool_ids.add(tool_call_id)
+                    active_tools.add(tool_call_id)
                 elif event.get("state") in ("done", "error"):
-                    record.active_tool_ids.discard(tool_call_id)
-            now_tool_running = bool(record.active_tool_ids)
+                    active_tools.discard(tool_call_id)
+            now_tool_running = bool(active_tools)
             if now_tool_running != getattr(record, "_recovery_tool_running", False):
                 record._recovery_tool_running = now_tool_running
                 recovery = getattr(self, "_task_recovery", None)
                 if recovery is not None and self._is_recoverable_record(record):
-                    recovery.update_state(record.id, session_key=record.key, tool_running=now_tool_running)
+                    recovery.update_state(record.id, session_key=getattr(record, "key", ""), tool_running=now_tool_running)
             if event.get("state") == "done" and event.get("name") in (
                     "mcp__umeko_database__add_data_file", "mcp__umeko_database__list_data",
                     "mcp__umeko_database__data_status"):
@@ -1682,7 +1729,7 @@ class PiControllerMixin:
                 record.approval = {}
                 recovery = getattr(self, "_task_recovery", None)
                 if recovery is not None and self._is_recoverable_record(record):
-                    recovery.update_state(record.id, session_key=record.key, awaiting_approval=False)
+                    recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=False)
                 if visible:
                     self.approvalChanged.emit()
         elif kind == "ui_request":
@@ -1696,7 +1743,7 @@ class PiControllerMixin:
             record.approval = event
             recovery = getattr(self, "_task_recovery", None)
             if recovery is not None and self._is_recoverable_record(record):
-                recovery.update_state(record.id, session_key=record.key, awaiting_approval=True)
+                recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=True)
             if visible:
                 self.approvalChanged.emit()
             else:
@@ -1791,11 +1838,13 @@ class PiControllerMixin:
             if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
                 self.database.cleanup_documents(record)
             record.prompt_started = None
-            record.active_tool_ids.clear()
+            if getattr(record, 'active_tool_ids', None):
+                record.active_tool_ids.clear()
             record._recovery_tool_running = False
             record._recovery_queued_cache = None
-            pending_pre_echo = list(record.recovery_pending_queue)
-            record.recovery_pending_queue.clear()
+            pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
+            if getattr(record, 'recovery_pending_queue', None):
+                record.recovery_pending_queue.clear()
             if record.queue:
                 self._restore_queued(record, record.queue)
                 record.queue = []
@@ -1804,33 +1853,42 @@ class PiControllerMixin:
                 record.approval = {}
             recovery = getattr(self, '_task_recovery', None)
             if recovery is not None:
-                recovery.clear_session(record.id, session_key=record.key)
+                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+            inflight_queue = getattr(record, 'resume_inflight_queue', None)
+            queued_inputs = getattr(record, 'resume_queued_inputs', None)
+            after_done = getattr(record, 'resume_followup_after_done', None)
             if kind == 'done' and not record.cancelled and not record.failed:
-                if record.resume_inflight_queue and (record.stale or not record.process or not record.ready):
-                    record.resume_followup_after_done.extend(record.resume_inflight_queue.values())
-                    record.resume_inflight_queue.clear()
-                elif record.resume_inflight_queue:
-                    stale_ids = tuple(record.resume_inflight_queue.keys())
+                if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
+                    _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
+                    inflight_queue.clear()
+                    after_done = getattr(record, 'resume_followup_after_done', None)
+                elif inflight_queue:
+                    stale_ids = tuple(inflight_queue.keys())
                     def expire_unacked_inflight(rec=record, ids=stale_ids):
-                        if not self._closing and not rec.busy:
+                        q = getattr(rec, 'resume_inflight_queue', None)
+                        if not self._closing and not rec.busy and q:
                             for mid in ids:
-                                rec.resume_inflight_queue.pop(mid, None)
+                                q.pop(mid, None)
                     QTimer.singleShot(500, self, expire_unacked_inflight)
-                if record.resume_queued_inputs:
-                    record.resume_followup_after_done.extend(record.resume_queued_inputs)
-                    record.resume_queued_inputs.clear()
-                if record.resume_followup_after_done:
+                if queued_inputs:
+                    _record_list(record, 'resume_followup_after_done').extend(queued_inputs)
+                    queued_inputs.clear()
+                    after_done = getattr(record, 'resume_followup_after_done', None)
+                if after_done:
                     self._schedule_resume_followup(record)
             else:
                 leftover = self._dedupe_queued_items((
-                    record.resume_inflight_queue.values(),
-                    record.resume_queued_inputs,
-                    record.resume_followup_after_done,
+                    inflight_queue.values() if inflight_queue else (),
+                    queued_inputs or (),
+                    after_done or (),
                     pending_pre_echo,
                 ))
-                record.resume_queued_inputs.clear()
-                record.resume_followup_after_done.clear()
-                record.resume_inflight_queue.clear()
+                if queued_inputs:
+                    queued_inputs.clear()
+                if after_done:
+                    after_done.clear()
+                if inflight_queue:
+                    inflight_queue.clear()
                 if leftover:
                     self._restore_queued(record, leftover)
             if getattr(record, 'stop_token', ''):
@@ -1904,22 +1962,31 @@ class PiControllerMixin:
                 self._titles.cancel(record)
             record.cancelled = True
             record.preparing_tools = []
-            record.active_tool_ids.clear()
+            if getattr(record, "active_tool_ids", None):
+                record.active_tool_ids.clear()
             record._recovery_tool_running = False
             record._recovery_queued_cache = None
             recovery = getattr(self, "_task_recovery", None)
             if recovery is not None:
-                recovery.clear_session(record.id, session_key=record.key)
+                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            queued_inputs = getattr(record, "resume_queued_inputs", None)
+            after_done = getattr(record, "resume_followup_after_done", None)
+            pending_queue = getattr(record, "recovery_pending_queue", None)
             leftover = self._dedupe_queued_items((
-                record.resume_inflight_queue.values(),
-                record.resume_queued_inputs,
-                record.resume_followup_after_done,
-                record.recovery_pending_queue,
+                inflight_queue.values() if inflight_queue else (),
+                queued_inputs or (),
+                after_done or (),
+                pending_queue or (),
             ))
-            record.resume_queued_inputs.clear()
-            record.resume_followup_after_done.clear()
-            record.resume_inflight_queue.clear()
-            record.recovery_pending_queue.clear()
+            if queued_inputs:
+                queued_inputs.clear()
+            if after_done:
+                after_done.clear()
+            if inflight_queue:
+                inflight_queue.clear()
+            if pending_queue:
+                pending_queue.clear()
             if leftover:
                 self._restore_queued(record, leftover)
             token = uuid.uuid4().hex

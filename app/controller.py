@@ -4560,14 +4560,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         queued = list(updated.get('queuedInputs') or [])
         record.resume_queued_inputs = list(queued)
-        record.resume_inflight_queue.clear()
-        record.resume_followup_after_done.clear()
+        record.resume_inflight_queue = {}
+        record.resume_followup_after_done = []
         resume_prompt = build_resume_prompt(entry, prompt_committed=prompt_committed, language=self.language)
         if not self._send(resume_prompt, workflow_record=record, use_composer=False, _auto_resume=True):
             record.resume_queued_inputs.clear()
             if queued:
                 self._restore_queued(record, queued)
-            self._task_recovery.clear_session(sid, session_key=record.key)
+            self._task_recovery.clear_session(sid, session_key=getattr(record, 'key', ''))
             return False
         return True
 
