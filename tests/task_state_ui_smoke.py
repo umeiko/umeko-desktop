@@ -160,7 +160,11 @@ def check_turn_lifecycle():
     assert_turn("finished", "已完成", "check")
     read_sidebar = find("sessionStatus_ui-background")
     assert read_sidebar.property("unread") is False
-    assert not read_sidebar.isVisible()
+    assert read_sidebar.isVisible()
+    assert not find("taskStatusDot", read_sidebar).isVisible()
+    read_icon = find("taskStatusIcon", read_sidebar)
+    assert read_icon.isVisible() and read_icon.property("name") == "check"
+    assert not find("taskStatusText", read_sidebar).isVisible()
 
     # Normal historical text has no host completion receipt. Reading it, or
     # receiving a non-task ready event, must not add a sidebar Done badge.

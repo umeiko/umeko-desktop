@@ -49,6 +49,7 @@ class DesktopPlugins(QObject):
         self._review_loops={};self._review_requests={}
         self._review_cards = {}
         self._scheduled_sessions = set()
+        self._scheduled_session_details = {}
         self._cards_request = ''
         self._cards_refresh = QTimer(self)
         self._cards_refresh.setSingleShot(True)
@@ -159,9 +160,48 @@ class DesktopPlugins(QObject):
     def scheduledSessions(self):
         return dict.fromkeys(self._scheduled_sessions, True)
 
-    def _set_scheduled_sessions(self, sessions):
-        if sessions != self._scheduled_sessions:
-            self._scheduled_sessions = sessions
+    @Property('QVariantMap', notify=scheduledSessionsChanged)
+    def scheduledSessionDetails(self):
+        return copy.deepcopy(self._scheduled_session_details)
+
+    def _set_scheduled_sessions(self, sessions, *, clear_details=False):
+        changed = sessions != self._scheduled_sessions
+        self._scheduled_sessions = sessions
+        if clear_details and self._scheduled_session_details:
+            self._scheduled_session_details = {}
+            changed = True
+        if changed:
+            self.scheduledSessionsChanged.emit()
+
+    def _update_scheduled_session_details(self, updated, removed):
+        next_details = dict(self._scheduled_session_details)
+        for sid in removed:
+            if isinstance(sid, str):
+                next_details.pop(sid, None)
+        for sid, info in updated.items():
+            if not isinstance(sid, str) or not sid or not isinstance(info, dict):
+                continue
+            state = info.get('state')
+            if state not in ('active', 'paused'):
+                continue
+            active_count = info.get('activeCount', 0)
+            paused_count = info.get('pausedCount', 0)
+            next_at = info.get('nextAt', 0)
+            delivering = info.get('delivering', False)
+            if (type(active_count) is not int or active_count < 0
+                    or type(paused_count) is not int or paused_count < 0
+                    or type(next_at) not in (int, float) or next_at < 0
+                    or type(delivering) is not bool):
+                continue
+            next_details[sid] = {
+                'state': state,
+                'activeCount': active_count,
+                'pausedCount': paused_count,
+                'nextAt': int(next_at),
+                'delivering': delivering,
+            }
+        if next_details != self._scheduled_session_details:
+            self._scheduled_session_details = next_details
             self.scheduledSessionsChanged.emit()
 
     @Property('QVariantMap', notify=reviewCardsChanged)
@@ -672,7 +712,7 @@ class DesktopPlugins(QObject):
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         def failed(*_):
             if self.workers.get(identifier) is not w:return
-            if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
+            if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set(), clear_details=True)
             self.workers.pop(identifier);self._host_services.stop(identifier);error='插件进程已停止，重新启用可重试'
             if self.application(identifier):self._failed_services.add(identifier)
             if self._page==identifier:self._error=error
@@ -699,7 +739,7 @@ class DesktopPlugins(QObject):
             return
         w['process'].write(self.frame(request))
     def stop(self,identifier):
-        if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
+        if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set(), clear_details=True)
         if identifier == 'change-review':
             self._cards_refresh.stop()
             self._cards_request = ''
@@ -860,6 +900,14 @@ class DesktopPlugins(QObject):
                     ids = {key for key in data['ids'] if isinstance(key, str) and key}
                     self._set_scheduled_sessions(self._scheduled_sessions | ids if data['enabled']
                                                  else self._scheduled_sessions - ids)
+                return
+            if (identifier == 'scheduled-tasks' and self.entries[identifier].get('builtin')
+                    and args.get('topic') == 'scheduledTasks.sessionDetails'):
+                data = args.get('data')
+                if isinstance(data, dict):
+                    updated = data.get('updated') if isinstance(data.get('updated'), dict) else {}
+                    removed = data.get('removed') if isinstance(data.get('removed'), list) else []
+                    self._update_scheduled_session_details(updated, removed)
                 return
             if (identifier == 'change-review' and args.get('topic') == 'review.changed'
                     and isinstance(args.get('data'), dict) and not args['data'].get('active')):

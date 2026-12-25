@@ -167,6 +167,8 @@ class SessionFiles(QObject):
     def _apply_move(self, row, updated, project_id):
         b = self.b
         b._clear_dangerous_approval(row['id'])
+        if hasattr(b, '_session_run_times'):
+            b._session_run_times.pop(row['id'], None)
         row.update(updated)
         record = b._pool.find(row['id'])
         if record:
@@ -448,7 +450,10 @@ class SessionFiles(QObject):
             b._sessions = [row for row in b._sessions if row['id'] not in ids]
             if getattr(b, '_session_group', None):
                 b._session_group.remove_deleted(ids)
-            for identifier in ids: b.store.data['sessionMeta'].pop(identifier, None)
+            for identifier in ids:
+                b.store.data['sessionMeta'].pop(identifier, None)
+                if hasattr(b, '_session_run_times'):
+                    b._session_run_times.pop(identifier, None)
             for record in context['records']:
                 if record.id in ids or not value['errors'] and (not record.id or context['cowork']):
                     b._conversation_views.discard(record.key)

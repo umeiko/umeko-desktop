@@ -319,6 +319,54 @@ class ScheduledTasks:
                 """SELECT DISTINCT owner FROM schedules WHERE enabled=1 AND next_at IS NOT NULL
                    AND owner LIKE 'session:%'""")}
 
+    def scheduled_session_details(self, now=None):
+        # Privacy-preserving per-session timer summary for sidebar badges/tooltips.
+        # No prompts, titles, or run history leave the worker.
+        if now is None:
+            now = int(datetime.now(timezone.utc).timestamp())
+        details = {}
+        with closing(self._connect()) as db:
+            running_owners = {row['owner'].removeprefix('session:') for row in db.execute(
+                """SELECT DISTINCT s.owner FROM schedules s
+                   JOIN runs r ON r.task_id = s.id
+                   WHERE r.state='running' AND s.owner LIKE 'session:%'""")}
+            rows = db.execute(
+                """SELECT owner, enabled, next_at, schedule, model_oneshot
+                   FROM schedules WHERE owner LIKE 'session:%'""").fetchall()
+        for row in rows:
+            session_id = row['owner'].removeprefix('session:')
+            if not session_id:
+                continue
+            enabled = bool(row['enabled'])
+            next_at = row['next_at']
+            if enabled and next_at is not None:
+                entry = details.setdefault(session_id, {
+                    'state': 'active', 'activeCount': 0, 'pausedCount': 0,
+                    'nextAt': 0, 'delivering': session_id in running_owners,
+                })
+                entry['activeCount'] += 1
+                next_ms = int(round(float(next_at) * 1000))
+                if next_ms > 0 and (entry['nextAt'] == 0 or next_ms < entry['nextAt']):
+                    entry['nextAt'] = next_ms
+                continue
+            if not enabled:
+                try:
+                    sched = Schedule.from_dict(json.loads(row['schedule']))
+                except (ValueError, TypeError, KeyError):
+                    continue
+                # Expired one-shots are completed timers, not paused schedules.
+                if sched.frequency == 'once':
+                    if row['model_oneshot'] or sched.next_after(now) is None:
+                        continue
+                entry = details.setdefault(session_id, {
+                    'state': 'paused', 'activeCount': 0, 'pausedCount': 0,
+                    'nextAt': 0, 'delivering': session_id in running_owners,
+                })
+                entry['pausedCount'] += 1
+        for entry in details.values():
+            entry['state'] = 'active' if entry['activeCount'] > 0 else 'paused'
+        return details
+
     def bind_session(self, session):
         token, identifier = session.get('token'), session.get('id')
         if not isinstance(token, str) or not token:

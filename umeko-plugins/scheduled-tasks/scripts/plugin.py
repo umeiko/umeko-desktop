@@ -41,6 +41,7 @@ class ScheduledTasksPlugin(Plugin):
             raise PluginError('此配置的定时任务已在另一 Umeko 实例运行 / Scheduled Tasks is running in another instance')
         self.commands, self.waiting = Queue(), deque()
         self._published_sessions = set()
+        self._published_session_details = {}
         self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3',
                                     on_schedule_change=lambda: self.commands.put(('badges', None)))
         self.active, self.pending = {}, {}
@@ -182,6 +183,21 @@ class ScheduledTasksPlugin(Plugin):
             for i in range(0, len(changed), 256):
                 self.context.publish('scheduledTasks.sessions', {'enabled': enabled, 'ids': changed[i:i+256]})
         self._published_sessions = current
+        details = self.store.scheduled_session_details(self.now())
+        updated = {sid: info for sid, info in details.items() if self._published_session_details.get(sid) != info}
+        removed = sorted(set(self._published_session_details) - set(details))
+        if updated or removed:
+            updated_keys = sorted(updated)
+            for i in range(0, max(len(updated_keys), 1), 128):
+                chunk_keys = updated_keys[i:i+128]
+                chunk_removed = removed if i == 0 else []
+                if not chunk_keys and not chunk_removed:
+                    break
+                self.context.publish('scheduledTasks.sessionDetails', {
+                    'updated': {sid: updated[sid] for sid in chunk_keys},
+                    'removed': chunk_removed,
+                })
+        self._published_session_details = details
 
     def _enqueue(self, run):
         if len(self.active) + len(self.waiting) >= 32:

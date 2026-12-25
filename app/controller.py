@@ -62,6 +62,7 @@ from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
+from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
@@ -615,6 +616,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_sidebar_rows = None
         self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
+        self._session_run_times = {}
+        self._session_lookup = None
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
         self.chatChanged.connect(self._refresh_sidebar)
@@ -1032,14 +1035,79 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def runningCount(self):
         return sum(record.phase == "running" for record in self._pool.records.values())
 
+    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None):
+        if not session_id:
+            return 0
+        if meta is None:
+            raw_meta = self.store.data.get("sessionMeta", {}).get(session_id)
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
+        ts = normalize_epoch_ms(meta.get("lastRunAt"))
+        if ts > 0:
+            return ts
+        last_turn = meta.get("lastTurn")
+        if isinstance(last_turn, dict):
+            ts = normalize_epoch_ms(last_turn.get("finishedAt"))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            for key in ("lastRunAt", "modifiedAt", "updatedAt"):
+                ts = normalize_epoch_ms(session.get(key))
+                if ts > 0:
+                    return ts
+        if record is not None:
+            ts = extract_messages_last_run_ms(getattr(record, "messages", None))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            ts = extract_messages_last_run_ms(session.get("messages")) or extract_messages_last_run_ms(session.get("history"))
+            if ts > 0:
+                return ts
+        file_path = ""
+        if record is not None and getattr(record, "file", ""):
+            file_path = record.file
+        elif isinstance(session, dict) and isinstance(session.get("file"), str):
+            file_path = session["file"]
+        if file_path:
+            cached = self._session_run_times.get(session_id)
+            if cached is not None and cached[0] == file_path:
+                return cached[1]
+            ts = extract_jsonl_last_run_ms(file_path)
+            self._session_run_times[session_id] = (file_path, ts)
+            return ts
+        return 0
+
     def _session_flags(self, session_id):
         record = self._pool.find(session_id)
         meta = self.store.data["sessionMeta"].get(session_id, {})
         status = self._turn_status(record) if record else meta.get('lastTurn', {})
-        return {"running": bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping'))), "loading": bool(record and record.phase in ("loading", "working")),
-            "waiting": bool(record and record.approval), "unread": bool(meta.get("unread")),
+        running = bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping')))
+        waiting = bool(record and record.approval)
+        waiting_subagent = bool(running and status.get('waitingSubagent'))
+        started_at = 0
+        if running and record is not None:
+            if getattr(record, 'prompt_started_at', 0) > 0:
+                started_at = int(record.prompt_started_at)
+            elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
+                started_at = int(round(status['startedAt']))
+                record.prompt_started_at = started_at
+        session_row = (self._session_lookup.get(session_id) if self._session_lookup is not None
+                       else next((s for s in self._sessions if isinstance(s, dict) and s.get('id') == session_id), None))
+        last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
+        flags = {
+            "running": running,
+            "loading": bool(record and record.phase in ("loading", "working")),
+            "waiting": waiting,
+            "waitingSubagent": waiting_subagent,
+            "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending}
+            "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending,
+            "lastRunAt": last_run_at,
+        }
+        if started_at > 0:
+            flags["startedAt"] = started_at
+        if not running and isinstance(status.get('elapsed'), (int, float)):
+            flags["lastElapsed"] = max(0, int(round(status['elapsed'])))
+        return flags
 
     def _models_busy(self, provider_id=None):
         generation_accounts = {row.get('providerId') for row in self.store.data.get('multimodal', {}).values()}
@@ -1633,18 +1701,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
-        _append_project_group(local_projects)
-        remote_rows_start = len(rows)
-        if remote_projects:
-            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
-            _append_project_group(remote_projects)
-            if len(rows) == remote_rows_start + 1:
-                rows.pop()
-        ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
-        if ungrouped:
-            rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
-        return rows
+        previous_lookup = self._session_lookup
+        self._session_lookup = {s["id"]: s for s in self._sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]}
+        try:
+            _append_project_group(local_projects)
+            remote_rows_start = len(rows)
+            if remote_projects:
+                rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+                _append_project_group(remote_projects)
+                if len(rows) == remote_rows_start + 1:
+                    rows.pop()
+            ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
+            if ungrouped:
+                rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
+                rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
+            return rows
+        finally:
+            self._session_lookup = previous_lookup
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):

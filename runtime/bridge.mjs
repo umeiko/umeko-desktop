@@ -1873,7 +1873,12 @@ async function state() {
   const file = manager.getSessionFile();
   emit({ type: "state", session: { id: manager.getSessionId(), file: file && existsSync(file) ? file : undefined,
     title: manager.getSessionName() || messages.find(m => m.role === "user")?.text.slice(0, 28) || "新会话", workspace: manager.getCwd() },
-    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    sessions: (config.globalCoordinator ? [] : list).map(s => {
+      const modifiedMs = s.modified ? new Date(s.modified).getTime() : 0;
+      const hasActivity = (typeof s.messageCount === "number" ? s.messageCount > 0 : Boolean(s.firstMessage));
+      return { id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd,
+        ...(hasActivity && Number.isFinite(modifiedMs) && modifiedMs > 0 ? { lastRunAt: Math.round(modifiedMs) } : {}) };
+    }), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities(),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
@@ -2823,7 +2828,12 @@ else if (process.argv.includes("--session-action")) {
 else if (process.argv.includes("--list-sessions")) {
   const directory = process.argv[process.argv.indexOf("--list-sessions") + 1];
   const sessions = await Pi.SessionManager.listAll(directory);
-  emit({ sessions: sessions.map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })) });
+  emit({ sessions: sessions.map(s => {
+    const modifiedMs = s.modified ? new Date(s.modified).getTime() : 0;
+    const hasActivity = (typeof s.messageCount === "number" ? s.messageCount > 0 : Boolean(s.firstMessage));
+    return { id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd,
+      ...(hasActivity && Number.isFinite(modifiedMs) && modifiedMs > 0 ? { lastRunAt: Math.round(modifiedMs) } : {}) };
+  }) });
 }
 else if (process.argv.includes("--self-test")) await selfTest();
 else {

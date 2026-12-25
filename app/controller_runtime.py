@@ -162,7 +162,16 @@ class PiControllerMixin:
                 if desktop_sound:
                     desktop_sound()
         if record.id:
-            self.store.data['sessionMeta'].setdefault(record.id, {})['lastTurn'] = status
+            finished_at = int(time.time() * 1000)
+            meta = self.store.data['sessionMeta'].setdefault(record.id, {})
+            meta['lastTurn'] = status
+            meta['lastRunAt'] = finished_at
+            run_times = getattr(self, '_session_run_times', None)
+            if isinstance(run_times, dict):
+                run_times[record.id] = (record.file or '', finished_at)
+            row = next((s for s in self._sessions if isinstance(s, dict) and s.get('id') == record.id), None)
+            if row is not None:
+                row['lastRunAt'] = finished_at
             self.store.save()
 
     def _queue_transcript_index(self, record, leaf=None, canonical=False, captured=None):
@@ -576,6 +585,7 @@ class PiControllerMixin:
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
+        record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
         record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
@@ -600,6 +610,7 @@ class PiControllerMixin:
             record.phase, record.failed = "idle", True
             self._finish_turn(record, failed=True)
             record.prompt_started = None
+            record.prompt_started_at = 0
             self.toast.emit(str(error))
             if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                 record.messages[-1].update(text=str(error), error=True)
@@ -1167,6 +1178,7 @@ class PiControllerMixin:
                 record.action, record.failed, record.cancelled = 'prompt', False, False
                 record.pet_activity = 'thinking'
                 record.prompt_started = time.monotonic()
+                record.prompt_started_at = int(time.time() * 1000)
                 record.phase, record.tool_status = 'running', '正在生成'
         elif kind == "external_pi_info":
             if isinstance(event.get("models"), list):
@@ -1561,6 +1573,7 @@ class PiControllerMixin:
             if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
                 self.database.cleanup_documents(record)
             record.prompt_started = None
+            record.prompt_started_at = 0
             if record.queue:
                 self._restore_queued(record, record.queue)
                 record.queue = []
