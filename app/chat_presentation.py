@@ -10,6 +10,8 @@ import shiboken6
 
 # How long one history batch waits for its formula images before the rest stay as source.
 FORMULA_WAIT = 4.0
+# First-frame open caps formula wait so a cold or busy math process cannot freeze opening.
+FIRST_FRAME_FORMULA_WAIT = 0.6
 IMAGE = re.compile(r'<img\b[^>]*>', re.I)
 
 
@@ -29,7 +31,7 @@ class HistoryPresentation:
         self.cache = WeightedLRU(24 * 1024 * 1024)
         self.script = (Path(__file__).parent / 'qml/markdown.js').read_text(encoding='utf-8').replace('.pragma library', '', 1)
 
-    def prepare(self, rows, cancelled=lambda: False):
+    def prepare(self, rows, cancelled=lambda: False, *, formula_wait=FORMULA_WAIT):
         engine = None
         gui = isinstance(QGuiApplication.instance(), QGuiApplication)
         renderer = style = None
@@ -94,8 +96,15 @@ class HistoryPresentation:
         # with its final formula images and height.
         table, complete = {}, True
         requests = [{'tex': span['tex'], 'display': span['display']} for _blocks, spans in pending.values() for span in spans]
+        if cancelled():
+            return {}
         if requests and renderer is not None:
-            table, complete = renderer.wait_table(requests, FORMULA_WAIT, style)
+            try:
+                table, complete = renderer.wait_table(requests, formula_wait, style, cancelled=cancelled)
+            except TypeError:
+                table, complete = renderer.wait_table(requests, formula_wait, style)
+            if cancelled():
+                return {}
 
         def blocks(text, compact=False):
             value = cached(text, compact)

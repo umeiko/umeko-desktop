@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from tempfile import TemporaryDirectory
 import urllib.request
 import uuid
@@ -60,6 +61,7 @@ from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
+from .session_diagnostics import SessionOpenTrace
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .document_preview import DocumentPreview
@@ -630,6 +632,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._selection_epoch = 0
         self.viewChanged.connect(self._invalidate_chat_selection)
         self._session_preview = SessionPreview(self)
+        self._active_open_trace = None
         from .transcript_history import RecentHistory
         self._recent_history = RecentHistory(self)
         from .conversation_search import ConversationSearch
@@ -810,6 +813,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             database_enabled=None)
 
     def _activate(self, record):
+        trace, self._active_open_trace = self._active_open_trace, None
+        t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
         if previous is not None and previous is not record:
@@ -901,6 +906,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.reasoningDetectionChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
+
+        if trace is not None:
+            trace.model_ms += (time.monotonic() - t_model) * 1000.0
+            if record.transcript is not None:
+                trace.partial = bool(record.transcript.partial)
+            trace.emit()
 
         # Reopening a crashed cached kernel uses the existing recovery command.
         if record.crashed and not self._pool.protected(record):
@@ -1497,6 +1508,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = os.fspath(path)
         if not isinstance(path, str) or not path or "\0" in path:
             return None
+        cached_key = self._project_workspace_keys.get(path)
+        if cached_key is not None:
+            project_id = hashlib.sha256(cached_key.encode("utf-8", errors="replace")).hexdigest()[:16]
+            if project_id in self.store.data["removedProjects"]:
+                if not reopen:
+                    return None
+                self.store.data["removedProjects"].remove(project_id)
+            project = next(
+                (p for p in self.store.data["projects"]
+                 if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.normcase(p["path"]) == cached_key),
+                None,
+            )
+            if project is not None:
+                return project
         try:
             resolved = str(Path(path).expanduser().resolve())
         except (OSError, ValueError, RuntimeError):
@@ -3953,43 +3978,69 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session:
             return
+        trace = self._active_open_trace
+        created_trace = False
+        if trace is None:
+            size_bytes = 0
+            file_path = session.get("file")
+            if file_path:
+                try:
+                    size_bytes = Path(file_path).stat().st_size
+                except OSError:
+                    size_bytes = 0
+            trace = SessionOpenTrace.begin(session_id, size_bytes=size_bytes)
+            created_trace = trace is not None
         record = self._pool.find(session_id)
         if is_history_only(session) and (record is None or not record.loaded):
-            self._session_preview.open_direct(session_id)
+            self._active_open_trace = None
+            self._session_preview.open_direct(session_id, _trace=trace)
             return
         stale = record and record.transcript and not record.busy and not record.transcript.matches_source()
         if (record and (not record.loaded or stale)) or (record is None and session.get('file') and
-                (session.get('cowork') or self.transcripts.large(session['file']))):
-            self._session_preview.open_direct(session_id)
+                (session.get('cowork') or self.transcripts.needs_async_open(session['file']))):
+            self._active_open_trace = None
+            self._session_preview.open_direct(session_id, _trace=trace)
             return
         if record is None:
+            t_sync = time.monotonic() if trace is not None else 0.0
             record = self._saved_pi_record(session)
+            if trace is not None:
+                trace.parse_ms += (time.monotonic() - t_sync) * 1000.0
+                trace.mode = 'sync_tiny' if session.get('file') else 'in_memory'
+        elif created_trace and trace is not None:
+            trace.mode = 'hot_cache'
+        if trace is not None:
+            self._active_open_trace = trace
         self._activate(record)
 
-    def _saved_pi_record(self, session, *, read_transcript=True):
+    def _apply_saved_session_meta(self, record, session, *, fresh=True):
         session_id = session["id"]
-        record = self._new_view(session.get("workspace", ""))
+        metadata = self.store.data["sessionMeta"].get(session_id, {})
         record.cowork = session.get("cowork", "")
         record.external_pi = (
             session.get("runtime") == "external-pi"
-            or self.store.data["sessionMeta"].get(session_id, {}).get("runtime") == "external-pi"
+            or metadata.get("runtime") == "external-pi"
         )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
-        record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
-        record.skill_modes = clean_skill_modes(self.store.data["sessionMeta"].get(session_id, {}).get("skillModes"))
-        record.blocked_tools = clean_blocked_tools(self.store.data["sessionMeta"].get(session_id, {}).get("blockedTools"))
-        record.pi_capabilities = self.store.data["sessionMeta"].get(session_id, {}).get("piCapabilities") or {}
-        metadata = self.store.data["sessionMeta"].get(session_id, {})
+        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
+        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
+        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
+        record.pi_capabilities = metadata.get("piCapabilities") or {}
         if type(metadata.get("databaseEnabled")) is bool:
             record.database_enabled = metadata["databaseEnabled"]
         if isinstance(metadata.get("dataQaId"), str):
             record.data_qa_id = metadata["dataQaId"]
-        effort = self.store.data["sessionMeta"].get(session_id, {}).get("reasoningEffort", record.reasoning_effort)
-        record.reasoning_effort = effort
+        if fresh:
+            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
         record.history = copy.deepcopy(session.get("history", []))
+        record.model = session.get("model") or record.model
+        record.provider = session.get("provider") or record.provider
+
+    def _saved_pi_record(self, session, *, read_transcript=True):
+        record = self._new_view(session.get("workspace", ""))
+        self._apply_saved_session_meta(record, session, fresh=True)
         record.messages = copy.deepcopy(session.get("messages", []))
-        record.model, record.provider = session.get("model") or record.model, session.get("provider") or record.provider
         if record.file and read_transcript:
             try:
                 record.messages, record.tree = preview(record.file)
@@ -4035,7 +4086,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         files = transcript_warmup.recent_transcripts(self._sessions)
         self._transcript_warmup = transcript_warmup.start(
             self.transcripts, files, cancelled=lambda: self._closing,
-            paused=lambda: self._session_preview.reading or self._session_preview.wheel_scrolling)
+            paused=lambda: self._session_preview.foreground_busy or self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
         directory = self.store.directory / "pi/sessions"

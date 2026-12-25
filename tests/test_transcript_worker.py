@@ -84,6 +84,18 @@ class TranscriptWorkerTests(unittest.TestCase):
             self.assertEqual(rust_recent.count, py_recent.count)
             self.assertTrue(TranscriptRepository.same_tail(rust_recent, rust_snap))
 
+            os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
+            rust_capped = rust_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
+            os.environ['UMEKO_DISABLE_TRANSCRIPT_WORKER'] = '1'
+            try:
+                py_capped = py_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
+            finally:
+                os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
+            self.assertIsNotNone(rust_capped)
+            self.assertIsNotNone(py_capped)
+            self.assertEqual(rust_capped.count, py_capped.count)
+            self.assertTrue(TranscriptRepository.same_tail(rust_capped, rust_snap))
+
     def test_worker_cancellation_and_prefetch(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

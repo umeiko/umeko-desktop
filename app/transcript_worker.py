@@ -13,12 +13,16 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 
 from . import native_diagnostics
 
 EXECUTABLE = 'umeko-transcript-worker.exe' if sys.platform == 'win32' else 'umeko-transcript-worker'
 CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 MAX_CONSECUTIVE_FAILURES = 3
+SCAN_TAIL_TIMEOUT = 3.0
+SCAN_ENTRIES_TIMEOUT = 8.0
+READ_COMPACT_TIMEOUT = 5.0
 
 
 def find_executable() -> Path | None:
@@ -195,7 +199,42 @@ class TranscriptWorker:
         except OSError:
             return False
 
-    def _request(self, op: str, params: dict, *, cancelled=lambda: False, timeout: float = 30.0):
+    def _recycle_wedged(self, proc: subprocess.Popen | None) -> None:
+        """Detach and kill an unresponsive worker off the caller's critical path."""
+        if proc is None:
+            return
+        with self._lock:
+            if self._process is not proc:
+                return
+            self._process = None
+            pending = list(self._pending.values())
+            self._pending.clear()
+        for event, _ in pending:
+            event.set()
+        def stop():
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=0.5)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=0.5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except OSError:
+                pass
+        threading.Thread(target=stop, daemon=True, name='umeko-transcript-worker-recycle').start()
+
+    def _request(self, op: str, params: dict, *, cancelled=lambda: False, timeout: float = SCAN_ENTRIES_TIMEOUT):
         from .transcript_index import Cancelled
         if cancelled():
             raise Cancelled()
@@ -204,6 +243,7 @@ class TranscriptWorker:
         event = threading.Event()
         box: list = []
         with self._lock:
+            proc = self._process
             req_id = self._next_id
             self._next_id += 1
             self._pending[req_id] = (event, box)
@@ -212,16 +252,18 @@ class TranscriptWorker:
             with self._lock:
                 self._pending.pop(req_id, None)
             return None
-        waited = 0.0
-        step = 0.015
-        while not event.wait(step):
-            waited += step
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        step = 0.01
+        while True:
+            remaining = deadline - time.monotonic()
+            if event.wait(min(step, max(0.0, remaining))):
+                break
             if cancelled():
                 with self._lock:
                     self._pending.pop(req_id, None)
                 self._send({'id': 0, 'op': 'cancel', 'target': req_id})
                 raise Cancelled()
-            if waited >= timeout:
+            if time.monotonic() >= deadline:
                 with self._lock:
                     self._pending.pop(req_id, None)
                     self._consecutive_failures += 1
@@ -231,9 +273,13 @@ class TranscriptWorker:
                     'transcript-worker',
                     stage='runtime',
                     path=self.executable,
-                    reason=f'{op}: worker timed out after {timeout:.0f}s',
+                    reason=f'{op}: worker timed out after {timeout:.1f}s',
                     detail=f'consecutive_failures={failures}',
                 )
+                # Recycle a stalled worker so the next foreground click does not
+                # pile onto a wedged pipe before hitting MAX_CONSECUTIVE_FAILURES.
+                if failures >= 2:
+                    self._recycle_wedged(proc)
                 return None
         if not box:
             return None
@@ -246,11 +292,34 @@ class TranscriptWorker:
             self._consecutive_failures = 0
         return reply.get('result')
 
-    def scan_tail(self, file: str, *, messages: int, chunk: int, write_to: str | None = None, cancelled=lambda: False):
+    def cancel_prefetch(self) -> bool:
+        """Interrupt any running low-priority prefetch inside the worker without starting it."""
+        with self._lock:
+            proc = self._process
+        if proc is None or proc.poll() is not None:
+            return False
+        return self._send({'id': 0, 'op': 'cancel', 'target': 0})
+
+    def scan_tail(
+        self,
+        file: str,
+        *,
+        messages: int,
+        chunk: int,
+        write_to: str | None = None,
+        max_bytes: int | None = None,
+        min_messages: int | None = None,
+        cancelled=lambda: False,
+        timeout: float = SCAN_TAIL_TIMEOUT,
+    ):
         params = {'file': str(file), 'messages': int(messages), 'chunk': int(chunk)}
         if write_to is not None:
             params['write_to'] = str(write_to)
-        return self._request('scan_tail', params, cancelled=cancelled)
+        if max_bytes is not None:
+            params['max_bytes'] = int(max_bytes)
+        if min_messages is not None:
+            params['min_messages'] = int(min_messages)
+        return self._request('scan_tail', params, cancelled=cancelled, timeout=timeout)
 
     def scan_entries(
         self,
@@ -263,6 +332,7 @@ class TranscriptWorker:
         initial_cwd: str = '',
         initial_latest: str = '',
         cancelled=lambda: False,
+        timeout: float = SCAN_ENTRIES_TIMEOUT,
     ):
         params = {
             'file': str(file),
@@ -275,15 +345,16 @@ class TranscriptWorker:
             params['expected_size'] = int(expected_size)
         if expected_mtime_ns is not None:
             params['expected_mtime_ns'] = int(expected_mtime_ns)
-        return self._request('scan_entries', params, cancelled=cancelled)
+        return self._request('scan_entries', params, cancelled=cancelled, timeout=timeout)
 
-    def read_compact(self, file: str, slices: list[tuple[int, int]], *, cancelled=lambda: False):
+    def read_compact(self, file: str, slices: list[tuple[int, int]], *, cancelled=lambda: False, timeout: float = READ_COMPACT_TIMEOUT):
         if not slices:
             return []
         return self._request(
             'read_compact',
             {'file': str(file), 'slices': [[int(off), int(ln)] for off, ln in slices]},
             cancelled=cancelled,
+            timeout=timeout,
         )
 
     def warmup(self):

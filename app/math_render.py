@@ -760,17 +760,29 @@ class MathRenderer(QObject):
             return image_tag(entry) if entry is not None else match.group(0)
         return IMAGE_TAG.sub(replace, html)
 
-    def wait_table(self, spans, timeout, style=None):
-        """Worker-thread version: waits until every formula is finished or `timeout` passes."""
+    def wait_table(self, spans, timeout, style=None, *, cancelled=None):
+        """Worker-thread version: waits until every formula is finished, cancelled, or `timeout` passes."""
         style = style or dict(self._style)
         unique = {self._span_key(span): span for span in spans}
+        if not unique or (cancelled is not None and cancelled()):
+            return {}, not unique
         left = threading.Semaphore(0)
         for span in unique.values():
             self.ensure(str(span.get('tex', '')), bool(span.get('display')), style, done=lambda _entry: left.release())
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + max(0.0, float(timeout))
         missing = 0
         for _span in unique.values():
-            if not left.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            acquired = False
+            while True:
+                if cancelled is not None and cancelled():
+                    return {}, False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                if left.acquire(timeout=min(0.02, remaining)):
+                    acquired = True
+                    break
+            if not acquired:
                 missing += 1
         table = {}
         for name, span in unique.items():

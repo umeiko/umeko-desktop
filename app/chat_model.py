@@ -80,6 +80,7 @@ class ChatModel(QAbstractListModel):
         self._open_generation = 0
         self._first_frame = False
         self._inflight_snapshot = None
+        self._snapshot_weight = None
         self.pageReady.connect(self._page_ready)
 
     def suspend(self, value):
@@ -370,21 +371,30 @@ class ChatModel(QAbstractListModel):
             group = self.groupOf(page)
             members = range(self.groupFirst(group), self.groupLast(group) + 1)
             pages = [p for p in self._wanted if p in members and p not in self._failed and p not in self._prepared]
-        snapshot, generation = self.snapshot, self._generation
+        snapshot, generation, first_frame = self.snapshot, self._generation, self._first_frame
         self._inflight_snapshot = snapshot
         self._job = generation, page
         self._pending.update(pages)
         def read():
+            from .chat_presentation import FIRST_FRAME_FORMULA_WAIT, FORMULA_WAIT
             from .transcript_index import PAGE_ROWS
             cancelled = lambda: (self._closed or self._suspended or generation != self._generation
                                  or not any(p in self._wanted for p in pages))
             if cancelled(): return {}
             rows = {}
             for number in sorted({p * RENDER_ROWS // PAGE_ROWS for p in pages}):
+                if cancelled():
+                    return {}
                 rows.update(snapshot.page(number))
             wanted = {row for p in pages for row in range(p * RENDER_ROWS, (p + 1) * RENDER_ROWS)}
             rows = {row:value for row,value in rows.items() if row in wanted}
-            return {} if cancelled() else self._presentation.prepare(rows, cancelled)
+            if cancelled():
+                return {}
+            wait = FIRST_FRAME_FORMULA_WAIT if first_frame else FORMULA_WAIT
+            try:
+                return self._presentation.prepare(rows, cancelled, formula_wait=wait)
+            except TypeError:
+                return self._presentation.prepare(rows, cancelled)
         future = self._reader.submit(read)
         def complete(job):
             try:
@@ -746,7 +756,7 @@ class ChatModel(QAbstractListModel):
     def row_for_entry(self, entry_id):
         if self.snapshot:
             from .transcript_index import connect
-            with connect(self.snapshot.database) as db:
+            with connect(self.snapshot.database, readonly=True) as db:
                 revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
                 if revision is None or int(revision[0]) != self.snapshot.revision:
                     return -1
@@ -784,10 +794,19 @@ class ChatModel(QAbstractListModel):
         for snapshot in (self.snapshot, self._inflight_snapshot):
             if snapshot is None:
                 continue
-            if id(snapshot) not in seen:
-                seen.add(id(snapshot))
-                size += sys.getsizeof(snapshot)
-                size += sum(weight(value) for key, value in vars(snapshot).items() if key != 'repository')
+            sid = id(snapshot)
+            if sid not in seen:
+                seen.add(sid)
+                cached = self._snapshot_weight
+                if cached is not None and cached[0] == sid:
+                    size += cached[1]
+                else:
+                    snap_size = sys.getsizeof(snapshot) + sum(
+                        weight(value) for key, value in vars(snapshot).items() if key != 'repository'
+                    )
+                    if snapshot is self.snapshot:
+                        self._snapshot_weight = (sid, snap_size)
+                    size += snap_size
         return size
 
     @staticmethod

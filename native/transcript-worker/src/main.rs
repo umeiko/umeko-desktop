@@ -39,6 +39,10 @@ enum Request {
         chunk: u64,
         #[serde(default)]
         write_to: Option<String>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        min_messages: Option<usize>,
     },
     ScanEntries {
         id: u64,
@@ -185,7 +189,7 @@ struct SharedState {
     cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     prefetch_cancel: Mutex<Arc<AtomicBool>>,
     entries_cache: Mutex<LruCache<(String, u64, u64, u64), ScanEntriesPayload>>,
-    tail_cache: Mutex<LruCache<(String, usize, u64, u64), (bool, u64)>>,
+    tail_cache: Mutex<LruCache<(String, usize, u64, usize, u64, u64), (bool, u64)>>,
     stdout: Mutex<io::BufWriter<io::Stdout>>,
 }
 
@@ -624,12 +628,18 @@ fn do_scan_entries(
         }
     }
 
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| format!("seek scan failed: {e}"))?;
     let remaining = size.saturating_sub(offset) as usize;
     let mut raw = Vec::with_capacity(remaining);
     file.read_to_end(&mut raw)
         .map_err(|e| format!("read failed: {e}"))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
 
     let mut cwd = if reset || initial_cwd.is_empty() {
         path.parent()
@@ -884,14 +894,18 @@ fn do_scan_tail(
     messages: usize,
     initial_chunk: u64,
     write_to: Option<&str>,
+    max_bytes: Option<u64>,
+    min_messages: Option<usize>,
     cancelled: &AtomicBool,
     state: &SharedState,
 ) -> Result<ScanTailPayload, String> {
     let path = Path::new(file_str);
     let (size, mtime_ns) = file_stat(path).map_err(|e| format!("stat failed: {e}"))?;
+    let cap_bytes = max_bytes.unwrap_or(0);
+    let min_msgs = min_messages.unwrap_or(12);
 
     let cached_pos = {
-        let key = (file_str.to_string(), messages, size, mtime_ns);
+        let key = (file_str.to_string(), messages, cap_bytes, min_msgs, size, mtime_ns);
         state
             .tail_cache
             .lock()
@@ -965,7 +979,11 @@ fn do_scan_tail(
                 };
                 if *is_msg {
                     counted += 1;
-                    if counted >= messages && *is_user {
+                    let span = size.saturating_sub(*off);
+                    let byte_capped = cap_bytes > 0
+                        && ((counted >= min_msgs && span >= cap_bytes)
+                            || (counted >= 4 && span >= cap_bytes.saturating_mul(2)));
+                    if (counted >= messages || byte_capped) && *is_user {
                         found = Some(*off);
                         break;
                     }
@@ -978,7 +996,7 @@ fn do_scan_tail(
 
         let res = (is_full, found.unwrap_or(0));
         if let Ok(mut c) = state.tail_cache.lock() {
-            c.put((file_str.to_string(), messages, size, mtime_ns), res);
+            c.put((file_str.to_string(), messages, cap_bytes, min_msgs, size, mtime_ns), res);
         }
         res
     };
@@ -1138,7 +1156,11 @@ fn main() {
                 break;
             }
             Request::Cancel { target, .. } => {
-                state.trigger_cancel(target);
+                if target == 0 {
+                    state.interrupt_prefetch();
+                } else {
+                    state.trigger_cancel(target);
+                }
             }
             Request::ScanTail {
                 id,
@@ -1146,6 +1168,8 @@ fn main() {
                 messages,
                 chunk,
                 write_to,
+                max_bytes,
+                min_messages,
             } => {
                 state.interrupt_prefetch();
                 let cancel = state.register_cancel(id);
@@ -1156,6 +1180,8 @@ fn main() {
                         messages,
                         chunk,
                         write_to.as_deref(),
+                        max_bytes,
+                        min_messages,
                         &cancel,
                         &st,
                     );
@@ -1256,7 +1282,7 @@ fn main() {
                         if flag.load(Ordering::Relaxed) {
                             break;
                         }
-                        if do_scan_tail(&file, messages, chunk, None, &flag, &st).is_ok()
+                        if do_scan_tail(&file, messages, chunk, None, None, None, &flag, &st).is_ok()
                             && do_scan_entries(&file, 0, "", None, None, "", "", &flag, &st).is_ok()
                         {
                             warmed += 1;
