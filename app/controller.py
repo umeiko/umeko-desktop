@@ -63,6 +63,7 @@ from .theme_packages import prepare_theme_package
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
+from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
@@ -616,6 +617,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_sidebar_rows = None
         self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
+        self._session_run_times = {}
+        self._session_run_time_queue = {}
+        self._session_run_time_running = False
+        self._run_time_backfill_timer = QTimer(self)
+        self._run_time_backfill_timer.setSingleShot(True)
+        self._run_time_backfill_timer.setInterval(0)
+        self._run_time_backfill_timer.timeout.connect(self._flush_run_time_backfill)
+        self._session_lookup = None
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
         self.chatChanged.connect(self._refresh_sidebar)
@@ -1047,14 +1056,156 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def runningCount(self):
         return sum(record.phase == "running" for record in self._pool.records.values())
 
+    def _queue_run_time_backfill(self, session_id, file_path):
+        if not session_id or not file_path or getattr(self, "_closing", False):
+            return
+        queue = getattr(self, "_session_run_time_queue", None)
+        timer = getattr(self, "_run_time_backfill_timer", None)
+        if queue is None or timer is None:
+            return
+        queue[session_id] = file_path
+        if not getattr(self, "_session_run_time_running", False) and not timer.isActive():
+            timer.start()
+
+    def _invalidate_session_run_time(self, session_id, file_path="", *, drop_cached=False):
+        if not session_id:
+            return
+        if drop_cached:
+            run_times = getattr(self, "_session_run_times", None)
+            if isinstance(run_times, dict):
+                run_times.pop(session_id, None)
+            queue = getattr(self, "_session_run_time_queue", None)
+            if isinstance(queue, dict):
+                queue.pop(session_id, None)
+        if file_path:
+            self._queue_run_time_backfill(session_id, file_path)
+
+    def _flush_run_time_backfill(self):
+        if getattr(self, "_closing", False) or getattr(self, "_session_run_time_running", False):
+            return
+        queue = getattr(self, "_session_run_time_queue", None)
+        if not queue:
+            return
+        batch = dict(queue)
+        queue.clear()
+        run_times = getattr(self, "_session_run_times", None)
+        existing = {sid: run_times.get(sid) for sid in batch} if isinstance(run_times, dict) else {}
+        self._session_run_time_running = True
+
+        def scan():
+            results = {}
+            for sid, file_path in batch.items():
+                if getattr(self, "_closing", False):
+                    break
+                try:
+                    info = Path(file_path).stat()
+                    mtime_ns = getattr(info, "st_mtime_ns", 0)
+                    size = info.st_size
+                except OSError:
+                    results[sid] = (file_path, -1, -1, 0)
+                    continue
+                prev = existing.get(sid)
+                if prev is not None and len(prev) == 4 and prev[0] == file_path and prev[1] == mtime_ns and prev[2] == size:
+                    results[sid] = prev
+                    continue
+                ts = extract_jsonl_last_run_ms(file_path)
+                results[sid] = (file_path, mtime_ns, size, ts)
+            return results
+
+        self._job("session-run-times", scan)
+
+    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None):
+        if not session_id:
+            return 0
+        if meta is None:
+            store = getattr(self, "store", None)
+            data = getattr(store, "data", {}) if store is not None else {}
+            raw_meta = data.get("sessionMeta", {}).get(session_id) if isinstance(data, dict) else None
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
+        ts = normalize_epoch_ms(meta.get("lastRunAt"))
+        if ts > 0:
+            return ts
+        last_turn = meta.get("lastTurn")
+        if isinstance(last_turn, dict):
+            ts = normalize_epoch_ms(last_turn.get("finishedAt"))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            ts = normalize_epoch_ms(session.get("lastRunAt"))
+            if ts > 0:
+                return ts
+        if record is not None:
+            ts = extract_messages_last_run_ms(getattr(record, "messages", None))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            ts = extract_messages_last_run_ms(session.get("messages")) or extract_messages_last_run_ms(session.get("history"))
+            if ts > 0:
+                return ts
+        file_path = ""
+        if record is not None and getattr(record, "file", ""):
+            file_path = record.file
+        elif isinstance(session, dict) and isinstance(session.get("file"), str):
+            file_path = session["file"]
+        if file_path:
+            run_times = getattr(self, "_session_run_times", None)
+            if isinstance(run_times, dict):
+                cached = run_times.get(session_id)
+                if cached is not None and len(cached) == 4 and cached[0] == file_path:
+                    if cached[3] > 0:
+                        return cached[3]
+                    if cached[1] >= 0:
+                        return 0
+                else:
+                    self._queue_run_time_backfill(session_id, file_path)
+                    return 0
+        if isinstance(session, dict):
+            for key in ("fileModifiedAt", "modifiedAt", "updatedAt"):
+                ts = normalize_epoch_ms(session.get(key))
+                if ts > 0:
+                    return ts
+        return 0
+
     def _session_flags(self, session_id):
-        record = self._pool.find(session_id)
-        meta = self.store.data["sessionMeta"].get(session_id, {})
+        pool = getattr(self, "_pool", None)
+        record = pool.find(session_id) if pool is not None else None
+        store = getattr(self, "store", None)
+        store_data = getattr(store, "data", {}) if store is not None else {}
+        meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
         status = self._turn_status(record) if record else meta.get('lastTurn', {})
-        return {"running": bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping'))), "loading": bool(record and record.phase in ("loading", "working")),
-            "waiting": bool(record and record.approval), "unread": bool(meta.get("unread")),
+        running = bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping')))
+        waiting = bool(record and record.approval)
+        waiting_subagent = bool(running and status.get('waitingSubagent'))
+        started_at = 0
+        if running and record is not None:
+            if getattr(record, 'prompt_started_at', 0) > 0:
+                started_at = int(record.prompt_started_at)
+            elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
+                started_at = int(round(status['startedAt']))
+                record.prompt_started_at = started_at
+        lookup = getattr(self, "_session_lookup", None)
+        sessions_list = getattr(self, "_sessions", ())
+        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
+                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
+        last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
+        mgmt_jobs = getattr(self, "_management_jobs", ())
+        session_files = getattr(self, "_session_files", None)
+        pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
+        flags = {
+            "running": running,
+            "loading": bool(record and record.phase in ("loading", "working")),
+            "waiting": waiting,
+            "waitingSubagent": waiting_subagent,
+            "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending}
+            "busy": bool(record and record.busy) or session_id in mgmt_jobs or session_id in pending_files,
+            "lastRunAt": last_run_at,
+        }
+        if started_at > 0:
+            flags["startedAt"] = started_at
+        if not running and isinstance(status.get('elapsed'), (int, float)):
+            flags["lastElapsed"] = max(0, int(round(status['elapsed'])))
+        return flags
 
     def _models_busy(self, provider_id=None):
         generation_accounts = {row.get('providerId') for row in self.store.data.get('multimodal', {}).values()}
@@ -1681,18 +1832,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
-        _append_project_group(local_projects)
-        remote_rows_start = len(rows)
-        if remote_projects:
-            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
-            _append_project_group(remote_projects)
-            if len(rows) == remote_rows_start + 1:
-                rows.pop()
-        ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
-        if ungrouped:
-            rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
-        return rows
+        previous_lookup = getattr(self, "_session_lookup", None)
+        self._session_lookup = {s["id"]: s for s in self._sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]}
+        try:
+            _append_project_group(local_projects)
+            remote_rows_start = len(rows)
+            if remote_projects:
+                rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+                _append_project_group(remote_projects)
+                if len(rows) == remote_rows_start + 1:
+                    rows.pop()
+            ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
+            if ungrouped:
+                rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
+                rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
+            return rows
+        finally:
+            self._session_lookup = previous_lookup
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):
@@ -4217,6 +4373,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if name == 'session-files':
             self._session_files.complete(result)
             return
+        if name == 'session-run-times':
+            self._session_run_time_running = False
+            if result.get('ok') and isinstance(result.get('value'), dict):
+                run_times = getattr(self, '_session_run_times', None)
+                if isinstance(run_times, dict):
+                    session_files = getattr(self, '_session_files', None)
+                    deleted = getattr(session_files, 'deleted', ()) if session_files is not None else ()
+                    pending = getattr(session_files, 'pending', ()) if session_files is not None else ()
+                    changed = False
+                    for sid, entry in result['value'].items():
+                        if sid in deleted or sid in pending:
+                            continue
+                        if run_times.get(sid) != entry:
+                            run_times[sid] = entry
+                            changed = True
+                    if changed:
+                        self._refresh_sidebar()
+            queue = getattr(self, '_session_run_time_queue', None)
+            timer = getattr(self, '_run_time_backfill_timer', None)
+            if queue and timer is not None and not timer.isActive():
+                timer.start()
+            return
         if name.startswith("task-details:"):
             self._desktop_plugins.hostServices.task_result(name.split(":", 1)[1], result)
             return
@@ -4295,6 +4473,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     meta = self.store.data["sessionMeta"].pop(old_id, {})
                     meta.pop("dangerousAllowed", None)
                     self.store.data["sessionMeta"][session["id"]] = meta
+                    self._invalidate_session_run_time(old_id, drop_cached=True)
+                if session.get("file"):
+                    self._invalidate_session_run_time(session["id"], session["file"])
                 cached = self._pool.find(old_id)
                 if cached:
                     cached.id, cached.file, cached.title = session["id"], session.get("file", ""), session["title"]
