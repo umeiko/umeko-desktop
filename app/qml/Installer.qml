@@ -21,7 +21,10 @@ ApplicationWindow {
     readonly property string statusText: {
         switch (state) {
         case "complete": return installer.status.archiveError || installer.status.launchError || (migrating
-            ? (english ? "Migration complete" : "迁移完成") : (english ? "Installed" : "安装完成"))
+            ? (english ? "Migration complete" : "迁移完成")
+            : installer.autoLaunching
+                ? (english ? "Installed. Reopening Umeko…" : "安装完成，正在重新打开 Umeko…")
+                : (english ? "Installed" : "安装完成"))
         case "blocked":
         case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
         case "stopping": return installer.status.message || (english ? "Stopping programs…" : "正在停止占用程序…")

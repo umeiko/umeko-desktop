@@ -213,7 +213,7 @@ var ITEMS = [
 
     // --- 关于与更新 (tab 6) ---
     { id: "about-updates", title: "客户端版本、更新通道与检查更新", titleEn: "Version, channel & updates", category: "关于与更新", categoryEn: "About & Updates",
-      keywords: "版本 更新 预览版 preview release 检查更新 github",
+      keywords: "版本 更新 预览版 preview release 检查更新 github 自动下载 静默更新 自动删除安装包 重启更新 auto download delete package restart",
       tab: 6, target: "checkAppUpdatesButton" },
     { id: "native-diagnostics", title: "原生模块回退诊断", titleEn: "Native module diagnostics", category: "关于与更新", categoryEn: "About & Updates",
       keywords: "rust dll 回退 fallback 诊断 调试",

@@ -57,6 +57,7 @@ QtObject {
             [/^下载服务器返回 HTTP (\d+)$/, "Download server returned HTTP $1"],
             [/^系统代理返回 HTTP (\d+)$/, "System proxy returned HTTP $1"],
             [/^新版本 (.+) 可下载$/, "New version available: $1"],
+            [/^新版本 (.+) 已就绪，重启即可更新$/, "Update $1 is ready. Restart to update."],
             [/^已发现 (\d+) 个扩展$/, "Found $1 extensions"],
             [/^已启用 (\d+) \/ (\d+) 个扩展$/, "Enabled $1 / $2 extensions"],
             [/^发现新版本 (.+)$/, "New version available: $1"],
