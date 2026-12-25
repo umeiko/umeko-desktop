@@ -248,7 +248,7 @@ class PetSoulIntegrationTests(unittest.TestCase):
         self.assertTrue(after_sleep['sleep']['lastSleepDay'])
 
     def test_soul_defaults_on_for_new_and_existing_profiles_and_respects_opt_out(self):
-        # 1. Brand-new user profile (no settings.json, no providers/projects, default yanami) -> soulEnabled defaults True & persists
+        # A new profile uses the default without writing plugin preferences.
         with tempfile.TemporaryDirectory(prefix='umeko_pet_new_') as td:
             host = Host(Path(td))
             host.characterPacks = [{'id': host.characterStyle['id'], 'portrait': '', 'replyPortrait': ''}]
@@ -259,7 +259,7 @@ class PetSoulIntegrationTests(unittest.TestCase):
                 self.assertEqual(mgr.pet.config['soulPersona'], 'yanami')
             finally:
                 mgr.close()
-            # Re-opening after providers are added must still keep soulEnabled True because it persisted
+            # Adding a provider must not change the default.
             host.store.data['providers'] = [{'id': 'p1', 'name': 'Kimi'}]
             mgr2 = DesktopPlugins(host)
             try:

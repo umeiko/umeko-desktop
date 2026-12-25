@@ -243,7 +243,7 @@ class DesktopPet(QObject):
         from .external_pet_bridge import ExternalPetBridge
         self.external_bridge = ExternalPetBridge(self)
         try:
-            self.configure(stored, persist=migrated_appearance or 'soulEnabled' not in stored)
+            self.configure(stored, persist=migrated_appearance)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             # An unavailable skin must not undo a saved persona opt-out.
