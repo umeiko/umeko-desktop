@@ -385,7 +385,7 @@ class UmekoControl(QObject):
                 if not {'string':isinstance(value,str),'boolean':type(value) is bool,'integer':type(value) is int,'json':isinstance(value,dict)}[kind]:raise ValueError(name+' must be '+kind)
                 values[name]=value
             sandbox = getattr(b, 'windowsSandbox', None)
-            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open') or (
+            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open', 'widgets.reload') or (
                 operation in ('widgets.enable', 'widgets.activate') and values['enabled'])
             if sandbox is not None and sandbox.state['enabled'] and starts_widget_code:
                 identifier = values['id']

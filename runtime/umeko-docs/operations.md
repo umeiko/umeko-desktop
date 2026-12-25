@@ -114,6 +114,7 @@
 | `plugins.resource` | `kind: string` | 无 | 否 |
 | `plugins.exportResource` | `kind: string`, `path: string` | 无 | 否 |
 | `widgets.list`（仅 python） | `activeOnly: boolean=false` | 无 | 否 |
+| `widgets.status`（仅 python） | `id: string=""` | 无 | 否 |
 | `widgets.docs`（仅 python） | `id: string` | 无 | 否 |
 | `widgets.messages`（仅 python） | `id: string=""`, `after: integer=0`, `limit: integer=50` | 无 | 否 |
 | `widgets.result`（仅 python） | `requestId: string` | 无 | 否 |
@@ -123,6 +124,10 @@
 | `widgets.config`（仅 python） | `id: string`, `config: json` | 无 | 是 |
 | `widgets.enable`（仅 python） | `id: string`, `enabled: boolean` | 无 | 否 |
 | `widgets.activate`（仅 python） | `id: string`, `enabled: boolean` | 无 | 否 |
+| `widgets.hotReload`（仅 python） | `id: string`, `enabled: boolean` | 无 | 否 |
+| `widgets.reload`（仅 python） | `id: string`, `mode: string="auto"` | 无 | 否 |
+| `widgets.export`（仅 python） | `id: string`, `path: string` | 无 | 否 |
+| `widgets.scaffold`（仅 python） | `path: string`, `id: string`, `name: string=""`, `ui: string="qml"`, `lifecycle: string="session"` | 无 | 否 |
 | `widgets.open`（仅 python） | `id: string` | 无 | 否 |
 | `widgets.close`（仅 python） | 无 | 无 | 否 |
 | `widgets.uninstall`（仅 python） | `id: string` | 无 | 否 |
@@ -179,7 +184,7 @@ reasoningEffort 省略或空字符串时保留当前配置；inherit 删除配�
 
 `agent.defaultReasoning` 设置新桌面会话的默认档位；`sessions.reasoning` 设置当前或指定会话的档位。`agent.save` 的 `config` 支持 `autoCompaction`、`maxContextImages` 等局部设置。全局工具权限沿用用户界面确认。完整设置、参数范围与生效时机见 [设置说明](settings.md)。
 
-Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。
+Widget 只读查询：`widgets.list`、`widgets.status`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。自定义 Widget 实时开发与导出使用 `widgets.hotReload`、`widgets.reload`、`widgets.export`、`widgets.scaffold`。
 
 `generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。
 

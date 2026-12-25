@@ -185,7 +185,7 @@ var ITEMS = [
 
     // --- 插件 (Widgets) (tab 7) ---
     { id: "widgets-manager", title: "Widgets 插件管理与导入", titleEn: "Widgets & plugin manager", category: "插件 (Widgets)", categoryEn: "Plugins (Widgets)",
-      keywords: "插件 widget 导入 zip 导出 sdk 开关",
+      keywords: "插件 widget 导入 zip 导出 export sdk 开关 热重载 hot reload 自定义仓库 git market",
       tab: 7 },
 
     // --- 外观 (tab 5) ---

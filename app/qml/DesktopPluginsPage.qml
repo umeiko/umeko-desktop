@@ -20,6 +20,7 @@ Item {
     function openImport() { picker.open() }
     function openGitImport() { gitImport.open() }
     FileDialog {id:picker;objectName:"desktopPluginImportDialog";title:I18n.t("导入 Umeko 插件");nameFilters:["Umeko plugins (*.zip)"];onAccepted:root.manager.importZip(String(selectedFile))}
+    FileDialog {id:exportPicker;objectName:"desktopPluginExportDialog";title:I18n.t("导出自定义插件 ZIP");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["Umeko plugins (*.zip)"];onAccepted:root.manager.exportPlugin(root.selectedId,String(selectedFile))}
     FileDialog {id:sdkPicker;title:I18n.t("导出插件 SDK 和示例");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["ZIP (*.zip)"];onAccepted:root.manager.exportSdk(String(selectedFile))}
     QtObject {
         id:settingsSdk
@@ -103,6 +104,40 @@ Item {
                                 Item {Layout.fillWidth:true}
                                 ActionButton {objectName:"openDesktopPluginPageButton";text:I18n.t("打开页面");glyph:"panel-right";visible:!!root.selected && !!root.selected.hasPage;enabled:!!root.selected && root.selected.enabled && (root.selectedId === "database" ? backend.database.sessionSupported : !!root.selected.sessionEnabled);onClicked:root.manager.openPage(root.selectedId)}
                             }
+                            RowLayout {
+                                visible:!!root.selected && !root.selected.builtin
+                                Layout.fillWidth:true;spacing:8
+                                CheckBox {
+                                    objectName:"desktopPluginHotReloadSwitch"
+                                    palette.windowText:Theme.ink;palette.buttonText:Theme.ink
+                                    font.pixelSize:Theme.font(12, visible)
+                                    text:I18n.t("开发热重载（监听文件变化）")
+                                    checked:!!root.selected && !!root.selected.hotReload
+                                    enabled:!root.manager.busy
+                                    onToggled:root.manager.setHotReload(root.selectedId,checked)
+                                }
+                                Item {Layout.fillWidth:true}
+                                ActionButton {
+                                    objectName:"reloadDesktopPluginButton"
+                                    text:I18n.t("重载");glyph:"refresh-cw";quiet:true
+                                    enabled:!root.manager.busy
+                                    onClicked:root.manager.reloadWidget(root.selectedId)
+                                }
+                                ActionButton {
+                                    objectName:"exportDesktopPluginButton"
+                                    text:I18n.t("导出 ZIP");glyph:"download";quiet:true
+                                    enabled:!root.manager.busy
+                                    onClicked:exportPicker.open()
+                                }
+                            }
+                            Text {
+                                objectName:"desktopPluginReloadError"
+                                visible:!!root.selected && !root.selected.builtin && !!root.selected.reloadError
+                                font.family:Theme.fontFamily
+                                text:root.selected ? String(root.selected.reloadError || "") : ""
+                                textFormat:Text.PlainText;color:Theme.danger;wrapMode:Text.Wrap
+                                Layout.fillWidth:true;font.pixelSize:Theme.font(11, visible)
+                            }
                             Text { font.family: Theme.fontFamily;visible:!!root.selected && (root.selected.permissions || []).length>0;text:I18n.t("声明的能力")+"\n"+(root.selected?(root.selected.permissions || []).join(" · "):"");textFormat:Text.PlainText;Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                             Rectangle {objectName:"desktopPluginSettingsDivider";Layout.fillWidth:true;height:1;color:Theme.line}
                             Loader {
@@ -112,7 +147,9 @@ Item {
                                 Layout.preferredHeight:active && item ? item.implicitHeight : 0
                                 onActiveChanged:if(active)setSource(root.detail.settingsUrl,{sdk:settingsSdk})
                                 property string settingsUrl:root.detail.settingsUrl || ""
+                                property int settingsRev:Number(root.detail.uiRevision || 0)
                                 onSettingsUrlChanged:if(active)setSource(settingsUrl,{sdk:settingsSdk})
+                                onSettingsRevChanged:if(active && root.selected && !root.selected.builtin){setSource("");root.manager.clearQmlCache(root);setSource(settingsUrl,{sdk:settingsSdk})}
                                 Component.onCompleted:if(active)setSource(settingsUrl,{sdk:settingsSdk})
                             }
                             Text { font.family: Theme.fontFamily;objectName:"desktopPluginReadmeHeading";text:I18n.t("功能说明");color:Theme.ink;font.pixelSize: Theme.font(13, visible);font.weight:Font.DemiBold}

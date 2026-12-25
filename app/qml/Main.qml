@@ -913,6 +913,7 @@ ApplicationWindow {
         }
         function onInputRequested() { window.focusChatInput() }
         function onImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
+        function onGitImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginGitImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
     Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }

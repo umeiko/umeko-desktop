@@ -6,6 +6,9 @@ from pathlib import Path, PurePosixPath
 from . import PluginError
 MAX_BYTES=128*1024*1024
 MAX_FILES=2048
+EXPORT_EXCLUDED_DIRS=frozenset({'__pycache__','.git','.venv','.mypy_cache','.pytest_cache'})
+EXPORT_EXCLUDED_FILES=frozenset({'.DS_Store','Thumbs.db'})
+EXPORT_EXCLUDED_SUFFIXES=frozenset({'.pyc','.pyo'})
 PERMISSIONS={'workspace.read','workspace.write','session.read','session.write','sessions.manage','process.execute','git.read','git.write','pi.read','pi.manage','pi.observe','skills.read','skills.manage','tasks.read','tasks.manage'}
 PERMISSIONS.add('workflows.run')
 BUILTIN_ICONS={row['id'] for row in json.loads(Path(__file__).with_name('icons.json').read_text(encoding='utf-8'))}
@@ -71,11 +74,11 @@ def validate_schema(schema, depth=0):
     for key in ('minimum','maximum'):
         if key in schema and (type(schema[key]) not in (int,float) or not math.isfinite(schema[key])):raise PluginError(key+' 无效')
 
-def validate(folder):
+def validate(folder, *, ignore_junk=False):
     # Validate the complete tree before opening any declared file.  This also
     # catches a junction/reparse point which could otherwise redirect a
     # manifest lookup after the initial directory check.
-    root = _check_directory_limits(folder)
+    root = _check_directory_limits(folder, ignore_junk=ignore_junk)
     def file(name):
         p=root/relative(name)
         if _is_link_or_junction(p) or not p.resolve().is_relative_to(root) or not p.is_file():raise PluginError('插件缺少文件或使用了符号链接：'+str(name))
@@ -188,7 +191,16 @@ def inspect_archive(archive, temporary_root=None):
         _unpack(archive,stage)
         return validate(stage)[0]
 
-def _check_directory_limits(folder):
+def _is_excluded_export_dir(name):
+    return name in EXPORT_EXCLUDED_DIRS or name.casefold() in {d.casefold() for d in EXPORT_EXCLUDED_DIRS}
+
+def _is_excluded_export_file(name):
+    if name in EXPORT_EXCLUDED_FILES or name.casefold() in {f.casefold() for f in EXPORT_EXCLUDED_FILES}:
+        return True
+    lower = name.casefold()
+    return any(lower.endswith(suffix) for suffix in EXPORT_EXCLUDED_SUFFIXES)
+
+def _check_directory_limits(folder, *, ignore_junk=False):
     """Check a checked-out package without following links or executing code."""
     original = Path(folder)
     if _is_link_or_junction(original):
@@ -205,13 +217,18 @@ def _check_directory_limits(folder):
             raise PluginError('插件不支持符号链接或目录联接')
         for name in dirs + names:
             path = current_path / name
+            if _is_link_or_junction(path):
+                raise PluginError('插件不支持符号链接或目录联接')
+        if ignore_junk:
+            dirs[:] = [name for name in dirs if not _is_excluded_export_dir(name)]
+            names = [name for name in names if not _is_excluded_export_file(name)]
+        for name in dirs + names:
+            path = current_path / name
             rel = relative(path.relative_to(root).as_posix())
             key = rel.casefold()
             if key in seen:
                 raise PluginError('插件包存在重复或大小写冲突的路径')
             seen.add(key)
-            if _is_link_or_junction(path):
-                raise PluginError('插件不支持符号链接或目录联接')
         for name in names:
             path = current_path / name
             if not stat.S_ISREG(path.lstat().st_mode):
@@ -324,7 +341,7 @@ def install_directory(source, destination, reserved=(), current_configs=None, ex
         shutil.rmtree(temporary, ignore_errors=True)
     return {'manifest': m, 'config': config, 'path': str(target)}
 
-def install(archive, destination, reserved=(), current_configs=None):
+def install(archive, destination, reserved=(), current_configs=None, replace=False):
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.staging-',dir=destination) as temporary:
         stage=Path(temporary)/'package';stage.mkdir()
@@ -334,7 +351,299 @@ def install(archive, destination, reserved=(), current_configs=None):
         if current_configs and m['id'] in current_configs:
             config=current_configs[m['id']];validate_config(config,schema)
         target=destination/m['id']/m['version']
+        for path in (destination, target.parent, target):
+            if os.path.lexists(path) and _is_link_or_junction(path):
+                raise PluginError('插件不支持符号链接或目录联接')
         target.parent.mkdir(parents=True,exist_ok=True)
-        if target.exists():raise PluginError('该插件版本已安装；请先卸载或使用新版本号')
-        _rename_with_retry(stage,target)
+        if target.exists() and not replace:
+            raise PluginError('该插件版本已安装；请先卸载或使用新版本号')
+        backup = None
+        if target.exists():
+            backup = target.parent / ('.backup-' + uuid.uuid4().hex)
+            _rename_with_retry(target, backup)
+        try:
+            _rename_with_retry(stage, target)
+        except Exception:
+            if backup is not None and not target.exists():
+                _rename_with_retry(backup, target)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
         return {'manifest':m,'config':config,'path':str(target)}
+
+def export_package(source_dir, destination_zip):
+    """Pack a validated custom Widget folder into a normalized, re-importable ZIP.
+
+    Skips transient artifacts (__pycache__, *.pyc, *.pyo, .git, .DS_Store, etc.)
+    and strictly rejects any symbolic links or Windows directory junctions.
+    """
+    source = Path(source_dir)
+    destination = Path(destination_zip)
+    if _is_link_or_junction(source):
+        raise PluginError('插件目录不存在或不是安全目录')
+    root = source.resolve()
+    if not root.is_dir() or _is_link_or_junction(root):
+        raise PluginError('插件目录不存在或不是安全目录')
+    if os.path.lexists(destination) and _is_link_or_junction(destination):
+        raise PluginError('导出目标路径不能是符号链接')
+    dest_parent = destination.parent
+    dest_parent.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(dest_parent):
+        raise PluginError('导出目标目录不能是符号链接')
+    resolved_dest = dest_parent.resolve() / destination.name
+    if resolved_dest.is_relative_to(root):
+        raise PluginError('不能将插件导出到插件目录内部')
+    manifest, _, _ = validate(root, ignore_junk=True)
+    files = []
+    seen = set()
+    total = 0
+    for current, dirs, names in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        if _is_link_or_junction(current_path):
+            raise PluginError('插件不支持符号链接或目录联接')
+        for entry_name in dirs + names:
+            entry_path = current_path / entry_name
+            if _is_link_or_junction(entry_path):
+                raise PluginError('插件不支持符号链接或目录联接')
+        dirs[:] = sorted(name for name in dirs if not _is_excluded_export_dir(name))
+        for entry_name in sorted(names):
+            if _is_excluded_export_file(entry_name):
+                continue
+            entry_path = current_path / entry_name
+            if not stat.S_ISREG(entry_path.lstat().st_mode):
+                raise PluginError('插件不支持符号链接或特殊文件')
+            resolved_entry = entry_path.resolve()
+            if not resolved_entry.is_relative_to(root):
+                raise PluginError('插件不支持符号链接或目录联接')
+            rel = relative(entry_path.relative_to(root).as_posix())
+            key = rel.casefold()
+            if key in seen:
+                raise PluginError('插件包存在重复或大小写冲突的路径')
+            seen.add(key)
+            size = entry_path.stat().st_size
+            total += size
+            if len(files) + 1 > MAX_FILES or total > MAX_BYTES:
+                raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+            files.append((entry_path, rel))
+    fd, temp_name = tempfile.mkstemp(prefix='.export-', suffix='.zip', dir=str(dest_parent))
+    os.close(fd)
+    temp_zip = Path(temp_name)
+    try:
+        with zipfile.ZipFile(temp_zip, 'w', zipfile.ZIP_DEFLATED) as stream:
+            for file_path, arcname in files:
+                stream.write(file_path, arcname)
+        verified = inspect_archive(temp_zip, temporary_root=dest_parent)
+        if verified['id'] != manifest['id'] or verified['version'] != manifest['version']:
+            raise PluginError('导出的插件包校验不一致')
+        temp_zip.replace(resolved_dest)
+    except Exception:
+        temp_zip.unlink(missing_ok=True)
+        raise
+    return {
+        'manifest': verified,
+        'path': str(resolved_dest),
+        'files': len(files),
+        'size': resolved_dest.stat().st_size,
+    }
+
+def scaffold_widget(folder, identifier, *, name='', summary='', ui='qml', lifecycle='session'):
+    """Create a live-editable custom Widget starter folder and validate it."""
+    if not isinstance(identifier, str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', identifier):
+        raise PluginError('插件 ID 无效')
+    if ui not in ('qml', 'html'):
+        raise PluginError('ui 必须为 qml 或 html')
+    if lifecycle not in ('session', 'application'):
+        raise PluginError('lifecycle 必须为 session 或 application')
+    target = Path(folder)
+    if target.exists() and any(target.iterdir()):
+        raise PluginError('目标目录非空，请选择空目录或新目录')
+    display_name = (name or identifier.replace('-', ' ').title()).strip()[:80]
+    short_summary = (summary or (display_name[:16] + ' 自定义面板')).strip()[:20]
+    page_entry = 'qml/Main.qml' if ui == 'qml' else 'web/index.html'
+    manifest = {
+        'kind': 'umeko-plugin',
+        'apiVersion': 1,
+        'id': identifier,
+        'version': '0.1.0',
+        'name': display_name,
+        'description': f'{display_name} — 支持实时热重载的自定义桌面 Widget。',
+        'summary': short_summary,
+        'author': 'Custom',
+        'icon': 'bulb',
+        'lifecycle': lifecycle,
+        'entrypoint': 'scripts/plugin.py:create_plugin',
+        'page': page_entry,
+        'readme': 'README.md',
+        'config': 'config.json',
+        'configSchema': 'config.schema.json',
+        'liveConfig': True,
+        'permissions': ['workspace.read'],
+        'agent': {
+            'document': 'AGENT.md',
+            'methods': {
+                'ping': {
+                    'description': 'Return widget status, greeting, and current workspace info.',
+                    'parameters': {
+                        'type': 'object',
+                        'properties': {'note': {'type': 'string', 'maxLength': 200}},
+                        'additionalProperties': False,
+                    },
+                },
+            },
+        },
+    }
+    files = {
+        'manifest.json': json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
+        'config.json': json.dumps({'greeting': 'Hello from ' + display_name}, ensure_ascii=False, indent=2) + '\n',
+        'config.schema.json': json.dumps({
+            'type': 'object',
+            'properties': {'greeting': {'type': 'string', 'maxLength': 200}},
+            'additionalProperties': False,
+        }, ensure_ascii=False, indent=2) + '\n',
+        'README.md': f'# {display_name}\n\n自定义可热重载 Umeko Widget。编辑 UI 或 `scripts/plugin.py` 保存后即可实时生效。\n',
+        'AGENT.md': f'# {display_name}\n\n公开方法：\n- `ping`: 返回当前状态、问候语与工作区摘要，可选参数 `note`。\n',
+        'scripts/plugin.py': (
+            'from umeko_plugin_sdk import Plugin\n\n\n'
+            'class StarterWidget(Plugin):\n'
+            '    def handle(self, method, arguments):\n'
+            '        if method == "ping":\n'
+            '            return {\n'
+            '                "greeting": self.context.config.get("greeting", "Hello"),\n'
+            '                "note": str(arguments.get("note", "")),\n'
+            '                "workspace": str(self.context.workspace),\n'
+            '            }\n'
+            '        return super().handle(method, arguments)\n\n\n'
+            'def create_plugin(context):\n'
+            '    return StarterWidget(context)\n'
+        ),
+    }
+    if ui == 'qml':
+        files['qml/style.js'] = (
+            'function subtitle(greeting, revision) {\n'
+            '    return greeting + "  ·  rev " + revision\n'
+            '}\n'
+        )
+        files['qml/StatCard.qml'] = (
+            'import QtQuick\n'
+            'import QtQuick.Layouts\n'
+            'Rectangle {\n'
+            '    property var colors: ({})\n'
+            '    property string label: ""\n'
+            '    property string value: ""\n'
+            '    radius: 10\n'
+            '    color: colors.bg || "#f5f5f5"\n'
+            '    border.color: colors.line || "#ddd"\n'
+            '    implicitHeight: content.implicitHeight + 20\n'
+            '    ColumnLayout {\n'
+            '        id: content\n'
+            '        anchors { fill: parent; margins: 10 }\n'
+            '        spacing: 4\n'
+            '        Text { text: label; color: colors.muted || "#666"; font.pixelSize: 11 }\n'
+            '        Text { text: value; color: colors.ink || "#111"; font.pixelSize: 13; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }\n'
+            '    }\n'
+            '}\n'
+        )
+        files['qml/Main.qml'] = (
+            'import QtQuick\n'
+            'import QtQuick.Controls\n'
+            'import QtQuick.Layouts\n'
+            'import "style.js" as Style\n'
+            'Rectangle {\n'
+            '    id: root\n'
+            '    required property var sdk\n'
+            '    color: sdk.colors.surface\n'
+            '    property string replyText: ""\n'
+            '    property string pendingId: ""\n'
+            '    function refresh() { pendingId = sdk.call("ping", {note: "ui"}) }\n'
+            '    Component.onCompleted: refresh()\n'
+            '    Connections {\n'
+            '        target: sdk\n'
+            '        function onResponse(id, value) {\n'
+            '            if (id !== root.pendingId) return\n'
+            '            root.replyText = value.ok ? (value.result.greeting + " (" + value.result.workspace + ")") : (value.error || "Error")\n'
+            '        }\n'
+            '    }\n'
+            '    ColumnLayout {\n'
+            '        anchors { fill: parent; margins: 16 }\n'
+            '        spacing: 12\n'
+            '        Text {\n'
+            '            text: Style.subtitle(root.sdk.config.greeting || "Widget", root.sdk.uiRevision || 0)\n'
+            '            color: root.sdk.colors.ink\n'
+            '            font.family: root.sdk.theme ? root.sdk.theme.fontFamily : ""\n'
+            '            font.pixelSize: root.sdk.theme ? root.sdk.theme.font(15) : 15\n'
+            '            font.bold: true\n'
+            '            wrapMode: Text.Wrap\n'
+            '            Layout.fillWidth: true\n'
+            '        }\n'
+            '        StatCard {\n'
+            '            Layout.fillWidth: true\n'
+            '            colors: root.sdk.colors\n'
+            '            label: root.sdk.language === "en" ? "Backend Status" : "后端响应"\n'
+            '            value: root.replyText || (root.sdk.language === "en" ? "Loading…" : "正在加载…")\n'
+            '        }\n'
+            '        Button {\n'
+            '            text: root.sdk.language === "en" ? "Ping Backend" : "测试后端"\n'
+            '            onClicked: root.refresh()\n'
+            '        }\n'
+            '        Item { Layout.fillHeight: true }\n'
+            '    }\n'
+            '}\n'
+        )
+    else:
+        files['web/style.css'] = (
+            'body {\n'
+            '  margin: 0;\n'
+            '  padding: 16px;\n'
+            '  font-family: var(--umeko-font, system-ui, sans-serif);\n'
+            '  background: var(--umeko-surface, #ffffff);\n'
+            '  color: var(--umeko-ink, #111111);\n'
+            '}\n'
+            '.card {\n'
+            '  background: var(--umeko-bg, #f6f7f9);\n'
+            '  border: 1px solid var(--umeko-line, #dddddd);\n'
+            '  border-radius: 10px;\n'
+            '  padding: 12px;\n'
+            '  margin-top: 12px;\n'
+            '}\n'
+            'button {\n'
+            '  margin-top: 12px;\n'
+            '  padding: 6px 12px;\n'
+            '  border-radius: 8px;\n'
+            '  border: 1px solid var(--umeko-line, #cccccc);\n'
+            '  background: var(--umeko-accent-bg, #eef4ff);\n'
+            '  color: var(--umeko-ink, #111111);\n'
+            '  cursor: pointer;\n'
+            '}\n'
+        )
+        files['web/app.js'] = (
+            'async function refresh() {\n'
+            '  const out = document.getElementById("status");\n'
+            '  if (!window.umeko) { out.textContent = "Bridge unavailable"; return; }\n'
+            '  const res = await window.umeko.call("ping", { note: "web" });\n'
+            '  out.textContent = res.ok ? (res.result.greeting + " (" + res.result.workspace + ")") : (res.error || "Error");\n'
+            '}\n'
+            'document.getElementById("pingBtn").addEventListener("click", refresh);\n'
+            'refresh();\n'
+        )
+        files['web/index.html'] = (
+            '<!doctype html>\n'
+            '<html lang="en">\n'
+            '<head>\n'
+            '  <meta charset="utf-8">\n'
+            '  <link rel="stylesheet" href="style.css">\n'
+            '  <script src="../_umeko/sdk.js"></script>\n'
+            '</head>\n'
+            '<body>\n'
+            f'  <h3>{display_name}</h3>\n'
+            '  <div class="card"><div id="status">Loading…</div></div>\n'
+            '  <button id="pingBtn">Ping Backend</button>\n'
+            '  <script src="app.js"></script>\n'
+            '</body>\n'
+            '</html>\n'
+        )
+    for rel_path, content in files.items():
+        file_path = target / rel_path
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding='utf-8')
+    validated = validate(target)[0]
+    return {'path': str(target.resolve()), 'manifest': validated}

@@ -5,19 +5,45 @@ import {fileURLToPath} from 'node:url';
 import {updateRequest} from './update-engine.mjs';
 
 const repository = 'umeiko/umeko-desktop-widgets';
-export function officialURL(value) {
+const REPO_SLUG = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function normalizeRepositorySlug(value) {
+  if (typeof value !== 'string' || !REPO_SLUG.test(value)) {
+    throw Error('Widget 仓库标识无效');
+  }
+  const [owner, repo] = value.split('/');
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    throw Error('Widget 仓库标识无效');
+  }
+  return value;
+}
+
+export function allowedMarketURL(value, targetRepository = repository) {
+  const repo = normalizeRepositorySlug(targetRepository);
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw Error('Widget 市场地址无效');
-  const valid = url.hostname === 'api.github.com' && url.pathname === `/repos/${repository}/releases` &&
+  const escaped = escapeRegex(repo);
+  const valid = url.hostname === 'api.github.com' && url.pathname === `/repos/${repo}/releases` &&
     [...url.searchParams.keys()].every(key => ['per_page','page'].includes(key)) && url.searchParams.get('per_page') === '100' && /^[1-9][0-9]*$/.test(url.searchParams.get('page') || '') ||
-    url.hostname === 'raw.githubusercontent.com' && !url.search && new RegExp(`^/${repository}/[^/]+/widgets/[a-z0-9][a-z0-9-]{0,63}/manifest\\.json$`).test(url.pathname) ||
-    url.hostname === 'github.com' && !url.search && new RegExp(`^/${repository}/releases/download/[^/]+/[^/]+\\.zip$`).test(url.pathname);
-  if (!valid) throw Error('只允许从官方 Widget 仓库获取内容');
+    url.hostname === 'raw.githubusercontent.com' && !url.search && new RegExp(`^/${escaped}/[^/]+/widgets/[a-z0-9][a-z0-9-]{0,63}/manifest\\.json$`).test(url.pathname) ||
+    url.hostname === 'github.com' && !url.search && new RegExp(`^/${escaped}/releases/download/[^/]+/[^/]+\\.zip$`).test(url.pathname);
+  if (!valid) {
+    throw Error(repo === repository ? '只允许从官方 Widget 仓库获取内容' : 'Widget 仓库地址不在允许的范围内');
+  }
   return url.href;
 }
 
+export function officialURL(value) {
+  return allowedMarketURL(value, repository);
+}
+
 export async function marketRequest(job, fetcher = updateRequest) {
-  const url = officialURL(job.url);
+  const targetRepository = job.repository === undefined ? repository : job.repository;
+  const url = allowedMarketURL(job.url, targetRepository);
   const headers = {'User-Agent':'Umeko-Widget-Market','Accept':'application/vnd.github+json'};
   if (typeof job.headers?.['If-None-Match'] === 'string') headers['If-None-Match'] = job.headers['If-None-Match'];
   const response = await fetcher(url, {headers});

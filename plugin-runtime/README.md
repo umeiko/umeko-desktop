@@ -100,6 +100,7 @@ Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词�
 
 
 ```bash
+python -m umeko_plugin_sdk init my-plugin --id my-plugin --ui qml
 python -m umeko_plugin_sdk validate my-plugin
 python -m umeko_plugin_sdk pack my-plugin my-plugin.zip
 ```
@@ -216,7 +217,7 @@ Rectangle {
 }
 ```
 
-`sdk.call(method, arguments)` 立即返回请求 ID，结果通过 `sdk.response(id, value)` 异步送达。`sdk.session` 是当前绑定的会话快照；`sdk.config` 是只读的已校验配置；`sdk.colors` 提供 bg、surface、ink、muted、line、hover、accent、accentBg、danger、dark；`sdk.scale` 为字体比例；`sdk.language` 是当前界面语言（`zh` / `en`）；`sdk.active` 表示页面当前可交互；`sdk.copyText(text)` 供用户操作复制内容。页面只使用这里列出的 `sdk` 接口和公开组件。
+`sdk.call(method, arguments)` 立即返回请求 ID，结果通过 `sdk.response(id, value)` 异步送达。`sdk.session` 是当前绑定的会话快照；`sdk.config` 是只读的已校验配置；`sdk.colors` 提供 bg、surface、sidebar、userBubble、ink、muted、line、hover、accent、accentBg、selectionBg、selectionText、button、buttonText、danger、dark；`sdk.theme` 提供主题名、字体与缩放辅助函数（`font()`/`icon()`/`control()`）；`sdk.scale` 为字体比例；`sdk.language` 是当前界面语言（`zh` / `en`）；`sdk.active` 表示页面当前可交互；`sdk.uiRevision`、`sdk.hotReload`、`sdk.assetUrl(relativePath)`、`sdk.reload()` 支持自定义 Widget 实时热重载；`sdk.copyText(text)` 供用户操作复制内容。自定义 Widget 也可将 `page` 设为包内 `.html` 文件，通过 `<script src="../_umeko/sdk.js"></script>` 使用 `window.umeko.call/saveConfig/getState/onEvent` 与 `--umeko-*` CSS 主题变量。页面只使用这里列出的 `sdk` 接口和公开组件。
 
 插件管理中的 `settingsPage` 另有 `sdk.saveConfig(object)` 与 `sdk.configSaved(id,value)`，用于保存完整配置并接收结果；`sdk.config` 随保存结果更新。清单可声明 `liveConfig:true`，使已校验、已保存的配置通过 worker 的 `configure` 帧更新 `context.config` 并触发 `on_event("config.changed",config)`，保持当前进程和临时状态；未声明时保存配置会重启服务。配置帧在当前 `handle` 返回后处理。
 
