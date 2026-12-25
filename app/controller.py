@@ -901,13 +901,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             try:
                 self._start_pi(record, payload, plugin_policy)
             except (RuntimeError, OSError) as error:
-                record.phase, record.failed = "idle", True
-                self._finish_turn(record, failed=True)
-                record.prompt_started = None
-                self.toast.emit(str(error))
-                if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
-                    record.messages[-1].update(text=str(error), error=True)
-                self.chatChanged.emit()
+                self._pi_start_failed(record, error, plugin_policy)
         warmup = getattr(self, "_pi_warmup", None)
         view = getattr(self, "_view", None)
         if (warmup is not None and view is not None and not self._closing
@@ -4958,7 +4952,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._activate(existing)
             self._session_preview.open_direct(sid)
             return existing
-        if existing is None and session.get('file') and self.transcripts.large(session['file']):
+        # openSession returns before the record is registered for async opens.
+        # Register it first so recovery can start while its transcript loads.
+        if existing is None and session.get('file') and self.transcripts.needs_async_open(session['file']):
             record = self._saved_pi_record(session, read_transcript=False)
             self._activate(record)
             self._session_preview.open_direct(sid)

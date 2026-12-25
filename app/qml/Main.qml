@@ -39,7 +39,7 @@ ApplicationWindow {
                  && !window.sidebarLayoutCollapsed && !window.searchVisible
         onTriggered: window.sidebarNowMs = Date.now()
     }
-    onVisibilityChanged: if (visible && visibility !== Window.Minimized) sidebarNowMs = Date.now()
+    onVisibilityChanged: if (window.visible && window.visibility !== Window.Minimized) sidebarNowMs = Date.now()
     onSidebarLayoutCollapsedChanged: if (!sidebarLayoutCollapsed) sidebarNowMs = Date.now()
     onSearchVisibleChanged: if (!searchVisible) sidebarNowMs = Date.now()
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
@@ -648,7 +648,7 @@ ApplicationWindow {
             && !modelPopup.visible
             && !subagentMatrix.visible
             && !workspacePicker.visible
-            && !skinCatalogDialog.visible
+            && !skinCatalogDialogLoader.item?.visible
             && !window.localCapabilitiesVisible
             && !window.wallpaperDialogVisible
             && !window.mediaOverlayActive

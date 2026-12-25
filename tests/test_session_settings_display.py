@@ -57,6 +57,8 @@ class SessionSettingsDisplayTests(unittest.TestCase):
         seed.save()
         self.enterContext(patch('app.local_capabilities.LocalCapabilities.refresh', lambda _: None))
         self.controller = Controller(ROOT)
+        # Keep scheduled pet greetings out of the fixture's model requests.
+        self.controller.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
         self.addCleanup(self.controller.close)
         self.command = patch.object(self.controller, '_command_pi', side_effect=AssertionError('No kernel command in display test'))
         self.job = patch.object(self.controller, '_job', side_effect=AssertionError('No background job in display test'))

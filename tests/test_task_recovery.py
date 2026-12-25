@@ -410,6 +410,26 @@ class TaskRecoveryControllerTests(unittest.TestCase):
             QTest.qWait(200)
         self.assertEqual(c2._view.id, "")
 
+    def test_deferred_start_stop_or_failure_clears_recovery_and_sidebar_clock(self):
+        ctrl = self.make_controller()
+        ctrl.setWorkspace(QUrl.fromLocalFile(str(self.workspace)).toString())
+        with patch.object(ctrl, "_begin_startup_kernel_verification"):
+            for stop in (True, False):
+                with self.subTest(stop=stop):
+                    ctrl._pending_kernel_candidate = self.profile / "candidate"
+                    self.assertTrue(ctrl.send("Task pending verification"))
+                    self.assertTrue(self.read_recovery()["tasks"])
+                    self.assertGreater(ctrl._view.prompt_started_at, 0)
+                    self.assertEqual(len(ctrl._pending_pi_starts), 1)
+                    if stop:
+                        ctrl.stop()
+                    with patch.object(ctrl, "_start_pi", side_effect=OSError("missing bridge")) as start:
+                        ctrl._finish_startup_kernel_verification({"ok": False})
+                        self.assertEqual(start.call_count, 0 if stop else 1)
+                    self.assertFalse(ctrl._view.busy)
+                    self.assertEqual(ctrl._view.prompt_started_at, 0)
+                    self.assertEqual(self.read_recovery()["tasks"], [])
+
     def test_3_update_restart_reopens_session_increments_attempts_resumes_and_runs_queued_inputs(self):
         started = threading.Event()
         gate = threading.Event()
@@ -1320,7 +1340,11 @@ ApplicationWindow {
 
         # (d) awaitingApproval=True on a large transcript preserves queuedInputs on the opened record!
         large_sid = "large-approval-sess"
-        large_file = _write_minimal_jsonl(self.profile / "pi/sessions/large-approval.jsonl", large_sid, str(self.workspace), "Large task")
+        # Exercise a real asynchronous open below the large-file indexing threshold.
+        large_file = _write_minimal_jsonl(
+            self.profile / "pi/sessions/large-approval.jsonl", large_sid, str(self.workspace),
+            "Large task", assistant_text="x" * (32 * 1024),
+        )
         TaskRecoveryStore(self.profile).record_turn_started(
             large_sid,
             session_key="kla",
@@ -1336,8 +1360,7 @@ ApplicationWindow {
         c2 = self.make_controller(StubAdapter())
         toasts = []
         c2.toast.connect(toasts.append)
-        with patch.object(c2.transcripts, "large", return_value=True), \
-                patch.object(c2._session_preview, "open_direct") as open_direct, \
+        with patch.object(c2._session_preview, "open_direct") as open_direct, \
                 patch.object(c2, "_command_pi", side_effect=AssertionError("Must not auto-run approval session")):
             self.wait_for(lambda: c2._view.id == large_sid, "large approval session activated")
         open_direct.assert_called_once_with(large_sid)

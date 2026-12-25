@@ -591,6 +591,23 @@ class PiControllerMixin:
                            widgetPrompts=self._desktop_plugins.prompt_sources(record))
         return payload
 
+    def _tracks_task_recovery(self, record, action, plugin_policy):
+        return (getattr(self, "_task_recovery", None) is not None
+                and action in RECOVERABLE_ACTIONS and not plugin_policy
+                and self._is_recoverable_record(record))
+
+    def _pi_start_failed(self, record, error, plugin_policy):
+        record.phase, record.failed = "idle", True
+        if self._tracks_task_recovery(record, record.action, plugin_policy):
+            self._task_recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+        self._finish_turn(record, failed=True)
+        record.prompt_started = None
+        record.prompt_started_at = 0
+        self.toast.emit(str(error))
+        if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
+            record.messages[-1].update(text=str(error), error=True)
+        self.chatChanged.emit()
+
     def _start_pi(self, record, payload, plugin_policy=None):
         if record.external_pi:
             ext_bridge = self.root / "runtime/external-pi-bridge.mjs"
@@ -813,18 +830,11 @@ class PiControllerMixin:
         payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
         if plugin_policy:
             payload.pop("quoteMem", None)
-        recovery = getattr(self, "_task_recovery", None)
-        track_recovery = (
-            recovery is not None
-            and action in RECOVERABLE_ACTIONS
-            and self._is_recoverable_record(record)
-            and not plugin_policy
-        )
-        if track_recovery:
+        if self._tracks_task_recovery(record, action, plugin_policy):
             queued_snapshot = self._recovery_queued_snapshot(record)
             record._recovery_tool_running = False
             record._recovery_queued_cache = queued_snapshot
-            recovery.record_turn_started(
+            self._task_recovery.record_turn_started(
                 record.id,
                 session_key=getattr(record, 'key', ''),
                 session_file=record.file,
@@ -852,16 +862,7 @@ class PiControllerMixin:
             else:
                 self._start_pi(record, payload, plugin_policy)
         except (RuntimeError, OSError) as error:
-            record.phase, record.failed = "idle", True
-            if track_recovery:
-                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
-            self._finish_turn(record, failed=True)
-            record.prompt_started = None
-            record.prompt_started_at = 0
-            self.toast.emit(str(error))
-            if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
-                record.messages[-1].update(text=str(error), error=True)
-            self.chatChanged.emit()
+            self._pi_start_failed(record, error, plugin_policy)
             return False
         self.chatChanged.emit()
         self.piCommandStarted.emit(record, action)
@@ -2086,16 +2087,8 @@ class PiControllerMixin:
     def _stop(self, record=None):
         record = record or self._view
         pending = getattr(self, "_pending_pi_starts", None)
-        if pending and any(item[0] is record for item in pending):
-            self._pending_pi_starts = [item for item in pending if item[0] is not record]
-            record.cancelled = True
-            record.phase = "idle"
-            record.tool_status = ""
-            self._finish_turn(record, failed=False)
-            record.prompt_started = None
-            self.chatChanged.emit()
-            return
-        if record.phase == "running" and not record.cancelled:
+        waiting = pending and any(item[0] is record for item in pending)
+        if waiting or (record.phase == "running" and not record.cancelled):
             if hasattr(self, "_titles"):
                 self._titles.cancel(record)
             record.cancelled = True
@@ -2127,6 +2120,15 @@ class PiControllerMixin:
                 pending_queue.clear()
             if leftover:
                 self._restore_queued(record, leftover)
+            if waiting:
+                self._pending_pi_starts = [item for item in pending if item[0] is not record]
+                record.phase = "idle"
+                record.tool_status = ""
+                self._finish_turn(record, failed=False)
+                record.prompt_started = None
+                record.prompt_started_at = 0
+                self.chatChanged.emit()
+                return
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}
