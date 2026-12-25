@@ -25,6 +25,22 @@ SYSTEM_SNAPSHOT = """\
 | `storage.outsideDataDirectory` | `piAgent`、`backgroundJobLogs`、`temporary` 各自的 `bytes`、`files`。路径通过类别表示，另计于数据目录总量之外。 |
 
 存储按文件逻辑大小计数，跳过符号链接和目录联接，每条硬链接路径各计一次。遍历达到 20 秒或 200,000 个目录项时返回已累计的值。完成的遍历结果缓存 60 秒，每次调用重新查询磁盘剩余空间。整个采集程序在 30 秒后结束，返回已经采好的字段和错误。
+
+### `system.changelog`
+
+用 `{"operation":"system.changelog","arguments":{}}` 离线查询当前 Umeko 版本号、Pi 内核版本、构建信息与随包附带的本地更新日志（`docs/releases/v*.md`），便于自查功能变更与排查问题。远程工作区也返回本机 Umeko 的版本和更新日志。
+
+| 参数 / 返回字段 | 含义 |
+| --- | --- |
+| `version`（参数，默认 `""`） | 可选，指定查询某个版本的更新日志，支持 `"0.9.14"` 或 `"v0.9.14"`。 |
+| `limit`（参数，默认 `5`，范围 `1–20`） | 最多返回最近多少个版本的更新日志（按语义版本号倒序）。 |
+| `includeNotes`（参数，默认 `true`） | 为 `false` 时仅返回版本列表和标题，不含正文。 |
+| `maxChars`（参数，默认 `12000`，范围 `500–32000`） | 限制 `requested`、`current` 与 `releases` 共享的总更新日志正文字符预算（按 `requested` → `current` → `releases` 顺序分配），超出时截断并标记 `truncated: true`。 |
+| `umekoVersion`、`kernelVersion`、`platform`、`packaged`、`build` | 当前 Umeko 版本、Pi 内核版本、运行平台、是否为打包版，以及本地 `build-info.json` 中的公开构建元数据（不可用时为空对象）。 |
+| `availableVersions` | 本地内置的全部版本号列表（按语义版本号从新到旧排列）。 |
+| `current` | 当前运行版本的更新日志对象，含 `found`、`version`、`title`、`notes`、`truncated`。 |
+| `requested` | 传入 `version` 时的定向查询结果；存在时含 `found: true` 与日志内容，不存在或格式无效时返回 `found: false` 与 `error`。未传时为 `null`。 |
+| `releases` | 最近 `limit` 个版本的更新日志列表，每项含 `version`、`title`、`notes`、`truncated`，与 `requested`、`current` 共享 `maxChars` 总字符预算。 |
 """
 
 
@@ -33,7 +49,7 @@ def generate():
     lines = ['# 操作与参数参考', '', '本页由 `umeko-operations.json` 生成。语义、示例和状态处理见相应分类文档。', '',
              '动态查询可用 `operations.list`，按 prefix 筛选。参数传在 arguments 中，JSON 类型直接传对象/数组。', '',
              '`pi.run` 的 `arguments.command` 可传 Pi 管理命令、斜杠命令或 `!<Bash 命令>`。`!` 后的命令使用当前会话的 Bash 工具，沿用工具审批、工作区和 Windows 沙箱设置。', '',
-             '只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`。', '',
+             '只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`、`system.changelog`。', '',
              '会话专用：`models.select(provider, model, sessionId?)`、`sessions.reasoning(value, sessionId?)`。缺省关联调用会话。', '',
              '| operation | arguments（类型；=默认值） | 等待空闲范围 | 启动后台工作 |',
              '| --- | --- | --- | --- |']
@@ -68,4 +84,4 @@ def generate():
 
 
 if __name__ == '__main__':
-    (ROOT/'runtime/umeko-docs/operations.md').write_text(generate(), encoding='utf-8')
+    (ROOT/'runtime/umeko-docs/operations.md').write_text(generate(), encoding='utf-8', newline='\n')

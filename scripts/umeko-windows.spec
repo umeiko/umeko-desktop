@@ -85,6 +85,7 @@ data_files = (
     ('app/provider-presets.json', 'app'),
     ('app/icons', 'app/icons'),
     ('runtime/umeko-docs', 'runtime/umeko-docs'),
+    ('docs/releases', 'docs/releases'),
     ('build/webview-support', 'webview-support'),
     ('build/build-info.json', '.'),
     ('build/provider-resources', 'provider-resources'),

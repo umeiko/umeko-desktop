@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   pull_request:
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   workflow_dispatch:
