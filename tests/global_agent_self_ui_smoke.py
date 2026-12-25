@@ -24,6 +24,8 @@ store.data.update(selectedProvider='internal', selectedModel='fixture', provider
 store.data['agent']['agentDir'] = str(base/'agent')
 store.save()
 app, engine, backend = create_application()
+# Keep scheduled pet greetings out of the fixture's model requests.
+backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
 agents = backend.desktopPlugins.global_agents
 skill_id = 'imported:demo-digest'
 skill = agents.root/'agent/skills/demo-digest/SKILL.md'

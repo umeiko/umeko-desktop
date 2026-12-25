@@ -29,6 +29,21 @@ test('system.get always asks the local desktop', async () => {
   assert.deepEqual(JSON.parse(response.content[0].text), {ok:true,operation:'system.get'});
 });
 
+test('system.changelog always asks the local desktop and forwards arguments', async () => {
+  let desktop;
+  const control = createUmekoControl({
+    emit(event) {
+      assert.equal(event.operation, 'system.changelog');
+      assert.deepEqual(event.arguments, {version: '0.9.14', limit: 3});
+      control.response({id:event.id,result:{ok:true,operation:'system.changelog',umekoVersion:'0.9.15'}});
+    },
+    remoteOperation() { assert.fail('system.changelog must stay in the local desktop'); },
+  });
+  control.extension({registerTool:value=>{desktop=value;},registerCommand(){}});
+  const response = await desktop.execute('changelog', {operation:'system.changelog',arguments:{version:'0.9.14',limit:3}});
+  assert.deepEqual(JSON.parse(response.content[0].text), {ok:true,operation:'system.changelog',umekoVersion:'0.9.15'});
+});
+
 test('the desktop tool routes environment refresh and command rules locally', async () => {
   let desktop;
   const control = createUmekoControl({

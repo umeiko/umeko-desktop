@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   pull_request:
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   workflow_dispatch:
@@ -180,6 +182,7 @@ jobs:
             tests/package-install.test.mjs \
             tests/pi-widget-command.test.mjs \
             tests/extension-metadata.test.mjs \
+            tests/update-cleanup.test.mjs \
             tests/update-engine.test.mjs \
             tests/update-download.test.mjs \
             tests/update-network.test.mjs \

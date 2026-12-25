@@ -139,8 +139,28 @@ Rectangle {
         ActionButton { id: backToStudy; objectName:"backPluginToStudyButton";visible:pane.mode==="plugin" && !!backend.cowork.study.instanceId;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t("返回协同办公侧栏");onClicked:pane.showStudyBuddy() }
         ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || (pane.mode!=="plugin" && !!pane.backTarget);x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.backTarget ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
         Glyph {visible:pane.mode==="document";x:previewBack.visible?Theme.control(88):16;anchors.verticalCenter:parent.verticalCenter;name:backend.documentPreview.state.kind==="code"?"code":"file";width:Theme.icon(15);height:width}
-        Text { objectName:"webPaneTitle"; visible: pane.mode !== "web";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):backToStudy.visible?Theme.control(86):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - Theme.control(28) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-        ActionButton { objectName: "closeWebPaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: width; quiet: true; glyph: "x"; hint: I18n.t("关闭预览"); onClicked: pane.dismiss() }
+        readonly property bool customPluginActive: pane.mode === "plugin" && !!backend.desktopPlugins.page.id && !backend.desktopPlugins.page.builtin
+        Text { objectName:"webPaneTitle"; visible: pane.mode !== "web";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):backToStudy.visible?Theme.control(86):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - (heading.customPluginActive ? Theme.control(92) : Theme.control(28)) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
+        ActionButton {
+            id: widgetHotReloadButton; objectName: "widgetPaneHotReloadButton"
+            visible: heading.customPluginActive
+            enabled: !backend.desktopPlugins.busy
+            anchors.right: widgetReloadButton.left; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+            width: Theme.control(28); height: width; quiet: true; glyph: "spark"
+            background: Rectangle { radius: 7; color: backend.desktopPlugins.page.hotReload ? Theme.accentBg : widgetHotReloadButton.interactionHovered ? Theme.hover : "transparent" }
+            hint: I18n.t(backend.desktopPlugins.page.hotReload ? "关闭热重载监听" : "开启热重载监听")
+            onClicked: backend.desktopPlugins.setHotReload(backend.desktopPlugins.page.id, !backend.desktopPlugins.page.hotReload)
+        }
+        ActionButton {
+            id: widgetReloadButton; objectName: "widgetPaneReloadButton"
+            visible: heading.customPluginActive
+            enabled: !backend.desktopPlugins.busy
+            anchors.right: closeWebPaneButton.left; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+            width: Theme.control(28); height: width; quiet: true; glyph: "refresh-cw"
+            hint: I18n.t("重载自定义 Widget")
+            onClicked: backend.desktopPlugins.reloadWidget(backend.desktopPlugins.page.id)
+        }
+        ActionButton { id: closeWebPaneButton; objectName: "closeWebPaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: width; quiet: true; glyph: "x"; hint: I18n.t("关闭预览"); onClicked: pane.dismiss() }
     }
     WebBrowser {
         id: browser
@@ -226,10 +246,12 @@ Rectangle {
         id: studySurface
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
         active: pane.opened && pane.mode === "study"
-        sourceComponent: StudyBuddyPane {
-            browserAllowed: pane.live
-            onAttachFileRequested: path => pane.studyAttachFile(path)
-        }
+        source: active ? "StudyBuddyPane.qml" : ""
+        onLoaded: item.browserAllowed = Qt.binding(function() { return pane.live })
+    }
+    Connections {
+        target: studySurface.item
+        function onAttachFileRequested(path) { pane.studyAttachFile(path) }
     }
     Loader {
         id: agentSurface; objectName: "subagentSurfaceLoader"

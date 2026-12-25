@@ -13,10 +13,12 @@ from dataclasses import replace
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from .transcript_index import Cancelled
 
 # The first screen of the latest messages is drawn before the complete index
 # starts competing with it for the interpreter.
 BUILD_DELAY_MS = 600
+MAX_ERROR_RETRIES = 3
 
 
 class RecentHistory(QObject):
@@ -27,6 +29,7 @@ class RecentHistory(QObject):
         self.controller = controller
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='transcript-history')
         self.building = {}
+        self._error_counts = {}
         self.finished.connect(self._finished)
 
     def complete(self, record):
@@ -41,29 +44,41 @@ class RecentHistory(QObject):
         session_id, repository = record.id, self.controller.transcripts
         preview = self.controller._session_preview
 
-        def cancelled():
-            # Another conversation being opened goes first.
-            while time.monotonic() < preview.busy_until and not self.controller._closing:
-                time.sleep(0.02)
-            return self.controller._closing
+        def should_yield():
+            return (
+                self.controller._closing
+                or preview.foreground_busy
+                or generation != self.controller._view_open_generation
+            )
 
         def build():
             result = {'id': session_id, 'recent': recent, 'generation': generation}
-            try:
-                snapshot = repository.open(recent.origin, cancelled=cancelled)
-                result['snapshot'] = snapshot
-                result['same'] = repository.same_tail(recent, snapshot)
-            except Exception:
-                result['error'] = True
+            # Wait outside any per-file or SQLite lock until the initial opening
+            # window clears, so foreground clicks never block behind this thread.
+            while preview.foreground_busy and not self.controller._closing and generation == self.controller._view_open_generation:
+                time.sleep(0.02)
+            if self.controller._closing or generation != self.controller._view_open_generation:
+                result['cancelled'] = True
+            else:
+                try:
+                    snapshot = repository.open(recent.origin, cancelled=should_yield)
+                    result['snapshot'] = snapshot
+                    result['same'] = repository.same_tail(recent, snapshot)
+                except Cancelled:
+                    result['cancelled'] = True
+                except Exception:
+                    result['error'] = True
             try:
                 self.finished.emit(result)
             except RuntimeError:
                 pass  # The application closed while the index was being built.
+
         def start():
             if generation == self.controller._view_open_generation and not self.controller._closing:
                 self.pool.submit(build)
             else:
-                self._finished({'id': session_id, 'recent': recent, 'generation': generation, 'error': True})
+                self._finished({'id': session_id, 'recent': recent, 'generation': generation, 'cancelled': True})
+
         QTimer.singleShot(BUILD_DELAY_MS, self, start)
 
     @Slot(object)
@@ -78,10 +93,18 @@ class RecentHistory(QObject):
         if result['generation'] != self.controller._view_open_generation or record.transcript is not recent:
             self.complete(record)
             return
-        if result.get('error') or not result['snapshot'].matches_source():
+        if result.get('cancelled'):
             if recent.matches_source():
                 self.complete(record)
             return
+        err_key = (recent.origin, result['generation'])
+        if result.get('error') or not result['snapshot'].matches_source():
+            retries = self._error_counts.get(err_key, 0) + 1
+            self._error_counts[err_key] = retries
+            if retries <= MAX_ERROR_RETRIES and recent.matches_source():
+                self.complete(record)
+            return
+        self._error_counts.pop(err_key, None)
         record.history_pending = result
         if record.history_wanted or (result['same'] and record.follow_tail):
             self.apply(record)

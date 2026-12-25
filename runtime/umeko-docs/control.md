@@ -16,6 +16,7 @@
 {"operation":"mcp.get","arguments":{"scope":"global"}}
 {"operation":"status.get"}
 {"operation":"system.get","arguments":{}}
+{"operation":"system.changelog","arguments":{}}
 {"operation":"operations.list","arguments":{"prefix":"providers."}}
 ```
 
@@ -35,6 +36,10 @@
 - `umekoVersion`、`piVersion`、`osVersion` 是版本，`umekoUptimeMs`、`osUptimeMs` 是运行时长。返回都带 `ok` 和 `operation`，采集失败或满 30 秒时带 `error` 及已完成的部分。
 
 遍历上限为 20 秒或 200,000 个目录项。完成的遍历结果可在 60 秒内复用。字段及单位见[操作与参数参考](operations.md#systemget)。
+
+### 版本与本地更新日志
+
+`system.changelog` 离线读取当前 Umeko 版本号、Pi 内核版本、本地构建元数据与随包附带的更新日志（按语义版本号倒序排列），可用于自查近期功能变更和排查问题。可选传入 `version` 查询指定版本（如 `"0.9.14"` 或 `"v0.9.14"`），或通过 `limit`、`includeNotes`、`maxChars` 控制输出体积。远程工作区也始终返回本机 Umeko 的版本信息。字段说明见[操作与参数参考](operations.md#systemchangelog)。
 
 ### 请求状态
 

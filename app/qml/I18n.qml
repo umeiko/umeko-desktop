@@ -57,6 +57,7 @@ QtObject {
             [/^下载服务器返回 HTTP (\d+)$/, "Download server returned HTTP $1"],
             [/^系统代理返回 HTTP (\d+)$/, "System proxy returned HTTP $1"],
             [/^新版本 (.+) 可下载$/, "New version available: $1"],
+            [/^新版本 (.+) 已就绪，重启即可更新$/, "Update $1 is ready. Restart to update."],
             [/^已发现 (\d+) 个扩展$/, "Found $1 extensions"],
             [/^已启用 (\d+) \/ (\d+) 个扩展$/, "Enabled $1 / $2 extensions"],
             [/^发现新版本 (.+)$/, "New version available: $1"],
@@ -82,6 +83,13 @@ QtObject {
             [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
             [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
             [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
+            [/^(.+?)：界面已热重载$/, "$1: UI hot-reloaded"],
+            [/^(.+?)：已热重载$/, "$1: Hot-reloaded"],
+            [/^(.+?)：热重载在 5 秒内连续触发超过 5 次，已自动暂停监听，请检查插件是否持续改写自身目录$/, "$1: Hot-reload triggered more than 5 times within 5 seconds and was paused; check whether the Widget modifies its own directory"],
+            [/^(.+?)：权限或生命周期已提升，已暂停启用，请重新确认$/, "$1: Permissions or lifecycle escalated; disabled until re-enabled"],
+            [/^(.+?)：沙箱模式下含进程执行权限的插件已停用$/, "$1: Disabled under Windows sandbox because this Widget declares process execution permission"],
+            [/^(.+?)：应用级后台服务最多同时启用 8 个，已暂停启用$/, "$1: Up to 8 application services can be enabled at once; paused"],
+            [/^插件进程已停止：([\s\S]*)$/, "Widget process stopped: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

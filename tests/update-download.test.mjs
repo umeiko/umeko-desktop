@@ -6,7 +6,7 @@ import os from 'node:os';
 import http from 'node:http';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
-import {download,updateRequest} from '../runtime/update-engine.mjs';
+import {download,updateRequest,selectDownloadConcurrency,selectSegmentCount} from '../runtime/update-engine.mjs';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function fixture(t, handler, bytes=Buffer.alloc(900000,31)) {
@@ -124,4 +124,168 @@ test('HTTPS requests use an HTTP CONNECT proxy, preserve credentials and Range, 
   await assert.rejects(updateRequest('https://github.com/umeiko/fixture',{proxy:`http://user:secret@127.0.0.1:${server.address().port}`,headers:{Range:'bytes=3-9'}}),e=>e.code==='PROXY'&&e.message.includes('407'));
   assert.equal(calls.length,1);assert.equal(calls[0].url,'github.com:443');
   assert.equal(calls[0].headers['proxy-authorization'],'Basic '+Buffer.from('user:secret').toString('base64'));
+});
+test('adaptive concurrency scales up to 6 parallel connections for archives >= 8 MiB with bounded segments',async t=>{
+  assert.equal(selectDownloadConcurrency(4*1024*1024),1);
+  assert.equal(selectDownloadConcurrency(8*1024*1024),4);
+  assert.equal(selectDownloadConcurrency(10*1024*1024),5);
+  assert.equal(selectDownloadConcurrency(12*1024*1024),6);
+  assert.equal(selectDownloadConcurrency(120*1024*1024),6);
+  assert.equal(selectDownloadConcurrency(900000,6),6);
+  assert.equal(selectDownloadConcurrency(900000,12),6);
+  assert.equal(selectSegmentCount(12*1024*1024,6),6);
+  assert.equal(selectSegmentCount(128*1024*1024,6),8);
+  assert.equal(selectSegmentCount(2*1024*1024*1024,6),64);
+
+  const bytes=Buffer.alloc(12*1024*1024);
+  for(let i=0;i<bytes.length;i+=4096)bytes[i]=(i>>>12)&255;
+  let inFlight=0, maxInFlight=0;
+  const f=await fixture(t,(q,s,b)=>{
+    inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    const body=range(q,s,b);
+    setTimeout(()=>{inFlight--;s.end(body);},15);
+  },bytes);
+  delete f.job.connections;
+  await download(f.job,f.fetch);
+  assert.equal(f.calls.length,6);
+  assert.ok(maxInFlight>=3,`expected parallel connections >= 3, got ${maxInFlight}`);
+  assert.deepEqual(await fs.readFile(path.join(f.cache,'fixture.zip')),bytes);
+  assert.equal(await fs.stat(f.part).then(()=>true,()=>false),false);
+});
+test('429 and 503 throttling cleanly step down concurrency without losing downloaded bytes',async t=>{
+  for(const throttleCode of [429,503]) {
+    let inFlight=0, throttled=0;
+    const f=await fixture(t,(q,s,b)=>{
+      inFlight++;
+      if(inFlight>2) {
+        throttled++;inFlight--;
+        s.writeHead(throttleCode,{'Retry-After':'0'});s.end();
+        return;
+      }
+      const body=range(q,s,b);
+      setTimeout(()=>{inFlight--;s.end(body);},20);
+    },Buffer.alloc(1200000,42));
+    f.job.connections=6;f.job.maxAttempts=5;f.job.retryDelay=1;
+    await download(f.job,f.fetch);
+    assert.ok(throttled>0,`expected server to emit HTTP ${throttleCode}`);
+    assert.deepEqual(await fs.readFile(path.join(f.cache,'fixture.zip')),f.bytes);
+    assert.equal(await fs.stat(f.part).then(()=>true,()=>false),false);
+  }
+});
+test('Accept-Ranges: none falls back cleanly to single-connection download',async t=>{
+  const f=await fixture(t,(q,s,b)=>{
+    if(q.headers.range && f.calls.length===1) {
+      const [,start,end]=/^bytes=(\d+)-(\d+)$/.exec(q.headers.range);
+      const body=b.subarray(Number(start),Number(end)+1);
+      s.writeHead(206,{'Accept-Ranges':'none','Content-Range':`bytes ${start}-${end}/${b.length}`,'Content-Length':body.length});
+      s.end(body);
+      return;
+    }
+    s.writeHead(200,{'Content-Length':b.length,'Accept-Ranges':'none'});s.end(b);
+  });
+  await download(f.job,f.fetch);
+  assert.equal(f.calls.length,2);
+  assert.deepEqual(await fs.readFile(path.join(f.cache,'fixture.zip')),f.bytes);
+});
+test('stalled mid-stream sockets recover quickly via idleTimeout and resume from saved offset',async t=>{
+  let stalled=false;
+  const cache=await fs.mkdtemp(path.join(os.tmpdir(),'umeko-stall-'));
+  t.after(()=>fs.rm(cache,{recursive:true,force:true}));
+  const bytes=Buffer.alloc(120000,17);
+  const calls=[];
+  const server=http.createServer((req,res)=>{
+    calls.push(req.headers.range);
+    const body=range(req,res,bytes);
+    if(!stalled) {
+      stalled=true;
+      res.write(body.subarray(0,20000));
+      // Hold socket open without sending more bytes until client idleTimeout drops it.
+      return;
+    }
+    res.end(body);
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const asset={name:'stall.zip',url:`${origin}/stall.zip`,bytes:bytes.length,sha256:sha(bytes)};
+  const job={repo:'umeko-desktop',version:'v1.0.0',cache,asset,allowedOrigin:origin,connections:1,retryDelay:1,maxAttempts:3,connectTimeout:1000,idleTimeout:120};
+  const previous=process.env.UMEKO_UPDATE_PROXY;
+  process.env.UMEKO_UPDATE_PROXY='';
+  t.after(()=>{if(previous===undefined)delete process.env.UMEKO_UPDATE_PROXY;else process.env.UMEKO_UPDATE_PROXY=previous;});
+  const started=Date.now();
+  await download(job);
+  assert.ok(Date.now()-started<5000,'stalled stream should recover quickly');
+  assert.ok(calls.some(r=>r && r.startsWith('bytes=20000-')),calls.join(','));
+  assert.deepEqual(await fs.readFile(path.join(cache,'stall.zip')),bytes);
+});
+test('stale download lock from dead PID is reclaimed cleanly without leaking connections',async t=>{
+  const bytes=Buffer.alloc(120000,77);
+  const cache=await fs.mkdtemp(path.join(os.tmpdir(),'umeko-stalelock-'));
+  t.after(()=>fs.rm(cache,{recursive:true,force:true}));
+  const server=http.createServer((req,res)=>res.end(range(req,res,bytes)));
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const asset={name:'reclaim.zip',url:`${origin}/reclaim.zip`,bytes:bytes.length,sha256:sha(bytes)};
+  const partDir=path.join(cache,'.umeko-downloads',asset.sha256);
+  await fs.mkdir(partDir,{recursive:true});
+  await fs.writeFile(path.join(partDir,'lock.json'),JSON.stringify({pid:999999,token:'stale'}));
+  const previous=process.env.UMEKO_UPDATE_PROXY;
+  process.env.UMEKO_UPDATE_PROXY='';
+  t.after(()=>{if(previous===undefined)delete process.env.UMEKO_UPDATE_PROXY;else process.env.UMEKO_UPDATE_PROXY=previous;});
+  await download({repo:'umeko-desktop',version:'v1.0.0',cache,asset,allowedOrigin:origin,connections:2,retryDelay:1,maxAttempts:2});
+  assert.deepEqual(await fs.readFile(path.join(cache,'reclaim.zip')),bytes);
+  assert.equal(await fs.stat(partDir).then(()=>true,()=>false),false);
+});
+test('legacy part files without plan.json are wiped cleanly, and saved plan.json layout is honored across concurrency changes',async t=>{
+  // (a) Legacy 4-part partial cache without plan.json must be cleaned instead of corrupting a 6-part download.
+  const bytes=Buffer.alloc(600000);
+  for(let i=0;i<bytes.length;i++)bytes[i]=(i*31)&255;
+  const f1=await fixture(t,(q,s,b)=>s.end(range(q,s,b)),bytes);
+  await fs.mkdir(f1.part,{recursive:true});
+  for(let i=0;i<4;i++)await fs.writeFile(path.join(f1.part,`part-${i}`),Buffer.alloc(50000,0xee));
+  f1.job.connections=6;
+  await download(f1.job,f1.fetch);
+  assert.equal(f1.calls.length,6);
+  assert.deepEqual(await fs.readFile(path.join(f1.cache,'fixture.zip')),bytes);
+
+  // (b) Existing plan.json with segments=4 is honored even when job.connections=6.
+  const f2=await fixture(t,(q,s,b)=>s.end(range(q,s,b)),bytes);
+  await fs.mkdir(f2.part,{recursive:true});
+  await fs.writeFile(path.join(f2.part,'plan.json'),JSON.stringify({bytes:bytes.length,segments:4}));
+  // Pre-seed first 50000 bytes of segment 0 (0..149999)
+  await fs.writeFile(path.join(f2.part,'part-0'),bytes.subarray(0,50000));
+  f2.job.connections=6;
+  await download(f2.job,f2.fetch);
+  assert.equal(f2.calls.length,4);
+  assert.ok(f2.calls.includes('bytes=50000-149999'),f2.calls.join(','));
+  assert.deepEqual(await fs.readFile(path.join(f2.cache,'fixture.zip')),bytes);
+
+  // (c) SHA-256 mismatch also clears plan.json.
+  const f3=await fixture(t,(q,s,b)=>{const body=range(q,s,b);s.end(Buffer.alloc(body.length,0xaa));},bytes);
+  f3.job.connections=4;
+  await assert.rejects(download(f3.job,f3.fetch),e=>e.code==='HASH');
+  assert.equal(await fs.stat(path.join(f3.part,'plan.json')).then(()=>true,()=>false),false);
+});
+test('throttle step-down near the tail of remaining segments never drops a segment',async t=>{
+  const bytes=Buffer.alloc(600000);
+  for(let i=0;i<bytes.length;i++)bytes[i]=(i*17+3)&255;
+  let served=0, inFlight=0, throttles=0;
+  const f=await fixture(t,(q,s,b)=>{
+    inFlight++;
+    // Allow first segment probe, then force rapid concurrent 429 burst while workers compete on remaining segments
+    if(served>=1 && (inFlight>1 || throttles<5)) {
+      throttles++;
+      setTimeout(()=>{inFlight--;s.writeHead(429,{'Retry-After':'0'});s.end();},2);
+      return;
+    }
+    served++;
+    const body=range(q,s,b);
+    setTimeout(()=>{inFlight--;s.end(body);},5);
+  },bytes);
+  f.job.connections=6;f.job.maxAttempts=6;f.job.retryDelay=1;
+  await download(f.job,f.fetch);
+  assert.ok(throttles>=5,`expected throttle burst, got ${throttles}`);
+  assert.deepEqual(await fs.readFile(path.join(f.cache,'fixture.zip')),bytes);
+  assert.equal(await fs.stat(f.part).then(()=>true,()=>false),false);
 });

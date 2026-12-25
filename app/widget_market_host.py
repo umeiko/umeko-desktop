@@ -7,7 +7,7 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
 
-from .widget_market import MarketCatalog, is_newer
+from .widget_market import MarketCatalog, OFFICIAL_SOURCE_ID, is_newer
 
 
 class MarketJobs(QObject):
@@ -36,12 +36,21 @@ class MarketJobs(QObject):
             item = self._owned(request, args['token'])
             manifest = item['package']['manifest']
             verified = item['package']['digestVerified']
-            digest = self._tr('已核对 GitHub 校验值', 'GitHub checksum verified') if verified else self._tr(
-                'GitHub 未提供校验值', 'GitHub provides no checksum')
+            source_kind = item['package'].get('sourceKind', 'official')
+            source_name = item['package'].get('sourceName') or 'umeko-desktop-widgets'
+            source_url = item['package'].get('sourceUrl', '')
+            commit = item['package'].get('commit', '')
+            if source_kind == 'git':
+                source_line = self._tr('来源：', 'Source: ') + source_name + (f' ({source_url})' if source_url else '')
+                digest = self._tr('Git 提交：', 'Git commit: ') + (commit[:12] if commit else '—')
+            else:
+                source_line = self._tr('来源：', 'Source: ') + source_name
+                digest = self._tr('已核对 GitHub 校验值', 'GitHub checksum verified') if verified else self._tr(
+                    'GitHub 未提供校验值', 'GitHub provides no checksum')
             permissions = ', '.join(manifest.get('permissions', [])) or self._tr('无', 'None')
             return {'title': self._tr('安装 Widget', 'Install Widget'), 'detail': '\n\n'.join((
                 manifest['name'] + ' · ' + manifest['version'],
-                self._tr('来源：', 'Source: ') + 'umeko-desktop-widgets',
+                source_line,
                 self._tr('权限：', 'Permissions: ') + permissions, digest,
                 self._tr('此 Widget 包含 Python 和 QML 代码，请只安装信任的来源。',
                          'This Widget contains Python and QML code. Install only sources you trust.')))}
@@ -79,16 +88,40 @@ class MarketJobs(QObject):
             self.host._reply(request, {'ok': True})
             self.m.importRequested.emit()
             return
+        if operation=='market.importGit':
+            self.host._reply(request, {'ok': True})
+            self.m.gitImportRequested.emit()
+            return
+        if operation=='market.sources':
+            self.host._reply(request, {'ok': True, 'result': {'sources': self.catalog.sources()}})
+            return
+        if operation=='market.removeSource':
+            sources = self.catalog.remove_source(args['id'])
+            self.host._reply(request, {'ok': True, 'result': {'removed': args['id'], 'sources': sources}})
+            return
         if operation=='market.browse':
+            source_id = args.get('sourceId') or OFFICIAL_SOURCE_ID
             url = 'https://github.com/umeiko/umeko-desktop-widgets'
+            def _https_browse_url(source_entry):
+                if not source_entry:
+                    raise ValueError('Widget repository source not found')
+                raw_url = str(source_entry.get('url') or source_entry.get('displayUrl') or '').split('#', 1)[0]
+                if not raw_url.startswith('https://') or '***@' in raw_url:
+                    raise ValueError(self._tr('自定义 SSH 仓库不支持直接打开网页。', 'Cannot open a browser link for an SSH repository.'))
+                return raw_url[:-4] if raw_url.endswith('.git') else raw_url
             if args['target']=='readme':
-                row = next((row for row in self.catalog._cache['rows'] if row['id']==args['id']), None)
+                row = self.catalog._find_row(args['id'], source_id if args.get('sourceId') else None)
                 if not row:
                     raise ValueError('Refresh the Widget list before opening its README')
-                readme = row.get('readme','README.md')
-                if not isinstance(readme,str) or not readme or '\\' in readme or ':' in readme or PurePosixPath(readme).is_absolute() or any(part in ('','..','.') for part in readme.split('/')):
-                    raise ValueError('The Widget README path is invalid')
-                url += '/blob/'+quote(row['tag'],safe='')+'/widgets/'+row['id']+'/'+quote(readme,safe='/')
+                if row.get('sourceKind') == 'git':
+                    url = _https_browse_url(self.catalog.get_source(row.get('sourceId', '')))
+                else:
+                    readme = row.get('readme','README.md')
+                    if not isinstance(readme,str) or not readme or '\\' in readme or ':' in readme or PurePosixPath(readme).is_absolute() or any(part in ('','..','.') for part in readme.split('/')):
+                        raise ValueError('The Widget README path is invalid')
+                    url += '/blob/'+quote(row['tag'],safe='')+'/widgets/'+row['id']+'/'+quote(readme,safe='/')
+            elif source_id != OFFICIAL_SOURCE_ID:
+                url = _https_browse_url(self.catalog.get_source(source_id))
             if not QDesktopServices.openUrl(QUrl(url)):
                 raise ValueError(self._tr('无法打开链接，请稍后重试。','Could not open the link. Please retry.'))
             self.host._reply(request, {'ok':True})
@@ -140,7 +173,15 @@ class MarketJobs(QObject):
         self.active = (name, request)
         def work():
             try:
-                result = self.catalog.refresh(force=args.get('force', False)) if operation == 'market.list' else self.catalog.prepare(args['id'])
+                if operation == 'market.list':
+                    source_id = args.get('sourceId') or None
+                    result = self.catalog.refresh(force=args.get('force', False), source_id=source_id) if source_id else self.catalog.refresh(force=args.get('force', False))
+                elif operation == 'market.addSource':
+                    source, discovered = self.catalog.add_source(args['url'], args.get('name', ''))
+                    result = {'source': self.catalog.public_source(source), 'count': len(discovered), 'sources': self.catalog.sources()}
+                else:
+                    source_id = args.get('sourceId') or None
+                    result = self.catalog.prepare(args['id'], source_id=source_id) if source_id else self.catalog.prepare(args['id'])
             except (ValueError, OSError) as error:
                 # Keep English failures useful even when an existing ZIP validator
                 # reports Chinese; preserve its original reason in Chinese UI.
@@ -148,11 +189,11 @@ class MarketJobs(QObject):
                     'digest': 'The asset digest is invalid or the SHA-256 does not match. Installation was refused.',
                     'identity': 'The ZIP manifest ID or version does not match its release asset name.',
                     'archive': 'The ZIP failed the existing import validation (manifest, paths or size).',
-                    'source': 'Only assets from the official Widget repository are allowed.',
+                    'source': 'Invalid or disallowed Widget repository source.',
                     'missing': 'The Widget is no longer in the cached catalog. Refresh the list.',
                     'rate-limit': 'GitHub is rate limiting requests. Retry later or import a local ZIP.',
                     'response': 'GitHub could not provide the asset. Retry or import a local ZIP.',
-                    'network': 'GitHub is unreachable. Retry or import a local ZIP.',
+                    'network': 'Repository source is unreachable. Retry or import a local ZIP.',
                 }
                 code = getattr(error, 'code', 'archive')
                 return {'marketError': self._tr(str(error), messages.get(code, messages['archive']))}
@@ -180,6 +221,8 @@ class MarketJobs(QObject):
                 self.prepared[token] = {'package': value, 'widget': request['widget'],
                                         'worker': request['worker'], 'session': request['session']['token']}
                 value = {'token': token, 'digestVerified': value['digestVerified']}
+            elif request['operation'] == 'market.addSource':
+                value = dict(value)
             else:
                 value = dict(value)
                 rows = []

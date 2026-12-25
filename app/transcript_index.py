@@ -14,6 +14,9 @@ import re
 import sqlite3
 import sys
 import threading
+import time
+import uuid
+import weakref
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -25,6 +28,8 @@ from .transcripts import content_text, content_thinking, present, compaction_vie
 
 SCHEMA = 12
 LARGE_FILE = 256 * 1024
+# Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
+SYNC_PREVIEW_MAX_BYTES = 16 * 1024
 PAGE_ROWS = 24
 GROUP_MESSAGES = 16
 GROUP_BYTES = 512 * 1024
@@ -34,6 +39,23 @@ CACHE_BYTES = 64 * 1024 * 1024
 # whole transcript is indexed.
 RECENT_MESSAGES = 60
 RECENT_BYTES = 256 * 1024
+RECENT_MAX_BYTES = 512 * 1024
+RECENT_MIN_MESSAGES = 12
+READONLY_BUSY_TIMEOUT_MS = 150
+FOREGROUND_LOCK_TIMEOUT_MS = 80
+WRITE_BUSY_TIMEOUT_MS = 2000
+
+_SCHEMA_SQL = '''
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE IF NOT EXISTS entries(num INTEGER PRIMARY KEY,id TEXT UNIQUE,parent TEXT,offset INTEGER,length INTEGER,kind TEXT,role TEXT,tool TEXT,omitted TEXT,eligible INTEGER,tools INTEGER,stop TEXT,error INTEGER,title TEXT);
+    CREATE INDEX IF NOT EXISTS entries_tool ON entries(tool);
+    CREATE TABLE IF NOT EXISTS branch(id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS native(pos INTEGER PRIMARY KEY,id TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS display(seq INTEGER PRIMARY KEY,first_native INTEGER,last_native INTEGER,role TEXT,hint REAL,body BLOB,logical TEXT,continuation INTEGER,last INTEGER);
+    CREATE INDEX IF NOT EXISTS display_logical ON display(logical);
+    CREATE TABLE IF NOT EXISTS questions(seq INTEGER PRIMARY KEY,row INTEGER,title TEXT);
+    CREATE INDEX IF NOT EXISTS questions_row ON questions(row);
+'''
 
 
 def _display_context(file):
@@ -248,12 +270,88 @@ class Database(sqlite3.Connection):
             self.close()
 
 
-def connect(path):
-    db = sqlite3.connect(str(path), timeout=15, factory=Database)
+def _is_locked_error(error):
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    text = str(error).lower()
+    return 'locked' in text or 'busy' in text
+
+
+def connect(path, *, readonly=False, timeout_ms=None):
+    if readonly and not Path(path).is_file():
+        raise sqlite3.OperationalError(f'database file does not exist: {path}')
+    ms = (READONLY_BUSY_TIMEOUT_MS if readonly else WRITE_BUSY_TIMEOUT_MS) if timeout_ms is None else max(0, int(timeout_ms))
+    db = sqlite3.connect(str(path), timeout=max(0.05, ms / 1000.0), factory=Database)
     db.row_factory = sqlite3.Row
-    db.execute('PRAGMA busy_timeout=15000')
+    db.execute(f'PRAGMA busy_timeout={ms}')
     db.execute('PRAGMA cache_size=-2048')
+    if readonly:
+        db.execute('PRAGMA query_only=ON')
     return db
+
+
+_default_connect = connect
+
+
+def _open_connection(path, *, readonly=False, timeout_ms=None):
+    if readonly and not Path(path).is_file():
+        raise sqlite3.OperationalError(f'database file does not exist: {path}')
+    if connect is _default_connect:
+        return _default_connect(path, readonly=readonly, timeout_ms=timeout_ms)
+    try:
+        return connect(path, readonly=readonly, timeout_ms=timeout_ms)
+    except TypeError as exc:
+        if 'unexpected keyword argument' not in str(exc) and 'positional argument' not in str(exc):
+            raise
+    db = connect(path)
+    ms = (READONLY_BUSY_TIMEOUT_MS if readonly else WRITE_BUSY_TIMEOUT_MS) if timeout_ms is None else max(0, int(timeout_ms))
+    try:
+        db.execute(f'PRAGMA busy_timeout={ms}')
+        if readonly:
+            db.execute('PRAGMA query_only=ON')
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _unlink_quiet(path):
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _acquire_lock(lock, cancelled, *, timings=None, timeout=None, fg_predicate=None, fg_timeout=None):
+    """Acquire a per-file lock with frequent cancellation checks and optional/dynamic deadline."""
+    started = time.monotonic()
+    deadline = None if timeout is None else started + max(0.0, float(timeout))
+    while True:
+        if cancelled():
+            raise Cancelled()
+        if deadline is None and fg_predicate is not None and fg_timeout is not None and fg_predicate():
+            deadline = time.monotonic() + max(0.0, float(fg_timeout))
+        step = 0.015
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                waited = (time.monotonic() - started) * 1000.0
+                if timings is not None:
+                    timings['lock_wait_ms'] = timings.get('lock_wait_ms', 0.0) + waited
+                    timings['contended'] = True
+                return False
+            step = min(step, remaining)
+        if lock.acquire(timeout=step):
+            waited = (time.monotonic() - started) * 1000.0
+            if timings is not None and waited > 1.0:
+                timings['lock_wait_ms'] = timings.get('lock_wait_ms', 0.0) + waited
+                timings['contended'] = True
+            return True
+
+
+def _add_timing(timings, key, delta_seconds):
+    if timings is not None:
+        timings[key] = timings.get(key, 0.0) + max(0.0, delta_seconds * 1000.0)
 
 
 @dataclass(frozen=True)
@@ -283,6 +381,13 @@ class Snapshot:
     prefix_revision: int = -1
     prefix_rows: int = 0
 
+    def __post_init__(self):
+        repo = self.repository
+        if repo is not None and isinstance(self.database, str) and '-fg-' in self.database:
+            track = getattr(repo, '_track_scratch', None)
+            if track is not None:
+                track(self, self.database)
+
     def matches_source(self):
         try:
             stat = Path(self.origin or self.source).stat()
@@ -300,7 +405,7 @@ class Snapshot:
         cached = {row:self.cached(row) for row in range(page * PAGE_ROWS, min(self.count, (page + 1) * PAGE_ROWS))}
         if all(value is not None for value in cached.values()):
             return cached
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('Transcript index has been refreshed')
             result = {}
@@ -319,7 +424,7 @@ class Snapshot:
             if not 0 <= row < len(self.row_metadata): return {}
             role, hint, continuation = self.row_metadata[row]
             return {'role':role, 'hint':hint, 'continuation':continuation}
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             value = db.execute('SELECT role,hint,continuation FROM display WHERE seq=?', (row + self.row_offset,)).fetchone()
             return dict(value) if value else {}
 
@@ -331,7 +436,7 @@ class Snapshot:
     def composer_messages(self, limit, *, users_only=False):
         """Return recent text in chronological order without loading the display cache."""
         start, end = self.row_offset, self.row_offset + self.count
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             db.execute('BEGIN')
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('Transcript index has been refreshed')
@@ -365,13 +470,13 @@ class Snapshot:
         return max(0, position - self.question_offset) if position >= 0 else 0
 
     def contains(self, entry_id):
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             return bool(db.execute('SELECT 1 FROM native WHERE id=?', (entry_id,)).fetchone())
 
     def covered_ids(self, identifiers):
         identifiers = [value for value in identifiers if value]
         result = set()
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             for start in range(0, len(identifiers), 500):
                 values = identifiers[start:start + 500]
                 result.update(row[0] for row in db.execute('SELECT id FROM native WHERE id IN (' + ','.join('?' for _ in values) + ')', values))
@@ -381,7 +486,7 @@ class Snapshot:
         """A view onto the last completed interval and its live successor."""
         from dataclasses import replace
         boundaries, seen = [], set()
-        with connect(self.database) as db:
+        with _open_connection(self.database, readonly=True) as db:
             receipts = db.execute("""SELECT d.seq,d.body FROM display d JOIN native n ON n.pos=d.first_native
                 JOIN entries e ON e.id=n.id WHERE e.tool LIKE 'umeko-compaction:%' ORDER BY d.seq DESC""")
             for item in receipts:
@@ -407,7 +512,7 @@ class Snapshot:
                        focus_row=max(0, self.count-start-1))
 
     def copy_text(self, row):
-        with connect(self.database) as db, Path(self.source).open('rb') as source:
+        with _open_connection(self.database, readonly=True) as db, Path(self.source).open('rb') as source:
             db.execute('BEGIN')
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('聊天内容已更新，请重新复制')
@@ -447,6 +552,28 @@ class TranscriptRepository:
         self.cache = WeightedLRU(cache_bytes)
         self._locks, self._lock = {}, threading.Lock()
         self._questions = OrderedDict()
+        self._live_scratches = {}
+        self._inflight_scratches = set()
+        self._cleanup_fg_scratches()
+
+    def _track_scratch(self, snapshot, db_path):
+        normalized = str(Path(db_path))
+        with self._lock:
+            self._live_scratches[normalized] = self._live_scratches.get(normalized, 0) + 1
+        weakref.finalize(snapshot, self._release_scratch, normalized)
+
+    def _release_scratch(self, db_path):
+        should_unlink = False
+        with self._lock:
+            remaining = self._live_scratches.get(db_path, 0) - 1
+            if remaining > 0:
+                self._live_scratches[db_path] = remaining
+            else:
+                self._live_scratches.pop(db_path, None)
+                should_unlink = db_path not in self._inflight_scratches
+        if should_unlink:
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                _unlink_quiet(db_path + suffix)
 
     def questions(self, database, revision):
         """Question rows and titles of one index revision, read in one query.
@@ -460,7 +587,7 @@ class TranscriptRepository:
             if value is not None:
                 self._questions.move_to_end(key)
                 return value
-        with connect(database) as db:
+        with _open_connection(database, readonly=True) as db:
             values = db.execute('SELECT row,title FROM questions ORDER BY seq').fetchall()
         value = ([row['row'] for row in values], [row['title'] for row in values])
         with self._lock:
@@ -476,18 +603,189 @@ class TranscriptRepository:
         except OSError:
             return False
 
-    def open(self, file, leaf=None, cancelled=lambda: False, focus=-1):
+    @staticmethod
+    def needs_async_open(file):
+        try:
+            return Path(file).stat().st_size > SYNC_PREVIEW_MAX_BYTES
+        except OSError:
+            return False
+
+    def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None):
+        """Return an existing Snapshot using only a single-transaction short-timeout read-only check."""
+        if not database.is_file():
+            return None
+        schema, _ = _display_context(origin or file)
+        t_io = time.monotonic()
+        try:
+            stat = file.stat()
+            signature = str(getattr(stat, 'st_ino', 0))
+            with _open_connection(database, readonly=True, timeout_ms=50) as db:
+                # Hold one read transaction across meta + display so both come from the same WAL snapshot.
+                db.execute('BEGIN')
+                meta = dict(db.execute('SELECT key,value FROM meta'))
+                offset = int(meta.get('offset', 0))
+                if (
+                    meta.get('schema') != schema
+                    or meta.get('identity') != signature
+                    or offset <= 0
+                    or offset != stat.st_size
+                    or meta.get('size') != str(stat.st_size)
+                    or meta.get('mtime') != str(stat.st_mtime_ns)
+                ):
+                    return None
+                leaf = target_leaf or meta.get('latest', '')
+                if meta.get('leaf') != leaf:
+                    return None
+                with file.open('rb') as source:
+                    source.seek(max(0, offset - 4096))
+                    if hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail'):
+                        return None
+                snapshot = self._snapshot_from_db(file, database, meta, 0, db)
+            _add_timing(timings, 'io_ms', time.monotonic() - t_io)
+            if timings is not None:
+                timings['size_bytes'] = stat.st_size
+                timings.setdefault('mode', 'cold_large_indexed' if stat.st_size >= LARGE_FILE else 'cold_small_async')
+            return snapshot
+        except (OSError, sqlite3.Error, ValueError):
+            return None
+
+    def _cleanup_fg_scratches(self, key=None, *, keep=None):
+        with self._lock:
+            protected = set(self._live_scratches) | set(self._inflight_scratches)
+        pattern = (key + '-fg-*') if key else '*-fg-*'
+        try:
+            for item in self.directory.glob(pattern):
+                if keep is not None and item.name.startswith(keep):
+                    continue
+                base = str(item)
+                for suffix in ('-wal', '-shm', '-journal'):
+                    if base.endswith(suffix):
+                        base = base[:-len(suffix)]
+                        break
+                if base in protected:
+                    continue
+                _unlink_quiet(item)
+        except OSError:
+            pass
+
+    def _build_foreground_fallback(
+        self,
+        file,
+        key,
+        leaf,
+        cancelled,
+        *,
+        pre_scan=None,
+        pre_py_scan=None,
+        timings=None,
+    ):
+        """Build an isolated lock-free snapshot when the canonical DB is write-locked."""
+        if timings is not None:
+            timings['contended'] = True
+            timings['mode'] = 'cold_lock_fallback'
+        nonce = uuid.uuid4().hex[:10]
+        stem = f'{key}-fg-{nonce}.sqlite'
+        scratch = self.directory / stem
+        scratch_str = str(scratch)
+        with self._lock:
+            self._inflight_scratches.add(scratch_str)
+        self._cleanup_fg_scratches(key, keep=stem)
+        try:
+            return self._build(
+                file, scratch, leaf, cancelled,
+                pre_scan=pre_scan, pre_py_scan=pre_py_scan,
+                origin=file, foreground=True, ephemeral=True, timings=timings,
+            )
+        except BaseException:
+            with self._lock:
+                self._inflight_scratches.discard(scratch_str)
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                _unlink_quiet(scratch_str + suffix)
+            raise
+        finally:
+            with self._lock:
+                self._inflight_scratches.discard(scratch_str)
+
+    def open(self, file, leaf=None, cancelled=lambda: False, focus=-1, *, foreground=False, timings=None):
         file = Path(file).resolve()
         key = hashlib.sha256(str(file).encode()).hexdigest()
         database = self.directory / (key + '.sqlite')
+        is_fg = foreground if callable(foreground) else (lambda: bool(foreground))
+        if is_fg():
+            if cancelled():
+                raise Cancelled()
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            if fast is not None:
+                try:
+                    if fast.count:
+                        target = min(fast.count - 1, focus) if focus >= 0 else fast.count - 1
+                        t_pg = time.monotonic()
+                        fast.page(target // PAGE_ROWS)
+                        _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
+                        from dataclasses import replace
+                        fast = replace(fast, focus_row=target)
+                    return fast
+                except StaleIndex:
+                    pass
         with self._lock:
             lock = self._locks.setdefault(key, threading.Lock())
-        with lock:
-            snapshot = self._build(file, database, leaf, cancelled)
+        fg_timeout = FOREGROUND_LOCK_TIMEOUT_MS / 1000.0
+        timeout = fg_timeout if is_fg() else None
+        acquired = _acquire_lock(
+            lock, cancelled, timings=timings, timeout=timeout,
+            fg_predicate=is_fg, fg_timeout=fg_timeout,
+        )
+        if acquired:
+            canonical_ok = False
+            scan_out = {}
+            try:
+                try:
+                    snapshot = self._build(
+                        file, database, leaf, cancelled,
+                        foreground=is_fg, timings=timings, scan_out=scan_out,
+                    )
+                    canonical_ok = True
+                except sqlite3.OperationalError as exc:
+                    if is_fg() and _is_locked_error(exc):
+                        snapshot = self._build_foreground_fallback(
+                            file, key, leaf, cancelled,
+                            pre_scan=scan_out.get('scan'),
+                            pre_py_scan=scan_out.get('py_scan'),
+                            timings=timings,
+                        )
+                    elif cancelled():
+                        raise Cancelled() from exc
+                    else:
+                        raise
+            finally:
+                lock.release()
+            if canonical_ok:
+                self._cleanup_fg_scratches(key)
+        else:
+            # Foreground could not take the per-file lock quickly (e.g. a background
+            # indexer has not finished unwinding). Bypass the locked canonical DB.
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            if fast is not None:
+                try:
+                    if fast.count:
+                        target = min(fast.count - 1, focus) if focus >= 0 else fast.count - 1
+                        t_pg = time.monotonic()
+                        fast.page(target // PAGE_ROWS)
+                        _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
+                        from dataclasses import replace
+                        fast = replace(fast, focus_row=target)
+                    return fast
+                except StaleIndex:
+                    fast = None
+            snapshot = self._build_foreground_fallback(file, key, leaf, cancelled, timings=timings)
+        if cancelled():
+            raise Cancelled()
         # Warm the requested page before handing the model to the UI thread.
         if snapshot.count:
             target = min(snapshot.count - 1, focus) if focus >= 0 else snapshot.count - 1
+            t_pg = time.monotonic()
             snapshot.page(target // PAGE_ROWS)
+            _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
             from dataclasses import replace
             snapshot = replace(snapshot, focus_row=target)
         return snapshot
@@ -500,14 +798,24 @@ class TranscriptRepository:
             return False
         try:
             stat = file.stat()
-            with connect(database) as db:
+            with _open_connection(database, readonly=True, timeout_ms=50) as db:
                 meta = dict(db.execute('SELECT key,value FROM meta'))
         except (OSError, sqlite3.Error):
             return False
         return (meta.get('schema') == _display_context(file)[0] and meta.get('identity') == str(getattr(stat, 'st_ino', 0))
                 and meta.get('size') == str(stat.st_size) and meta.get('mtime') == str(stat.st_mtime_ns))
 
-    def open_recent(self, file, cancelled=lambda: False, messages=RECENT_MESSAGES, chunk=RECENT_BYTES):
+    def open_recent(
+        self,
+        file,
+        cancelled=lambda: False,
+        messages=RECENT_MESSAGES,
+        chunk=RECENT_BYTES,
+        *,
+        max_bytes=None,
+        min_messages=RECENT_MIN_MESSAGES,
+        timings=None,
+    ):
         """The latest messages of a transcript, read from its end.
 
         The tail starts at a user message on the current branch, so its rows
@@ -517,6 +825,8 @@ class TranscriptRepository:
         file = Path(file).resolve()
         key = hashlib.sha256(str(file).encode()).hexdigest()
         stat = file.stat()
+        if timings is not None:
+            timings['size_bytes'] = stat.st_size
         recent = self.directory / (key + '-recent.jsonl')
         database = self.directory / (key + '-recent.sqlite')
         with self._lock:
@@ -524,17 +834,28 @@ class TranscriptRepository:
         from .transcript_worker import shared_worker
         worker = shared_worker()
         if worker is not None:
-            with lock:
+            _acquire_lock(lock, cancelled, timings=timings)
+            try:
+                t_io = time.monotonic()
                 tail_info = worker.scan_tail(
-                    str(file), messages=messages, chunk=chunk, write_to=str(recent), cancelled=cancelled
+                    str(file),
+                    messages=messages,
+                    chunk=chunk,
+                    write_to=str(recent),
+                    max_bytes=max_bytes,
+                    min_messages=min_messages if max_bytes is not None else None,
+                    cancelled=cancelled,
                 )
+                _add_timing(timings, 'io_ms', time.monotonic() - t_io)
                 if tail_info is not None:
                     if tail_info.get('full'):
                         return None
-                    for suffix in ('', '-wal', '-shm'):
-                        Path(str(database) + suffix).unlink(missing_ok=True)
+                    for suffix in ('', '-wal', '-shm', '-journal'):
+                        _unlink_quiet(str(database) + suffix)
                     snapshot = self._build(
-                        recent, database, None, cancelled, origin=file, pre_scan=tail_info.get('recent_scan')
+                        recent, database, None, cancelled,
+                        origin=file, pre_scan=tail_info.get('recent_scan'),
+                        foreground=True, ephemeral=True, timings=timings,
                     )
                     from dataclasses import replace
                     snapshot = replace(
@@ -543,9 +864,16 @@ class TranscriptRepository:
                         mtime_ns=int(tail_info.get('mtime_ns', stat.st_mtime_ns)),
                     )
                     if snapshot.count:
+                        t_pg = time.monotonic()
                         snapshot.page((snapshot.count - 1) // PAGE_ROWS)
+                        _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
                         snapshot = replace(snapshot, focus_row=snapshot.count - 1)
+                    if timings is not None:
+                        timings['mode'] = 'cold_large_partial'
                     return snapshot
+            finally:
+                lock.release()
+        t_tail = time.monotonic()
         with file.open('rb') as source:
             header = source.readline()
             start, size = None, stat.st_size
@@ -566,7 +894,7 @@ class TranscriptRepository:
                             entry = json.loads(line)
                         except ValueError:
                             entry = None
-                        if isinstance(entry, dict) and entry.get('id'):
+                        if isinstance(entry, dict) and isinstance(entry.get('id'), str) and entry['id']:
                             entries[entry['id']] = (at, entry)
                             latest = entry['id']
                     at += len(line)
@@ -576,24 +904,50 @@ class TranscriptRepository:
                     offset, entry = entries[current]
                     if entry.get('type') == 'message':
                         counted += 1
-                        if counted >= messages and (entry.get('message') or {}).get('role') == 'user':
+                        span = size - offset
+                        byte_capped = bool(
+                            max_bytes
+                            and (
+                                (counted >= min_messages and span >= max_bytes)
+                                or (counted >= 4 and span >= max_bytes * 2)
+                            )
+                        )
+                        raw_message = entry.get('message')
+                        is_user = isinstance(raw_message, dict) and raw_message.get('role') == 'user'
+                        if (counted >= messages or byte_capped) and is_user:
                             start = offset
                             break
                     current = entry.get('parentId')
-                chunk = min(size, chunk * 4)
-            with lock:
+                next_chunk = chunk * 4
+                if next_chunk >= size and chunk * 2 < size:
+                    next_chunk = chunk * 2
+                chunk = min(size, next_chunk)
+            _add_timing(timings, 'io_ms', time.monotonic() - t_tail)
+            _acquire_lock(lock, cancelled, timings=timings)
+            try:
+                t_slice = time.monotonic()
                 source.seek(start)
                 with recent.open('wb') as target:
                     target.write(header if header.endswith(b'\n') else header + b'\n')
                     target.write(source.read(size - start))
-                for suffix in ('', '-wal', '-shm'):
-                    Path(str(database) + suffix).unlink(missing_ok=True)
-                snapshot = self._build(recent, database, None, cancelled, origin=file)
+                for suffix in ('', '-wal', '-shm', '-journal'):
+                    _unlink_quiet(str(database) + suffix)
+                _add_timing(timings, 'io_ms', time.monotonic() - t_slice)
+                snapshot = self._build(
+                    recent, database, None, cancelled,
+                    origin=file, foreground=True, ephemeral=True, timings=timings,
+                )
+            finally:
+                lock.release()
         from dataclasses import replace
         snapshot = replace(snapshot, partial=True, origin=str(file), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
         if snapshot.count:
+            t_pg = time.monotonic()
             snapshot.page((snapshot.count - 1) // PAGE_ROWS)
+            _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
             snapshot = replace(snapshot, focus_row=snapshot.count - 1)
+        if timings is not None:
+            timings['mode'] = 'cold_large_partial'
         return snapshot
 
     @staticmethod
@@ -603,7 +957,7 @@ class TranscriptRepository:
         if start < 0:
             return False
         def rows(snapshot, first):
-            with connect(snapshot.database) as db:
+            with _open_connection(snapshot.database, readonly=True, timeout_ms=250) as db:
                 return [(row['body'], row['logical'], row['continuation'], row['last']) for row in db.execute(
                     'SELECT body,logical,continuation,last FROM display WHERE seq>=? ORDER BY seq', (first,))]
         try:
@@ -617,76 +971,228 @@ class TranscriptRepository:
         """Remove only derived data after its original session is deleted."""
         key = hashlib.sha256(str(Path(file).resolve()).encode()).hexdigest()
         database = self.directory / (key + '.sqlite')
+        fg_prefix = str(self.directory / (key + '-fg-'))
         with self._lock:
             lock = self._locks.setdefault(key, threading.Lock())
         with lock:
             self.cache.discard(str(database))
+            with self.cache.lock:
+                for ckey in [ckey for ckey in self.cache.items if ckey[0].startswith(fg_prefix)]:
+                    _, weight = self.cache.items.pop(ckey)
+                    self.cache.weight -= weight
+                    self.cache.pinned.discard(ckey)
             with self._lock:
-                for key in [key for key in self._questions if key[0] == str(database)]:
-                    del self._questions[key]
-            for suffix in ('', '-wal', '-shm', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm'):
-                Path(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix).unlink(missing_ok=True)
+                for qkey in [qkey for qkey in self._questions if qkey[0] == str(database) or qkey[0].startswith(fg_prefix)]:
+                    del self._questions[qkey]
+            for suffix in ('', '-wal', '-shm', '-journal', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm', '-recent.sqlite-journal'):
+                _unlink_quiet(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix)
+            self._cleanup_fg_scratches(key)
 
-    def _build(self, file, database, target_leaf, cancelled, *, pre_scan=None, origin=None):
+    def _scan_python(self, file, offset, meta, reset, stat, cancelled, timings=None):
+        """Scan JSONL entries into memory without holding a SQLite write lock."""
+        t0 = time.monotonic()
+        with file.open('rb') as source:
+            if offset and not reset:
+                source.seek(max(0, offset - 4096))
+                reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
+                if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
+                    reset = True
+            if reset:
+                offset = 0
+            source.seek(offset)
+            limit_bytes = stat.st_size
+            parsed = 0
+            latest = '' if reset else meta.get('latest', '')
+            cwd = str(file.parent) if reset else meta.get('cwd', str(file.parent))
+            rows, subagent_owners, compaction_events = [], set(), set()
+            while True:
+                if cancelled():
+                    raise Cancelled()
+                at = source.tell()
+                if at >= limit_bytes:
+                    break
+                line = source.readline()
+                if not line:
+                    break
+                if at + len(line) > limit_bytes:
+                    # Leave bytes appended after the pre-scan stat for the next open.
+                    source.seek(at)
+                    break
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    # Retry a partial append the next time the file changes.
+                    if not line.endswith(b'\n'):
+                        source.seek(at)
+                        break
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                parsed += 1
+                if entry.get('type') == 'session':
+                    raw_cwd = entry.get('cwd')
+                    if isinstance(raw_cwd, str) and raw_cwd:
+                        cwd = raw_cwd
+                elif isinstance(entry.get('id'), str) and entry['id']:
+                    raw_msg = entry.get('message')
+                    message = raw_msg if isinstance(raw_msg, dict) else {}
+                    content = message.get('content', '')
+                    raw_role = message.get('role', '')
+                    role = raw_role if isinstance(raw_role, str) else ''
+                    text, thinking = content_text(content), content_thinking(content)
+                    raw_stop = message.get('stopReason', '')
+                    stop_reason = raw_stop if isinstance(raw_stop, str) else ''
+                    raw_err = message.get('errorMessage', '')
+                    error_message = raw_err if isinstance(raw_err, str) else ('' if raw_err is None else str(raw_err))
+                    text = text or ('' if stop_reason == 'aborted' else error_message)
+                    wake = widget_message_view(entry)
+                    if wake:
+                        role, text = 'user', wake['text']
+                    receipt = compaction_view(entry)
+                    vision = automatic_vision_view(entry) or background_job_view(entry)
+                    if receipt:
+                        role, text = 'assistant', receipt['text']
+                    tools = any(isinstance(c, dict) and c.get('type') == 'toolCall' for c in content) if isinstance(content, list) else False
+                    if vision:
+                        role, tools = vision['role'], True
+                    title = ''
+                    if role == 'user':
+                        title, attachments = split_attachments(text)
+                        title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
+                    raw_data = entry.get('data')
+                    data = raw_data if isinstance(raw_data, dict) else {}
+                    raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
+                    tool = raw_tool if isinstance(raw_tool, str) else ''
+                    if receipt and data.get('version') == 2:
+                        tool = 'umeko-compaction:' + data['eventId']
+                        compaction_events.add(tool)
+                    if entry.get('customType') == 'umeko-subagent' and isinstance(data.get('ownerEntryId'), str) and data['ownerEntryId']:
+                        subagent_owners.add(data['ownerEntryId'])
+                    raw_omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
+                    omitted = raw_omitted if isinstance(raw_omitted, str) else ''
+                    raw_parent = entry.get('parentId')
+                    parent_id = raw_parent if isinstance(raw_parent, str) else None
+                    raw_kind = entry.get('type', '')
+                    entry_kind = 'operation' if vision else (raw_kind if isinstance(raw_kind, str) else '')
+                    rows.append((
+                        entry['id'], parent_id, at, len(line), entry_kind, role, tool, omitted,
+                        int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)),
+                        int(tools), stop_reason, int(bool(error_message)), title,
+                    ))
+                    latest = entry['id']
+            offset = source.tell()
+            source.seek(max(0, offset - 4096))
+            tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
+        _add_timing(timings, 'parse_ms', time.monotonic() - t0)
+        return {
+            'reset': reset,
+            'parsed': parsed,
+            'offset': offset,
+            'tail': tail,
+            'cwd': cwd,
+            'latest': latest,
+            'rows': rows,
+            'subagent_owners': subagent_owners,
+            'compaction_events': compaction_events,
+            'size': stat.st_size,
+            'mtime_ns': stat.st_mtime_ns,
+        }
+
+    def _build(
+        self,
+        file,
+        database,
+        target_leaf,
+        cancelled,
+        *,
+        pre_scan=None,
+        pre_py_scan=None,
+        origin=None,
+        foreground=False,
+        ephemeral=False,
+        timings=None,
+        scan_out=None,
+    ):
         schema, workspace = _display_context(origin or file)
-        db = connect(database)
+        if pre_scan is None and pre_py_scan is None and not ephemeral:
+            fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings)
+            if fast is not None:
+                return fast
+        # Inspect existing meta read-only so scanning happens BEFORE taking any SQLite write lock.
+        ro_meta = {}
+        if database.is_file() and not ephemeral:
+            try:
+                with _open_connection(database, readonly=True, timeout_ms=50) as ro_db:
+                    ro_meta = dict(ro_db.execute('SELECT key,value FROM meta'))
+            except sqlite3.Error:
+                ro_meta = {}
+        stat = file.stat()
+        if timings is not None and 'size_bytes' not in timings:
+            timings['size_bytes'] = stat.st_size
+        signature = str(getattr(stat, 'st_ino', 0))
+        ro_offset = int(ro_meta.get('offset', 0))
+        ro_reset = ro_meta.get('schema') != schema or ro_meta.get('identity') != signature or stat.st_size < ro_offset
+        from .transcript_worker import shared_worker
+        scan = pre_scan
+        py_scan = pre_py_scan
+        if scan is None and py_scan is None:
+            worker = shared_worker()
+            if worker is not None:
+                t_scan = time.monotonic()
+                expected_size = int(ro_meta['size']) if 'size' in ro_meta and not ro_reset else None
+                expected_mtime = int(ro_meta['mtime']) if 'mtime' in ro_meta and not ro_reset else None
+                scan = worker.scan_entries(
+                    str(file),
+                    offset=0 if ro_reset else ro_offset,
+                    tail_hash='' if ro_reset else ro_meta.get('tail', ''),
+                    expected_size=expected_size,
+                    expected_mtime_ns=expected_mtime,
+                    initial_cwd='' if ro_reset else ro_meta.get('cwd', str(file.parent)),
+                    initial_latest='' if ro_reset else ro_meta.get('latest', ''),
+                    cancelled=cancelled,
+                )
+                _add_timing(timings, 'parse_ms', time.monotonic() - t_scan)
+            if scan is None:
+                py_scan = self._scan_python(file, ro_offset, ro_meta, ro_reset, stat, cancelled, timings=timings)
+        # Preserve a completed full scan from offset 0 so lock fallback avoids re-scanning disk.
+        if scan_out is not None:
+            if scan is not None and (ro_reset or ro_offset == 0 or scan.get('reset')):
+                scan_out['scan'] = scan
+            elif py_scan is not None and (ro_reset or ro_offset == 0 or py_scan.get('reset')):
+                scan_out['py_scan'] = py_scan
+
+        if cancelled():
+            raise Cancelled()
+
+        fg_now = foreground() if callable(foreground) else bool(foreground)
+        write_timeout = FOREGROUND_LOCK_TIMEOUT_MS if fg_now else WRITE_BUSY_TIMEOUT_MS
+        db = _open_connection(database, readonly=False, timeout_ms=write_timeout)
         try:
-            db.execute('PRAGMA journal_mode=WAL')
-            db.executescript('''
-                CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
-                CREATE TABLE IF NOT EXISTS entries(num INTEGER PRIMARY KEY,id TEXT UNIQUE,parent TEXT,offset INTEGER,length INTEGER,kind TEXT,role TEXT,tool TEXT,omitted TEXT,eligible INTEGER,tools INTEGER,stop TEXT,error INTEGER,title TEXT);
-                CREATE INDEX IF NOT EXISTS entries_tool ON entries(tool);
-                CREATE TABLE IF NOT EXISTS branch(id TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS native(pos INTEGER PRIMARY KEY,id TEXT UNIQUE);
-                CREATE TABLE IF NOT EXISTS display(seq INTEGER PRIMARY KEY,first_native INTEGER,last_native INTEGER,role TEXT,hint REAL,body BLOB,logical TEXT,continuation INTEGER,last INTEGER);
-                CREATE INDEX IF NOT EXISTS display_logical ON display(logical);
-                CREATE TABLE IF NOT EXISTS questions(seq INTEGER PRIMARY KEY,row INTEGER,title TEXT);
-                CREATE INDEX IF NOT EXISTS questions_row ON questions(row);
-            ''')
+            if ephemeral:
+                db.execute('PRAGMA journal_mode=OFF')
+                db.execute('PRAGMA synchronous=OFF')
+                db.execute('PRAGMA temp_store=MEMORY')
+            else:
+                mode_row = db.execute('PRAGMA journal_mode').fetchone()
+                if not mode_row or str(mode_row[0]).lower() != 'wal':
+                    db.execute('PRAGMA journal_mode=WAL')
+                db.execute('PRAGMA synchronous=NORMAL')
+            has_meta = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+            if not has_meta:
+                db.executescript(_SCHEMA_SQL)
             meta = dict(db.execute('SELECT key,value FROM meta'))
             previous_revision = int(meta.get('revision', 0))
-            stat = file.stat()
-            signature = str(getattr(stat, 'st_ino', 0))
             offset = int(meta.get('offset', 0))
             reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
-            from .transcript_worker import shared_worker
-            # Fast path for an already up-to-date SQLite index: verify the 4KB tail
-            # locally (<0.1ms) without an IPC round-trip or waiting for worker startup.
-            fast_unchanged = False
-            if (
-                pre_scan is None
-                and not reset
-                and offset > 0
-                and offset == stat.st_size
-                and meta.get('size') == str(stat.st_size)
-                and meta.get('mtime') == str(stat.st_mtime_ns)
-            ):
-                with file.open('rb') as source:
-                    source.seek(max(0, offset - 4096))
-                    if hashlib.sha256(source.read(min(offset, 4096))).hexdigest() == meta.get('tail'):
-                        fast_unchanged = True
-            scan = pre_scan
-            if fast_unchanged:
-                parsed, latest, cwd, tail = 0, meta.get('latest', ''), meta.get('cwd', str(file.parent)), meta.get('tail', '')
-                subagent_owners, compaction_events = set(), set()
-            elif scan is None:
-                worker = shared_worker()
-                if worker is not None:
-                    expected_size = int(meta['size']) if 'size' in meta and not reset else None
-                    expected_mtime = int(meta['mtime']) if 'mtime' in meta and not reset else None
-                    scan = worker.scan_entries(
-                        str(file),
-                        offset=0 if reset else offset,
-                        tail_hash='' if reset else meta.get('tail', ''),
-                        expected_size=expected_size,
-                        expected_mtime_ns=expected_mtime,
-                        initial_cwd='' if reset else meta.get('cwd', str(file.parent)),
-                        initial_latest='' if reset else meta.get('latest', ''),
-                        cancelled=cancelled,
-                    )
-            if fast_unchanged:
-                pass
-            elif scan is not None:
+            # If on-disk meta diverged from our pre-write read-only snapshot, rescan cleanly.
+            if pre_scan is None and pre_py_scan is None and (meta.get('revision') != ro_meta.get('revision') or offset != ro_offset or reset != ro_reset):
+                stat = file.stat()
+                signature = str(getattr(stat, 'st_ino', 0))
+                reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
+                scan = None
+                py_scan = self._scan_python(file, offset, meta, reset, stat, cancelled, timings=timings)
+
+            if scan is not None:
                 if reset or scan.get('reset'):
                     reset = True
                     for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
@@ -712,93 +1218,31 @@ class TranscriptRepository:
                 tail = scan.get('tail', '')
                 subagent_owners = set(scan.get('subagent_owners', ()))
                 compaction_events = set(scan.get('compaction_events', ()))
+                persisted_size = int(scan.get('size', stat.st_size))
+                persisted_mtime = int(scan.get('mtime_ns', stat.st_mtime_ns))
             else:
-                with file.open('rb') as source:
-                    if offset and not reset:
-                        source.seek(max(0, offset - 4096))
-                        reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
-                        if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
-                            reset = True
-                    if reset:
-                        for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
-                            db.execute('DELETE FROM ' + table)
-                        meta, offset = {}, 0
-                    source.seek(offset)
-                    parsed, latest, cwd = 0, meta.get('latest', ''), meta.get('cwd', str(file.parent))
-                    subagent_owners, compaction_events = set(), set()
-                    while True:
-                        if cancelled():
-                            raise Cancelled()
-                        at = source.tell()
-                        line = source.readline()
-                        if not line:
-                            break
-                        try:
-                            entry = json.loads(line)
-                        except ValueError:
-                            # Retry a partial append the next time the file changes.
-                            if not line.endswith(b'\n'):
-                                source.seek(at)
-                                break
-                            continue
-                        if not isinstance(entry, dict):
-                            continue
-                        parsed += 1
-                        if entry.get('type') == 'session':
-                            raw_cwd = entry.get('cwd')
-                            if isinstance(raw_cwd, str) and raw_cwd:
-                                cwd = raw_cwd
-                        elif isinstance(entry.get('id'), str) and entry['id']:
-                            raw_msg = entry.get('message')
-                            message = raw_msg if isinstance(raw_msg, dict) else {}
-                            content = message.get('content', '')
-                            raw_role = message.get('role', '')
-                            role = raw_role if isinstance(raw_role, str) else ''
-                            text, thinking = content_text(content), content_thinking(content)
-                            raw_stop = message.get('stopReason', '')
-                            stop_reason = raw_stop if isinstance(raw_stop, str) else ''
-                            raw_err = message.get('errorMessage', '')
-                            error_message = raw_err if isinstance(raw_err, str) else ('' if raw_err is None else str(raw_err))
-                            text = text or ('' if stop_reason == 'aborted' else error_message)
-                            wake = widget_message_view(entry)
-                            if wake:
-                                role, text = 'user', wake['text']
-                            receipt = compaction_view(entry)
-                            vision = automatic_vision_view(entry) or background_job_view(entry)
-                            if receipt:
-                                role, text = 'assistant', receipt['text']
-                            tools = any(isinstance(c, dict) and c.get('type') == 'toolCall' for c in content) if isinstance(content, list) else False
-                            if vision:
-                                role, tools = vision['role'], True
-                            title = ''
-                            if role == 'user':
-                                title, attachments = split_attachments(text)
-                                title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
-                            raw_data = entry.get('data')
-                            data = raw_data if isinstance(raw_data, dict) else {}
-                            raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
-                            tool = raw_tool if isinstance(raw_tool, str) else ''
-                            if receipt and data.get('version') == 2:
-                                tool = 'umeko-compaction:' + data['eventId']
-                                compaction_events.add(tool)
-                            if entry.get('customType') == 'umeko-subagent' and isinstance(data.get('ownerEntryId'), str) and data['ownerEntryId']:
-                                subagent_owners.add(data['ownerEntryId'])
-                            raw_omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
-                            omitted = raw_omitted if isinstance(raw_omitted, str) else ''
-                            raw_parent = entry.get('parentId')
-                            parent_id = raw_parent if isinstance(raw_parent, str) else None
-                            raw_kind = entry.get('type', '')
-                            entry_kind = 'operation' if vision else (raw_kind if isinstance(raw_kind, str) else '')
-                            db.execute('INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                       (entry['id'], parent_id, at, len(line), entry_kind, role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), stop_reason, int(bool(error_message)), title))
-                            latest = entry['id']
-                    offset = source.tell()
-                    source.seek(max(0, offset - 4096))
-                    tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
-            stat = file.stat()
+                if reset or py_scan['reset']:
+                    reset = True
+                    for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
+                        db.execute('DELETE FROM ' + table)
+                    meta = {}
+                if py_scan['rows']:
+                    db.executemany(
+                        'INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        py_scan['rows'],
+                    )
+                parsed = py_scan['parsed']
+                latest = py_scan['latest']
+                cwd = py_scan['cwd']
+                offset = py_scan['offset']
+                tail = py_scan['tail']
+                subagent_owners = py_scan['subagent_owners']
+                compaction_events = py_scan['compaction_events']
+                persisted_size = int(py_scan.get('size', stat.st_size))
+                persisted_mtime = int(py_scan.get('mtime_ns', stat.st_mtime_ns))
             leaf = target_leaf or latest
             if meta and not parsed and meta.get('leaf') == leaf:
-                return self._snapshot(file, database, meta, 0)
+                return self._snapshot_from_db(file, database, meta, 0, db)
             old_leaf = meta.get('leaf')
             append = False
             if old_leaf and not reset:
@@ -861,7 +1305,9 @@ class TranscriptRepository:
             old_tail = db.execute('SELECT * FROM display WHERE seq>=? ORDER BY seq LIMIT 2', (stable_rows,)).fetchall() if append else ()
             db.execute('DELETE FROM display WHERE last_native>=?', (rebuild,))
             db.execute('DELETE FROM questions WHERE row >= (SELECT COUNT(*) FROM display)')
+            t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
+            _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
             for old in old_tail:
                 new_row = db.execute('SELECT * FROM display WHERE seq=?', (stable_rows,)).fetchone()
                 if new_row is None or tuple(old) != tuple(new_row):
@@ -870,24 +1316,34 @@ class TranscriptRepository:
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
-            values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': stat.st_size, 'mtime': stat.st_mtime_ns,
+            values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': persisted_size, 'mtime': persisted_mtime,
                       'tail': tail, 'latest': latest, 'leaf': leaf, 'cwd': cwd, 'count': count, 'native_count': native_count,
                       'question_count': question_count, 'revision': previous_revision + 1,
                       'prefix_revision': previous_revision if append else -1, 'prefix_rows': stable_rows}
             db.executemany('INSERT OR REPLACE INTO meta VALUES(?,?)', ((k, str(v)) for k, v in values.items()))
+            t_commit = time.monotonic()
             db.commit()
-            return self._snapshot(file, database, values, parsed)
+            _add_timing(timings, 'io_ms', time.monotonic() - t_commit)
+            if timings is not None and 'mode' not in timings:
+                timings['mode'] = 'cold_large_full' if persisted_size >= LARGE_FILE else 'cold_small_async'
+            return self._snapshot_from_db(file, database, values, parsed, db)
         except Exception:
-            db.rollback()
+            try:
+                db.rollback()
+            except sqlite3.Error:
+                pass
             raise
         finally:
             db.close()
 
-    def _snapshot(self, file, database, meta, parsed):
-        with connect(database) as db:
-            metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
+    def _snapshot_from_db(self, file, database, meta, parsed, db):
+        metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
+
+    def _snapshot(self, file, database, meta, parsed):
+        with _open_connection(database, readonly=True) as db:
+            return self._snapshot_from_db(file, database, meta, parsed, db)
 
     def _project(self, db, file, cwd, start, cancelled, workspace=None):
         # Indexed rows bypass ConversationState's live projection.

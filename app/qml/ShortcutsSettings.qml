@@ -259,6 +259,8 @@ Column {
             RowDivider {}
             ShortcutRow { title: "搜索会话"; keys: [root.modKey, "K"] }
             RowDivider {}
+            ShortcutRow { title: "重命名会话"; subtitle: "在当前会话页使用，也可双击顶部标题"; keys: ["F2"] }
+            RowDivider {}
             ShortcutRow { title: "展开 / 收起左侧栏"; keys: [root.modKey, "B"] }
             RowDivider {}
             ShortcutRow { title: "打开 / 关闭侧边聊天"; keys: [root.modKey, ";"] }

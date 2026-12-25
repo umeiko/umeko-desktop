@@ -43,7 +43,7 @@ def patch_files(value):
     return [item['path'] for item in value if isinstance(item, dict) and isinstance(item.get('path'), str)]
 
 
-def tool_view(tool_id, name, arguments, cwd, result=None):
+def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     result = result if isinstance(result, dict) else None
     details = result.get('details') if result is not None else None
@@ -62,11 +62,18 @@ def tool_view(tool_id, name, arguments, cwd, result=None):
         except (ValueError, KeyError):
             path, location = "", {}
     elif path:
-        try:
-            value = Path(path).expanduser()
-            path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
-        except (OSError, ValueError, RuntimeError):
-            path = ""
+        cache_key = (cwd, path)
+        cached = _path_cache.get(cache_key) if _path_cache is not None else None
+        if cached is not None:
+            path = cached
+        else:
+            try:
+                value = Path(path).expanduser()
+                path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
+            except (OSError, ValueError, RuntimeError):
+                path = ""
+            if _path_cache is not None:
+                _path_cache[cache_key] = path
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
@@ -265,6 +272,7 @@ def present(entries, cwd, active_compactions=()):
     """Project an already ordered branch or a bounded group and its tool results."""
     messages, tree = [], []
     call_rows, subagents, compactions = {}, [], {}
+    path_cache = {}
     previous_assistant = None
     valid_entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
     omissions = {
@@ -323,7 +331,7 @@ def present(entries, cwd, active_compactions=()):
                     raw_args = {**raw_args, "path": data["path"]}
                 result_text = data.get("result") if isinstance(data.get("result"), str) else ""
                 tool_id = data.get("id") if isinstance(data.get("id"), str) and data["id"] else entry["id"]
-                tool = tool_view(tool_id, data["name"], raw_args, cwd, {"isError": True, "content": [{"type": "text", "text": result_text}]})
+                tool = tool_view(tool_id, data["name"], raw_args, cwd, {"isError": True, "content": [{"type": "text", "text": result_text}]}, _path_cache=path_cache)
                 row = {"role": "assistant", "text": "", "error": False, "entryId": entry["id"],
                        "timestamp": data.get("timestamp") or entry.get("timestamp"), "tools": [tool]}
                 messages.append(row)
@@ -376,7 +384,7 @@ def present(entries, cwd, active_compactions=()):
                 row["tools"] = []
                 for call in calls:
                     call_rows[call["id"]] = row
-                    tool = tool_view(call["id"], call["name"], call.get("arguments", {}), cwd, results.get(call["id"]))
+                    tool = tool_view(call["id"], call["name"], call.get("arguments", {}), cwd, results.get(call["id"]), _path_cache=path_cache)
                     if tool["id"] not in results: tool["state"] = "interrupted"
                     if tool["name"] == "subagent" and (child_id := continuations.get(tool["id"])):
                         args = tool["arguments"]

@@ -88,6 +88,9 @@ var ITEMS = [
     { id: "composer-suggestions", title: "推荐后续提问", titleEn: "Follow-up suggestions", category: "常规", categoryEn: "General",
       keywords: "补全 联想 tab 建议 输入框",
       tab: 10, target: "desktopComposerSuggestions" },
+    { id: "auto-title", title: "自动生成会话标题", titleEn: "Auto-generate conversation titles", category: "常规", categoryEn: "General",
+      keywords: "标题 自动标题 会话名称 总结 重命名 title auto title summary rename",
+      tab: 10, target: "desktopAutoTitleEnabled" },
     { id: "show-voice-btn", title: "显示语音输入按钮", titleEn: "Show voice input button", category: "常规", categoryEn: "General",
       keywords: "麦克风 语音 按钮 输入框",
       tab: 10, target: "desktopShowVoiceInputButton" },
@@ -110,6 +113,9 @@ var ITEMS = [
     { id: "font-zoom-shortcuts", title: "字体缩放快捷键 (Ctrl+/Ctrl-/Ctrl+0)", titleEn: "Font zoom shortcuts", category: "快捷键设置", categoryEn: "Shortcuts",
       keywords: "字体 缩放 放大 缩小 重置 ctrl+ ctrl- cmd+ cmd- zoom font scale",
       tab: 12, target: "shortcutsResetFontScale" },
+    { id: "auto-resume-interrupted-tasks", title: "重新打开后自动续接中断的任务", titleEn: "Auto-resume interrupted tasks on reopen", category: "常规", categoryEn: "General",
+      keywords: "自动续接 恢复 中断 任务 重启 崩溃 更新 auto resume interrupted tasks restart crash",
+      tab: 10, target: "desktopAutoResumeInterruptedTasks" },
     { id: "login-umeko", title: "开机启动 Umeko", titleEn: "Launch Umeko at login", category: "常规", categoryEn: "General",
       keywords: "开机 自启 托盘 startup",
       tab: 10, target: "desktopLoginUmeko" },
@@ -185,7 +191,7 @@ var ITEMS = [
 
     // --- 插件 (Widgets) (tab 7) ---
     { id: "widgets-manager", title: "Widgets 插件管理与导入", titleEn: "Widgets & plugin manager", category: "插件 (Widgets)", categoryEn: "Plugins (Widgets)",
-      keywords: "插件 widget 导入 zip 导出 sdk 开关",
+      keywords: "插件 widget 导入 zip 导出 export sdk 开关 热重载 hot reload 自定义仓库 git market",
       tab: 7 },
 
     // --- 外观 (tab 5) ---
@@ -213,7 +219,7 @@ var ITEMS = [
 
     // --- 关于与更新 (tab 6) ---
     { id: "about-updates", title: "客户端版本、更新通道与检查更新", titleEn: "Version, channel & updates", category: "关于与更新", categoryEn: "About & Updates",
-      keywords: "版本 更新 预览版 preview release 检查更新 github",
+      keywords: "版本 更新 预览版 preview release 检查更新 github 自动下载 静默更新 自动删除安装包 重启更新 auto download delete package restart",
       tab: 6, target: "checkAppUpdatesButton" },
     { id: "native-diagnostics", title: "原生模块回退诊断", titleEn: "Native module diagnostics", category: "关于与更新", categoryEn: "About & Updates",
       keywords: "rust dll 回退 fallback 诊断 调试",

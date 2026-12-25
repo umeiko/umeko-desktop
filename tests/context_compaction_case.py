@@ -104,6 +104,7 @@ class ContextCompactionTests(unittest.TestCase):
         # Only the conversation under test should call the fixture provider.
         self.backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
         self.backend.store.data['desktop']['composerSuggestions'] = False
+        self.backend.store.data['desktop']['autoTitleEnabled'] = False
         self.model_resets = []
         self.backend.messageModel.modelReset.connect(lambda: self.model_resets.append(self.backend._view.key))
         self.adapter = FixtureProvider()
