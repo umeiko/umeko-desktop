@@ -7,30 +7,37 @@ QtObject {
     readonly property var style: backend.themeStyle || ({})
     readonly property var tokens: (style && style.tokens && typeof style.tokens === "object") ? style.tokens : ({})
     readonly property var variants: (style && style.variants && typeof style.variants === "object") ? style.variants : null
-    readonly property bool hasVariants: !!(variants && variants.light && variants.dark)
+    readonly property bool hasVariants: !!(variants && variants.light && variants.dark
+        && Object.keys(variants.light).length > 0 && Object.keys(variants.dark).length > 0)
     readonly property string activeVariant: {
         const v = style && style.activeVariant
-        return (v === "light" || v === "dark") && variants && variants[v] ? v : ""
+        return hasVariants && (v === "light" || v === "dark") ? v : ""
     }
     readonly property real radiusScale: {
+        if (tokens.radiusScale === undefined || tokens.radiusScale === null) return 1.0
         const raw = Number(tokens.radiusScale)
         return isFinite(raw) && raw > 0 ? Math.max(0.5, Math.min(1.6, raw)) : 1.0
     }
     readonly property int cardRadius: {
-        const raw = Number(tokens.cardRadius)
-        if (tokens.cardRadius !== undefined && isFinite(raw))
-            return Math.round(Math.max(4, Math.min(24, raw)))
+        if (tokens.cardRadius !== undefined && tokens.cardRadius !== null) {
+            const raw = Number(tokens.cardRadius)
+            if (isFinite(raw)) return Math.round(Math.max(4, Math.min(24, raw)))
+        }
         return Math.round(12 * radiusScale)
     }
     readonly property int controlRadius: {
-        const raw = Number(tokens.controlRadius)
-        if (tokens.controlRadius !== undefined && isFinite(raw))
-            return Math.round(Math.max(4, Math.min(20, raw)))
+        if (tokens.controlRadius !== undefined && tokens.controlRadius !== null) {
+            const raw = Number(tokens.controlRadius)
+            if (isFinite(raw)) return Math.round(Math.max(4, Math.min(20, raw)))
+        }
         return Math.round(8 * radiusScale)
     }
     readonly property real sidebarOpacity: {
-        const raw = Number(tokens.sidebarOpacity)
-        return tokens.sidebarOpacity !== undefined && isFinite(raw) ? Math.max(0.75, Math.min(1.0, raw)) : 1.0
+        if (tokens.sidebarOpacity !== undefined && tokens.sidebarOpacity !== null) {
+            const raw = Number(tokens.sidebarOpacity)
+            if (isFinite(raw)) return Math.max(0.75, Math.min(1.0, raw))
+        }
+        return 1.0
     }
     readonly property string surfaceStyle: {
         const v = tokens.surfaceStyle

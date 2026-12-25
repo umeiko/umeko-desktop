@@ -19,19 +19,19 @@ PidPopup {
     readonly property bool loading: !!marketState.loading
     readonly property string repoError: marketState.repoError || ""
 
-    property int _prevRepoCount: 0
+    property bool _wasBusy: false
 
     onOpened: {
-        _prevRepoCount = repositories.length
+        _wasBusy = false
         if (marketplace) marketplace.clearRepoError()
     }
 
-    onRepositoriesChanged: {
-        if (repositories.length > _prevRepoCount && !repoError) {
+    onBusyChanged: {
+        if (_wasBusy && !busy && !repoError) {
             repoNameInput.text = ""
             repoUrlInput.text = ""
         }
-        _prevRepoCount = repositories.length
+        _wasBusy = busy
     }
 
     contentItem: ColumnLayout {
@@ -93,7 +93,7 @@ PidPopup {
                         implicitHeight: rowInner.implicitHeight + 22
                         radius: Theme.radius(10)
                         color: modelData.enabled ? Theme.bg : Theme.surface
-                        border.color: modelData.enabled ? Theme.line : Theme.line
+                        border.color: Theme.line
                         opacity: modelData.enabled ? 1.0 : 0.72
 
                         RowLayout {
@@ -109,13 +109,13 @@ PidPopup {
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Text {
+                                        Layout.fillWidth: true
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.font(13, visible)
                                         font.weight: Font.DemiBold
                                         color: Theme.ink
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
-                                        Layout.maximumWidth: 210
                                         text: modelData.builtin ? (I18n.language === "en" && modelData.englishName ? modelData.englishName : I18n.t(modelData.name)) : modelData.name
                                     }
                                     Rectangle {
@@ -160,7 +160,7 @@ PidPopup {
                                     color: Theme.danger
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    text: modelData.lastError || ""
+                                    text: I18n.t(modelData.lastError || "")
                                 }
                             }
 

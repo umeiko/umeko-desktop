@@ -116,7 +116,6 @@ PidPopup {
         target: root.marketplace
         function onChanged() { root.recompute() }
     }
-    onMarketStateChanged: recompute()
     onModeFilterChanged: { recompute(); grid.positionViewAtBeginning() }
     onRepoFilterChanged: { recompute(); grid.positionViewAtBeginning() }
     onSearchQueryChanged: { recompute(); grid.positionViewAtBeginning() }
@@ -146,19 +145,23 @@ PidPopup {
         id: chipControl
         property bool active: false
         hoverEnabled: true
-        implicitHeight: 32
+        implicitHeight: Theme.control(32)
         leftPadding: 13
         rightPadding: 13
         font.family: Theme.fontFamily
         font.pixelSize: Theme.font(12, visible)
         font.weight: active ? Font.DemiBold : Font.Normal
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: text
+        Accessible.checked: active
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
-            radius: 16
+            radius: Math.round(chipControl.implicitHeight / 2)
             color: chipControl.active ? Theme.button
                  : chipControl.hovered ? Theme.hover
                  : Theme.bg
-            border.color: chipControl.active ? "transparent" : Theme.line
+            border.color: chipControl.visualFocus ? Theme.accent : (chipControl.active ? "transparent" : Theme.line)
+            border.width: chipControl.visualFocus ? 2 : 1
         }
         contentItem: Text {
             text: chipControl.text
@@ -439,7 +442,7 @@ PidPopup {
                 visible: root.filteredItems.length > 0
                 property int cols: width < 580 ? 2 : 3
                 cellWidth: Math.floor((width - 10) / cols)
-                cellHeight: 306
+                cellHeight: Math.round(306 + Math.max(0, Theme.fontScale - 1.0) * 140)
                 model: root.filteredItems
                 ScrollBar.vertical: ScrollBar {}
 
@@ -675,12 +678,26 @@ PidPopup {
                                 Layout.fillWidth: true
                                 spacing: 6
 
-                                ActivitySpinner {
-                                    running: cardSlot.busy
+                                RowLayout {
                                     visible: cardSlot.busy
-                                    color: Theme.accent
-                                    implicitWidth: 18
-                                    implicitHeight: 18
+                                    Layout.fillWidth: true
+                                    implicitHeight: Theme.control(30)
+                                    spacing: 6
+                                    ActivitySpinner {
+                                        running: cardSlot.busy
+                                        visible: cardSlot.busy
+                                        color: Theme.accent
+                                        implicitWidth: Theme.icon(16)
+                                        implicitHeight: Theme.icon(16)
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(11, visible)
+                                        color: Theme.muted
+                                        elide: Text.ElideRight
+                                        text: I18n.t("安装中…")
+                                    }
                                 }
 
                                 ActionButton {
@@ -689,7 +706,7 @@ PidPopup {
                                     visible: !cardSlot.modelData.installed && !cardSlot.busy
                                     text: I18n.t("安装并应用")
                                     primary: true
-                                    implicitHeight: 30
+                                    implicitHeight: Theme.control(30)
                                     enabled: !root.installingKey
                                     onClicked: if (root.marketplace) root.marketplace.installTheme(cardSlot.modelData.repoId, cardSlot.modelData.id)
                                 }
@@ -700,7 +717,7 @@ PidPopup {
                                     visible: !!cardSlot.modelData.installed && !!cardSlot.modelData.updateAvailable && !cardSlot.busy
                                     text: I18n.t("更新")
                                     primary: true
-                                    implicitHeight: 30
+                                    implicitHeight: Theme.control(30)
                                     enabled: !root.installingKey
                                     onClicked: if (root.marketplace) root.marketplace.installTheme(cardSlot.modelData.repoId, cardSlot.modelData.id)
                                 }
@@ -710,7 +727,7 @@ PidPopup {
                                     Layout.fillWidth: true
                                     visible: !!cardSlot.modelData.installed && !cardSlot.modelData.active && !cardSlot.modelData.updateAvailable && !cardSlot.busy
                                     text: I18n.t("应用")
-                                    implicitHeight: 30
+                                    implicitHeight: Theme.control(30)
                                     onClicked: if (root.marketplace) root.marketplace.applyTheme(cardSlot.modelData.customId)
                                 }
 
@@ -719,7 +736,7 @@ PidPopup {
                                     Layout.fillWidth: true
                                     radius: Theme.controlRadius
                                     color: Theme.accentBg
-                                    implicitHeight: 30
+                                    implicitHeight: Theme.control(30)
                                     Row {
                                         anchors.centerIn: parent
                                         spacing: 4
@@ -740,8 +757,8 @@ PidPopup {
                                     visible: !!cardSlot.modelData.installed && !cardSlot.busy
                                     glyph: "download"
                                     quiet: true
-                                    implicitWidth: 30
-                                    implicitHeight: 30
+                                    implicitWidth: Theme.control(30)
+                                    implicitHeight: Theme.control(30)
                                     hint: I18n.t("导出皮肤包")
                                     onClicked: root.startExport(cardSlot.modelData.customId)
                                 }
@@ -752,8 +769,8 @@ PidPopup {
                                     glyph: "trash"
                                     quiet: true
                                     destructive: true
-                                    implicitWidth: 30
-                                    implicitHeight: 30
+                                    implicitWidth: Theme.control(30)
+                                    implicitHeight: Theme.control(30)
                                     hint: I18n.t("卸载皮肤")
                                     onClicked: if (root.marketplace) root.marketplace.uninstallTheme(cardSlot.modelData.customId)
                                 }

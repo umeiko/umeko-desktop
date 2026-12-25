@@ -89,19 +89,19 @@ SectionCard {
             ActionButton {
                 objectName: "themeVariantLight"
                 text: I18n.t("浅色变体")
-                checkable: true
                 primary: !Theme.dark
-                checked: !Theme.dark
-                implicitHeight: 30
+                Accessible.role: Accessible.RadioButton
+                Accessible.checked: !Theme.dark
+                implicitHeight: Theme.control(30)
                 onClicked: backend.setThemeVariant("light")
             }
             ActionButton {
                 objectName: "themeVariantDark"
                 text: I18n.t("深色变体")
-                checkable: true
                 primary: Theme.dark
-                checked: Theme.dark
-                implicitHeight: 30
+                Accessible.role: Accessible.RadioButton
+                Accessible.checked: Theme.dark
+                implicitHeight: Theme.control(30)
                 onClicked: backend.setThemeVariant("dark")
             }
             Item { Layout.fillWidth: true }
@@ -143,7 +143,11 @@ SectionCard {
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 4
-                        Text { font.family: Theme.fontFamily; text: choice.modelData.name; textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true }
+                        Text {
+                            font.family: Theme.fontFamily
+                            text: I18n.language === "en" && choice.modelData.englishName ? choice.modelData.englishName : choice.modelData.name
+                            textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true
+                        }
                         Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: backend.config.theme === choice.modelData.id }
                         ActionButton {
                             objectName: "exportTheme_" + choice.modelData.id

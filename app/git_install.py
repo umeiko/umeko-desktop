@@ -386,13 +386,13 @@ def _environment(source_url: str, global_config: Path, template_dir: Path) -> di
     return env
 
 
-def _command(git: str, hooks: Path, args: list[str]) -> list[str]:
+def _command(git: str, hooks: Path, args: list[str], *, follow_redirects: bool = True) -> list[str]:
     config = [
         ("core.hooksPath", str(hooks)),
         ("core.fsmonitor", "false"),
         ("core.symlinks", "false"),
         ("protocol.allow", "never"),
-        ("http.followRedirects", "initial"),
+        ("http.followRedirects", "initial" if follow_redirects else "false"),
         ("credential.helper", ""),
         ("protocol.https.allow", "always"),
         ("protocol.ssh.allow", "always"),
@@ -516,14 +516,14 @@ def _close_process_pipes(process, reader):
 
 def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: Path,
              cancel, timeout: float, progress: Callable[[str], None],
-             progress_detail=None) -> str:
+             progress_detail=None, *, follow_redirects: bool = True) -> str:
     if _cancelled(cancel):
         raise GitInstallCancelled("Git 安装已取消。")
     streaming = bool(args and args[0] in {"fetch", "checkout"})
     command_args = list(args)
     if streaming and "--progress" not in command_args:
         command_args.insert(1, "--progress")
-    command = _command(git, hooks, command_args)
+    command = _command(git, hooks, command_args, follow_redirects=follow_redirects) if not follow_redirects else _command(git, hooks, command_args)
     # _environment strips inherited Git variables. Only the test transport
     # injects an SSH adapter after isolation.
     if env.get("GIT_SSH_COMMAND"):
@@ -828,7 +828,13 @@ def _validate_repo_relative_path(path: str, pattern: re.Pattern[str]) -> str:
     if not isinstance(path, str) or not pattern.fullmatch(path):
         raise ValueError("Invalid catalog path")
     parts = path.split("/")
-    if any(part in ("", ".", "..") or part.endswith((" ", ".")) or part.casefold() == ".git" for part in parts):
+    if any(
+        part in ("", ".", "..")
+        or part.endswith((" ", "."))
+        or part.casefold() == ".git"
+        or part.split(".", 1)[0].upper() in _RESERVED_NAMES
+        for part in parts
+    ):
         raise ValueError("Invalid catalog path")
     return path
 
@@ -868,6 +874,7 @@ def _fetch_sparse_repo_files(
     requests: dict[str, tuple[Path, int]],
     *,
     validator: Callable[[str], str],
+    follow_redirects: bool = True,
     cancel=None,
     progress: Optional[Callable[[str], None]] = None,
     progress_detail=None,
@@ -918,6 +925,7 @@ def _fetch_sparse_repo_files(
                 git, hooks,
                 ["fetch", "--depth", "1", "--filter=blob:none", "--no-tags", "--", parsed.url, wanted],
                 env, repo, cancel, deadline, progress, progress_detail,
+                follow_redirects=follow_redirects,
             )
         except GitInstallError:
             if _cancelled(cancel):
@@ -927,6 +935,7 @@ def _fetch_sparse_repo_files(
                 git, hooks,
                 ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
                 env, repo, cancel, deadline, progress, progress_detail,
+                follow_redirects=follow_redirects,
             )
         resolved = _run_git(
             git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
@@ -1009,9 +1018,10 @@ def fetch_theme_repo_files(
     parent: str | os.PathLike | None = None,
     timeout: float = 180,
 ) -> tuple[str, set[str]]:
-    """Fetch pure-data frontend theme-repo files via blobless sparse checkout."""
+    """Fetch pure-data frontend theme-repo files via blobless sparse checkout (no HTTP redirects)."""
     return _fetch_sparse_repo_files(
         source, requests, validator=_validate_theme_repo_path,
+        follow_redirects=False,
         cancel=cancel, progress=progress, progress_detail=progress_detail,
         parent=parent, timeout=timeout,
     )

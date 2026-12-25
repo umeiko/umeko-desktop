@@ -3303,14 +3303,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return custom["base"] == "dark"
         return theme_id == "dark"
 
+    def _has_paired_variants(self, row):
+        variants = row.get("variants") if (row and isinstance(row.get("variants"), dict)) else {}
+        return bool(variants.get("light") and variants.get("dark"))
+
     @Slot(str)
     def setTheme(self, value):
         custom = next((row for row in self.customThemes if row["id"] == value), None)
         if value not in BASES and not custom:
             return
-        variants = custom.get("variants") if (custom and isinstance(custom.get("variants"), dict)) else {}
-        variant = self.store.data.get("themeVariant", "")
-        if variant not in variants:
+        previous_theme = self.store.data.get("theme", "white")
+        # Reset variant when switching to a different theme so one skin's light/dark choice never leaks to another.
+        if value == previous_theme and self._has_paired_variants(custom):
+            variant = self.store.data.get("themeVariant", "")
+            if variant not in ("light", "dark"):
+                variant = ""
+        else:
             variant = ""
         self.store.data.update(
             theme=value,
@@ -3326,8 +3334,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if variant not in ("", "light", "dark"):
             return
         custom = next((row for row in self.customThemes if row["id"] == self.store.data.get("theme")), None)
-        variants = custom.get("variants") if (custom and isinstance(custom.get("variants"), dict)) else {}
-        if variant and variant not in variants:
+        if variant and not self._has_paired_variants(custom):
             return
         self.store.data.update(
             themeVariant=variant,
@@ -3399,13 +3406,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantMap', notify=changed)
     def themeStyle(self):
-        current = next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
+        selected = self.store.data.get('theme', 'white')
+        if not isinstance(selected, str) or not selected.startswith('custom:'):
+            return {}
+        raw_id = selected[len('custom:'):]
+        current = next((row for row in theme_library(self.store.data.get('themes')) if row['id'] == raw_id), None)
         if not current:
             return {}
-        style = dict(current)
-        variants = style.get('variants') if isinstance(style.get('variants'), dict) else {}
+        style = dict(current, id=selected)
+        has_pair = self._has_paired_variants(style)
+        style['hasVariants'] = has_pair
         preferred = self.store.data.get('themeVariant', '')
-        if preferred in ('light', 'dark') and preferred in variants:
+        if has_pair and preferred in ('light', 'dark'):
             style['activeVariant'] = preferred
         return style
 
@@ -3413,13 +3425,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         rows = theme_library(self.store.data.get('themes'))
         if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
             raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
-        variants = item.get('variants') if isinstance(item.get('variants'), dict) else {}
-        variant = self.store.data.get('themeVariant', '')
-        if variant not in variants:
+        target_id = 'custom:' + item['id']
+        # Only preserve themeVariant when updating the currently active theme and it still provides paired variants.
+        if self.store.data.get('theme') == target_id and self._has_paired_variants(item):
+            variant = self.store.data.get('themeVariant', '')
+            if variant not in ('light', 'dark'):
+                variant = ''
+        else:
             variant = ''
         dark = (variant == 'dark') if variant else (item['base'] == 'dark')
         return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
-                'theme': 'custom:' + item['id'], 'themeVariant': variant, 'dark': dark}
+                'theme': target_id, 'themeVariant': variant, 'dark': dark}
 
     def import_theme_package(self, path, completed):
         staged = {'preview': None, 'theme_id': '', 'has_wallpaper': False, 'wallpaper_config': None}
@@ -3443,8 +3459,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                             tid,
                             preview_source=preview[1] if preview is not None else None,
                             wallpaper_source=wp_source,
-                            wallpaper_config=staged.get('wallpaper_config'),
+                            wallpaper_config=staged.get('wallpaper_config') if wp_source is not None else None,
+                            replace=True,
                         )
+                        self._theme_marketplace.catalog.forget_installed(tid)
                     self.changed.emit()
                     self._theme_marketplace.sync_state()
                     self.toast.emit('主题和聊天背景已导入' if staged.get('has_wallpaper') else '主题包已导入并应用')
@@ -3471,12 +3489,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if path.suffix.lower() == '.zip':
                 self.import_theme_package(path, lambda error: None)
                 return True
-            self.store.data.update(self._theme_config(read_theme(path)))
+            item = read_theme(path)
+            self.store.data.update(self._theme_config(item))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous
             self.toast.emit('主题导入失败：' + str(error))
             return False
+        self._theme_marketplace.catalog.remove_theme_assets(item['id'])
+        self._theme_marketplace.catalog.forget_installed(item['id'])
         self.changed.emit()
         self._theme_marketplace.sync_state()
         self.toast.emit('主题已导入并应用')
@@ -3500,21 +3521,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 else:
                     raise ValueError('未找到要导出的自定义主题')
             assets = self._theme_marketplace.catalog.theme_asset_info(theme['id'])
-            wp_path = assets['wallpaperPath']
-            wp_cfg = assets['wallpaperConfig']
-            if wp_path is None and self.store.data.get('theme') == 'custom:' + theme['id']:
-                stored_wp = self.chatWallpaper._stored()
-                if stored_wp.get('asset'):
-                    cand = self.chatWallpaper._directory / stored_wp['asset']
-                    if cand.is_file():
-                        wp_path = cand
-                        wp_cfg = self.chatWallpaper.settings
             export_theme_package(
                 theme,
                 dest,
                 preview_path=assets['previewPath'],
-                wallpaper_path=wp_path,
-                wallpaper_config=wp_cfg,
+                wallpaper_path=assets['wallpaperPath'],
+                wallpaper_config=assets['wallpaperConfig'],
             )
         except (OSError, ValueError, RuntimeError) as error:
             self.toast.emit('主题导出失败：' + str(error))

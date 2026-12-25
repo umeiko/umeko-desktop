@@ -244,14 +244,25 @@ def prepare_theme_package(source, staging_root):
     return unpacked['wallpaper'], unpacked['wallpaper_config'], unpacked['theme']
 
 
+def _check_export_destination(dest: Path) -> None:
+    raw = str(dest)
+    if raw.startswith('\\\\') or dest.drive.startswith('\\\\'):
+        raise ValueError('导出路径不支持网络 UNC 路径')
+    if _is_link(dest):
+        raise ValueError('导出路径不能是符号链接')
+    # Reject symlinks/junctions on every existing ancestor BEFORE creating missing parents.
+    for ancestor in (dest.parent, *dest.parent.parents):
+        if _is_link(ancestor):
+            raise ValueError('导出目录不能包含符号链接')
+
+
 def export_theme_package(theme: dict, destination, *, preview_path: Path | None = None,
                          wallpaper_path: Path | None = None,
                          wallpaper_config: dict | None = None) -> Path:
     """Export a pure-data theme to ``.umeko-theme.json``/``.json`` or a shareable ``.zip`` package."""
     clean = normalize_theme(theme)
     dest = Path(destination)
-    if _is_link(dest):
-        raise ValueError('导出路径不能是符号链接')
+    _check_export_destination(dest)
     suffix = dest.suffix.lower()
     if suffix not in ('.json', '.zip'):
         raise ValueError('导出文件格式仅支持 .umeko-theme.json、.json 或 .zip')

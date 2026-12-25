@@ -51,6 +51,21 @@ QtObject {
         const assetError = text.match(/^(.+ \/ [A-Za-z ]+ \()(.*\))$/)
         if (assetError && Object.prototype.hasOwnProperty.call(English.strings, assetError[1]))
             return English.strings[assetError[1]] + assetError[2]
+        const themePrefix = text.match(/^(主题导入失败|主题导出失败|界面皮肤安装失败)：([\s\S]+)$/)
+        if (themePrefix) {
+            const label = ({
+                "主题导入失败": "Failed to import theme: ",
+                "主题导出失败": "Failed to export theme: ",
+                "界面皮肤安装失败": "Failed to install interface skin: ",
+            })[themePrefix[1]]
+            return label + t(themePrefix[2])
+        }
+        const themeInstalled = text.match(/^已安装并应用「([\s\S]+)」$/)
+        if (themeInstalled) return "Installed and applied \"" + t(themeInstalled[1]) + "\""
+        const themeRepoAdded = text.match(/^已接入皮肤仓库：([\s\S]+)$/)
+        if (themeRepoAdded) return "Added theme repository: " + t(themeRepoAdded[1])
+        const themeExported = text.match(/^主题已导出：([\s\S]+)$/)
+        if (themeExported) return "Theme exported: " + themeExported[1]
         const patterns = [
             [/^还缺这些文件：(.+)$/, "Still missing: $1"],
             [/^已压缩：(\d+) → (\d+) tokens$/, English.strings["已压缩：{before} → {after} tokens"].replace("{before}", "$1").replace("{after}", "$2")],
@@ -82,11 +97,6 @@ QtObject {
             [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
             [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
             [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
-            [/^已接入皮肤仓库：([\s\S]+)$/, "Added theme repository: $1"],
-            [/^已安装并应用「([\s\S]+)」$/, "Installed and applied \"$1\""],
-            [/^主题已导出：([\s\S]+)$/, "Theme exported: $1"],
-            [/^界面皮肤安装失败：([\s\S]+)$/, "Failed to install interface skin: $1"],
-            [/^主题导出失败：([\s\S]+)$/, "Failed to export theme: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

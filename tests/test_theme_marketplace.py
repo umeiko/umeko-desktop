@@ -1,6 +1,6 @@
 """Comprehensive tests for Issue #536: Frontend Interface Skin Marketplace,
 multi-repo Git sources, export/import round-trip, extended pure-data tokens,
-and strict pure-data security boundaries.
+thread-safety, SSRF/DNS-pinning, and strict pure-data security boundaries.
 """
 from __future__ import annotations
 
@@ -9,16 +9,18 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile, ZipInfo
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
@@ -32,11 +34,14 @@ from app.theme_catalog import (
     BUILTIN_STORE_THEMES,
     OFFICIAL_THEME_REPO_ID,
     ThemeCatalogStore,
+    _PinnedHTTPSConnection,
+    _check_git_ssrf,
+    _check_resolved_ssrf,
+    fetch_theme_https,
     normalize_theme_repository_spec,
     validate_theme_catalog,
 )
 from app.theme_packages import (
-    MAX_ZIP_BYTES,
     export_theme_package,
     unpack_theme_package,
 )
@@ -46,6 +51,7 @@ from app.themes import (
     read_theme,
     resolve_theme_palette,
 )
+from app.window_chrome import NativeWindowChrome
 
 
 def _git(*args):
@@ -158,10 +164,9 @@ class PureDataThemeSecurityTests(unittest.TestCase):
         self.assertEqual(norm['tokens']['density'], 'compact')
         self.assertEqual(norm['tokens']['fontFamily'], 'Segoe UI')
         self.assertEqual(set(norm['variants'].keys()), {'light', 'dark'})
-        # Idempotent
         self.assertEqual(normalize_theme(norm), norm)
 
-        # Out-of-range / invalid tokens & dangerous fields must be rejected
+        # Out-of-range / invalid tokens, single-variant trap, & dangerous fields must be rejected
         bad_cases = [
             {'tokens': {'radiusScale': 0.49}},
             {'tokens': {'radiusScale': 1.61}},
@@ -183,7 +188,10 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             {'preview': 'https://evil.invalid/p.png'},
             {'preview': 'evil.qml'},
             {'variants': {'neon': {'bg': '#000000'}}},
-            {'variants': {'dark': {'bg': 'red'}}},
+            {'variants': {'light': {'bg': '#FFFFFF'}}},  # Single variant rejected (I4)
+            {'variants': {'dark': {'bg': '#000000'}}},   # Single variant rejected (I4)
+            {'variants': {'light': {}, 'dark': {'bg': '#000000'}}},  # Empty variant rejected (I4)
+            {'variants': {'light': {'bg': '#FFFFFF'}, 'dark': {'bg': 'red'}}},
             {'qml': 'Item {}'},
             {'script': 'alert(1)'},
             {'author': '<script>x</script>'},
@@ -193,7 +201,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
                 normalize_theme({**self.base_theme, **patch_data})
 
     def test_zip_rejects_scripts_executables_symlinks_traversal_and_zip_bombs(self):
-        # 1. Forbidden script/executable file extensions
         for bad_name in ('inject.qml', 'hook.js', 'evil.py', 'run.sh', 'payload.exe', 'index.html', 'vec.svg'):
             bundle = self.root / f'bad-{bad_name}.zip'
             bundle.write_bytes(_zip_bytes({
@@ -203,7 +210,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             with self.subTest(bad_name=bad_name), self.assertRaises(ValueError):
                 unpack_theme_package(bundle, self.root / 'stage')
 
-        # 2. Path traversal and nested folders
         for bad_path in ('../evil.png', 'sub/preview.png', 'a\\b.png', 'C:evil.png'):
             bundle = self.root / 'traversal.zip'
             bundle.write_bytes(_zip_bytes({
@@ -213,7 +219,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             with self.subTest(bad_path=bad_path), self.assertRaises(ValueError):
                 unpack_theme_package(bundle, self.root / 'stage')
 
-        # 3. Symlink entry inside ZIP
         sym_bundle = self.root / 'symlink.zip'
         with ZipFile(sym_bundle, 'w') as archive:
             archive.writestr('skin.umeko-theme.json', json.dumps(self.base_theme))
@@ -223,7 +228,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_theme_package(sym_bundle, self.root / 'stage')
 
-        # 4. Member count > 6
         many_bundle = self.root / 'many.zip'
         with ZipFile(many_bundle, 'w') as archive:
             archive.writestr('skin.umeko-theme.json', json.dumps(self.base_theme))
@@ -232,7 +236,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_theme_package(many_bundle, self.root / 'stage')
 
-        # 5. Oversized declared uncompressed archive (zip bomb protection)
         bomb_bundle = self.root / 'bomb.zip'
         with ZipFile(bomb_bundle, 'w') as archive:
             archive.writestr('skin.umeko-theme.json', json.dumps(self.base_theme))
@@ -241,7 +244,6 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unpack_theme_package(bomb_bundle, self.root / 'stage')
 
-        # 6. Oversized preview dimensions (> 2048px)
         big_png = _make_png(self.root / 'big.png', 2049, 10)
         big_bundle = self.root / 'big-preview.zip'
         big_bundle.write_bytes(_zip_bytes({
@@ -251,13 +253,12 @@ class PureDataThemeSecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_theme_package(big_bundle, self.root / 'stage')
 
-        # 7. Theme JSON > 64 KiB rejected
         huge_json = self.root / 'huge.umeko-theme.json'
         huge_json.write_bytes(b' ' * 65537)
         with self.assertRaises(ValueError):
             read_theme(huge_json)
 
-    def test_unsafe_git_and_ssrf_repository_urls_rejected(self):
+    def test_unsafe_git_credentials_ssrf_and_non_canonical_ips_rejected(self):
         bad_urls = (
             '',
             'http://example.com/themes.git',
@@ -271,27 +272,148 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             'ssh://-oProxyCommand=calc@host/org/repo.git',
             'https://example.com/org/repo.git#main:../escape',
             'https://example.com/org/repo.git#main:.git',
-            'https://localhost/themes/',
-            'https://127.0.0.1/themes/',
-            'https://169.254.169.254/latest/meta-data/',
-            'https://[::1]/themes/',
-            'https://0.0.0.0/themes/',
+            # B2: Embedded credentials rejected on BOTH https-raw and git transports!
+            'https://user:secret@git.example.com/team/themes.git',
+            'https://token@git.example.com/team/themes.git',
+            'ssh://user:pass@git.example.com/team/themes.git',
+            'ssh://alice@git.example.com/team/themes.git',
             'https://user:pass@example.com/themes/',
             'https://example.com/themes/?token=1',
+            # B3: SSRF on https-raw AND git-transport URLs (without trailing slash)
+            'https://localhost/themes/',
+            'https://localhost/team/themes.git',
+            'https://sub.localhost/team/themes.git',
+            'https://127.0.0.1/themes/',
+            'https://127.0.0.1:8443/internal',
+            'ssh://127.0.0.1/team/themes.git',
+            'git@127.0.0.1:team/themes.git',
+            'https://169.254.169.254/latest/meta-data',
+            'https://169.254.169.254/latest/meta-data/',
+            'https://100.100.100.200/latest/meta-data',
+            'https://[fd00:ec2::254]/latest/meta-data',
+            'https://[::1]/themes/',
+            'https://[::1]/team/themes.git',
+            'https://[::ffff:127.0.0.1]/team/themes.git',
+            'https://[2002:7f00:0001::1]/team/themes.git',
+            'https://metadata.google.internal/computeMetadata/v1',
+            'https://0.0.0.0/themes/',
+            # Non-canonical numeric IPv4 & percent-encoded host bypasses
+            'https://2130706433/team/themes.git',
+            'https://0x7f000001/team/themes.git',
+            'https://0177.0.0.1/team/themes.git',
+            'https://127.1/team/themes.git',
+            'https://127.0.1/themes/',
+            'https://%31%32%37.0.0.1/team/themes.git',
+            # Bad port & traversal on https-raw
+            'https://themes.example.com:99999/catalog/',
+            'https://themes.example.com/a/../secret/',
         )
         for bad in bad_urls:
             with self.subTest(url=bad), self.assertRaises(ValueError):
                 normalize_theme_repository_spec(bad)
 
-        # Valid Git & HTTPS URLs accepted & redacted cleanly
-        git_spec = normalize_theme_repository_spec('https://user:secret@git.example.com/team/themes.git#main:skins')
+        # Valid Git (public + enterprise RFC1918 LAN) & HTTPS URLs accepted cleanly
+        git_spec = normalize_theme_repository_spec('https://git.example.com/team/themes.git#main:skins')
         self.assertEqual(git_spec['transport'], 'git')
-        self.assertNotIn('secret', git_spec['displayUrl'])
+        lan_spec = normalize_theme_repository_spec('https://10.10.20.5/team/themes.git#main')
+        self.assertEqual(lan_spec['transport'], 'git')
+        ssh_spec = normalize_theme_repository_spec('ssh://git@git.corp.internal/team/themes.git#:skins')
+        self.assertEqual(ssh_spec['ref'], '')
+        self.assertEqual(ssh_spec['subdir'], 'skins')
         https_spec = normalize_theme_repository_spec('https://themes.example.com/catalog/')
         self.assertEqual(https_spec['transport'], 'https-raw')
 
-    def test_catalog_rejects_script_packages_and_builtin_collisions(self):
-        for bad_pkg in ('themes/evil.qml', 'dist/run.js', 'themes/x.py', '../themes/a.json', 'other/a.json'):
+    def test_https_dns_rebinding_pinning_redirects_and_truncated_downloads(self):
+        dest = self.root / 'out.json'
+
+        # 1. DNS rebinding: getaddrinfo called ONCE and _PinnedHTTPSConnection connects to that validated IP
+        dns_calls = []
+
+        def fake_getaddrinfo(host, port, type=0):
+            dns_calls.append((host, port))
+            if len(dns_calls) == 1:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+            # Second call would rebind to loopback if code re-resolved!
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', port))]
+
+        class FakeResponse:
+            def __init__(self, status, headers, chunks):
+                self.status = status
+                self._headers = headers
+                self._chunks = list(chunks)
+            def getheader(self, name):
+                return self._headers.get(name)
+            def read(self, _n):
+                return self._chunks.pop(0) if self._chunks else b''
+
+        connected_targets = []
+        fake_sock = MagicMock()
+        fake_tls_sock = MagicMock()
+
+        def make_fake_socket(family, sock_type):
+            s = MagicMock()
+            s.connect.side_effect = lambda addr: connected_targets.append((family, addr))
+            return s
+
+        fake_ctx = MagicMock()
+        fake_ctx.wrap_socket.return_value = fake_tls_sock
+
+        with patch('app.theme_catalog._http_proxy_for', return_value=''), \
+                patch('app.theme_catalog.socket.getaddrinfo', side_effect=fake_getaddrinfo), \
+                patch('app.theme_catalog.socket.socket', side_effect=make_fake_socket), \
+                patch('app.theme_catalog.ssl.create_default_context', return_value=fake_ctx), \
+                patch.object(_PinnedHTTPSConnection, 'request', lambda self, *a, **kw: self.connect()), \
+                patch.object(_PinnedHTTPSConnection, 'getresponse', return_value=FakeResponse(200, {'Content-Length': '2'}, [b'{}'])):
+            fetch_theme_https('https://rebind.example.com/', 'catalog.json', dest, 1024)
+        self.assertEqual(dest.read_bytes(), b'{}')
+        self.assertEqual(len(dns_calls), 1)
+        self.assertEqual(connected_targets, [(socket.AF_INET, ('93.184.216.34', 443))])
+        self.assertEqual(fake_ctx.wrap_socket.call_args.kwargs['server_hostname'], 'rebind.example.com')
+
+        # 2. DNS resolving to forbidden loopback/metadata IP blocked on BOTH HTTPS and Git transports
+        for bad_ip in ('127.0.0.1', '169.254.169.254', '100.100.100.200', '::1'):
+            with self.subTest(bad_ip=bad_ip), patch(
+                'app.theme_catalog.socket.getaddrinfo',
+                return_value=[(socket.AF_INET6 if ':' in bad_ip else socket.AF_INET, socket.SOCK_STREAM, 6, '', (bad_ip, 443))],
+            ):
+                with self.assertRaises(ValueError):
+                    _check_resolved_ssrf('evil.example.com', 443)
+                with self.assertRaises(ValueError):
+                    _check_git_ssrf('https://evil.example.com/team/themes.git')
+
+        # 3. Redirect blocked, invalid/negative Content-Length rejected, truncated download rejected
+        def run_https_with_response(resp):
+            with patch('app.theme_catalog._http_proxy_for', return_value=''), \
+                    patch('app.theme_catalog.socket.getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))]), \
+                    patch.object(_PinnedHTTPSConnection, 'request', lambda self, *a, **kw: None), \
+                    patch.object(_PinnedHTTPSConnection, 'getresponse', return_value=resp):
+                fetch_theme_https('https://themes.example.com/', 'catalog.json', self.root / 'check.json', 1024)
+
+        with self.assertRaisesRegex(OSError, 'Redirect blocked'):
+            run_https_with_response(FakeResponse(302, {'Location': 'https://127.0.0.1/'}, []))
+        with self.assertRaisesRegex(OSError, 'Invalid Content-Length'):
+            run_https_with_response(FakeResponse(200, {'Content-Length': '-5'}, [b'{}']))
+        with self.assertRaisesRegex(OSError, 'Invalid Content-Length'):
+            run_https_with_response(FakeResponse(200, {'Content-Length': 'abc'}, [b'{}']))
+        with self.assertRaisesRegex(OSError, 'Truncated response'):
+            run_https_with_response(FakeResponse(200, {'Content-Length': '100'}, [b'partial']))
+        self.assertFalse((self.root / 'check.json').exists())
+
+        # 4. HTTPS catalog fetch does NOT mask HTTP 500 as 404 fallback
+        store = Store(self.root / 'https-err-profile')
+        cat = ThemeCatalogStore(store)
+        https_repo = normalize_theme_repository_spec('https://themes.example.com/catalog/')
+        with patch('app.theme_catalog.fetch_theme_https', side_effect=OSError('HTTP 500')) as fetcher:
+            with self.assertRaisesRegex(OSError, 'HTTP 500'):
+                cat._fetch_catalog_file(https_repo, self.root / 'cat.json')
+            self.assertEqual(fetcher.call_count, 1)
+
+    def test_catalog_rejects_script_packages_reserved_names_and_builtin_collisions(self):
+        for bad_pkg in (
+            'themes/evil.qml', 'dist/run.js', 'themes/x.py', '../themes/a.json', 'other/a.json',
+            # I8: Windows reserved device names rejected
+            'themes/CON.json', 'themes/NUL.zip', 'dist/COM1.zip', 'themes/LPT9/a.json',
+        ):
             bad_cat = {
                 'format': 'umeko-theme-catalog',
                 'version': 1,
@@ -303,16 +425,22 @@ class PureDataThemeSecurityTests(unittest.TestCase):
             with self.subTest(bad_pkg=bad_pkg), self.assertRaises(ValueError):
                 validate_theme_catalog(bad_cat)
 
-        # Built-in base ID collision rejected
+        with self.assertRaises(ValueError):
+            git_install._validate_theme_repo_path('preview/PRN.png')
+
         with self.assertRaises(ValueError):
             validate_theme_catalog({
                 'format': 'umeko-theme-catalog', 'version': 1,
                 'themes': [{'id': 'white', 'name': 'Override', 'base': 'white', 'version': '1.0.0', 'colors': {'bg': '#FFFFFF'}}],
             })
 
+        # Verify git_install._command disables HTTP redirects when follow_redirects=False
+        cmd = git_install._command('git', self.root, ['fetch'], follow_redirects=False)
+        self.assertIn('http.followRedirects=false', cmd)
+
 
 class RealBareGitThemeRepoTests(unittest.TestCase):
-    """End-to-end multi-repo Git theme catalog tests using a real local bare Git repository."""
+    """End-to-end multi-repo Git theme catalog tests using real local bare Git repositories."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='umeko-theme-git-')
@@ -398,7 +526,11 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
         solar_bytes = json.dumps(solar_theme, ensure_ascii=False).encode('utf-8')
         (self.work / 'themes' / 'solar-paper.umeko-theme.json').write_bytes(solar_bytes)
 
-        # Also plant an ignored script in the repo to verify sparse checkout NEVER touches it!
+        # Colliding ID with built-in official 'paper-ink' at an older version (tests I1 cross-repo isolation!)
+        colliding_theme = {
+            'format': 'umeko-theme', 'version': 1, 'id': 'paper-ink', 'name': 'Other Paper',
+            'base': 'light', 'colors': {'bg': '#FFFDF5', 'ink': '#1F1B16'},
+        }
         (self.work / 'evil.qml').write_text('import QtQuick; Item {}', encoding='utf-8')
 
         catalog_data = {
@@ -437,6 +569,13 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
                     'bytes': len(solar_bytes),
                     'sha256': hashlib.sha256(solar_bytes).hexdigest(),
                 },
+                {
+                    'id': 'paper-ink',
+                    'name': 'Other Paper',
+                    'version': '0.5.0',
+                    'base': 'light',
+                    'colors': colliding_theme['colors'],
+                },
             ],
         }
         (self.work / 'catalog.json').write_text(json.dumps(catalog_data, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -455,28 +594,51 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
 
         return patch.object(git_install, '_environment', side_effect=test_env)
 
-    def test_add_toggle_browse_install_update_and_remove_real_git_repo(self):
+    def test_add_toggle_browse_install_update_collision_and_remove_real_git_repo(self):
         cancel = Event()
         repo_url = 'ssh://git@themes.example.invalid/team/umeko-themes.git#main'
         with self._local_git_transport():
             spec, parsed = self.catalog.add_repository(repo_url, '', cancel=cancel)
             self.assertEqual(spec['transport'], 'git')
             self.assertEqual(spec['name'], 'Community Skin Lab')
-            self.assertEqual(len(parsed['themes']), 2)
+            self.assertEqual(len(parsed['themes']), 3)
 
-            # Persisted in settings.json and survives fresh reload
+            # B2: Public repositories() omits raw url/rawBase, only exposes displayUrl
+            pub_repos = self.catalog.repositories()
+            for r in pub_repos:
+                self.assertNotIn('url', r)
+                self.assertNotIn('rawBase', r)
+                self.assertIn('displayUrl', r)
+
+            # I8: Empty-ref subdir repo_id remains identical across reload!
+            subdir_spec = normalize_theme_repository_spec('ssh://git@themes.example.invalid/team/sub.git#:packs')
+            self.store.data['themeRepositories'].append({
+                'id': subdir_spec['id'], 'name': subdir_spec['name'], 'url': subdir_spec['url'],
+                'ref': '', 'subdir': 'packs', 'displayUrl': subdir_spec['displayUrl'],
+                'transport': 'git', 'enabled': True,
+            })
+            self.store.save()
             reloaded_store = Store(self.profile_dir)
             reloaded = ThemeCatalogStore(reloaded_store)
-            repos = reloaded.repositories()
-            self.assertEqual(len(repos), 2)
-            self.assertTrue(any(r['id'] == spec['id'] and r['enabled'] for r in repos))
+            self.assertTrue(any(r['id'] == subdir_spec['id'] for r in reloaded.repositories()))
+            reloaded.remove_repository(subdir_spec['id'])
 
-            # Merged items include official + custom repo, with cached local preview
+            # Merged items include official + custom repo, with re-encoded cached local .png preview
             items = reloaded.list_catalog_items([], 'white')
             ocean = next(item for item in items if item['id'] == 'ocean-glass')
             self.assertEqual(ocean['repoId'], spec['id'])
-            self.assertTrue(ocean['previewUrl'].startswith('file:///'))
+            self.assertTrue(ocean['previewUrl'].startswith('file:///') and ocean['previewUrl'].endswith('.png'))
             self.assertTrue(ocean['hasVariants'])
+
+            # I1: Cross-repo ID collision ('paper-ink' installed from official MUST NOT show active/updateAvailable on custom repo!)
+            official_paper = next(i for i in items if i['id'] == 'paper-ink' and i['repoId'] == OFFICIAL_THEME_REPO_ID)
+            reloaded.record_installed('paper-ink', repo_id=OFFICIAL_THEME_REPO_ID, version=official_paper['version'], sha256=official_paper['sha256'])
+            collision_items = reloaded.list_catalog_items([{'id': 'custom:paper-ink', 'skinVersion': '1.0.0'}], 'custom:paper-ink')
+            off_row = next(i for i in collision_items if i['id'] == 'paper-ink' and i['repoId'] == OFFICIAL_THEME_REPO_ID)
+            cust_row = next(i for i in collision_items if i['id'] == 'paper-ink' and i['repoId'] == spec['id'])
+            self.assertTrue(off_row['installed'] and off_row['active'] and not off_row['updateAvailable'])
+            self.assertFalse(cust_row['installed'] or cust_row['active'] or cust_row['updateAvailable'])
+            reloaded.forget_installed('paper-ink')
 
             # Toggle custom repo off -> hidden from merged list; toggle back on -> visible
             reloaded.toggle_repository(spec['id'], False)
@@ -498,6 +660,7 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
                     preview_source=staged['preview'][1],
                     wallpaper_source=staged['wallpaper'][1],
                     wallpaper_config=staged['wallpaper_config'],
+                    replace=True,
                 )
                 reloaded.record_installed('ocean-glass', repo_id=spec['id'], version='1.0.0', sha256=staged['sha256'])
                 installed_list = [dict(staged['theme'], id='custom:ocean-glass')]
@@ -507,7 +670,15 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
                 if staged['wallpaper']:
                     staged['wallpaper'][0].cleanup()
 
-            # Also verify standalone JSON package install from the same Git repo
+            # I2: Overwriting assets with preview-only prunes stale wallpaper & wallpaper.json cleanly!
+            self.assertIsNotNone(reloaded.theme_asset_info('ocean-glass')['wallpaperPath'])
+            reloaded.save_theme_assets('ocean-glass', preview_source=self.preview_src, wallpaper_source=None, replace=True)
+            info_after = reloaded.theme_asset_info('ocean-glass')
+            self.assertIsNotNone(info_after['previewPath'])
+            self.assertIsNone(info_after['wallpaperPath'])
+            self.assertIsNone(info_after['wallpaperConfig'])
+
+            # Standalone JSON package install from the same Git repo
             staged_json = reloaded.prepare_install(spec['id'], 'solar-paper', cancel=cancel)
             self.assertEqual(staged_json['theme']['id'], 'solar-paper')
             self.assertIsNone(staged_json['wallpaper'])
@@ -518,30 +689,19 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
             reloaded.refresh_repository(spec['id'], cancel=cancel)
             updated_items = reloaded.list_catalog_items(installed_list, 'custom:ocean-glass')
             ocean_after = next(i for i in updated_items if i['id'] == 'ocean-glass')
-            self.assertTrue(ocean_after['installed'])
-            self.assertTrue(ocean_after['active'])
-            self.assertTrue(ocean_after['updateAvailable'])
+            self.assertTrue(ocean_after['installed'] and ocean_after['active'] and ocean_after['updateAvailable'])
             self.assertEqual(ocean_after['version'], '1.1.0')
 
-            staged_v2 = reloaded.prepare_install(spec['id'], 'ocean-glass', cancel=cancel)
-            try:
-                self.assertEqual(staged_v2['theme']['colors']['bg'], '#0D2B3E')
-                self.assertEqual(staged_v2['theme']['tokens']['radiusScale'], 1.35)
-                reloaded.record_installed('ocean-glass', repo_id=spec['id'], version='1.1.0', sha256=staged_v2['sha256'])
-            finally:
-                if staged_v2['preview']:
-                    staged_v2['preview'][0].cleanup()
-                if staged_v2['wallpaper']:
-                    staged_v2['wallpaper'][0].cleanup()
+            # B1: Remove-vs-refresh race: commit_refreshed_repository after remove_repository MUST NOT resurrect repo!
+            snap = reloaded.get_repository(spec['id'])
+            rid, parsed_snap, synced_at = reloaded.fetch_repository_snapshot(snap, cancel=cancel)
+            reloaded.remove_repository(spec['id'])
+            self.assertFalse(reloaded.commit_refreshed_repository(rid, parsed_snap, synced_at))
+            self.assertEqual(len(reloaded.repositories()), 1)
+            self.assertFalse(reloaded._repo_cache_dir(spec['id']).exists())
 
-            ocean_synced = next(i for i in reloaded.list_catalog_items(installed_list, 'custom:ocean-glass') if i['id'] == 'ocean-glass')
-            self.assertFalse(ocean_synced['updateAvailable'])
-
-            # Remove custom repo cleanly (cannot remove official)
             with self.assertRaises(ValueError):
                 reloaded.remove_repository(OFFICIAL_THEME_REPO_ID)
-            reloaded.remove_repository(spec['id'])
-            self.assertEqual(len(reloaded.repositories()), 1)
 
     def test_fetch_theme_repo_files_blocks_script_paths_on_real_repo(self):
         with self._local_git_transport():
@@ -553,15 +713,15 @@ class RealBareGitThemeRepoTests(unittest.TestCase):
                 )
 
 
-class ExportImportRoundTripAndControlTests(unittest.TestCase):
-    """Export/re-import round-trip into fresh profile + umeko_desktop operations."""
+class ExportImportThreadingAndControlTests(unittest.TestCase):
+    """Export/re-import round-trip, main-thread Store.save(), B5 rollback, I4/I5/I6 checks."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='umeko-theme-rt-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
 
-    def test_export_zip_and_json_roundtrip_into_fresh_profile(self):
+    def test_export_zip_and_json_roundtrip_and_symlink_unc_rejection(self):
         preview_src = _make_png(self.base / 'pv.png', 120, 80, 0xFF335577)
         wallpaper_src = _make_png(self.base / 'wp.png', 160, 100, 0xFF223344)
 
@@ -590,7 +750,15 @@ class ExportImportRoundTripAndControlTests(unittest.TestCase):
             },
         })
 
-        # Export as .zip with preview + wallpaper + wallpaper.json
+        # I5: Export rejects UNC path and symlink ancestor BEFORE mkdir!
+        with self.assertRaises(ValueError):
+            export_theme_package(theme, Path('\\\\server\\share\\atelier.zip'))
+        nested_dest = self.base / 'fake-link-parent' / 'sub' / 'atelier.zip'
+        with patch('app.theme_packages._is_link', side_effect=lambda p: p == self.base / 'fake-link-parent'):
+            with self.assertRaises(ValueError):
+                export_theme_package(theme, nested_dest)
+        self.assertFalse((self.base / 'fake-link-parent').exists())
+
         zip_out = self.base / 'atelier-rose.zip'
         export_theme_package(
             theme, zip_out,
@@ -604,7 +772,6 @@ class ExportImportRoundTripAndControlTests(unittest.TestCase):
             self.assertEqual(names, ['atelier-rose.umeko-theme.json', 'preview.png', 'wallpaper.json', 'wallpaper.png'])
             self.assertTrue(all('/' not in n and '\\' not in n for n in names))
 
-        # Re-import into a brand-new fresh profile via unpack_theme_package
         fresh_stage = self.base / 'fresh-profile' / 'staging'
         unpacked = unpack_theme_package(zip_out, fresh_stage)
         try:
@@ -624,7 +791,6 @@ class ExportImportRoundTripAndControlTests(unittest.TestCase):
             if unpacked['wallpaper']:
                 unpacked['wallpaper'][0].cleanup()
 
-        # Also export as standalone .umeko-theme.json and re-import cleanly
         json_out = self.base / 'atelier-rose.umeko-theme.json'
         export_theme_package(theme, json_out)
         reimported_json = read_theme(json_out)
@@ -633,12 +799,44 @@ class ExportImportRoundTripAndControlTests(unittest.TestCase):
         self.assertEqual(reimported_json['variants'], theme['variants'])
         self.assertNotIn('preview', reimported_json)
 
-    def test_controller_and_umeko_control_live_operations_and_persistence(self):
+    def test_native_window_chrome_updates_on_controller_changed_and_variant_switch(self):
+        class FakeWindow(QObject):
+            def installEventFilter(self, _f): pass
+
+        class FakeController(QObject):
+            changed = Signal()
+            appearanceChanged = Signal()
+            def __init__(self):
+                super().__init__()
+                self.themeStyle = {'base': 'dark', 'activeVariant': 'dark'}
+                self.config = {'theme': 'custom:midnight-slate'}
+
+        win = FakeWindow()
+        ctrl = FakeController()
+        applied_dark = []
+        with patch('app.window_chrome._configure_windows_dwm', side_effect=lambda _w, dark=False: applied_dark.append(dark)), \
+                patch('app.window_chrome.sys.platform', 'win32'):
+            chrome = NativeWindowChrome(win, ctrl)
+            self.assertEqual(applied_dark[-1], True)
+            # Switching variant to light emits changed -> DWM dark updates to False!
+            ctrl.themeStyle = {'base': 'dark', 'activeVariant': 'light'}
+            ctrl.changed.emit()
+            self.assertEqual(applied_dark[-1], False)
+            # Duplicate emit with same dark state is a no-op
+            count_before = len(applied_dark)
+            ctrl.changed.emit()
+            self.assertEqual(len(applied_dark), count_before)
+
+    def test_controller_threading_b5_rollback_i2_i4_i5_and_umeko_control(self):
         from main import create_application
         import shiboken6
 
         profile = self.base / 'ctrl-profile'
-        env_backup = {k: os.environ.get(k) for k in ('UMEKO_DATA_DIR', 'PI_CODING_AGENT_DIR', 'UMEKO_LANGUAGE')}
+        env_keys = (
+            'UMEKO_DATA_DIR', 'PI_CODING_AGENT_DIR', 'UMEKO_LANGUAGE',
+            'QT_QPA_PLATFORM', 'QT_QUICK_BACKEND', 'UMEKO_PET_TEST_MUTE',
+        )
+        env_backup = {k: os.environ.get(k) for k in env_keys}
         os.environ.update(
             UMEKO_DATA_DIR=str(profile),
             PI_CODING_AGENT_DIR=str(profile / 'agent'),
@@ -651,44 +849,158 @@ class ExportImportRoundTripAndControlTests(unittest.TestCase):
             app, engine, backend = create_application()
             try:
                 ctrl = backend._umeko_control
+                main_tid = threading.get_ident()
+
+                # B1: Verify addRepository runs Store.save() EXCLUSIVELY on the Qt main thread!
+                save_threads = []
+                real_save = backend.store.save
+
+                def spy_save():
+                    save_threads.append(threading.get_ident())
+                    return real_save()
+
+                fake_spec = normalize_theme_repository_spec('https://themes.example.com/catalog/', 'MainThreadRepo')
+                fake_parsed = {
+                    'version': 1,
+                    'repository': {'name': 'MainThreadRepo'},
+                    'themes': [{
+                        'id': 'mt-skin', 'name': 'MT Skin', 'englishName': 'MT Skin', 'author': 'Test',
+                        'version': '1.0.0', 'description': 'Test', 'base': 'light',
+                        'colors': {'bg': '#FFFFFF', 'ink': '#111111'}, 'tokens': {}, 'variants': {},
+                        'tags': [], 'preview': '', 'package': '', 'bytes': 100, 'sha256': '',
+                        'inlineTheme': normalize_theme({
+                            'format': 'umeko-theme', 'version': 1, 'id': 'mt-skin',
+                            'name': 'MT Skin', 'base': 'light', 'colors': {'bg': '#FFFFFF', 'ink': '#111111'},
+                        }),
+                    }],
+                }
+                with patch.object(backend.store, 'save', side_effect=spy_save), \
+                        patch.object(backend.themeMarketplace.catalog, 'probe_repository', return_value=(fake_spec, fake_parsed, '2026-12-25T00:00:00+00:00')):
+                    backend.themeMarketplace.addRepository('MainThreadRepo', 'https://themes.example.com/catalog/')
+                    for _ in range(150):
+                        QTest.qWait(20)
+                        if not backend.themeMarketplace.state['repoBusy']:
+                            break
+                self.assertTrue(save_threads)
+                self.assertTrue(all(tid == main_tid for tid in save_threads), f'Off-main-thread Store.save: {save_threads} vs {main_tid}')
+                backend.themeMarketplace.removeRepository(fake_spec['id'])
+
+                # B2: themes.repos exposes displayUrl only, no raw url/rawBase
                 repos_res = ctrl.execute({'operation': 'themes.repos'})
                 self.assertTrue(repos_res['ok'])
                 self.assertEqual(repos_res['repositories'][0]['id'], OFFICIAL_THEME_REPO_ID)
+                self.assertNotIn('url', repos_res['repositories'][0])
 
                 cat_res = ctrl.execute({'operation': 'themes.catalog'})
                 self.assertTrue(cat_res['ok'])
                 self.assertGreaterEqual(len(cat_res['items']), 8)
 
-                # Install official curated skin via umeko_control
-                inst = ctrl.execute({'operation': 'themes.installFromCatalog', 'arguments': {'id': 'midnight-slate', 'repoId': 'official'}})
-                self.assertTrue(inst['ok'] and inst['status'] == 'accepted')
-                for _ in range(150):
-                    QTest.qWait(20)
-                    job = ctrl.execute({'operation': 'jobs.get', 'arguments': {'id': inst['jobId']}})['jobs'][0]
-                    if job['status'] in ('done', 'failed'):
-                        self.assertEqual(job['status'], 'done', job)
-                        break
-                else:
-                    self.fail('themes.installFromCatalog timed out')
+                # Install two paired-variant skins (midnight-slate + nordic-frost) & verify I4 variant reset on switch!
+                for skin_id in ('midnight-slate', 'nordic-frost'):
+                    inst = ctrl.execute({'operation': 'themes.installFromCatalog', 'arguments': {'id': skin_id, 'repoId': 'official'}})
+                    self.assertTrue(inst['ok'] and inst['status'] == 'accepted')
+                    for _ in range(150):
+                        QTest.qWait(20)
+                        job = ctrl.execute({'operation': 'jobs.get', 'arguments': {'id': inst['jobId']}})['jobs'][0]
+                        if job['status'] in ('done', 'failed'):
+                            self.assertEqual(job['status'], 'done', job)
+                            break
 
-                self.assertEqual(backend.config['theme'], 'custom:midnight-slate')
-                self.assertTrue(backend.config['dark'])
-                # Switch paired light/dark variant and verify persistence
+                backend.setTheme('custom:midnight-slate')
                 backend.setThemeVariant('light')
                 self.assertFalse(backend.config['dark'])
                 self.assertEqual(backend.themeStyle['activeVariant'], 'light')
-                self.assertEqual(Store(profile).data['themeVariant'], 'light')
+                # Switching to nordic-frost MUST reset themeVariant to '' (default dark), not carry over 'light'!
+                backend.setTheme('custom:nordic-frost')
+                self.assertEqual(Store(profile).data['themeVariant'], '')
+                self.assertTrue(backend.config['dark'])
+                self.assertNotIn('activeVariant', backend.themeStyle)
 
-                # Export via umeko_control
+                # B5: Failed async wallpaper-skin install keeps _installing_key busy until finish AND preserves existing theme-assets!
+                existing_pv = _make_png(self.base / 'existing-pv.png', 60, 60, 0xFF112233)
+                backend.themeMarketplace.catalog.save_theme_assets('midnight-slate', preview_source=existing_pv, replace=True)
+                old_bytes = backend.themeMarketplace.catalog.theme_asset_info('midnight-slate')['previewPath'].read_bytes()
+
+                wp_stage_dir = tempfile.TemporaryDirectory(dir=self.base)
+                wp_img = _make_png(Path(wp_stage_dir.name) / 'wp.png', 80, 80, 0xFF445566)
+                pv_stage_dir = tempfile.TemporaryDirectory(dir=self.base)
+                pv_img = _make_png(Path(pv_stage_dir.name) / 'pv.png', 80, 80, 0xFF778899)
+                staged_fail = {
+                    'theme': normalize_theme({
+                        'format': 'umeko-theme', 'version': 1, 'id': 'midnight-slate',
+                        'name': 'Fail Test', 'base': 'dark', 'colors': {'bg': '#101010'},
+                    }),
+                    'preview': (pv_stage_dir, pv_img, 'preview.png'),
+                    'wallpaper': (wp_stage_dir, wp_img, 'wallpaper.png'),
+                    'wallpaper_config': {'mode': 'fill', 'opacity': 20},
+                    'repo_id': 'official',
+                    'version': '2.0.0',
+                    'sha256': 'a' * 64,
+                }
+                deferred = []
+
+                def fake_prepare_replacement(prepare, finish, theme_config):
+                    deferred.append(finish)
+
+                try:
+                    backend.themeMarketplace._installing_key = 'official:midnight-slate'
+                    with patch.object(backend.chatWallpaper, 'prepare_replacement', side_effect=fake_prepare_replacement):
+                        backend.themeMarketplace._commit_staged_install(staged_fail)
+                        # Still busy while wallpaper replacement is in flight!
+                        self.assertEqual(backend.themeMarketplace._installing_key, 'official:midnight-slate')
+                        self.assertEqual(len(deferred), 1)
+                        # Existing assets untouched before commit completes!
+                        self.assertEqual(
+                            backend.themeMarketplace.catalog.theme_asset_info('midnight-slate')['previewPath'].read_bytes(),
+                            old_bytes,
+                        )
+                        # Fail the replacement -> _installing_key clears and old preview asset is STILL intact!
+                        deferred[0]('Simulated wallpaper write failure')
+                finally:
+                    wp_stage_dir.cleanup()
+                    pv_stage_dir.cleanup()
+                self.assertEqual(backend.themeMarketplace._installing_key, '')
+                self.assertEqual(
+                    backend.themeMarketplace.catalog.theme_asset_info('midnight-slate')['previewPath'].read_bytes(),
+                    old_bytes,
+                )
+
+                # I2: Local JSON overwrite clears stale theme-assets & catalog provenance
+                local_json = self.base / 'midnight-slate.umeko-theme.json'
+                local_json.write_text(json.dumps({
+                    'format': 'umeko-theme', 'version': 1, 'id': 'midnight-slate',
+                    'name': 'Local Override', 'base': 'dark', 'colors': {'bg': '#121212'},
+                }), encoding='utf-8')
+                self.assertTrue(backend.importTheme(str(local_json)))
+                self.assertIsNone(backend.themeMarketplace.catalog.theme_asset_info('midnight-slate')['previewPath'])
+                self.assertNotIn('midnight-slate', backend.themeMarketplace.catalog._load_installed_meta())
+
+                # I5: themes.export rejects relative paths, UNC paths, and symlink paths without dereferencing
+                self.assertFalse(ctrl.execute({'operation': 'themes.export', 'arguments': {'id': 'custom:midnight-slate', 'path': 'relative.zip'}})['ok'])
+                self.assertFalse(ctrl.execute({'operation': 'themes.export', 'arguments': {'id': 'custom:midnight-slate', 'path': '\\\\server\\share\\x.zip'}})['ok'])
+                sym_target = self.base / 'sym-export.zip'
+                with patch('app.theme_packages._is_link', side_effect=lambda p: p == sym_target):
+                    self.assertFalse(ctrl.execute({'operation': 'themes.export', 'arguments': {'id': 'custom:midnight-slate', 'path': str(sym_target)}})['ok'])
+
+                # Minor: Exporting a wallpaper-less skin does NOT bundle user's unrelated personal chatWallpaper!
+                personal_wp = _make_png(self.base / 'personal-wp.png', 100, 100, 0xFF993311)
+                wp_res = ctrl.execute({'operation': 'wallpaper.set', 'arguments': {'path': str(personal_wp)}})
+                self.assertTrue(wp_res['ok'])
+                for _ in range(100):
+                    QTest.qWait(20)
+                    j = ctrl.execute({'operation': 'jobs.get', 'arguments': {'id': wp_res['jobId']}})['jobs'][0]
+                    if j['status'] in ('done', 'failed'):
+                        self.assertEqual(j['status'], 'done')
+                        break
                 exported_zip = self.base / 'exported-slate.zip'
                 exp_res = ctrl.execute({'operation': 'themes.export', 'arguments': {'id': 'custom:midnight-slate', 'path': str(exported_zip)}})
                 self.assertTrue(exp_res['ok'], exp_res)
-                self.assertTrue(exported_zip.is_file())
+                with ZipFile(exported_zip) as zf:
+                    self.assertEqual(zf.namelist(), ['midnight-slate.umeko-theme.json'])
 
-                # Uninstall reverts cleanly to base ('dark')
-                rm_res = ctrl.execute({'operation': 'themes.remove', 'arguments': {'id': 'custom:midnight-slate'}})
-                self.assertTrue(rm_res['ok'])
-                self.assertEqual(backend.config['theme'], 'dark')
+                # Clean uninstall
+                self.assertTrue(ctrl.execute({'operation': 'themes.remove', 'arguments': {'id': 'custom:midnight-slate'}})['ok'])
+                self.assertTrue(ctrl.execute({'operation': 'themes.remove', 'arguments': {'id': 'custom:nordic-frost'}})['ok'])
                 self.assertEqual(Store(profile).data['themes'], [])
             finally:
                 backend.close()

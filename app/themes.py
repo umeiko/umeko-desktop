@@ -165,13 +165,19 @@ def _validate_tokens(raw) -> dict:
 
 def _validate_variants(raw) -> dict[str, dict[str, str]]:
     if not isinstance(raw, dict):
-        raise ValueError('variants 须为包含 light 或 dark 的配色对象')
+        raise ValueError('variants 须为包含 light 与 dark 的配色对象')
     if set(raw) - _VARIANT_KEYS:
         raise ValueError('variants 仅支持 light 与 dark')
+    if not raw:
+        return {}
+    if set(raw) != _VARIANT_KEYS:
+        raise ValueError('variants 须同时包含非空的 light 与 dark 配色')
     variants: dict[str, dict[str, str]] = {}
     for key in ('light', 'dark'):
-        if key in raw:
-            variants[key] = _validate_color_map(raw[key])
+        color_map = _validate_color_map(raw[key])
+        if not color_map:
+            raise ValueError('variants 须同时包含非空的 light 与 dark 配色')
+        variants[key] = color_map
     return variants
 
 

@@ -39,12 +39,16 @@ class NativeWindowChrome(QObject):
         super().__init__(parent)
         self.window = window
         self.controller = controller
+        self._last_dark = None
         window.installEventFilter(self)
-        if controller is not None and hasattr(controller, "appearanceChanged"):
-            controller.appearanceChanged.connect(self.apply)
+        if controller is not None:
+            if hasattr(controller, "appearanceChanged"):
+                controller.appearanceChanged.connect(self.apply)
+            if hasattr(controller, "changed"):
+                controller.changed.connect(self.apply)
         window.destroyed.connect(self._on_destroyed)
-        self.apply()
-        QTimer.singleShot(0, self.apply)
+        self.apply(force=True)
+        QTimer.singleShot(0, lambda: self.apply(force=True))
 
     def _on_destroyed(self):
         self.window = None
@@ -60,13 +64,17 @@ class NativeWindowChrome(QObject):
         config = getattr(self.controller, "config", None)
         return isinstance(config, dict) and config.get("theme") == "dark"
 
-    def apply(self):
+    def apply(self, force=False):
         if self.window is None:
             return
+        dark = self._is_dark()
+        if not force and dark == self._last_dark:
+            return
+        self._last_dark = dark
         if sys.platform == "win32":
-            _configure_windows_dwm(self.window, dark=self._is_dark())
+            _configure_windows_dwm(self.window, dark=dark)
 
     def eventFilter(self, watched, event):
         if watched is self.window and event.type() in (QEvent.Show, QEvent.PlatformSurface):
-            QTimer.singleShot(0, self.apply)
+            QTimer.singleShot(0, lambda: self.apply(force=True))
         return super().eventFilter(watched, event)

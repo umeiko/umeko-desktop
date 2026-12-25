@@ -200,6 +200,22 @@ def run_locale_smoke(language: str, save_shots: bool):
         trigger('openThemeStoreButton')
         wait(lambda: find('themeStoreDialog') is not None and find('themeStoreDialog').property('visible'), 'theme store open')
         wait(lambda: find('themeStoreGrid') is not None and find('themeStoreGrid').property('count') >= 8, 'curated skins loaded')
+        if language == 'en':
+            # I3: Verify English UI strings & English skin names are actually rendered (no Chinese leaks)
+            texts = set()
+            stack = [find('themeStoreDialog').property('contentItem')]
+            while stack:
+                node = stack.pop()
+                if not shiboken6.isValid(node):
+                    continue
+                t = node.property('text')
+                if isinstance(t, str) and t:
+                    texts.add(t)
+                stack.extend(node.childItems())
+            assert 'Theme Store' in texts, texts
+            assert 'Paper & Ink' in texts and 'Midnight Slate' in texts, texts
+            assert 'Install & Apply' in texts, texts
+            assert '宣纸墨韵' not in texts and '午夜石板' not in texts, texts
         if save_shots:
             QTest.qWait(200)
             assert window.grabWindow().save(str(shots / f'theme-store-{language}.png'))
@@ -290,14 +306,47 @@ def run_locale_smoke(language: str, save_shots: bool):
             wait(lambda: len(backend.themeMarketplace.state['repositories']) == 1, 'custom repo deleted')
             trigger('closeThemeRepoManager')
 
-        # Close Theme Store, switch to midnight-slate & test paired Light/Dark variant buttons in ThemeSettings
+        # Close Theme Store, switch to midnight-slate & test paired Light/Dark variant buttons + SurfaceStyle sync (B4 & I4)
         trigger('closeThemeStoreButton')
         backend.setTheme('custom:midnight-slate')
         wait(lambda: find('themeVariantLight') is not None and find('themeVariantLight').isVisible(), 'variant toggle visible')
+        if language == 'en':
+            # I3: ThemeSettings custom theme card shows English name in EN mode
+            card_texts = set()
+            stack = [find('appearanceSettings')]
+            while stack:
+                node = stack.pop()
+                if not shiboken6.isValid(node):
+                    continue
+                t = node.property('text')
+                if isinstance(t, str) and t:
+                    card_texts.add(t)
+                stack.extend(node.childItems())
+            assert 'Midnight Slate' in card_texts and '午夜石板' not in card_texts, card_texts
+        # Check SurfaceStyle singleton syncs on variant switch (B4) and repeated click stays active (I4)
+        from PySide6.QtQml import QQmlComponent
+        probe_comp = QQmlComponent(engine, engine)
+        probe_comp.setData(
+            b'import QtQuick\nimport "app/qml/UmekoStyle" as U\nQtObject { readonly property bool sDark: U.SurfaceStyle.dark; readonly property color sBg: U.SurfaceStyle.colors.bg }\n',
+            QUrl.fromLocalFile(str(ROOT / 'probe.qml')),
+        )
+        probe = probe_comp.create()
+        assert probe is not None, probe_comp.errorString()
+        probe.setParent(engine)
+        assert probe.property('sDark') is True
         trigger('themeVariantLight')
         wait(lambda: window.color().name().lower() == '#f4f7fb', 'light variant live applied')
+        assert probe.property('sDark') is False
+        assert probe.property('sBg').name().lower() == '#f4f7fb'
+        # Clicking already-active Light button again must keep Light active (no checkable toggle bug)
+        trigger('themeVariantLight')
+        QTest.qWait(60)
+        assert window.color().name().lower() == '#f4f7fb'
+        assert find('themeVariantLight').property('primary') is True
         trigger('themeVariantDark')
         wait(lambda: window.color().name().lower() == '#0f141e', 'dark variant live applied')
+        assert probe.property('sDark') is True
+        assert probe.property('sBg').name().lower() == '#0f141e'
 
         # Zero QML warnings!
         assert not warnings, f'[{language}] QML warnings:\n' + '\n'.join(warnings)

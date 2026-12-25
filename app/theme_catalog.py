@@ -6,6 +6,7 @@ No QML, JavaScript, Python, or executable files are ever fetched or run.
 """
 from __future__ import annotations
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ import socket
 import ssl
 from tempfile import TemporaryDirectory
 from threading import Event
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QUrl, Signal, Slot
@@ -421,32 +422,129 @@ BUILTIN_STORE_THEMES: tuple[dict, ...] = (
 )
 
 
-def _is_forbidden_ssrf_host(hostname: str) -> bool:
-    lower = hostname.strip().lower().rstrip('.')
-    if not lower or lower in ('localhost', 'ip6-localhost', 'ip6-loopback') or lower.endswith('.localhost'):
+_METADATA_IPS = frozenset({
+    ipaddress.ip_address('169.254.169.254'),
+    ipaddress.ip_address('100.100.100.200'),
+    ipaddress.ip_address('fd00:ec2::254'),
+})
+_FORBIDDEN_HOSTNAMES = frozenset({
+    'localhost', 'ip6-localhost', 'ip6-loopback',
+    'metadata.google.internal', 'metadata.goog',
+    'instance-data', 'instance-data.ec2.internal',
+})
+_NUMERIC_LABEL_RE = re.compile(r'^(?:0[xX][0-9a-fA-F]+|[0-9]+)$')
+_CANONICAL_IPV4_RE = re.compile(r'^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$')
+
+
+class _HttpNotFoundError(FileNotFoundError):
+    """HTTP 404 error distinct from TLS, redirect, SSRF, or server failures."""
+
+
+def _is_forbidden_ssrf_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if ip in _METADATA_IPS or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
         return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None and _is_forbidden_ssrf_ip(ip.ipv4_mapped):
+            return True
+        if ip.sixtofour is not None and _is_forbidden_ssrf_ip(ip.sixtofour):
+            return True
+        if ip.teredo is not None:
+            for part in ip.teredo:
+                if _is_forbidden_ssrf_ip(part):
+                    return True
+    return False
+
+
+def _validate_ssrf_hostname(hostname: str) -> str:
+    if not isinstance(hostname, str) or not hostname.strip():
+        raise ValueError('出于安全限制，仓库地址缺少有效主机名')
+    raw = hostname.strip()
+    if '%' in raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        raise ValueError('出于安全限制，仓库主机名包含非法或编码字符')
+    lower = raw.lower().rstrip('.')
+    if lower.startswith('[') and lower.endswith(']'):
+        lower = lower[1:-1]
+    if not lower or lower in _FORBIDDEN_HOSTNAMES or lower.endswith('.localhost'):
+        raise ValueError('出于安全限制，界面皮肤仓库不支持本机回环或元数据地址')
+    # Reject non-canonical numeric IPv4 encodings (decimal 2130706433, hex 0x7f000001, octal 0177.0.0.1, shortened 127.1).
+    labels = lower.split('.')
+    if all(_NUMERIC_LABEL_RE.fullmatch(label) for label in labels):
+        if not _CANONICAL_IPV4_RE.fullmatch(lower):
+            raise ValueError('出于安全限制，不支持非标准数字 IP 地址形式')
+        try:
+            ip = ipaddress.IPv4Address(lower)
+        except ValueError as exc:
+            raise ValueError('出于安全限制，仓库 IP 地址无效') from exc
+        if _is_forbidden_ssrf_ip(ip):
+            raise ValueError('出于安全限制，界面皮肤仓库不支持本机回环或元数据地址')
+        return lower
     try:
         ip = ipaddress.ip_address(lower)
     except ValueError:
-        return False
-    return bool(ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+        return lower
+    if _is_forbidden_ssrf_ip(ip):
+        raise ValueError('出于安全限制，界面皮肤仓库不支持本机回环或元数据地址')
+    return lower
 
 
-def _check_resolved_ssrf(hostname: str, port: int) -> None:
-    if _is_forbidden_ssrf_host(hostname):
-        raise ValueError('出于安全限制，HTTPS 静态源不支持本机回环或元数据地址')
+def _check_resolved_ssrf(hostname: str, port: int) -> list[tuple[int, tuple]]:
+    clean_host = _validate_ssrf_hostname(hostname)
     try:
-        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise OSError('ENOTFOUND') from exc
+    endpoints: list[tuple[int, tuple]] = []
+    for family, _type, _proto, _canon, sockaddr in infos:
+        ip_str = sockaddr[0].split('%', 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ValueError('出于安全限制，仓库主机解析到了无效 IP 地址') from exc
+        if _is_forbidden_ssrf_ip(ip):
+            raise ValueError('出于安全限制，界面皮肤仓库解析到了受限本机或元数据地址')
+        endpoints.append((family, sockaddr))
+    if not endpoints:
+        raise OSError('ENOTFOUND')
+    return endpoints
+
+
+def _extract_git_host_port(url: str) -> tuple[str, str, int]:
+    if url.startswith('git@') and ':' in url and '://' not in url:
+        host_part = url[4:].split(':', 1)[0]
+        return 'ssh', host_part, 22
+    parsed = urlsplit(url)
+    port = parsed.port or (443 if parsed.scheme == 'https' else 22)
+    return parsed.scheme.lower(), parsed.hostname or '', port
+
+
+def _check_git_ssrf(url: str) -> None:
+    scheme, host, port = _extract_git_host_port(url)
+    clean_host = _validate_ssrf_hostname(host)
+    if scheme == 'https':
+        proxy = _http_proxy_for(url)
+        if not proxy:
+            _check_resolved_ssrf(clean_host, port)
+            return
+        # Even behind an HTTP proxy, if local DNS resolves the hostname to a forbidden IP, block it!
+        try:
+            _check_resolved_ssrf(clean_host, port)
+        except OSError:
+            return
+        return
+    # For ssh:// and git@: if DNS resolves, reject any forbidden target IP;
+    # tolerate ENOTFOUND for SSH config aliases (static hostname checks already ran).
+    try:
+        infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return
     for _family, _type, _proto, _canon, sockaddr in infos:
         ip_str = sockaddr[0].split('%', 1)[0]
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            raise ValueError('出于安全限制，HTTPS 静态源解析到了受限本机或链路地址')
+        if _is_forbidden_ssrf_ip(ip):
+            raise ValueError('出于安全限制，界面皮肤仓库解析到了受限本机或元数据地址')
 
 
 def normalize_theme_repository_spec(url: str, name: str = '', *, enabled: bool = True) -> dict:
@@ -464,11 +562,22 @@ def normalize_theme_repository_spec(url: str, name: str = '', *, enabled: bool =
 
     # HTTPS static mirror (explicit trailing slash, not a .git repo URL, no #ref fragment)
     if raw.startswith('https://') and raw.endswith('/') and not raw.rstrip('/').endswith('.git') and '#' not in raw:
-        parsed = urlsplit(raw)
+        try:
+            parsed = urlsplit(raw)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError('HTTPS 静态源地址格式或端口无效') from exc
         if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError('HTTPS 静态源仅支持不含凭据与查询参数的 https:// 目录地址')
-        if _is_forbidden_ssrf_host(parsed.hostname):
-            raise ValueError('出于安全限制，HTTPS 静态源不支持本机回环或元数据地址')
+        # Reject percent-encoded hostname or path traversal segments
+        raw_netloc_host = parsed.netloc.rsplit('@', 1)[-1]
+        if '%' in raw_netloc_host:
+            raise ValueError('出于安全限制，仓库主机名包含非法或编码字符')
+        raw_path_parts = [unquote(part) for part in parsed.path.split('/') if part]
+        if any(part in ('.', '..') or '/' in part or '\\' in part or any(ord(c) < 32 for c in part)
+               for part in raw_path_parts):
+            raise ValueError('HTTPS 静态源路径包含不安全路径段')
+        _validate_ssrf_hostname(parsed.hostname)
         repo_id = 'theme-repo-' + hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
         return {
             'id': repo_id,
@@ -483,6 +592,23 @@ def normalize_theme_repository_spec(url: str, name: str = '', *, enabled: bool =
 
     # Standard Git repository (https://, ssh://, git@host:owner/repo.git, #ref:subdir, /tree/)
     git_source = parse_git_source(raw)
+    if git_source.url.startswith(('https://', 'ssh://')):
+        parsed_git = urlsplit(git_source.url)
+        raw_netloc_host = parsed_git.netloc.rsplit('@', 1)[-1]
+        if '%' in raw_netloc_host:
+            raise ValueError('出于安全限制，仓库主机名包含非法或编码字符')
+        if parsed_git.password is not None:
+            raise ValueError('界面皮肤仓库地址不支持内嵌账号或令牌，请改用 SSH 密钥或系统凭据管理器')
+        if parsed_git.scheme == 'https' and parsed_git.username is not None:
+            raise ValueError('界面皮肤仓库地址不支持内嵌账号或令牌，请改用 SSH 密钥或系统凭据管理器')
+        if parsed_git.scheme == 'ssh' and parsed_git.username not in (None, '', 'git'):
+            raise ValueError('界面皮肤 SSH 仓库仅支持无凭据或 git@ 形式，不支持内嵌账号或令牌')
+        _validate_ssrf_hostname(parsed_git.hostname or '')
+    else:
+        # SCP-like git@host:owner/repo.git
+        _, scp_host, _ = _extract_git_host_port(git_source.url)
+        _validate_ssrf_hostname(scp_host)
+
     canonical = git_source.url + (f'#{git_source.ref}' if git_source.ref else '') + (
         f':{git_source.subdir}' if git_source.subdir else ''
     )
@@ -634,17 +760,71 @@ def parse_theme_catalog(path: Path) -> dict:
     return validate_theme_catalog(data)
 
 
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects directly to pre-validated IP endpoints (prevents DNS rebinding)."""
+
+    def __init__(self, sni_hostname: str, port: int, *, endpoints: list[tuple[int, tuple]],
+                 timeout: float, context: ssl.SSLContext):
+        super().__init__(sni_hostname, port, timeout=timeout, context=context)
+        self._sni_hostname = sni_hostname
+        self._endpoints = endpoints
+
+    def connect(self):
+        last_error: OSError | None = None
+        for family, sockaddr in self._endpoints:
+            raw_sock = None
+            try:
+                raw_sock = socket.socket(family, socket.SOCK_STREAM)
+                raw_sock.settimeout(self.timeout)
+                raw_sock.connect(sockaddr)
+                self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._sni_hostname)
+                return
+            except OSError as exc:
+                last_error = exc
+                if raw_sock is not None:
+                    with suppress(OSError):
+                        raw_sock.close()
+        raise last_error or OSError('ECONNREFUSED')
+
+
+def _sha256_file(path: Path, cancel=None) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError('已取消')
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _http_proxy_for(url: str) -> str:
+    with suppress(ImportError, OSError, RuntimeError, ValueError):
+        from .update_proxy import system_proxy
+        return system_proxy(url) or ''
+    return ''
+
+
 def fetch_theme_https(raw_base: str, rel_path: str, destination: Path, limit: int,
                       cancel=None, timeout: float = 45.0) -> None:
-    """Strictly bounded, no-redirect, SSRF-checked HTTPS fetch for pure-data theme files."""
+    """Strictly bounded, DNS-pinned, no-redirect, SSRF-checked HTTPS fetch for pure-data theme files."""
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError('已取消')
     clean_rel = _validate_theme_repo_path(rel_path)
     if not isinstance(raw_base, str) or not raw_base.startswith('https://') or not raw_base.endswith('/'):
         raise ValueError('Invalid HTTPS origin')
-    parsed = urlsplit(raw_base + clean_rel)
+    try:
+        parsed = urlsplit(raw_base + clean_rel)
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ValueError('Invalid HTTPS URL') from exc
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Invalid HTTPS URL')
-    port = parsed.port or 443
-    _check_resolved_ssrf(parsed.hostname, port)
+    if '%' in parsed.netloc.rsplit('@', 1)[-1]:
+        raise ValueError('出于安全限制，仓库主机名包含非法或编码字符')
+    clean_host = _validate_ssrf_hostname(parsed.hostname)
 
     ctx = ssl.create_default_context()
     for env_key in ('SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE'):
@@ -653,24 +833,50 @@ def fetch_theme_https(raw_base: str, rel_path: str, destination: Path, limit: in
             ctx.load_verify_locations(cafile=ca)
             break
 
+    proxy_url = _http_proxy_for(raw_base + clean_rel)
     destination.parent.mkdir(parents=True, exist_ok=True)
     tmp = destination.parent / f'.fetch-{uuid4().hex}.tmp'
     conn = None
     try:
-        conn = http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout, context=ctx)
+        if proxy_url and proxy_url.lower().startswith(('http://', 'https://')):
+            # Even when proxied, reject if local DNS resolves to a forbidden loopback/metadata IP.
+            try:
+                _check_resolved_ssrf(clean_host, port)
+            except OSError:
+                pass
+            proxy_parsed = urlsplit(proxy_url)
+            if not proxy_parsed.hostname:
+                raise OSError('PROXY')
+            proxy_port = proxy_parsed.port or (443 if proxy_parsed.scheme.lower() == 'https' else 8080)
+            conn = http.client.HTTPSConnection(proxy_parsed.hostname, proxy_port, timeout=timeout, context=ctx)
+            tunnel_headers = {}
+            if proxy_parsed.username is not None or proxy_parsed.password is not None:
+                creds = f'{unquote(proxy_parsed.username or "")}:{unquote(proxy_parsed.password or "")}'.encode('utf-8')
+                tunnel_headers['Proxy-Authorization'] = 'Basic ' + base64.b64encode(creds).decode('ascii')
+            conn.set_tunnel(clean_host, port, headers=tunnel_headers or None)
+        else:
+            endpoints = _check_resolved_ssrf(clean_host, port)
+            conn = _PinnedHTTPSConnection(clean_host, port, endpoints=endpoints, timeout=timeout, context=ctx)
+
         conn.request('GET', parsed.path, headers={'User-Agent': 'Umeko-Themes/1.0'})
         response = conn.getresponse()
         if 300 <= response.status < 400:
             raise OSError('Redirect blocked')
+        if response.status == 404:
+            raise _HttpNotFoundError('HTTP 404')
         if response.status != 200:
             raise OSError(f'HTTP {response.status}')
+
+        expected_len: int | None = None
         content_len = response.getheader('Content-Length')
         if content_len is not None:
-            try:
-                if int(content_len) > limit:
-                    raise OSError('Size limit exceeded')
-            except ValueError:
-                pass
+            raw_len = content_len.strip()
+            if not re.fullmatch(r'\d+', raw_len):
+                raise OSError('Invalid Content-Length')
+            expected_len = int(raw_len)
+            if expected_len > limit:
+                raise OSError('Size limit exceeded')
+
         written = 0
         with tmp.open('wb') as target:
             while True:
@@ -683,6 +889,8 @@ def fetch_theme_https(raw_base: str, rel_path: str, destination: Path, limit: in
                 if written > limit:
                     raise OSError('Size limit exceeded')
                 target.write(chunk)
+        if expected_len is not None and written != expected_len:
+            raise OSError('Truncated response')
         tmp.replace(destination)
     finally:
         if conn is not None:
@@ -742,14 +950,32 @@ class ThemeCatalogStore:
         self._remote_catalogs: dict[str, dict] = {}
         self._repo_status: dict[str, dict] = {}
         self._repositories: list[dict] = []
+        self._asset_info_cache: dict[str, dict] = {}
         self._load_repositories()
         self._load_cached_remote_catalogs()
         self.sweep()
 
     def sweep(self):
         shutil.rmtree(self.staging_dir, ignore_errors=True)
-        for path in self.cache_dir.glob('tmp-*') if self.cache_dir.is_dir() else ():
-            shutil.rmtree(path, ignore_errors=True)
+        roots = [self.cache_dir]
+        repos_root = self.cache_dir / 'repos'
+        if repos_root.is_dir():
+            for repo_dir in repos_root.iterdir():
+                if repo_dir.is_dir() and not _is_link(repo_dir):
+                    roots.append(repo_dir)
+                    pv_dir = repo_dir / 'previews'
+                    if pv_dir.is_dir() and not _is_link(pv_dir):
+                        roots.append(pv_dir)
+        for folder in roots:
+            if not folder.is_dir():
+                continue
+            for pattern in ('tmp-*', '.fetch-*.tmp', '.pv-*.tmp', '.installed-*.tmp'):
+                for path in folder.glob(pattern):
+                    if path.is_dir() and not _is_link(path):
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        with suppress(OSError):
+                            path.unlink(missing_ok=True)
 
     def _load_repositories(self):
         raw_list = self.store.data.get('themeRepositories')
@@ -770,7 +996,7 @@ class ThemeCatalogStore:
                         if item.get('ref'):
                             url = f"{url}#{item['ref']}" + (f":{item['subdir']}" if item.get('subdir') else '')
                         elif item.get('subdir'):
-                            url = f"{url}#HEAD:{item['subdir']}"
+                            url = f"{url}#:{item['subdir']}"
                     spec = normalize_theme_repository_spec(
                         url,
                         item.get('name', ''),
@@ -811,6 +1037,7 @@ class ThemeCatalogStore:
                     pass
 
     def repositories(self) -> list[dict]:
+        """Return credential-free repository summaries for UI and desktop control."""
         rows = []
         for repo in self._repositories:
             rid = repo['id']
@@ -819,12 +1046,20 @@ class ThemeCatalogStore:
             else:
                 count = len(self._remote_catalogs.get(rid, {}).get('themes', []))
             status = self._repo_status.get(rid, {})
-            rows.append({
-                **repo,
+            public = {
+                'id': repo['id'],
+                'name': repo['name'],
+                'englishName': repo.get('englishName', repo['name']),
+                'description': repo.get('description', ''),
+                'displayUrl': repo.get('displayUrl', ''),
+                'transport': repo.get('transport', 'builtin'),
+                'builtin': bool(repo.get('builtin')),
+                'enabled': bool(repo.get('enabled', True)),
                 'themeCount': count,
                 'lastError': status.get('error', ''),
                 'lastSyncedAt': status.get('syncedAt', ''),
-            })
+            }
+            rows.append(public)
         return rows
 
     def get_repository(self, repo_id: str) -> dict | None:
@@ -836,6 +1071,7 @@ class ThemeCatalogStore:
     def _fetch_from_repo(self, repo: dict, rel_path: str, destination: Path, limit: int,
                          cancel=None, timeout: float = 120.0, progress=None):
         if repo.get('transport') == 'git':
+            _check_git_ssrf(repo['url'])
             self.staging_dir.mkdir(parents=True, exist_ok=True)
             source = GitSource(repo['url'], repo.get('ref', ''), repo.get('subdir', ''))
             _, fetched = fetch_theme_repo_files(
@@ -855,16 +1091,57 @@ class ThemeCatalogStore:
         raise ValueError('不支持的仓库传输类型')
 
     def _fetch_catalog_file(self, repo: dict, dest: Path, cancel=None, progress=None) -> dict:
-        last_error = None
-        for filename in ('catalog.json', 'theme-catalog.json'):
+        if repo.get('transport') == 'git':
+            _check_git_ssrf(repo['url'])
+            self.staging_dir.mkdir(parents=True, exist_ok=True)
+            source = GitSource(repo['url'], repo.get('ref', ''), repo.get('subdir', ''))
+            with TemporaryDirectory(prefix='tmp-cat-', dir=dest.parent) as tmp:
+                primary = Path(tmp) / 'catalog.json'
+                fallback = Path(tmp) / 'theme-catalog.json'
+                _, fetched = fetch_theme_repo_files(
+                    source,
+                    {'catalog.json': (primary, MAX_CATALOG_BYTES), 'theme-catalog.json': (fallback, MAX_CATALOG_BYTES)},
+                    cancel=cancel,
+                    parent=self.staging_dir,
+                    timeout=90.0,
+                    progress=progress,
+                )
+                chosen = primary if 'catalog.json' in fetched else (fallback if 'theme-catalog.json' in fetched else None)
+                if chosen is None or not chosen.is_file():
+                    raise ValueError('未能从仓库读取有效的 catalog.json 或 theme-catalog.json')
+                parsed = parse_theme_catalog(chosen)
+                chosen.replace(dest)
+                return parsed
+
+        # HTTPS static mirror: only fall back to theme-catalog.json on HTTP 404 (never mask TLS/500/redirect/SSRF).
+        for idx, filename in enumerate(('catalog.json', 'theme-catalog.json')):
             try:
                 self._fetch_from_repo(repo, filename, dest, MAX_CATALOG_BYTES, cancel=cancel, timeout=90.0, progress=progress)
                 return parse_theme_catalog(dest)
-            except (FileNotFoundError, OSError) as exc:
-                last_error = exc
+            except (InterruptedError, GitInstallCancelled):
+                raise
+            except _HttpNotFoundError:
                 dest.unlink(missing_ok=True)
+                if idx == 1:
+                    raise ValueError('未能从仓库读取有效的 catalog.json 或 theme-catalog.json') from None
                 continue
-        raise ValueError('未能从仓库读取有效的 catalog.json 或 theme-catalog.json') from last_error
+        raise ValueError('未能从仓库读取有效的 catalog.json 或 theme-catalog.json')
+
+    def _commit_cached_preview(self, source_file: Path, target_path: Path) -> None:
+        """Re-encode/downscale a fetched preview as clean PNG and commit atomically via os.replace()."""
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        staging, clean_path, _ = _prepare_preview_image(source_file, target_path.parent)
+        tmp = target_path.parent / f'.pv-{uuid4().hex}.png'
+        try:
+            reader = QImageReader(str(clean_path))
+            reader.setDecideFormatFromContent(True)
+            img = reader.read()
+            if img.isNull() or not img.save(str(tmp), 'PNG'):
+                raise ValueError('无法保存主题预览图')
+            tmp.replace(target_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+            staging.cleanup()
 
     def _fetch_previews_for_repo(self, repo: dict, entries: list[dict], cancel=None) -> None:
         if repo.get('builtin'):
@@ -882,6 +1159,7 @@ class ThemeCatalogStore:
         if not missing:
             return
         if repo.get('transport') == 'git':
+            _check_git_ssrf(repo['url'])
             self.staging_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix='tmp-pv-', dir=previews_dir) as tmp:
                 req_map = {}
@@ -893,59 +1171,113 @@ class ThemeCatalogStore:
                         ext = PurePosixPath(rel).suffix.lower()
                         req_map[rel] = (Path(tmp) / f'{len(req_map)}{ext}', MAX_PREVIEW_BYTES)
                 source = GitSource(repo['url'], repo.get('ref', ''), repo.get('subdir', ''))
-                with suppress(GitInstallError, OSError, ValueError):
+                try:
                     _, fetched = fetch_theme_repo_files(
                         source, req_map, cancel=cancel, parent=self.staging_dir, timeout=120.0,
                     )
-                    for rel in fetched:
-                        temp_file = req_map[rel][0]
-                        if not _valid_raster_preview(temp_file):
-                            continue
-                        for target in rel_to_targets[rel]:
-                            shutil.copyfile(temp_file, target)
+                except (InterruptedError, GitInstallCancelled):
+                    raise
+                except (GitInstallError, OSError, ValueError):
+                    return
+                for rel in fetched:
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError('已取消')
+                    temp_file = req_map[rel][0]
+                    for target in rel_to_targets[rel]:
+                        with suppress(OSError, ValueError):
+                            self._commit_cached_preview(temp_file, target)
             return
         for entry, target in missing:
             if cancel is not None and cancel.is_set():
-                break
-            with suppress(OSError, ValueError):
+                raise InterruptedError('已取消')
+            try:
                 with TemporaryDirectory(prefix='tmp-pv-', dir=previews_dir) as tmp:
                     temp_file = Path(tmp) / ('pv' + PurePosixPath(entry['preview']).suffix.lower())
                     self._fetch_from_repo(repo, entry['preview'], temp_file, MAX_PREVIEW_BYTES, cancel=cancel, timeout=30.0)
-                    if _valid_raster_preview(temp_file):
-                        temp_file.replace(target)
+                    self._commit_cached_preview(temp_file, target)
+            except (InterruptedError, GitInstallCancelled):
+                raise
+            except (OSError, ValueError):
+                continue
 
     def _cached_preview_path(self, repo_id: str, entry: dict) -> Path:
         previews_dir = self._repo_cache_dir(repo_id) / 'previews'
-        ext = PurePosixPath(entry['preview']).suffix.lower() if entry.get('preview') else '.png'
         tag = (entry.get('sha256') or hashlib.sha256(entry['version'].encode('utf-8')).hexdigest())[:16]
-        return previews_dir / f"{entry['id']}-{tag}{ext}"
+        return previews_dir / f"{entry['id']}-{tag}.png"
 
-    def add_repository(self, url: str, name: str = '', cancel=None, progress=None) -> tuple[dict, dict]:
-        """Validate a custom frontend theme Git/HTTPS repo, fetch its catalog, and persist in settings."""
+    # ---- Pure-I/O worker methods (zero shared state mutation, zero Store.save()) ----
+
+    def probe_repository(self, url: str, name: str = '', cancel=None, progress=None) -> tuple[dict, dict, str]:
+        """Pure I/O: validate and fetch a repository catalog + previews without mutating in-memory state or Store."""
         spec = normalize_theme_repository_spec(url, name, enabled=True)
         cache_dir = self._repo_cache_dir(spec['id'])
+        existed = cache_dir.exists()
         cache_dir.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix='tmp-add-', dir=cache_dir) as tmp:
-            temp_cat = Path(tmp) / 'catalog.json'
-            parsed = self._fetch_catalog_file(spec, temp_cat, cancel=cancel, progress=progress)
-            if not name.strip() and parsed.get('repository', {}).get('name'):
-                spec['name'] = parsed['repository']['name']
-            temp_cat.replace(cache_dir / 'catalog.json')
+        try:
+            with TemporaryDirectory(prefix='tmp-add-', dir=cache_dir) as tmp:
+                temp_cat = Path(tmp) / 'catalog.json'
+                parsed = self._fetch_catalog_file(spec, temp_cat, cancel=cancel, progress=progress)
+                if not name.strip() and parsed.get('repository', {}).get('name'):
+                    spec['name'] = parsed['repository']['name']
+                temp_cat.replace(cache_dir / 'catalog.json')
+            self._fetch_previews_for_repo(spec, parsed['themes'], cancel=cancel)
+            synced_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            return dict(spec), parsed, synced_at
+        except BaseException:
+            if not existed and cache_dir.is_dir():
+                shutil.rmtree(cache_dir, ignore_errors=True)
+            raise
 
+    def commit_added_repository(self, spec: dict, parsed: dict, synced_at: str) -> tuple[dict, dict]:
+        """Main-thread only: commit a probed repository into in-memory catalog and persist Store."""
         self._remote_catalogs[spec['id']] = parsed
-        self._fetch_previews_for_repo(spec, parsed['themes'], cancel=cancel)
-        self._repo_status[spec['id']] = {
-            'error': '',
-            'syncedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        }
-
+        self._repo_status[spec['id']] = {'error': '', 'syncedAt': synced_at}
         existing = next((i for i, r in enumerate(self._repositories) if r['id'] == spec['id']), None)
         if existing is not None:
-            self._repositories[existing] = spec
+            self._repositories[existing] = dict(spec)
         else:
-            self._repositories.append(spec)
+            self._repositories.append(dict(spec))
         self._persist_repositories()
         return dict(spec), parsed
+
+    def add_repository(self, url: str, name: str = '', cancel=None, progress=None) -> tuple[dict, dict]:
+        """Synchronous convenience wrapper: probe + commit a custom theme repository."""
+        spec, parsed, synced_at = self.probe_repository(url, name, cancel=cancel, progress=progress)
+        return self.commit_added_repository(spec, parsed, synced_at)
+
+    def fetch_repository_snapshot(self, repo: dict, cancel=None, progress=None) -> tuple[str, dict, str]:
+        """Pure I/O: refresh one repository snapshot without mutating in-memory state or Store."""
+        repo_id = repo['id']
+        if repo.get('builtin'):
+            synced_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            return repo_id, {'version': 1, 'repository': {'name': repo['name']}, 'themes': self._builtin_entries}, synced_at
+        cache_dir = self._repo_cache_dir(repo_id)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix='tmp-ref-', dir=cache_dir) as tmp:
+            temp_cat = Path(tmp) / 'catalog.json'
+            parsed = self._fetch_catalog_file(repo, temp_cat, cancel=cancel, progress=progress)
+            temp_cat.replace(cache_dir / 'catalog.json')
+        self._fetch_previews_for_repo(repo, parsed['themes'], cancel=cancel)
+        synced_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        return repo_id, parsed, synced_at
+
+    def commit_refreshed_repository(self, repo_id: str, parsed: dict | None, synced_at: str = '',
+                                    error: str = '') -> bool:
+        """Main-thread only: apply a refresh result only if the repo still exists."""
+        if not any(r['id'] == repo_id for r in self._repositories):
+            # Repo was removed while refresh was in flight; clean up any stale cache directory.
+            shutil.rmtree(self._repo_cache_dir(repo_id), ignore_errors=True)
+            return False
+        if error:
+            self._repo_status[repo_id] = {
+                'error': error,
+                'syncedAt': self._repo_status.get(repo_id, {}).get('syncedAt', ''),
+            }
+            return False
+        if parsed is not None and repo_id != OFFICIAL_THEME_REPO_ID:
+            self._remote_catalogs[repo_id] = parsed
+        self._repo_status[repo_id] = {'error': '', 'syncedAt': synced_at}
+        return True
 
     def toggle_repository(self, repo_id: str, enabled: bool) -> dict:
         for repo in self._repositories:
@@ -968,49 +1300,30 @@ class ThemeCatalogStore:
         shutil.rmtree(self._repo_cache_dir(repo_id), ignore_errors=True)
 
     def refresh_repository(self, repo_id: str, cancel=None, progress=None) -> dict:
+        """Synchronous convenience wrapper: fetch + commit one repository."""
         repo = self.get_repository(repo_id)
         if repo is None:
             raise ValueError('未找到指定的界面皮肤仓库')
-        if repo.get('builtin'):
-            self._repo_status[repo_id] = {
-                'error': '',
-                'syncedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            }
-            return {'version': 1, 'repository': {'name': repo['name']}, 'themes': self._builtin_entries}
-
-        cache_dir = self._repo_cache_dir(repo_id)
-        cache_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with TemporaryDirectory(prefix='tmp-ref-', dir=cache_dir) as tmp:
-                temp_cat = Path(tmp) / 'catalog.json'
-                parsed = self._fetch_catalog_file(repo, temp_cat, cancel=cancel, progress=progress)
-                temp_cat.replace(cache_dir / 'catalog.json')
-            self._remote_catalogs[repo_id] = parsed
-            self._fetch_previews_for_repo(repo, parsed['themes'], cancel=cancel)
-            self._repo_status[repo_id] = {
-                'error': '',
-                'syncedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            }
+            _, parsed, synced_at = self.fetch_repository_snapshot(repo, cancel=cancel, progress=progress)
+            self.commit_refreshed_repository(repo_id, parsed, synced_at)
             return parsed
-        except GitInstallCancelled:
+        except (InterruptedError, GitInstallCancelled):
             raise
         except Exception as exc:
-            self._repo_status[repo_id] = {
-                'error': str(exc) or '刷新界面皮肤仓库失败',
-                'syncedAt': self._repo_status.get(repo_id, {}).get('syncedAt', ''),
-            }
+            self.commit_refreshed_repository(repo_id, None, error=str(exc) or '刷新界面皮肤仓库失败')
             raise
 
     def refresh_all(self, cancel=None, progress=None) -> list[str]:
         errors: list[str] = []
-        for repo in list(self._repositories):
+        for repo in [dict(r) for r in self._repositories]:
             if cancel is not None and cancel.is_set():
-                break
+                raise InterruptedError('已取消')
             if not repo.get('enabled', True) or repo.get('builtin'):
                 continue
             try:
                 self.refresh_repository(repo['id'], cancel=cancel, progress=progress)
-            except GitInstallCancelled:
+            except (InterruptedError, GitInstallCancelled):
                 raise
             except Exception as exc:
                 errors.append(f"{repo['name']}: {exc}")
@@ -1062,29 +1375,55 @@ class ThemeCatalogStore:
 
     def save_theme_assets(self, theme_id: str, *, preview_source: Path | None = None,
                           wallpaper_source: Path | None = None,
-                          wallpaper_config: dict | None = None) -> None:
+                          wallpaper_config: dict | None = None,
+                          replace: bool = True) -> None:
         folder = self._theme_asset_folder(theme_id)
+        self._asset_info_cache.pop(theme_id, None)
+        has_preview = preview_source is not None and preview_source.is_file() and not _is_link(preview_source)
+        has_wallpaper = wallpaper_source is not None and wallpaper_source.is_file() and not _is_link(wallpaper_source)
+        if replace and not has_preview and not has_wallpaper:
+            shutil.rmtree(folder, ignore_errors=True)
+            return
         folder.mkdir(parents=True, exist_ok=True)
-        if preview_source is not None and preview_source.is_file() and not _is_link(preview_source):
+        if replace or has_preview:
             for old in folder.glob('preview.*'):
                 old.unlink(missing_ok=True)
-            ext = preview_source.suffix.lower()
-            if ext in IMAGE_SUFFIXES:
-                shutil.copyfile(preview_source, folder / f'preview{ext}')
-        if wallpaper_source is not None and wallpaper_source.is_file() and not _is_link(wallpaper_source):
+            if has_preview:
+                ext = preview_source.suffix.lower()
+                if ext in IMAGE_SUFFIXES:
+                    tmp = folder / f'.pv-{uuid4().hex}.tmp'
+                    try:
+                        shutil.copyfile(preview_source, tmp)
+                        tmp.replace(folder / f'preview{ext}')
+                    finally:
+                        tmp.unlink(missing_ok=True)
+        if replace or has_wallpaper:
             for old in folder.glob('wallpaper.*'):
                 old.unlink(missing_ok=True)
-            ext = wallpaper_source.suffix.lower()
-            if ext in IMAGE_SUFFIXES:
-                shutil.copyfile(wallpaper_source, folder / f'wallpaper{ext}')
-                if isinstance(wallpaper_config, dict):
-                    clean_cfg = {k: v for k, v in wallpaper_config.items() if k in WALLPAPER_DEFAULTS}
-                    validate_options(clean_cfg)
-                    (folder / 'wallpaper.json').write_text(
-                        json.dumps(clean_cfg, ensure_ascii=False, indent=2) + '\n', encoding='utf-8',
-                    )
+            (folder / 'wallpaper.json').unlink(missing_ok=True)
+            if has_wallpaper:
+                ext = wallpaper_source.suffix.lower()
+                if ext in IMAGE_SUFFIXES:
+                    tmp = folder / f'.wp-{uuid4().hex}.tmp'
+                    try:
+                        shutil.copyfile(wallpaper_source, tmp)
+                        tmp.replace(folder / f'wallpaper{ext}')
+                    finally:
+                        tmp.unlink(missing_ok=True)
+                    if isinstance(wallpaper_config, dict):
+                        clean_cfg = {k: v for k, v in wallpaper_config.items() if k in WALLPAPER_DEFAULTS}
+                        validate_options(clean_cfg)
+                        cfg_tmp = folder / f'.wpcfg-{uuid4().hex}.tmp'
+                        try:
+                            cfg_tmp.write_text(
+                                json.dumps(clean_cfg, ensure_ascii=False, indent=2) + '\n', encoding='utf-8',
+                            )
+                            cfg_tmp.replace(folder / 'wallpaper.json')
+                        finally:
+                            cfg_tmp.unlink(missing_ok=True)
 
     def remove_theme_assets(self, theme_id: str) -> None:
+        self._asset_info_cache.pop(theme_id, None)
         try:
             folder = self._theme_asset_folder(theme_id)
         except ValueError:
@@ -1092,6 +1431,9 @@ class ThemeCatalogStore:
         shutil.rmtree(folder, ignore_errors=True)
 
     def theme_asset_info(self, theme_id: str) -> dict:
+        cached = self._asset_info_cache.get(theme_id)
+        if cached is not None:
+            return dict(cached)
         try:
             folder = self._theme_asset_folder(theme_id)
         except ValueError:
@@ -1117,12 +1459,14 @@ class ThemeCatalogStore:
                     if isinstance(raw, dict):
                         validate_options(raw)
                         wallpaper_config = raw
-        return {
+        info = {
             'previewPath': preview_path,
             'previewUrl': QUrl.fromLocalFile(str(preview_path)).toString() if preview_path else '',
             'wallpaperPath': wallpaper_path,
             'wallpaperConfig': wallpaper_config,
         }
+        self._asset_info_cache[theme_id] = info
+        return dict(info)
 
     # ---- Browsing & installing ----
 
@@ -1130,6 +1474,15 @@ class ThemeCatalogStore:
         if repo.get('builtin'):
             return list(self._builtin_entries)
         return list(self._remote_catalogs.get(repo['id'], {}).get('themes', []))
+
+    def get_repo_and_entry(self, repo_id: str, theme_id: str) -> tuple[dict, dict]:
+        repo = self.get_repository(repo_id)
+        if repo is None:
+            raise ValueError('未找到指定的界面皮肤仓库')
+        entry = next((row for row in self._entries_for_repo(repo) if row['id'] == theme_id), None)
+        if entry is None:
+            raise ValueError('未在指定仓库中找到该界面皮肤')
+        return repo, dict(entry)
 
     def list_catalog_items(self, installed_themes: list[dict], active_theme_id: str,
                            repo_id: str = '') -> list[dict]:
@@ -1146,13 +1499,17 @@ class ThemeCatalogStore:
                 tid = entry['id']
                 custom_key = 'custom:' + tid
                 installed_row = installed_map.get(tid) or installed_map.get(custom_key)
-                installed = installed_row is not None
-                active = active_theme_id == custom_key
                 prov = prov_map.get(tid, {})
-                installed_version = prov.get('version') or (installed_row.get('skinVersion', '') if installed_row else '')
-                installed_sha = prov.get('sha256', '')
+                prov_repo = prov.get('repoId', '')
+                # Only treat a skin as installed/active/updatable for the repo that owns it
+                # (or legacy installs with no recorded repoId); prevents cross-repo ID collisions.
+                owned_by_repo = installed_row is not None and (not prov_repo or prov_repo == repo['id'])
+                installed = owned_by_repo
+                active = owned_by_repo and active_theme_id == custom_key
+                installed_version = (prov.get('version') or (installed_row.get('skinVersion', '') if installed_row else '')) if owned_by_repo else ''
+                installed_sha = prov.get('sha256', '') if owned_by_repo else ''
                 update_available = False
-                if installed:
+                if owned_by_repo and prov_repo == repo['id']:
                     if installed_version and entry['version'] and installed_version != entry['version']:
                         update_available = True
                     elif installed_sha and entry.get('sha256') and installed_sha != entry['sha256']:
@@ -1163,7 +1520,7 @@ class ThemeCatalogStore:
                     cached_pv = self._cached_preview_path(repo['id'], entry)
                     if cached_pv.is_file() and not _is_link(cached_pv):
                         preview_url = QUrl.fromLocalFile(str(cached_pv)).toString()
-                if not preview_url and installed:
+                if not preview_url and owned_by_repo:
                     preview_url = self.theme_asset_info(tid)['previewUrl']
 
                 palette = resolve_theme_palette(entry['base'], entry['colors'])
@@ -1198,15 +1555,9 @@ class ThemeCatalogStore:
                 })
         return items
 
-    def prepare_install(self, repo_id: str, theme_id: str, cancel=None, progress=None) -> dict:
-        """Download (if remote) and validate a pure-data skin package from a catalog repo."""
-        repo = self.get_repository(repo_id)
-        if repo is None:
-            raise ValueError('未找到指定的界面皮肤仓库')
-        entry = next((row for row in self._entries_for_repo(repo) if row['id'] == theme_id), None)
-        if entry is None:
-            raise ValueError('未在指定仓库中找到该界面皮肤')
-
+    def prepare_install_entry(self, repo: dict, entry: dict, cancel=None, progress=None) -> dict:
+        """Pure I/O: download (if remote) and validate a pure-data skin package from immutable repo/entry snapshots."""
+        theme_id = entry['id']
         # Inline / builtin theme
         if not entry.get('package'):
             theme = normalize_theme(entry['inlineTheme'])
@@ -1241,7 +1592,7 @@ class ThemeCatalogStore:
                 raise InterruptedError('安装已取消')
             if entry.get('bytes') and pkg_file.stat().st_size != entry['bytes']:
                 raise ValueError('皮肤包大小与目录声明不一致')
-            actual_sha = hashlib.sha256(pkg_file.read_bytes()).hexdigest()
+            actual_sha = _sha256_file(pkg_file, cancel=cancel)
             if entry.get('sha256') and actual_sha != entry['sha256']:
                 raise ValueError('皮肤包 SHA-256 校验失败')
 
@@ -1289,6 +1640,11 @@ class ThemeCatalogStore:
                 'version': entry['version'],
                 'sha256': actual_sha,
             }
+
+    def prepare_install(self, repo_id: str, theme_id: str, cancel=None, progress=None) -> dict:
+        """Download (if remote) and validate a pure-data skin package from a catalog repo."""
+        repo, entry = self.get_repo_and_entry(repo_id, theme_id)
+        return self.prepare_install_entry(repo, entry, cancel=cancel, progress=progress)
 
 
 class ThemeMarketplace(QObject):
@@ -1355,6 +1711,15 @@ class ThemeMarketplace(QObject):
     def refreshCatalog(self, repo_id=''):
         if self._closed or self._loading:
             return
+        if repo_id:
+            target = self.catalog.get_repository(repo_id)
+            if target is None:
+                self._error = '未找到指定的界面皮肤仓库'
+                self.changed.emit()
+                return
+            snapshots = [target]
+        else:
+            snapshots = [dict(r) for r in self.catalog._repositories if r.get('enabled', True) and not r.get('builtin')]
         self._loading = True
         self._error = ''
         self._status = '正在刷新界面皮肤目录…'
@@ -1362,10 +1727,18 @@ class ThemeMarketplace(QObject):
         cancel = self._cancel
 
         def work():
-            if repo_id:
-                self.catalog.refresh_repository(repo_id, cancel=cancel)
-                return []
-            return self.catalog.refresh_all(cancel=cancel)
+            results = []
+            for snap in snapshots:
+                if cancel.is_set():
+                    raise InterruptedError('已取消')
+                try:
+                    rid, parsed, synced_at = self.catalog.fetch_repository_snapshot(snap, cancel=cancel)
+                    results.append((rid, snap['name'], parsed, synced_at, ''))
+                except (InterruptedError, GitInstallCancelled):
+                    raise
+                except Exception as exc:
+                    results.append((snap['id'], snap['name'], None, '', str(exc) or '刷新界面皮肤仓库失败'))
+            return results
 
         fut = self._executor.submit(work)
         fut.add_done_callback(lambda f: self._emit_done(('refresh', repo_id, f)))
@@ -1381,7 +1754,7 @@ class ThemeMarketplace(QObject):
         cancel = self._cancel
 
         def work():
-            return self.catalog.add_repository(url, name, cancel=cancel)
+            return self.catalog.probe_repository(url, name, cancel=cancel)
 
         fut = self._executor.submit(work)
         fut.add_done_callback(lambda f: self._emit_done(('add_repo', '', f)))
@@ -1400,7 +1773,7 @@ class ThemeMarketplace(QObject):
 
     @Slot(str)
     def removeRepository(self, repo_id):
-        if self._closed or self._repo_busy:
+        if self._closed or self._repo_busy or self._loading or self._installing_key:
             return
         try:
             self.catalog.remove_repository(repo_id)
@@ -1412,11 +1785,18 @@ class ThemeMarketplace(QObject):
 
     @Slot(str, str)
     def installTheme(self, repo_id, theme_id):
-        self.start_install(repo_id, theme_id, completed=None)
+        if self._closed or self._installing_key:
+            return
+        try:
+            self.start_install(repo_id, theme_id, completed=None)
+        except ValueError as exc:
+            self._error = str(exc)
+            self.changed.emit()
 
     def start_install(self, repo_id: str, theme_id: str, completed=None) -> str:
         if self._closed or self._installing_key:
             raise ValueError('已有界面皮肤正在安装中，请稍候')
+        repo, entry = self.catalog.get_repo_and_entry(repo_id, theme_id)
         key = f'{repo_id}:{theme_id}'
         self._installing_key = key
         self._error = ''
@@ -1427,7 +1807,7 @@ class ThemeMarketplace(QObject):
         cancel = self._cancel
 
         def work():
-            return self.catalog.prepare_install(repo_id, theme_id, cancel=cancel)
+            return self.catalog.prepare_install_entry(repo, entry, cancel=cancel)
 
         fut = self._executor.submit(work)
         fut.add_done_callback(lambda f: self._emit_done(('install', key, f)))
@@ -1456,24 +1836,48 @@ class ThemeMarketplace(QObject):
 
     def _emit_done(self, payload):
         if self._closed:
+            # Clean up any staged temp directories if closed before dispatch
+            kind, _key, future = payload
+            if kind == 'install' and not future.cancelled() and future.exception() is None:
+                staged = future.result()
+                if isinstance(staged, dict):
+                    if staged.get('preview'):
+                        staged['preview'][0].cleanup()
+                    if staged.get('wallpaper'):
+                        staged['wallpaper'][0].cleanup()
             return
         with suppress(RuntimeError):
             self._workerFinished.emit(payload)
 
     def _on_worker_finished(self, payload):
-        if self._closed:
-            return
         kind, key, future = payload
+        if self._closed:
+            if kind == 'install' and not future.cancelled() and future.exception() is None:
+                staged = future.result()
+                if isinstance(staged, dict):
+                    if staged.get('preview'):
+                        staged['preview'][0].cleanup()
+                    if staged.get('wallpaper'):
+                        staged['wallpaper'][0].cleanup()
+            return
+
         if kind == 'refresh':
             self._loading = False
             try:
-                errors = future.result()
+                results = future.result()
+                errors = []
+                for rid, rname, parsed, synced_at, err in results:
+                    self.catalog.commit_refreshed_repository(rid, parsed, synced_at, err)
+                    if err:
+                        errors.append(f'{rname}: {err}')
                 if errors:
                     self._error = '；'.join(errors)
                     self._status = ''
                 else:
                     self._error = ''
                     self._status = ''
+            except (InterruptedError, GitInstallCancelled):
+                self._status = ''
             except Exception as exc:
                 self._error = str(exc) or '刷新界面皮肤目录失败'
                 self._status = ''
@@ -1483,10 +1887,13 @@ class ThemeMarketplace(QObject):
         if kind == 'add_repo':
             self._repo_busy = False
             try:
-                spec, _parsed = future.result()
+                spec, parsed, synced_at = future.result()
+                spec, _ = self.catalog.commit_added_repository(spec, parsed, synced_at)
                 self._repo_error = ''
                 self._status = f"已接入皮肤仓库：{spec['name']}"
                 self._controller.toast.emit(self._status)
+            except (InterruptedError, GitInstallCancelled):
+                self._status = ''
             except Exception as exc:
                 self._repo_error = str(exc) or '界面皮肤仓库校验失败'
                 self._status = ''
@@ -1495,11 +1902,10 @@ class ThemeMarketplace(QObject):
 
         if kind == 'install':
             callback = self._install_callbacks.pop(key, None)
-            self._installing_key = ''
             try:
                 staged = future.result()
-                self._commit_staged_install(staged, callback)
             except Exception as exc:
+                self._installing_key = ''
                 err = str(exc) or '安装界面皮肤失败'
                 self._error = err
                 self._status = ''
@@ -1507,28 +1913,44 @@ class ThemeMarketplace(QObject):
                 if callable(callback):
                     callback(err)
                 self.changed.emit()
+                return
+            self._commit_staged_install(staged, callback)
 
     def _commit_staged_install(self, staged: dict, callback=None):
         theme = staged['theme']
         preview = staged.get('preview')
         wallpaper = staged.get('wallpaper')
         wallpaper_config = staged.get('wallpaper_config')
+        had_wallpaper = wallpaper is not None
 
         def cleanup_staged():
             if preview is not None:
                 preview[0].cleanup()
-            if wallpaper is not None:
-                wallpaper[0].cleanup()
+            if staged.get('wallpaper') is not None:
+                staged['wallpaper'][0].cleanup()
 
         def finish_commit(error):
             try:
+                self._installing_key = ''
                 if error:
                     self._error = error
                     self._status = ''
                     self._controller.toast.emit('界面皮肤安装失败：' + error)
                 else:
-                    if preview is not None:
-                        self.catalog.save_theme_assets(theme['id'], preview_source=preview[1])
+                    wp_source = None
+                    if had_wallpaper:
+                        stored_wp = self._controller.chatWallpaper._stored()
+                        if stored_wp.get('asset'):
+                            cand = self._controller.chatWallpaper._directory / stored_wp['asset']
+                            if cand.is_file():
+                                wp_source = cand
+                    self.catalog.save_theme_assets(
+                        theme['id'],
+                        preview_source=preview[1] if preview is not None else None,
+                        wallpaper_source=wp_source,
+                        wallpaper_config=wallpaper_config if wp_source is not None else None,
+                        replace=True,
+                    )
                     self.catalog.record_installed(
                         theme['id'],
                         repo_id=staged['repo_id'],
@@ -1545,18 +1967,9 @@ class ThemeMarketplace(QObject):
             finally:
                 cleanup_staged()
 
-        if wallpaper is not None:
-            # Archive clean wallpaper copy for future export before ChatWallpaper moves it
-            self.catalog.save_theme_assets(
-                theme['id'],
-                preview_source=preview[1] if preview is not None else None,
-                wallpaper_source=wallpaper[1],
-                wallpaper_config=wallpaper_config,
-            )
-            # Re-wrap wallpaper stage so ChatWallpaper owns and cleans its staging dir cleanly
+        if had_wallpaper:
             wp_tuple = wallpaper
             staged['wallpaper'] = None
-            wallpaper = None
 
             def prepare(_directory):
                 return wp_tuple, wallpaper_config, theme
