@@ -5,8 +5,10 @@ Row {
     AppInstallDialog { id: installConfirmation; about: root.about }
     function openInstallConfirmation() { installConfirmation.open() }
     property var about: backend.appAbout
+    property bool compact: (parent ? parent.width < 220 : false) || Theme.fontScale > 1.15
     readonly property bool downloading: about.download.state === "downloading" || about.download.state === "verifying"
     readonly property bool ready: about.download.state === "ready"
+    readonly property bool showReadyLabel: ready && !compact
     spacing: 4
     ActionButton {
         id: updateButton
@@ -14,7 +16,7 @@ Row {
         readonly property bool downloading: root.downloading
         readonly property bool ready: root.ready
         visible: about.release.state === "available" || ready || downloading
-        implicitWidth: ready && Theme.fontScale <= 1.5 ? readyRow.implicitWidth + 14 : Theme.control(26)
+        implicitWidth: root.showReadyLabel ? readyRow.implicitWidth + 14 : Theme.control(26)
         width: implicitWidth
         height: Theme.control(26)
         quiet: !ready
@@ -26,6 +28,7 @@ Row {
               : ready
                 ? I18n.t("新版本已就绪，重启即可更新") + (about.release.version ? " (" + about.release.version + ")" : "")
                 : I18n.t("发现新版本，点击下载") + " " + (about.release.version || "")
+        Accessible.name: hint
         background: Rectangle {
             radius: updateButton.ready ? height / 2 : 8
             color: updateButton.ready
@@ -51,7 +54,7 @@ Row {
                 Glyph { name: "refresh"; color: Theme.accent; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     font.family: Theme.fontFamily
-                    visible: Theme.fontScale <= 1.5
+                    visible: root.showReadyLabel
                     text: backend.language === "en" ? "Restart" : "重启更新"
                     color: Theme.accent
                     font.pixelSize: Theme.font(10, visible)

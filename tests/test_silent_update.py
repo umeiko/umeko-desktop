@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 from app.app_about import AppAbout
+from app.pi_sessions import SessionState
 from app.storage import Store
 
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -62,9 +63,11 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
             store = Store(Path(temp))
             self.assertTrue(store.data["update"]["autoDownload"])
             self.assertTrue(store.data["update"]["deletePackageAfterInstall"])
+            self.assertEqual(store.data["update"]["deletePackageDefaultVersion"], 1)
             saved = json.loads((Path(temp) / "settings.json").read_text(encoding="utf-8"))
             self.assertTrue(saved["update"]["autoDownload"])
             self.assertTrue(saved["update"]["deletePackageAfterInstall"])
+            self.assertEqual(saved["update"]["deletePackageDefaultVersion"], 1)
 
     def test_legacy_profile_missing_keys_inherits_true_defaults(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -76,6 +79,30 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
             store = Store(Path(temp))
             self.assertTrue(store.data["update"]["autoDownload"])
             self.assertTrue(store.data["update"]["deletePackageAfterInstall"])
+            self.assertEqual(store.data["update"]["deletePackageDefaultVersion"], 1)
+
+    def test_pre_532_profile_with_legacy_false_migrates_once_to_true_and_persists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings_path = Path(temp) / "settings.json"
+            # Pre-#532 profiles had deletePackageAfterInstall=False written by old DEFAULTS without version stamp.
+            settings_path.write_text(
+                json.dumps({
+                    "update": {
+                        "channel": "release",
+                        "customUrl": "",
+                        "deletePackageAfterInstall": False,
+                    }
+                }),
+                encoding="utf-8",
+            )
+            store = Store(Path(temp))
+            self.assertTrue(store.data["update"]["autoDownload"])
+            self.assertTrue(store.data["update"]["deletePackageAfterInstall"])
+            self.assertEqual(store.data["update"]["deletePackageDefaultVersion"], 1)
+            # Persisted immediately so startup cleanup sees the migrated default.
+            disk = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertTrue(disk["update"]["deletePackageAfterInstall"])
+            self.assertEqual(disk["update"]["deletePackageDefaultVersion"], 1)
 
     def test_explicit_false_preferences_are_preserved_across_reload(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -87,6 +114,7 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
                         "customUrl": "",
                         "autoDownload": False,
                         "deletePackageAfterInstall": False,
+                        "deletePackageDefaultVersion": 1,
                     }
                 }),
                 encoding="utf-8",
@@ -94,10 +122,23 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
             store = Store(Path(temp))
             self.assertFalse(store.data["update"]["autoDownload"])
             self.assertFalse(store.data["update"]["deletePackageAfterInstall"])
+            self.assertEqual(store.data["update"]["deletePackageDefaultVersion"], 1)
             store.save()
             reloaded = Store(Path(temp))
             self.assertFalse(reloaded.data["update"]["autoDownload"])
             self.assertFalse(reloaded.data["update"]["deletePackageAfterInstall"])
+
+    def test_pre_532_migration_preserves_explicit_auto_download_false(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings_path = Path(temp) / "settings.json"
+            settings_path.write_text(
+                json.dumps({"update": {"autoDownload": False, "deletePackageAfterInstall": False}}),
+                encoding="utf-8",
+            )
+            store = Store(Path(temp))
+            self.assertFalse(store.data["update"]["autoDownload"])
+            self.assertTrue(store.data["update"]["deletePackageAfterInstall"])
+            self.assertEqual(store.data["update"]["deletePackageDefaultVersion"], 1)
 
     def test_non_boolean_update_flags_normalize_to_defaults(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -149,6 +190,35 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
             host.jobDone.emit("app-update-check", {"ok": True, "value": newer})
             self.assertEqual(host.jobs[-1][0], "app-update-download")
             self.assertEqual(about.download["version"], "v99.1.0")
+
+    def test_republished_same_filename_with_new_sha256_invalidates_ready_download(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            first = make_release("v99.0.0", "Umeko-99.0.0-windows-x64.zip", "a" * 64)
+            about.checkUpdates()
+            host.jobDone.emit("app-update-check", {"ok": True, "value": first})
+            host.jobDone.emit("app-update-download", {"ok": True, "value": str(Path(temp) / "first.zip")})
+            self.assertEqual(about.download["state"], "ready")
+            self.assertEqual(about.download["sha256"], "a" * 64)
+
+            republished = make_release("v99.0.0", "Umeko-99.0.0-windows-x64.zip", "e" * 64)
+            jobs_before = len(host.jobs)
+            about.checkUpdates()
+            host.jobDone.emit("app-update-check", {"ok": True, "value": republished})
+            self.assertEqual(len(host.jobs), jobs_before + 2)  # check + new auto-download
+            self.assertEqual(host.jobs[-1][0], "app-update-download")
+            self.assertEqual(about.download["state"], "downloading")
+
+    def test_configured_preview_channel_blocks_auto_download_before_lazy_init(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "preview-channel.json").write_text(json.dumps({"channel": "preview"}), encoding="utf-8")
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            self.assertIsNone(about._preview)
+            about._release = make_release()
+            self.assertFalse(about._maybe_auto_download())
+            self.assertEqual(host.jobs, [])
 
     def test_auto_download_off_paused_dismissed_blocked_and_failed_guards(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -265,16 +335,126 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
                     ),
                     lambda: host._pool.records.clear(),
                 ),
+                (
+                    "pool_session_background_jobs",
+                    lambda: host._pool.records.__setitem__("s5", SessionState(background_jobs=[{"id": "job-1"}])),
+                    lambda: host._pool.records.clear(),
+                ),
+                (
+                    "pool_session_side_running",
+                    lambda: host._pool.records.__setitem__("s6", SessionState(side_running=True)),
+                    lambda: host._pool.records.clear(),
+                ),
+                (
+                    "pool_data_learning",
+                    lambda: host._pool.records.__setitem__(
+                        "s7",
+                        SimpleNamespace(busy=False, phase="idle", data_learning={"src-1"}),
+                    ),
+                    lambda: host._pool.records.clear(),
+                ),
+                (
+                    "database_building",
+                    lambda: setattr(host, "_database", SimpleNamespace(building=True)),
+                    lambda: delattr(host, "_database"),
+                ),
+                (
+                    "local_capabilities_busy",
+                    lambda: setattr(host, "_local_capabilities", SimpleNamespace(busy=True, migration={})),
+                    lambda: delattr(host, "_local_capabilities"),
+                ),
+                (
+                    "local_capabilities_migrating",
+                    lambda: setattr(host, "_local_capabilities", SimpleNamespace(busy=False, migration={"state": "copying"})),
+                    lambda: delattr(host, "_local_capabilities"),
+                ),
+                (
+                    "voice_cloning_busy",
+                    lambda: setattr(host, "_voice_cloning", SimpleNamespace(state={"busy": True, "recording": False})),
+                    lambda: delattr(host, "_voice_cloning"),
+                ),
+                (
+                    "voice_cloning_recording",
+                    lambda: setattr(host, "_voice_cloning", SimpleNamespace(state={"busy": False, "recording": True})),
+                    lambda: delattr(host, "_voice_cloning"),
+                ),
+                (
+                    "voice_input_active",
+                    lambda: setattr(host, "_voice_input", SimpleNamespace(active=True)),
+                    lambda: delattr(host, "_voice_input"),
+                ),
+                (
+                    "pi_management_busy",
+                    lambda: setattr(host, "_pi_management", SimpleNamespace(busy=True)),
+                    lambda: delattr(host, "_pi_management"),
+                ),
+                (
+                    "desktop_plugins_busy",
+                    lambda: setattr(host, "_desktop_plugins", SimpleNamespace(busy=True, hostServices=None)),
+                    lambda: delattr(host, "_desktop_plugins"),
+                ),
+                (
+                    "widget_host_pending_approval",
+                    lambda: setattr(host, "_desktop_plugins", SimpleNamespace(busy=False, hostServices=SimpleNamespace(pendingApproval={"id": "w1"}, panelApproval={}))),
+                    lambda: delattr(host, "_desktop_plugins"),
+                ),
+                (
+                    "session_files_busy",
+                    lambda: setattr(host, "_session_files", SimpleNamespace(busy=True, pending=set())),
+                    lambda: delattr(host, "_session_files"),
+                ),
+                (
+                    "provider_plugins_busy",
+                    lambda: setattr(host, "_provider_plugins", SimpleNamespace(busyPackages=["pkg-1"])),
+                    lambda: delattr(host, "_provider_plugins"),
+                ),
+                (
+                    "subagents_active_count",
+                    lambda: setattr(host, "_subagents", SimpleNamespace(activeCount=2)),
+                    lambda: delattr(host, "_subagents"),
+                ),
+                (
+                    "side_chat_running",
+                    lambda: setattr(host, "_side_chat", SimpleNamespace(state={"running": True, "queued": 0}, pendingApproval={}, states={})),
+                    lambda: delattr(host, "_side_chat"),
+                ),
+                (
+                    "side_chat_pending_approval",
+                    lambda: setattr(host, "_side_chat", SimpleNamespace(state={"running": False, "queued": 0}, pendingApproval={"id": "sc1"}, states={})),
+                    lambda: delattr(host, "_side_chat"),
+                ),
+                (
+                    "side_chat_background_session_item",
+                    lambda: setattr(host, "_side_chat", SimpleNamespace(state={"running": False, "queued": 0}, pendingApproval={}, states={"other": SimpleNamespace(approval={}, items=[{"state": "running"}])})),
+                    lambda: delattr(host, "_side_chat"),
+                ),
             ]
             for label, enable, reset in busy_mutations:
                 with self.subTest(busy_case=label):
                     enable()
                     try:
                         with patch.object(about.updater, "install") as install:
+                            self.assertTrue(about.hasActiveTasks)
                             self.assertFalse(about.restartToUpdate())
                             install.assert_not_called()
                     finally:
                         reset()
+
+            # Terminal migration states and idle subsystems must NOT block 1-click restart.
+            host._local_capabilities = SimpleNamespace(busy=False, migration={"state": "done"})
+            host._database = SimpleNamespace(building=False)
+            host._voice_cloning = SimpleNamespace(state={"busy": False, "recording": False})
+            host._voice_input = SimpleNamespace(active=False)
+            host._pi_management = SimpleNamespace(busy=False)
+            host._desktop_plugins = SimpleNamespace(busy=False, hostServices=SimpleNamespace(pendingApproval={}, panelApproval={}))
+            host._session_files = SimpleNamespace(busy=False, pending=set())
+            host._provider_plugins = SimpleNamespace(busyPackages=[])
+            host._subagents = SimpleNamespace(activeCount=0)
+            host._side_chat = SimpleNamespace(state={"running": False, "queued": 0}, pendingApproval={}, states={})
+            self.assertFalse(about.hasActiveTasks)
+            with patch.object(about.updater, "install") as install:
+                self.assertTrue(about.restartToUpdate())
+                install.assert_called_once()
 
     def test_delete_package_toggle_persists_and_flows_into_updater_job(self):
         with tempfile.TemporaryDirectory() as temp:

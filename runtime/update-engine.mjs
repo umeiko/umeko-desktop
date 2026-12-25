@@ -21,7 +21,7 @@ const MAX_DOWNLOAD_CONNECTIONS = 6;
 const MIN_SEGMENT_BYTES = 2 * 1024 * 1024;
 const MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
 const MAX_DOWNLOAD_SEGMENTS = 64;
-const DEFAULT_CONNECT_TIMEOUT = 10000;
+const DEFAULT_CONNECT_TIMEOUT = 15000;
 const DEFAULT_IDLE_TIMEOUT = 20000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -183,8 +183,8 @@ async function requestOnRoute(url, options, redirects = 0) {
   const ca = options.ca ?? (trustedCertificates ??= updateCertificates());
   const timeout = options.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT;
   const idleTimeout = options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT;
-  let agent = options.agent ?? false;
   const isHttps = parsed.protocol === 'https:';
+  let agent = isHttps ? (options.httpsAgent ?? options.agent ?? false) : (options.httpAgent ?? options.agent ?? false);
   if(address){
     const proxy=new URL(address);
     if (isHttps) {
@@ -321,20 +321,17 @@ export async function download(job, fetch = request, options = {}) {
   if (fetch===request) {
     directHttpAgent = new http.Agent({keepAlive:true, maxSockets:MAX_DOWNLOAD_CONNECTIONS + 2});
     directHttpsAgent = new https.Agent({keepAlive:true, maxSockets:MAX_DOWNLOAD_CONNECTIONS + 2});
-    fetch=(url,config)=>{
-      const parsed = new URL(url);
-      const agent = parsed.protocol === 'https:' ? directHttpsAgent : directHttpAgent;
-      return request(url,{
-        ...config, allowHttp, agent,
-        ...(connectTimeout !== undefined ? {connectTimeout} : {}),
-        ...(idleTimeout !== undefined ? {idleTimeout} : {}),
-        headers:{...extraHeaders,...config?.headers}, network,
-        onRoute:(route,fallback)=>{
-          if(fallback)status('downloading',route==='直连'?'系统代理连接失败，正在尝试直连…':'直连失败，正在尝试系统代理…',-1,{route});
-        },
-      });
-    };
+    fetch=(url,config)=>request(url,{
+      ...config, allowHttp, httpAgent:directHttpAgent, httpsAgent:directHttpsAgent,
+      ...(connectTimeout !== undefined ? {connectTimeout} : {}),
+      ...(idleTimeout !== undefined ? {idleTimeout} : {}),
+      headers:{...extraHeaders,...config?.headers}, network,
+      onRoute:(route,fallback)=>{
+        if(fallback)status('downloading',route==='直连'?'系统代理连接失败，正在尝试直连…':'直连失败，正在尝试系统代理…',-1,{route});
+      },
+    });
   }
+  try {
   const a = job.asset || selectAsset(job.assets || [], job.repo, job.version);
   if (!a || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(a.name) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || a.bytes > MAX_ARCHIVE) throw Error('更新包信息无效');
   releaseURL(a.url, job.repo, job.version, allowedOrigin);
@@ -353,19 +350,21 @@ export async function download(job, fetch = request, options = {}) {
   const parent = path.join(job.cache,'.umeko-downloads'), cache = path.join(parent,sha);
   await safeDirectory(parent); await safeDirectory(cache);
   const lockFile = path.join(cache,'lock.json'), lockToken = randomUUID();
-  try {
-    const lock = await fsp.open(lockFile,'wx',0o600);
-    await lock.writeFile(JSON.stringify({pid:process.pid,token:lockToken}));await lock.close();
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const info = await fsp.lstat(lockFile);
-    if (!info.isFile() || info.isSymbolicLink()) throw Error('下载缓存锁无效');
-    const lock = await readJSON(lockFile);
-    if (!Number.isSafeInteger(lock.pid) || lock.pid <= 0) throw Error('下载缓存锁无效');
-    try {process.kill(lock.pid,0);throw Error('另一个窗口正在下载此更新，请稍后继续');}
-    catch (e) {if(e.code !== 'ESRCH') throw e;}
-    await fsp.rm(lockFile);
-    return download(job,fetch,options);
+  for (let lockAttempt = 0; ; lockAttempt++) {
+    try {
+      const lock = await fsp.open(lockFile,'wx',0o600);
+      await lock.writeFile(JSON.stringify({pid:process.pid,token:lockToken}));await lock.close();
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST' || lockAttempt >= 1) throw error;
+      const info = await fsp.lstat(lockFile);
+      if (!info.isFile() || info.isSymbolicLink()) throw Error('下载缓存锁无效');
+      const lock = await readJSON(lockFile);
+      if (!Number.isSafeInteger(lock.pid) || lock.pid <= 0) throw Error('下载缓存锁无效');
+      try {process.kill(lock.pid,0);throw Error('另一个窗口正在下载此更新，请稍后继续');}
+      catch (e) {if(e.code !== 'ESRCH') throw e;}
+      await fsp.rm(lockFile,{force:true});
+    }
   }
   let parts = [], received = 0, speed = 0, lastBytes = 0, lastTime = Date.now(), timer;
   let complete = false, retries = 0, message = '正在下载更新包…';
@@ -429,7 +428,7 @@ export async function download(job, fetch = request, options = {}) {
         if (pool && !part.single && isThrottleError(e)) {
           const delay = e.retryAfter || Math.min(10000, delayBase * 2 ** attempt);
           const steppedDown = pool.onThrottle(delay);
-          if (pool.shouldYield()) return {yielded:true};
+          if (pool.yieldPart(part)) return {yielded:true};
           if (steppedDown && attempt + 1 < maximumAttempts) {
             retries++;message='服务器繁忙，已自动调整下载并发…';report();
             await waitRetry(delay,localSignal);
@@ -463,8 +462,14 @@ export async function download(job, fetch = request, options = {}) {
     let count = single ? 1 : selectSegmentCount(a.bytes, desiredConcurrency);
     if (!single) {
       const savedCount = await readSavedSegments();
-      if (savedCount > 0 && (!job.connections || savedCount === count)) count = savedCount;
-      else await writeJSON(planFile, {bytes: a.bytes, segments: count}).catch(()=>{});
+      if (savedCount > 0) {
+        count = savedCount;
+      } else {
+        for (const name of await fsp.readdir(cache)) {
+          if (/^part-\d+$/.test(name)) await fsp.rm(path.join(cache, name), {force:true});
+        }
+        await writeJSON(planFile, {bytes: a.bytes, segments: count}).catch(()=>{});
+      }
     }
     parts=[];
     for(let i=0;i<count;i++) {
@@ -524,18 +529,21 @@ export async function download(job, fetch = request, options = {}) {
         if (!first) return;
         const queue=[...pending];
         const workerCount=single?1:Math.max(1,Math.min(activeConcurrency,1+queue.length));
-        let activeWorkers=workerCount, throttleUntil=0;
+        let activeWorkers=workerCount, throttleUntil=0, stepCooldownUntil=0;
         const pool={
           onThrottle(delayMs) {
-            throttleUntil=Math.max(throttleUntil,Date.now()+delayMs);
-            if (activeConcurrency > 1) {
+            const now=Date.now();
+            throttleUntil=Math.max(throttleUntil,now+delayMs);
+            if (activeConcurrency > 1 && now >= stepCooldownUntil) {
               activeConcurrency=Math.max(1,Math.floor(activeConcurrency/2));
+              stepCooldownUntil=now+Math.max(delayMs,25);
               return true;
             }
             return false;
           },
-          shouldYield() {
-            if (activeWorkers > activeConcurrency) {
+          yieldPart(part) {
+            if (activeWorkers > activeConcurrency && activeWorkers > 1) {
+              queue.unshift(part);
               activeWorkers--;
               return true;
             }
@@ -552,7 +560,7 @@ export async function download(job, fetch = request, options = {}) {
             let current=firstPart, response=firstResponse;
             while (!failure && !group.signal.aborted) {
               if (!current) {
-                if (activeWorkers > activeConcurrency) {
+                if (activeWorkers > activeConcurrency && activeWorkers > 1) {
                   activeWorkers--;
                   yielded=true;
                   return;
@@ -563,7 +571,6 @@ export async function download(job, fetch = request, options = {}) {
               const outcome=await transfer(current,group.signal,response,single?null:pool);
               response=null;
               if (outcome?.yielded) {
-                queue.unshift(current);
                 yielded=true;
                 return;
               }
@@ -581,6 +588,9 @@ export async function download(job, fetch = request, options = {}) {
         for (let i=1;i<workerCount;i++) tasks.push(worker(null,null));
         await Promise.all(tasks.map(p=>p.catch(()=>{})));
         if(failure)throw failure;
+        if(queue.length > 0 || !parts.every(p=>p.size===p.length)) {
+          throw downloadError('下载分段未完整完成，请重试','INCOMPLETE',true);
+        }
       } finally {signal?.removeEventListener('abort',abort);group.abort();}
     };
     try {await run();}
@@ -603,7 +613,7 @@ export async function download(job, fetch = request, options = {}) {
       }
     } finally {await output.close();}
     if(hash.digest('hex')!==sha) {
-      for(const p of parts)await fsp.rm(p.file,{force:true});await fsp.rm(assembled,{force:true});received=0;
+      for(const p of parts)await fsp.rm(p.file,{force:true});await fsp.rm(planFile,{force:true});await fsp.rm(assembled,{force:true});received=0;
       throw downloadError('SHA-256 校验失败，已清除损坏缓存，请重新下载','HASH');
     }
     pauseCheck(signal);
@@ -625,10 +635,12 @@ export async function download(job, fetch = request, options = {}) {
     e.downloadState={message,progress:progress(),received,total:a.bytes,speed:0,eta:-1,resumable:received>0,retries,code:e.code || 'NETWORK',...(network.route?{route:network.route}:{}),...(e.routes?{routes:e.routes}:{})};throw e;
   } finally {
     clearInterval(timer);
-    directHttpAgent?.destroy();
-    directHttpsAgent?.destroy();
     try {if((await readJSON(lockFile)).token===lockToken)await fsp.rm(lockFile);}catch{}
     if(complete)await fsp.rm(cache,{recursive:true,force:true});
+  }
+  } finally {
+    directHttpAgent?.destroy();
+    directHttpsAgent?.destroy();
   }
 }
 
@@ -1050,7 +1062,7 @@ if (import.meta.main) {
       } else if(!/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(jobFile)) {
         throw Error('版本检查地址无效');
       }
-      const response=await request(jobFile, {allowHttp}), chunks=[];let size=0;
+      const response=await request(jobFile, {allowHttp, connectTimeout: 20000}), chunks=[];let size=0;
       for await(const chunk of response){size+=chunk.length;if(size>2*1024*1024){response.destroy();throw Error('版本信息过大');}chunks.push(chunk);}
       emit({code:response.statusCode,body:Buffer.concat(chunks).toString('utf8')});
       process.exitCode=0;

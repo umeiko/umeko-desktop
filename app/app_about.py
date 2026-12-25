@@ -298,7 +298,7 @@ class AppAbout(QObject):
     def _update_config(self):
         cfg = self.controller.store.data.setdefault(
             'update',
-            {'channel': 'release', 'customUrl': '', 'autoDownload': True, 'deletePackageAfterInstall': True},
+            {'channel': 'release', 'customUrl': '', 'autoDownload': True, 'deletePackageAfterInstall': True, 'deletePackageDefaultVersion': 1},
         )
         if cfg.get('channel') not in ('release', 'custom'):
             cfg['channel'] = 'release'
@@ -339,9 +339,10 @@ class AppAbout(QObject):
     def setDeletePackageAfterInstall(self, enabled):
         enabled = bool(enabled)
         cfg = self._update_config()
-        if cfg.get('deletePackageAfterInstall') is enabled:
+        if cfg.get('deletePackageAfterInstall') is enabled and cfg.get('deletePackageDefaultVersion') == 1:
             return
         cfg['deletePackageAfterInstall'] = enabled
+        cfg['deletePackageDefaultVersion'] = 1
         self._save_store()
         self.changed.emit()
 
@@ -357,7 +358,21 @@ class AppAbout(QObject):
             self._dismissed_versions.add(version)
             self.changed.emit()
 
+    def _is_preview_channel(self):
+        if self._preview is not None:
+            return self._preview.channel == 'preview'
+        store = getattr(self.controller, 'store', None)
+        directory = getattr(store, 'directory', None)
+        if not directory:
+            return False
+        try:
+            from .preview_launch import channel_state
+            return channel_state(Path(directory)).get('channel') == 'preview'
+        except (OSError, ValueError, TypeError):
+            return False
+
     def _has_active_tasks(self):
+        from .pi_sessions import PiSessionPool, SessionState
         controller = self.controller
         if getattr(controller, 'running', False) or getattr(controller, 'busy', False):
             return True
@@ -371,12 +386,78 @@ class AppAbout(QObject):
         records = getattr(pool, 'records', None)
         if isinstance(records, dict):
             for record in records.values():
-                if (getattr(record, 'busy', False)
-                        or getattr(record, 'phase', '') == 'running'
+                if isinstance(record, SessionState):
+                    if PiSessionPool.protected(record):
+                        return True
+                elif (getattr(record, 'busy', False)
                         or getattr(record, 'subagents_active', False)
+                        or getattr(record, 'background_jobs_active', False)
+                        or bool(getattr(record, 'approval', None))
                         or getattr(record, 'async_compaction_running', False)
-                        or getattr(record, 'approval', None)):
+                        or getattr(record, 'side_running', False)):
                     return True
+                if getattr(record, 'phase', '') == 'running' or bool(getattr(record, 'data_learning', None)):
+                    return True
+        db = getattr(controller, '_database', None) or getattr(controller, 'database', None)
+        if db is not None and getattr(db, 'building', False):
+            return True
+        lc = getattr(controller, '_local_capabilities', None) or getattr(controller, 'localCapabilities', None)
+        if lc is not None:
+            if getattr(lc, 'busy', False):
+                return True
+            migration = getattr(lc, 'migration', None)
+            if isinstance(migration, dict):
+                mig_state = migration.get('state')
+                if mig_state and mig_state not in ('done', 'incomplete', 'failed'):
+                    return True
+        vc = getattr(controller, '_voice_cloning', None) or getattr(controller, 'voiceCloning', None)
+        if vc is not None:
+            vc_state = getattr(vc, 'state', None)
+            if isinstance(vc_state, dict) and (vc_state.get('busy') or vc_state.get('recording')):
+                return True
+        vi = getattr(controller, '_voice_input', None) or getattr(controller, 'voiceInput', None)
+        if vi is not None and getattr(vi, 'active', False):
+            return True
+        pm = getattr(controller, '_pi_management', None) or getattr(controller, 'piManagement', None)
+        if pm is not None and getattr(pm, 'busy', False):
+            return True
+        dp = getattr(controller, '_desktop_plugins', None) or getattr(controller, 'desktopPlugins', None)
+        if dp is not None:
+            if getattr(dp, 'busy', False):
+                return True
+            host = getattr(dp, 'hostServices', None) or getattr(dp, '_host_services', None)
+            if host is not None and (bool(getattr(host, 'pendingApproval', None)) or bool(getattr(host, 'panelApproval', None))):
+                return True
+        wh = getattr(controller, '_widget_host', None)
+        if wh is not None and (bool(getattr(wh, 'pendingApproval', None)) or bool(getattr(wh, 'panelApproval', None))):
+            return True
+        sf = getattr(controller, '_session_files', None) or getattr(controller, 'sessionFiles', None)
+        if sf is not None and (getattr(sf, 'busy', False) or bool(getattr(sf, 'pending', None))):
+            return True
+        pp = getattr(controller, '_provider_plugins', None) or getattr(controller, 'providerPlugins', None)
+        if pp is not None and bool(getattr(pp, 'busyPackages', None)):
+            return True
+        sa = getattr(controller, '_subagents', None) or getattr(controller, 'subagents', None)
+        if sa is not None and int(getattr(sa, 'activeCount', 0) or 0) > 0:
+            return True
+        sc = getattr(controller, '_side_chat', None) or getattr(controller, 'sideChat', None)
+        if sc is not None:
+            if bool(getattr(sc, 'pendingApproval', None)):
+                return True
+            sc_state = getattr(sc, 'state', None)
+            if isinstance(sc_state, dict) and (sc_state.get('running') or int(sc_state.get('queued') or 0) > 0):
+                return True
+            sc_states = getattr(sc, 'states', None)
+            if isinstance(sc_states, dict):
+                for entry in sc_states.values():
+                    if getattr(entry, 'approval', None):
+                        return True
+                    items = getattr(entry, 'items', None)
+                    if isinstance(items, list) and any(
+                        isinstance(item, dict) and item.get('state') in ('running', 'queued')
+                        for item in items
+                    ):
+                        return True
         return False
 
     @Property(bool, notify=changed)
@@ -405,7 +486,7 @@ class AppAbout(QObject):
     def _maybe_auto_download(self):
         if not self.autoDownload or self._busy or self._download_running or getattr(self.controller, '_closing', False):
             return False
-        if self._preview and self._preview.channel == 'preview':
+        if self._is_preview_channel():
             return False
         if self._installation.get('state') in ('preparing', 'prepared', 'waiting', 'installing', 'blocked'):
             return False
@@ -594,7 +675,7 @@ class AppAbout(QObject):
         if name != "app-update-check" or self.controller._closing: return
         self._busy = False
         incoming = result["value"] if result["ok"] else {"state": "error", "message": "检查失败，请稍后重试。"}
-        if incoming.get('state') != 'error' and (incoming.get('asset') or {}).get('name') != (self._release.get('asset') or {}).get('name'):
+        if incoming.get('state') != 'error' and self._release_key(incoming) != self._release_key(self._release):
             self._download = {}
         if incoming.get('state') != 'error' or self._release.get('state') != 'available': self._release = incoming
         self._checked_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")

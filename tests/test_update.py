@@ -187,6 +187,10 @@ class InstallerArchiveTests(unittest.TestCase):
             self.assertEqual(saved['theme'], 'yanami')
             self.assertEqual(saved['update']['channel'], 'release')
             self.assertFalse(saved['update']['deletePackageAfterInstall'])
+            self.assertEqual(saved['update']['deletePackageDefaultVersion'], 1)
+            # Reloading through Store preserves explicit installer opt-out without re-migrating.
+            from app.storage import Store
+            self.assertFalse(Store(profile).data['update']['deletePackageAfterInstall'])
 
             second = UpdateInstaller(root, job_file)
             second.job = json.loads(job_file.read_text(encoding='utf-8'))
@@ -237,6 +241,23 @@ class InstallerArchiveTests(unittest.TestCase):
                 installer.finish()
                 app.return_value.quit.assert_called_once()
             self.assertFalse(archive.exists())
+
+    def test_toggling_delete_checkbox_cancels_pending_auto_launch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installer, archive = self.completed_installer(root, autoLaunch=True, autoLaunchDelayMs=40)
+            installer._auto_launch = True
+            installer.terminal_status = dict(state='complete')
+            with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                process.NormalExit = QProcess.NormalExit
+                installer.finished(0, QProcess.NormalExit)
+                self.assertTrue(installer.autoLaunching)
+                installer.setDeleteArchiveOnExit(False)
+                self.assertFalse(installer.autoLaunching)
+                QTest.qWait(100)
+                process.return_value.startDetached.assert_not_called()
+                app.return_value.quit.assert_not_called()
+            self.assertTrue(archive.is_file())
 
 
 if __name__ == '__main__': unittest.main()

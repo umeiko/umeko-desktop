@@ -173,6 +173,31 @@ try:
     assert "自动后台下载更新" in zh_texts, zh_texts
     assert "更新后自动删除安装包" in zh_texts, zh_texts
 
+    # Verify narrow sidebar (200px) and scaled fonts (1.0..1.5) never overlap "设置"/"Settings" with sidebarUpdateButton,
+    # and headerUpdateReadyButton / workspacePageTitle never overflow at 1060px width.
+    window.resize(1060, 700)
+    window.setProperty("sidebarPreferredWidth", 200)
+    QTest.qWait(80)
+    settings_label = find("sidebarSettingsLabel")
+    header_title = find("workspacePageTitle")
+    for lang in ("zh", "en"):
+        backend.setLanguage(lang)
+        for scale in (1.0, 1.25, 1.5):
+            backend.setFontScale(scale)
+            QTest.qWait(50)
+            label_right = settings_label.mapToScene(QPointF(settings_label.width(), 0)).x()
+            badge_left = sidebar_btn.mapToScene(QPointF(0, 0)).x()
+            assert label_right <= badge_left + 0.5, f"Sidebar overlap ({lang}, scale={scale}): label_right={label_right} > badge_left={badge_left}"
+            if scale > 1.15 or find("settingsButton").width() < 220:
+                assert sidebar_btn.width() <= 45, f"Expected compact icon badge ({lang}, scale={scale}), got width={sidebar_btn.width()}"
+            title_right = header_title.mapToScene(QPointF(header_title.width(), 0)).x()
+            header_left = header_btn.mapToScene(QPointF(0, 0)).x()
+            assert title_right <= header_left + 0.5, f"Header overlap ({lang}, scale={scale}): title_right={title_right} > header_left={header_left}"
+    backend.setFontScale(1.0)
+    backend.setLanguage("zh")
+    window.setProperty("sidebarPreferredWidth", 244)
+    QTest.qWait(50)
+
     def find_visible(name):
         pending = [window.contentItem()]
         while pending:

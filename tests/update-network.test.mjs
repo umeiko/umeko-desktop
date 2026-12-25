@@ -48,6 +48,16 @@ test('a root exposed by the system store validates a real HTTPS connection',asyn
   const target=await endpoint(t);
   assert.equal(await body(await updateRequest(target.url,{proxy:''})),'verified fixture');
 });
+test('HTTP to HTTPS redirects select protocol-matching keep-alive agents on every hop',async t=>{
+  const target=await endpoint(t);
+  const redirector=http.createServer((_req,res)=>{res.writeHead(302,{Location:target.url});res.end();});
+  const port=await listen(t,redirector);
+  const httpAgent=new http.Agent({keepAlive:true}), httpsAgent=new https.Agent({keepAlive:true});
+  t.after(()=>{httpAgent.destroy();httpsAgent.destroy();});
+  const res=await updateRequest(`http://127.0.0.1:${port}/start`,{proxy:'',allowHttp:true,httpAgent,httpsAgent});
+  assert.equal(await body(res),'verified fixture');
+  assert.equal(target.requests.length,1);
+});
 test('both HTTPS proxy and target validate with the system root; credentials stay at the proxy',async t=>{
   const target=await endpoint(t), tunnels=[];
   const proxy=https.createServer({key:target.key,cert:target.cert});

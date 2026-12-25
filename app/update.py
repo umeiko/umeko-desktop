@@ -500,9 +500,10 @@ class UpdateInstaller(QObject):
             if not isinstance(update, dict):
                 update = {}
                 data['update'] = update
-            if update.get('deletePackageAfterInstall') is selected:
+            if update.get('deletePackageAfterInstall') is selected and update.get('deletePackageDefaultVersion') == 1:
                 return
             update['deletePackageAfterInstall'] = selected
+            update['deletePackageDefaultVersion'] = 1
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -512,6 +513,8 @@ class UpdateInstaller(QObject):
 
     @Slot(bool)
     def setDeleteArchiveOnExit(self, selected):
+        if self._auto_launch_timer.isActive():
+            self._cancel_auto_launch()
         selected = bool(selected)
         self.delete_archive_on_exit = selected
         self._save_delete_archive_preference(selected)

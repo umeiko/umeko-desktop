@@ -878,7 +878,7 @@ ApplicationWindow {
                                                   + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                width: Math.max(0, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -903,6 +903,7 @@ ApplicationWindow {
             implicitWidth: headerUpdateRow.implicitWidth + 18
             enabled: !backend.appAbout.busy
             hint: I18n.t("新版本已就绪，重启即可更新") + (backend.appAbout.release.version ? " (" + backend.appAbout.release.version + ")" : "")
+            Accessible.name: I18n.t("重启更新")
             background: Rectangle {
                 radius: height / 2
                 color: headerUpdateReady.down ? Qt.alpha(Theme.accent, 0.24) : headerUpdateReady.interactionHovered ? Qt.alpha(Theme.accent, 0.18) : Theme.accentBg
@@ -1894,11 +1895,17 @@ ApplicationWindow {
                 id: settingsButton; objectName: "settingsButton"
                 x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 17; width: parent.width - 24; height: Theme.control(44); quiet: true
                 onClicked: window.page === "settings" ? window.page = "chat" : window.settings(0)
-                contentItem: Item { Row { x: 14; spacing: 8; anchors.verticalCenter: parent.verticalCenter
-                    Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; anchors.verticalCenter: parent.verticalCenter }
-                    Text { font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
-                } }
-                AppUpdateBadge { id: appUpdateBadge; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
+                contentItem: Item {
+                    RowLayout {
+                        anchors.left: parent.left; anchors.leftMargin: 14
+                        anchors.right: parent.right; anchors.rightMargin: appUpdateBadge.width + 22
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; Layout.alignment: Qt.AlignVCenter }
+                        Text { objectName: "sidebarSettingsLabel"; font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; elide: Text.ElideRight; Layout.alignment: Qt.AlignVCenter }
+                    }
+                }
+                AppUpdateBadge { id: appUpdateBadge; compact: settingsButton.width < 220 || Theme.fontScale > 1.15; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
             ConversationSearch {

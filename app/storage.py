@@ -132,7 +132,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
-    "update": {"channel": "release", "customUrl": "", "autoDownload": True, "deletePackageAfterInstall": True},
+    "update": {"channel": "release", "customUrl": "", "autoDownload": True, "deletePackageAfterInstall": True, "deletePackageDefaultVersion": 1},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3,
            "iconStyle": "color", "coworkSidebarView": "feature", "coworkCollapsed": []},
 }
@@ -310,6 +310,11 @@ class Store:
             if self.data['agent']['maxTokens'] == 8192:
                 self.data['agent']['maxTokens'] = 32768
             self.data['agent']['outputLimitDefaultVersion'] = 1
+        saved_update_dict = saved.get('update') if isinstance(saved.get('update'), dict) else {}
+        delete_package_default_migrated = saved_update_dict.get('deletePackageDefaultVersion') != 1
+        if delete_package_default_migrated:
+            self.data['update']['deletePackageAfterInstall'] = True
+            self.data['update']['deletePackageDefaultVersion'] = 1
         ui = self.data['ui']
         cache_size = ui.get('sessionCacheSize', 3)
         ui['sessionCacheSize'] = cache_size if type(cache_size) is int and 0 <= cache_size <= 2147483647 else 3
@@ -328,7 +333,7 @@ class Store:
         ui['lineSpacing'] = 'standard' if line_spacing_migrated else line_spacing
         projects_migrated = normalize_projects(self.data)
         saved_server_dict = saved.get("server") if isinstance(saved.get("server"), dict) else {}
-        if not self.path.exists() or settings_recovered or "keys" not in saved_server_dict or output_default_migrated or projects_migrated or line_spacing_migrated:
+        if not self.path.exists() or settings_recovered or "keys" not in saved_server_dict or output_default_migrated or delete_package_default_migrated or projects_migrated or line_spacing_migrated:
             self.save()
 
     def _remember_secret(self, name, value, protected):
