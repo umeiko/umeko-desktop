@@ -1,4 +1,4 @@
-# Deliver images, files and webpages in chat
+# Deliver images, videos, files and webpages in chat
 
 Umeko provides Pi with the built-in `submit_to_chatbox` tool. It works with text-only and vision models alike: the image is shown to the user, and the model receives the path and text.
 
@@ -6,12 +6,15 @@ Umeko provides Pi with the built-in `submit_to_chatbox` tool. It works with text
 {
   "items": [
     {"path": "outputs/chart.png", "kind": "image", "title": "Results", "caption": "Generated chart"},
+    {"path": "outputs/briefing.mp4", "kind": "video", "title": "Video briefing"},
     {"path": "outputs/report.pdf", "kind": "file", "title": "Report"}
   ]
 }
 ```
 
-The tool accepts 1–12 entries per call: local files/directories or HTTP(S) URLs. Local sources accept absolute paths, `file:` URLs and paths relative to the current chat workspace. `kind` is optional and defaults to automatic image detection. Download remote images to a local file before submitting them. Missing files produce a tool error; when a batch has valid and invalid entries, the valid entries are delivered and the response lists failures.
+The tool accepts 1–12 files, directories or HTTP(S) URLs per call. Use absolute paths, `file:` URLs or paths relative to the current chat workspace. Omit `kind` for automatic detection. Save online images or videos to the workspace before submitting them for preview. HTTP(S) links open as webpages. In mixed batches, valid entries are delivered and the response lists failures.
+
+Video cards open the same borderless player as CoWorker artifacts. Playback starts on click, including when reopening older file cards. Supported extensions are MP4, MOV, WebM, MKV, AVI, MPEG, MPG, M4V, FLV, WMV and M2TS. Codec support varies by device. The player has a system player shortcut. Remote workspaces use a complete cached copy or fetch the file on click, subject to the existing 512 MiB download limit.
 
 PNG, JPEG, WebP, GIF and BMP files support inline static previews. Preview loading is asynchronous, limited to 20 MiB and 16 million pixels, and downsampled to at most 1600 × 1000. Larger images use the compact file card. Image metadata is cached, so a streaming reply reuses it for an image it has already inspected.
 
@@ -29,7 +32,7 @@ The built-in `image_gen` tool requires `prompt` and accepts optional `size`, `co
 
 Generated files are written to the current chat workspace. Output filenames must be plain file names; when a name is taken, the new file gets a suffix and the existing file is kept. Images appear as thumbnails and audio as file cards; the user clicks to open or play them. Tool results give the Agent paths and text. To look at a generated image, the Agent reads it separately, subject to the recent-image limit (default `3`).
 
-`video_gen` requires `prompt` and accepts optional `seconds` (a positive integer string), `size` (`WIDTHxHEIGHT`) and `output_filename` (MP4). Omitted duration and resolution come from the video settings; blank settings let the provider decide. The tool is available once a video model is configured and asks for permission on each call. The tool header shows queued/generating state and progress percent, also when collapsed. Stop discards the result and asks the provider to delete the job. Completed MP4 files appear as file cards, also after history reload, and open in the system player when clicked. A provider job that is still running when Umeko exits does not continue after restart.
+`video_gen` requires `prompt` and accepts optional `seconds` (a positive integer string), `size` (`WIDTHxHEIGHT`) and `output_filename` (MP4). Omitted duration and resolution come from the video settings; blank settings let the provider decide. The tool is available once a video model is configured and asks for permission on each call. The tool header shows queued/generating state and progress percent, also when collapsed. Stop discards the result and asks the provider to delete the job. Click a completed MP4 card to play it in Umeko, including after reloading history. A provider job that is still running when Umeko exits does not continue after restart.
 
 The OpenAI-compatible adapter uses `/images/generations` (base64 `b64_json` or URL response), `/audio/speech` (binary response), and the [Videos protocol](https://developers.openai.com/api/reference/resources/videos/methods/create): create `POST /videos` with `prompt`, `model`, optional string `seconds` and `size`; poll `GET /videos/{id}` for `status`, percentage `progress` and `error`; download `GET /videos/{id}/content`. Cancellation sends `DELETE /videos/{id}` once. Choose a compatible provider that offers this API; OpenAI itself has retired it. Provider plugins can support other task protocols by declaring `video` and implementing `generate_video(model, prompt, parameters, on_progress=None)`. Requests use the provider's networking and error handling.
 
@@ -74,8 +77,8 @@ The web address bar and document pane share a draggable left divider. The width 
   "name": "submit_to_chatbox",
   "label": "展示产物与网页",
   "exposure": "direct",
-  "description": "Show artifacts directly in Umeko chat. Accept local files/folders as absolute paths, file URLs or workspace-relative paths, and HTTP(S) URLs. Images preview inline independently of model vision support. Markdown, source code and plain text open in the side pane. Markdown offers source/rendered views; local static HTML offers source/webpage views when the WebView component is available. The desktop remembers the user's view choice globally per file type. Large/complex files use bounded partial, simplified or source previews. Other files have cards for opening or revealing their folder. HTTP(S) URLs open the single-page side WebView; the same URL reloads it and a different URL replaces it. Users can click delivered cards to reopen previews. URL context actions open the system browser, copy the URL or attach it to chat. Download remote images before submitting them as inline images.",
-  "promptSnippet": "Use submit_to_chatbox to show generated artifacts, images, documents, code or webpages in Umeko.",
+  "description": "Show artifacts directly in Umeko chat. Accept local files/folders as absolute paths, file URLs or workspace-relative paths, and HTTP(S) URLs. Images preview inline independently of model vision support. Submit video files with kind video or auto. A click opens the built-in player. HTTP(S) links open as webpages. Markdown, source code and plain text open in the side pane. Markdown offers source/rendered views; local static HTML offers source/webpage views when the WebView component is available. The desktop remembers the user's view choice globally per file type. Large/complex files use bounded partial, simplified or source previews. Other files have cards for opening or revealing their folder. Webpage/HTML opening follows the user's embedded-view/system-browser preference; automatic opening can be disabled. Users can click delivered cards to reopen previews. URL context actions open the system browser, copy the URL or attach it to chat. Download remote images before submitting them as inline images.",
+  "promptSnippet": "Use submit_to_chatbox to show artifacts, audio, images, videos, documents, code or webpages in Umeko. Local audio plays inline. Submit video files by path for click-to-play preview.",
   "promptGuidelines": [
     "For a better user experience, after creating or updating a user-facing artifact, prefer submitting its local path with submit_to_chatbox rather than only mentioning its path. Also use it when the user asks to see an image or receive a generated/downloaded file. Markdown, code and text are previewed in the side pane; images render independently of model vision support. Large-file previews may be truncated or simplified; the original file remains available."
   ],
@@ -107,6 +110,14 @@ The web address bar and document pane share a draggable left divider. The width 
                 {
                   "type": "string",
                   "const": "image"
+                },
+                {
+                  "type": "string",
+                  "const": "audio"
+                },
+                {
+                  "type": "string",
+                  "const": "video"
                 },
                 {
                   "type": "string",

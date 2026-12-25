@@ -149,7 +149,7 @@ ApplicationWindow {
             window.settingsTab=8;window.page="settings"
         }
     }
-    readonly property bool mediaOverlayActive: imageViewer.visible || chatDrop.containsDrag
+    readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
@@ -524,6 +524,10 @@ ApplicationWindow {
     }
     // Request id of the server file being fetched for a remote chat item.
     property string remoteOpenRequest: ""
+    function previewVideo(item) {
+        remoteOpenRequest = ""
+        videoViewer.show(item)
+    }
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
@@ -533,6 +537,7 @@ ApplicationWindow {
         // server file is fetched.
         if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath && !backend.remoteFiles.useCopy(item)) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
+        if (info.kind === "video") { previewVideo(info); return }
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
         else backend.openChatboxPath(item.path, false)
@@ -540,6 +545,7 @@ ApplicationWindow {
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
     onPageChanged: {
+        if (videoViewer.visible) videoViewer.close()
         if (page !== "chat") {
             cancelSidebarSelection()
             webPane.dismiss()
@@ -564,7 +570,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -587,12 +593,14 @@ ApplicationWindow {
             if (requestId !== window.remoteOpenRequest) return
             window.remoteOpenRequest = ""
             if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
+            else if (info.kind === "video") window.previewVideo(info)
             else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
             else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
+            if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
             const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
@@ -609,6 +617,7 @@ ApplicationWindow {
             // Task records keep a remote project's files by server path; preview them from the server.
             if (widget === "task-records" && backend.remoteProjectConfig.previewRecordedFile(path, title)) return
             const info = backend.chatboxFileInfo(path)
+            if (info.kind === "video") { window.previewChatImage(info); return }
             if (info.kind === "image") {
                 if (info.preview) window.previewChatImage(info)
                 else backend.toast(info.previewNote)
@@ -725,6 +734,8 @@ ApplicationWindow {
     }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
+    VideoPreview { id: videoViewer }
+    onVisibleChanged: if (!visible && videoViewer?.visible) videoViewer.close()
 
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
@@ -2276,7 +2287,7 @@ ApplicationWindow {
                 color: Theme.muted
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
             }
-            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !imageViewer.visible }
+            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !window.mediaOverlayActive }
             ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible && !backend.historyOnly; chatWindow: window }
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation

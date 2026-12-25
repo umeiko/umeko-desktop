@@ -224,6 +224,7 @@ smokes=(
   tests/database_ui_offscreen.py
   tests/database_materials_offscreen.py
   tests/database_chips_offscreen.py
+  tests/chatbox_video_ui_smoke.py
 )
 
 selected=()

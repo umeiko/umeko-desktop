@@ -22,6 +22,7 @@ from PySide6.QtGui import QGuiApplication
 from .briefing_tasks import VideoTask
 from .briefing_speech import NEWS_STYLE, SAMPLING
 from .briefing_video import BroadcastCheck, VideoSession, encoder_versions, local_video_tools, narrators, render_video
+from .chatbox import VIDEO_SUFFIXES
 from .document_preview import DocumentPreview, document_kind
 from .cowork_briefing import (
     BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, add_briefing_source, briefing_output_name,
@@ -35,7 +36,6 @@ from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES
                                document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
 from .multimodal_settings import QWEN_BASE
-from .multimodal_understanding import VIDEO_TYPES
 from .platform_support import shared_app_directory
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
@@ -1096,7 +1096,7 @@ class CoworkStudy(QObject):
     def _open_file(self, row, path):
         if path.suffix.lower() in IMAGE_TYPES:
             return {**row, 'imageUrl': QUrl.fromLocalFile(str(path)).toString()}
-        if path.suffix.lower() in VIDEO_TYPES:
+        if path.suffix.lower() in VIDEO_SUFFIXES:
             return {**row, 'videoUrl': QUrl.fromLocalFile(str(path)).toString()}
         if path.suffix.lower() == '.pdf' and self.b.webviewAvailable:
             self._preview.load(str(path), 'pdf')

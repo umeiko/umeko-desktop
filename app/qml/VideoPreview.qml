@@ -6,7 +6,7 @@ import QtMultimedia
 
 Popup {
     id: root
-    objectName: "studyVideoPreview"
+    objectName: "videoPreview"
     parent: Overlay.overlay
     x: 0; y: 0
     width: parent ? parent.width : 1; height: parent ? parent.height : 1
@@ -16,9 +16,12 @@ Popup {
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
     property var current: ({})
+    property string session: ""
     readonly property color highlight: "#8dc1ff"
     function show(item) {
+        session = backend.activeSession
         current = item
+        if (item.source === "remote") backend.remoteFiles.holdVideo(item.path)
         open()
     }
     function label(zh, en) { return backend.language === "en" ? en : zh }
@@ -29,7 +32,10 @@ Popup {
 
     // Drop the decoder and the audio output as soon as this preview closes.
     onAboutToHide: surface.item?.pause()
-    onClosed: current = ({})
+    onClosed: {
+        if (current.source === "remote") backend.remoteFiles.holdVideo("")
+        current = ({})
+    }
     contentItem: Loader {
         id: surface
         active: root.visible
@@ -63,7 +69,7 @@ Popup {
             MediaPlayer {
                 id: player
                 objectName: "studyVideoMedia"
-                source: root.current.videoUrl || ""
+                source: root.current.videoUrl || root.current.url || ""
                 autoPlay: true
                 videoOutput: video
                 audioOutput: AudioOutput { id: audio }
@@ -84,12 +90,12 @@ Popup {
                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20; topMargin: 14 }
                 spacing: 12
                 Glyph {
-                    name: "study-video"; color: "transparent"
+                    name: "file-video"; color: "white"
                     Layout.preferredWidth: Theme.icon(22); Layout.preferredHeight: Theme.icon(22)
                 }
                 Text {
                     Layout.fillWidth: true; Layout.minimumWidth: 0
-                    text: root.current.title || root.current.name || ""
+                    text: root.current.display || root.current.title || root.current.name || ""
                     textFormat: Text.PlainText; elide: Text.ElideMiddle
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(15); font.weight: Font.DemiBold
                     color: "white"
@@ -97,7 +103,11 @@ Popup {
                 PlayerButton {
                     glyph: "external-link"
                     hint: root.label("用系统播放器打开", "Open in system player")
-                    onClicked: { player.pause(); backend.openChatboxPath(root.current.path, false) }
+                    onClicked: {
+                        player.pause()
+                        if (root.current.source === "remote") backend.remoteFiles.open(root.current, "external")
+                        else backend.openChatboxPath(root.current.path, false)
+                    }
                 }
                 ActionButton {
                     objectName: "closeVideoPreview"

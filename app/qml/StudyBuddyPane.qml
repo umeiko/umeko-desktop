@@ -115,19 +115,16 @@ FocusScope {
     function openArtifact(key) {
         const opened = study.openArtifact(key)
         if (!opened.id) return
-        if (opened.videoUrl) return videoPreview.show(opened)
+        if (opened.videoUrl) return root.Window.window.previewVideo(opened)
         current = opened
         route = opened.kind === "quiz" ? "quiz" : "app"
     }
     function openSource(row) {
         const opened = study.openSource(row.id)
-        if (opened.videoUrl) return videoPreview.show(opened)
+        if (opened.videoUrl) return root.Window.window.previewVideo(opened)
         if (opened.id) { current = opened; route = "source" }
     }
-    StudyVideoPlayer { id: videoPreview }
-    onVisibleChanged: if (!visible) videoPreview?.close()
     onWorkspacePathChanged: {
-        videoPreview?.close()
         actionsHidden = false
         fileMenu?.close()
         referenceMenu?.close()

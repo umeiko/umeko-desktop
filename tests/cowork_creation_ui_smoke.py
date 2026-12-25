@@ -597,7 +597,7 @@ def test():
                             QTest.keyClick(window, Qt.Key_Escape)
                             wait(lambda: not find('studyVideoPlayer'), 'unload video')
                             assert find(icon).isVisible()
-            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'StudyVideoPlayer.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
+            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'VideoPreview.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:
             window.hide()

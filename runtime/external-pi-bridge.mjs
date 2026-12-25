@@ -17,7 +17,7 @@ const EXTENSION_PATH = join(__dirname, "external-pi-extension.mjs");
 const UMEKO_EXTERNAL_PROMPT =
   "This session is running inside Umeko Desktop using your local external Pi runtime. " +
   "Authentication and model routing come from your local Pi setup. " +
-  "You have Umeko desktop tools available: use submit_to_chatbox to present local files/HTML/images in Umeko's preview pane, " +
+  "You have Umeko desktop tools available: use submit_to_chatbox to present local files/HTML/images/videos in Umeko, " +
   "use umeko_desktop (e.g. sessions.list, sessions.send, sessions.status, sessions.result, widgets.list, help) for cross-session communication and desktop features, " +
   "and use super_agent for Umeko Super Agents.";
 
