@@ -52,6 +52,13 @@ def validate_image_prompt_instructions(value):
     return value.replace('\r\n', '\n').replace('\r', '\n').strip()
 
 
+def validate_expressive_prompt_extra(value):
+    if (not isinstance(value, str) or len(value) > 4000
+            or any(ord(char) < 32 and char not in '\t\r\n' for char in value)):
+        raise ValueError('自定义语气提示词须为不超过 4000 字符的文本 / Expressive prompt extra must be text of at most 4000 characters')
+    return value.replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
 def image_prompt_instructions(provider):
     try:
         return validate_image_prompt_instructions(provider.get('imagePromptInstructions', ''))
@@ -61,7 +68,19 @@ def image_prompt_instructions(provider):
 
 DEFAULTS = {
     'image': {'providerId': '', 'model': '', 'size': '', 'quality': '', 'count': 1, 'format': '', 'toolEnabled': True},
-    'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0, 'toolEnabled': True},
+    'speech': {
+        'providerId': '',
+        'model': '',
+        'voice': '',
+        'format': 'mp3',
+        'speed': 1.0,
+        'toolEnabled': True,
+        'language': 'zh',
+        'steps': 6,
+        'decoder': 'fast-24k',
+        'expressivePromptEnabled': False,
+        'expressivePromptExtra': '',
+    },
     'video': {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True},
     'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': '',
                       'toolEnabled': False, 'voiceInputEnabled': False, 'microphoneId': ''},
@@ -71,11 +90,32 @@ DEFAULTS = {
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
+IRODORI_TTS = 'irodori-tts'
+IRODORI_CAPABILITY = 'speech-irodori'
+IRODORI_PROVIDER_ID = 'local-irodori-tts'
+IRODORI_MODELS = (
+    'irodori-v5-zh-mf',
+    'irodori-v5-zh-rf',
+    'irodori-v5-ja-mf',
+    'irodori-v5-ja-rf',
+)
+IRODORI_DEFAULT_MODEL = 'irodori-v5-zh-mf'
+IRODORI_LANGUAGES = ('zh', 'ja', 'auto')
+IRODORI_DECODERS = ('fast-24k', 'distilled-48k', 'dacvae-48k')
+IRODORI_FORMATS = ('wav', 'mp3', 'opus', 'pcm')
 LOCAL_TTS_PROVIDER = 'umeko-tts-provider'
 QWEN_TTS = 'haidass-qwen3-tts'
 QWEN_CUSTOM = 'qwen3-tts-0.6b-customvoice'
 QWEN_BASE = 'qwen3-tts-0.6b-base'
 QWEN_VOICES = ('vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna', 'sohee')
+
+
+def is_irodori_provider(provider):
+    if not isinstance(provider, dict):
+        return False
+    return (provider.get('localCapability') == IRODORI_CAPABILITY
+            or provider.get('pluginId') == IRODORI_TTS
+            or provider.get('presetId') == IRODORI_TTS)
 
 
 def is_generation_plugin(provider):
@@ -168,10 +208,14 @@ def update_speech_voices(provider, edits, models):
 
 def default_speech_voice(provider, model):
     voices = speech_voices(provider).get(model, [])
+    if is_irodori_provider(provider):
+        return voices[0]['id'] if voices else ''
     return voices[0]['id'] if voices and (provider.get('api') != 'plugin' or provider.get('localCapability') == 'speech-qwen3') else ''
 
 
 def speech_output_limits(provider):
+    if is_irodori_provider(provider):
+        return IRODORI_FORMATS, (.5, 2.)
     if provider.get('pluginId') == QWEN_TTS:
         return ('wav',), (1., 1.)
     # The released local TTS worker accepts only WAV and speeds from .5 to 2.
@@ -251,13 +295,22 @@ def validate(value):
             elif key == 'count':
                 if type(item) is not int or not 1 <= item <= 10:
                     raise ValueError('图片数量应为 1–10 / Image count must be 1–10')
+            elif kind == 'speech' and key == 'steps':
+                if type(item) is not int or not 1 <= item <= 64:
+                    raise ValueError('推理步数应为 1–64 的整数 / Inference steps must be an integer from 1 to 64')
             elif key == 'speed':
                 if type(item) not in (int, float) or not math.isfinite(item) or not .25 <= item <= 4:
                     raise ValueError('语速应为 0.25–4 / Speech speed must be 0.25–4')
+            elif kind == 'speech' and key == 'expressivePromptExtra':
+                item = validate_expressive_prompt_extra(item)
             else:
                 if not isinstance(item, str) or len(item) > 512 or any(ord(c) < 32 for c in item):
                     raise ValueError('多模态设置文本无效 / Invalid generation settings text')
                 item = item.strip()
+                if kind == 'speech' and key == 'language' and item not in IRODORI_LANGUAGES:
+                    raise ValueError('语音语言须为 zh、ja 或 auto / Speech language must be zh, ja or auto')
+                if kind == 'speech' and key == 'decoder' and item not in IRODORI_DECODERS:
+                    raise ValueError('解码器须为 fast-24k、distilled-48k 或 dacvae-48k / Invalid speech decoder')
                 if kind == 'video' and key == 'seconds' and item:
                     if not re.fullmatch(r'[0-9]+', item) or int(item) <= 0:
                         raise ValueError('视频时长应为正整数秒或留空 / Video duration must be positive integer seconds or blank')

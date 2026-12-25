@@ -316,6 +316,7 @@ class ImageProvidersMixin:
             reused_from_chat = provider.get('api') == 'openai' and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider))
             rows.append({'id': identifier, 'api': provider['api'], 'presetId': provider.get('presetId', ''),
                          'pluginId': provider.get('pluginId', ''),
+                         'localCapability': provider.get('localCapability', ''),
                          'name': provider['name'], 'accountLabel': provider.get('accountLabel', ''),
                          'reusedFromChat': reused_from_chat,
                          **({'imagePresetId': GEMINI_IMAGE_PRESET['id']} if is_gemini_chat_provider(provider) else {}),

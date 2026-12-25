@@ -86,6 +86,22 @@ function imagePromptGuide(selection, id, params, ctx, language) {
     details: {imagePromptInstructionsKey: key}};
 }
 
+function speechPromptGuide(selection, id, params, ctx, language) {
+  if (!selection.promptInstructions) return;
+  const key = createHash("sha256").update(JSON.stringify([selection.providerId, selection.promptInstructions])).digest("hex");
+  const branch = ctx.sessionManager?.getBranch() || [];
+  const assistant = branch.findLastIndex(({message}) => message?.role === "assistant" &&
+    Array.isArray(message.content) && message.content.some(block => block.type === "toolCall" && block.id === id));
+  const history = assistant < 0 ? branch : branch.slice(0, assistant);
+  if (Object.keys(params).length && history.some(({message}) => message?.role === "toolResult" &&
+      message.toolName === "voice_gen" && !message.isError && message.details?.speechPromptInstructionsKey === key)) return;
+  const next = language === "zh"
+    ? "参考上面的表现力标签与语气说明整理台词，再带 text（及可选 instructions / lang）调用 voice_gen 合成语音。"
+    : "Apply the expressive prosody guide above, then call voice_gen with text (and optional instructions / lang) to synthesize speech.";
+  return {content: [{type: "text", text: `${selection.promptInstructions}\n\n${next}`}],
+    details: {speechPromptInstructionsKey: key}};
+}
+
 function checkFilename(value) {
   if (value === undefined) return;
   if (typeof value !== "string" || !value || value.length > 180 ||
@@ -261,7 +277,10 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
         format: formats(["png", "jpeg", "webp"]), output_filename: filename})],
       ["speech", "voice_gen", Type.Object({text: Type.Optional(Type.String({minLength: 1, maxLength: 32000, description: "Required for synthesis. Omit for config."})),
         voice: optionalString(120), format: formats(["mp3", "opus", "aac", "flac", "wav", "pcm"]),
-        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})), output_filename: filename,
+        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})),
+        lang: formats(["zh", "ja", "auto"]),
+        instructions: optionalString(1000),
+        output_filename: filename,
         config: Type.Optional(Type.Object({voice: Type.Optional(Type.String({maxLength: 200}))}, {
           additionalProperties: false,
           description: "Use {} to list the current model's voices and default. Use {voice: voiceId} to save a default voice. An empty voice selects the provider default when supported. Send config by itself.",
@@ -275,6 +294,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       const hasImageLimits = kind === "image" && Number.isInteger(selection.maxCount) && selection.maxCount >= 1 && selection.maxCount <= 10 &&
         Array.isArray(selection.formats) && selection.formats.length > 0 && selection.formats.every(value => ["png", "jpeg", "webp"].includes(value));
       const hasImageGuide = kind === "image" && !!selection.promptInstructions;
+      const hasSpeechGuide = kind === "speech" && !!selection.promptInstructions;
       const toolParameters = hasImageLimits ? Type.Object({
         ...parameters.properties,
         ...(Array.isArray(selection.sizeTiers) && {size: Type.Optional(Type.String({maxLength: 64,
@@ -288,6 +308,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
         ...(kind === "speech" ? {
           promptSnippet: "Synthesize speech or read text aloud with the configured voice provider and deliver playable audio in chat.",
           promptGuidelines: [
+            ...(hasSpeechGuide ? ["On the first synthesis with this voice provider in the conversation, call voice_gen with {} to read its expressive prosody and tag guide. Apply that guidance cleanly when calling voice_gen with text and optional instructions."] : []),
             "Use voice_gen when the user asks to synthesize speech or read text aloud, including follow-up requests to synthesize another clip after an earlier command-line generation. Use the configured defaults unless the user requests overrides.",
             "Use voice_gen with config: {} to list voices and the current default. Save a default with config: {voice: voiceId} when asked to switch. To use a voice for only one clip, pass it alongside text.",
             "For speech synthesis in chat, call voice_gen directly so Umeko can apply the user's permission mode, show progress and deliver the audio. If generation fails, report the tool error instead of silently calling the provider engine with a shell command.",
@@ -308,11 +329,19 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             if (!result.ok) throw new Error(result.error || "Speech voice configuration failed");
             return {content: [{type: "text", text: JSON.stringify(result)}]};
           }
-          if (kind === "speech" && (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32000))
-            throw new Error("text must be a nonempty string of at most 32000 characters");
           const config = getConfig();
           const current = generationSelection(config, kind);
           if (!current) throw new Error("Generation provider is no longer configured");
+          if (kind === "speech") {
+            const guide = speechPromptGuide(current, id, params, ctx, config.language);
+            if (guide) return guide;
+            if (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32000)
+              throw new Error("text must be a nonempty string of at most 32000 characters");
+            if (params.lang !== undefined && !["zh", "ja", "auto"].includes(params.lang))
+              throw new Error("lang must be zh, ja, or auto");
+            if (params.instructions !== undefined && (typeof params.instructions !== "string" || params.instructions.length > 1000))
+              throw new Error("instructions must be a string of at most 1000 characters");
+          }
           if (kind === "image") {
             if (params.seed !== undefined && params.seed !== "random" && !isSeed(params.seed))
               throw new Error('seed must be an integer from 0 to 2147483647 or "random"');

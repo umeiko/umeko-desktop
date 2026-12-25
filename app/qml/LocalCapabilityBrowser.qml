@@ -12,7 +12,7 @@ RowLayout {
     readonly property var sections: [
         { id: "memory", title: I18n.t("记忆与检索"), icon: "memory-thought", packages: ["quotemem", "quotemem-embedding"] },
         { id: "documents", title: I18n.t("文档处理"), icon: "file-text", packages: ["quick-ocr", "complex-ocr", "pdf-translate", "data-qa"] },
-        { id: "speech", title: I18n.t("语音处理"), icon: "mic", packages: ["speech-input", "speech-output", "speech-qwen3"] },
+        { id: "speech", title: I18n.t("语音处理"), icon: "mic", packages: ["speech-irodori", "speech-input", "speech-output", "speech-qwen3"] },
         { id: "image", title: I18n.t("图像生成"), icon: "image", packages: ["image-q8", "image-bf16"] },
         { id: "presentation", title: I18n.t("演示与视频"), icon: "video", packages: ["html-slides", "presentation-video"] },
         { id: "tools", title: I18n.t("开发与环境"), icon: "terminal", packages: ["html-preview", "remote-engine"] },
@@ -25,6 +25,7 @@ RowLayout {
         "complex-ocr": I18n.t("识别表格和复杂文档版面"),
         "data-qa": I18n.t("在本机分析表格、参考文档与业务规则并用自然语言问答"),
         "pdf-translate": I18n.t("识别论文版面并翻译 PDF"),
+        "speech-irodori": I18n.t("推荐本地语音合成：纯 Rust 超低延迟，支持中文 / 日文、情感标签与自定义音色"),
         "speech-input": I18n.t("将语音转写为文字"),
         "speech-output": I18n.t("使用本地音色朗读文本"),
         "speech-qwen3": I18n.t("语音合成、预设音色与声音克隆"),

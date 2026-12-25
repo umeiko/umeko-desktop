@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, Qt
 
 from umeko_provider_sdk import request_scope
 
-from .multimodal_settings import QWEN_BASE, provider_models, speech_voices
+from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_LANGUAGES, QWEN_BASE, provider_models, speech_voices
 from .voice_input import _QtMicCapture, pcm16_rms, wav_bytes_from_pcm16, convert_audio_to_pcm16_16k
 from .voice_models import CLONE_ASSETS, qwen_engine, voices_dir
 
@@ -70,17 +71,22 @@ class VoiceCloning(QObject):
         self._capture = self._decoder = self._job = self._draft = self._temp = None
         self._cap = 'speech-output'
         self._samples = bytearray()
+        self._sample_rate = 16000
+        self._duration_sec = 0.0
         self._error = self._source = self._preview = ''
         self.finished.connect(self._complete, Qt.QueuedConnection)
 
     @Property('QVariantMap', notify=changed)
     def state(self):
+        seconds = self._duration_sec if self._duration_sec > 0 else len(self._samples) / float(max(1, self._sample_rate) * 2)
         return dict(busy=bool(self._job or self._decoder), recording=bool(self._capture),
-                    seconds=len(self._samples) / 32000, error=self._error, source=self._source,
+                    seconds=seconds, error=self._error, source=self._source,
                     preview=self._preview, limit=self.limit)
 
     @property
     def limit(self):
+        if self._cap == IRODORI_CAPABILITY:
+            return 30
         return 15 if self._cap == 'speech-qwen3' else 10
 
     @Slot(str)
@@ -94,7 +100,8 @@ class VoiceCloning(QObject):
     @Slot()
     def discardPreview(self):
         if self._draft:
-            self._draft['pack'].unlink(missing_ok=True)
+            if not self._draft.get('irodori') or self._draft.get('packed'):
+                self._draft['pack'].unlink(missing_ok=True)
             self._draft = None
         self._preview = ''
         self.changed.emit()
@@ -119,12 +126,15 @@ class VoiceCloning(QObject):
             self._temp.cleanup()
             self._temp = None
         self._samples.clear()
+        self._sample_rate = 16000
+        self._duration_sec = 0.0
         self._source = self._error = ''
         self.discardPreview()
 
     def _fail(self, message):
         self._stop_input()
         self._samples.clear()
+        self._duration_sec = 0.0
         self._error = str(message)
         self.changed.emit()
 
@@ -133,6 +143,8 @@ class VoiceCloning(QObject):
         self.discardPreview()
         self._source = self._error = ''
         self._samples.clear()
+        self._sample_rate = 16000
+        self._duration_sec = 0.0
 
     @Slot()
     def record(self):
@@ -165,17 +177,30 @@ class VoiceCloning(QObject):
             return
         self._reset()
         try:
-            from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
             path = Path(QUrl(url).toLocalFile())
             if path.suffix.lower() not in ('.wav', '.mp3', '.m4a', '.flac') or not path.is_file():
                 raise ValueError('请选择本地 WAV、MP3、M4A 或 FLAC 文件')
             if path.stat().st_size > 32 * 1024**2:
                 raise ValueError('样本过大，请先截取一段清晰的语音')
+            # For Irodori-TTS, preserve native WAV sample rate (up to 48 kHz / 96 kHz) without lossy 16 kHz downsampling.
+            if self._cap == IRODORI_CAPABILITY and path.suffix.lower() == '.wav':
+                from .irodori_tts import inspect_wav_file
+                info = inspect_wav_file(path)
+                dest = Path(self._temp.name) / (secrets.token_hex(6) + '.wav')
+                shutil.copyfile(path, dest)
+                self._sample_rate = info['sampleRate']
+                self._duration_sec = float(info['durationSec'])
+                self._source = QUrl.fromLocalFile(str(dest)).toString()
+                self.changed.emit()
+                return
+            from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
             decoder = self._decoder = QAudioDecoder(self)
             fmt = QAudioFormat()
+            target_rate = 48000 if (self._cap == IRODORI_CAPABILITY or path.suffix.lower() == '.mp3') else 16000
+            self._sample_rate = 48000 if self._cap == IRODORI_CAPABILITY else 16000
             # With gapless MP3s Qt can stall before bufferReady if the first
             # decoded frame is shorter than the 16 kHz resampler delay.
-            fmt.setSampleRate(48000 if path.suffix.lower() == '.mp3' else 16000)
+            fmt.setSampleRate(target_rate)
             fmt.setChannelCount(1)
             fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
             decoder.setAudioFormat(fmt)
@@ -205,10 +230,15 @@ class VoiceCloning(QObject):
             return
         fmt = buffer.format()
         if fmt.channelCount() != 1 or fmt.sampleFormat().name != 'Int16':
-            self._fail('无法转换音频，请使用 16 kHz 单声道 WAV')
+            self._fail('无法转换音频，请使用单声道 PCM WAV')
             return
-        self._samples.extend(convert_audio_to_pcm16_16k(bytes(buffer.data()), fmt.sampleRate(), 1, 'int16'))
-        if len(self._samples) > self.limit * 32000 + 1600:
+        if self._cap == IRODORI_CAPABILITY and fmt.sampleRate() == self._sample_rate:
+            self._samples.extend(bytes(buffer.data()))
+        else:
+            self._sample_rate = 16000
+            self._samples.extend(convert_audio_to_pcm16_16k(bytes(buffer.data()), fmt.sampleRate(), 1, 'int16'))
+        max_bytes = self.limit * self._sample_rate * 2 + (self._sample_rate // 10)
+        if len(self._samples) > max_bytes:
             self._fail(f'样本过长，请截取 3–{self.limit} 秒的语音')
 
     def _decoded(self):
@@ -217,17 +247,21 @@ class VoiceCloning(QObject):
             self._prepare()
 
     def _prepare(self):
-        del self._samples[self.limit * 32000:]
+        rate = self._sample_rate or 16000
+        bytes_per_sec = rate * 2
+        del self._samples[self.limit * bytes_per_sec:]
+        min_bytes = 3 * bytes_per_sec
         # The decoder may trim a millisecond of resampling latency.
-        if 95840 <= len(self._samples) < 96000:
-            self._samples.extend(bytes(96000 - len(self._samples)))
-        if len(self._samples) < 96000:
+        if min_bytes - (bytes_per_sec // 200) <= len(self._samples) < min_bytes:
+            self._samples.extend(bytes(min_bytes - len(self._samples)))
+        if len(self._samples) < min_bytes:
             return self._fail('样本不足 3 秒，请重新录制或选择音频')
         if pcm16_rms(self._samples) < .001:
             return self._fail('样本音量太低，请靠近麦克风重新录制')
         try:
             path = Path(self._temp.name) / (secrets.token_hex(6) + '.wav')
-            path.write_bytes(wav_bytes_from_pcm16(self._samples))
+            path.write_bytes(wav_bytes_from_pcm16(self._samples, sample_rate=rate))
+            self._duration_sec = round(len(self._samples) / float(bytes_per_sec), 2)
             self._source = QUrl.fromLocalFile(str(path)).toString()
             self.changed.emit()
         except OSError as exc:
@@ -236,6 +270,9 @@ class VoiceCloning(QObject):
     @Slot(str, str, str, bool)
     def generate(self, name, language, transcript, consent):
         if self._job or not self._source or self._draft:
+            return
+        if self._cap == IRODORI_CAPABILITY:
+            self._generate_irodori(name, language, consent)
             return
         try:
             name, transcript = name.strip(), transcript.strip()
@@ -289,10 +326,95 @@ class VoiceCloning(QObject):
 
         threading.Thread(target=run, daemon=True, name='voice-clone').start()
 
+    def _generate_irodori(self, name, language, consent):
+        try:
+            name = name.strip()
+            if not consent or not 1 <= len(name) <= 60:
+                raise ValueError('请确认音色授权并填写 1–60 字的音色名称')
+            lang = language if language in IRODORI_LANGUAGES else 'zh'
+            iro = getattr(self.b, 'irodoriTts', None)
+            if iro is None:
+                raise ValueError('Irodori-TTS 服务不可用')
+            wav_src = Path(QUrl(self._source).toLocalFile())
+            if not wav_src.is_file():
+                raise ValueError('请先录制或选择 3–30 秒参考 WAV 音频')
+        except Exception as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return
+        # Snapshot main-thread state before starting background thread.
+        discovered = iro._discovered()
+        iro_ready = iro.is_ready()
+        iro_cfg = iro._iro_cfg()
+        speech_cfg = iro._speech_cfg()
+        voice_store = iro.voice_store()
+        self._error = ''
+        token = self._job = threading.Event()
+        temp = self._temp
+        self.changed.emit()
+
+        def run():
+            draft = dict(name=name, language=lang, irodori=True, wav_src=wav_src, pack=Path(temp.name) / '_unused', packed=False)
+            try:
+                from .irodori_tts import _run_cancellable_pack_speaker
+                pack_file = Path(temp.name) / ('iro_' + secrets.token_hex(6) + '.irospk')
+                if discovered.get('binary') and discovered.get('codec'):
+                    cmd = [
+                        discovered['binary'], 'pack-speaker',
+                        '--codec', discovered['codec'],
+                        '--ref-wav', str(wav_src),
+                        '--name', name,
+                        '--max-ref-seconds', '30.0',
+                        '-o', str(pack_file),
+                    ]
+                    _run_cancellable_pack_speaker(cmd, pack_file, timeout=120.0, cancelled=token)
+                    draft['pack'] = pack_file
+                    draft['packed'] = True
+                else:
+                    draft['pack'] = wav_src
+                    draft['packed'] = False
+                # Best-effort preview synthesis when Irodori server/binary is ready; otherwise preview uses sample.
+                preview_url = QUrl.fromLocalFile(str(wav_src)).toString()
+                if iro_ready and not token.is_set():
+                    try:
+                        base_url, eff_flow, preloaded_ids = iro._resolve_base_url(
+                            iro_cfg, speech_cfg, voice_store, cancelled=token,
+                        )
+                        sample_text = 'こんにちは、よろしくね。' if lang == 'ja' else '你好，很高兴认识你。'
+                        entry = {
+                            'mode': 'irospk' if draft['packed'] else 'wav',
+                            'filePath': str(draft['pack']),
+                            'name': name,
+                        }
+                        res = iro.client.synthesize(
+                            base_url, sample_text, lang=lang,
+                            model_id=speech_cfg.get('model') or 'irodori-v5-zh-mf',
+                            voice_entry=entry, steps=speech_cfg.get('steps'),
+                            response_format='wav', effective_flow=eff_flow,
+                            preloaded_preset_ids=preloaded_ids, cancelled=token,
+                        )
+                        preview_file = Path(temp.name) / (pack_file.stem + '_preview.wav')
+                        preview_file.write_bytes(res['data'])
+                        preview_url = QUrl.fromLocalFile(str(preview_file)).toString()
+                    except Exception:
+                        pass
+                draft['preview'] = preview_url
+                error = ''
+            except Exception as exc:
+                error = str(exc)[:400] or '生成试听失败'
+            if token.is_set() or error:
+                if draft.get('packed') and draft['pack'].exists():
+                    draft['pack'].unlink(missing_ok=True)
+            if not token.is_set():
+                self.finished.emit(token, draft, error)
+
+        threading.Thread(target=run, daemon=True, name='voice-clone-irodori').start()
+
     @Slot(object, object, str)
     def _complete(self, token, draft, error):
         if token is not self._job:
-            draft['pack'].unlink(missing_ok=True)
+            if not draft.get('irodori') or draft.get('packed'):
+                draft['pack'].unlink(missing_ok=True)
             return
         self._job = None
         self._error = error
@@ -306,6 +428,34 @@ class VoiceCloning(QObject):
         draft = self._draft
         if not draft:
             return False
+        if draft.get('irodori'):
+            try:
+                iro = getattr(self.b, 'irodoriTts', None)
+                if iro is None or self.b._models_busy():
+                    raise ValueError('请等待当前任务结束后保存音色')
+                if draft.get('packed'):
+                    iro.add_voice_dict({
+                        'mode': 'irospk',
+                        'name': draft['name'],
+                        'path': str(draft['pack']),
+                        'language': draft.get('language', 'zh'),
+                        'setDefault': True,
+                    })
+                else:
+                    iro.add_voice_dict({
+                        'mode': 'wav',
+                        'name': draft['name'],
+                        'path': str(draft['wav_src']),
+                        'language': draft.get('language', 'zh'),
+                        'setDefault': True,
+                    })
+                self._draft = None
+                self.close()
+                return True
+            except Exception as exc:
+                self._error = str(exc)
+                self.changed.emit()
+                return False
         try:
             account = self.b.localCapabilities._deployment.account(self._cap)
             identifier, model = draft['identifier'], draft['model']

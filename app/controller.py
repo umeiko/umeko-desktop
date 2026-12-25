@@ -181,6 +181,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._voice_cloning
 
     @Property(QObject, constant=True)
+    def irodoriTts(self):
+        return self._irodori_tts
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
@@ -574,6 +578,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
+        from .irodori_tts import IrodoriTtsService
+        self._irodori_tts = IrodoriTtsService(self)
+        self.gateway.irodori_tts = self._irodori_tts
         from .quotemem import QuoteMem
         self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
@@ -4619,7 +4626,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'irodori-tts:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -5223,6 +5230,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
         self._voice_cloning.close()
+        if getattr(self, '_irodori_tts', None) is not None:
+            self._irodori_tts.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()

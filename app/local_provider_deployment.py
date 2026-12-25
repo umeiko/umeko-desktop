@@ -6,7 +6,10 @@ from typing import NamedTuple
 from . import qwen_bangdream as bangdream
 from .bundled_providers import _version
 from .local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
-from .multimodal_settings import QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, provider_models, speech_voices
+from .multimodal_settings import (
+    IRODORI_CAPABILITY, IRODORI_DEFAULT_MODEL, IRODORI_MODELS, IRODORI_TTS,
+    QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, is_irodori_provider, provider_models, speech_voices,
+)
 from .voice_models import QWEN_DEFAULT_ASSET, QWEN_DEFAULT_VOICE, QWEN_VOICE_PREFIX
 
 
@@ -20,15 +23,16 @@ class ProviderSpec(NamedTuple):
 
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
+    IRODORI_CAPABILITY: ProviderSpec(IRODORI_TTS, 'speech', IRODORI_DEFAULT_MODEL, 'Irodori-TTS'),
     'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
     'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_BASE, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
 DEFAULT_VOICE = 'tts-narrator-female'
+# GPT-SoVITS first-launch automatic download is disabled; Irodori-TTS is the recommended local TTS engine.
 STARTUP_SPEECH = {
     'speech-input': ('asr-engine', 'asr-weights'),
-    'speech-output': ('tts-engine', 'tts-shared', DEFAULT_VOICE),
 }
 
 
@@ -43,6 +47,8 @@ class LocalProviderDeployment:
 
     def account(self, capability):
         spec = PROVIDERS[capability]
+        if capability == IRODORI_CAPABILITY:
+            return next((record for record in self.b.store.data['providers'] if is_irodori_provider(record)), None)
         return next((record for record in self.b.store.data['providers'] if
                      record.get('localCapability') == capability and record.get('pluginId') == spec.plugin), None)
 
@@ -108,6 +114,22 @@ class LocalProviderDeployment:
         output = []
         settings = self.b.store.data['multimodal']
         for capability, spec in PROVIDERS.items():
+            if capability == IRODORI_CAPABILITY:
+                iro_service = getattr(self.b, 'irodoriTts', None)
+                managed = self.account(capability)
+                active = settings['speech']
+                enabled = bool(managed and active['providerId'] == managed['id']
+                               and active['model'] in IRODORI_MODELS and active['toolEnabled'])
+                ready = bool(iro_service.is_ready()) if iro_service is not None else False
+                state = 'enabled' if enabled else 'installed' if (managed and ready) else 'missing'
+                output.append({'id': capability, 'capability': capability, 'kind': 'providers',
+                               'names': ['Irodori-TTS（推荐）', 'Irodori-TTS (Recommended)'],
+                               'version': '5.0.0', 'state': state,
+                               'recommended': True,
+                               'removable': bool(managed), 'available': True,
+                               'providerId': managed['id'] if managed else '',
+                               'accountName': (managed or {}).get('name', ''), 'downloadBytes': 0})
+                continue
             package = rows.get(spec.package) or {}
             bundled = self.bundled_source(spec.plugin) if rows and not spec.package else None
             active = settings[spec.kind]
@@ -342,6 +364,31 @@ class LocalProviderDeployment:
                 **({'voice': settings['voice'], 'registeredVoices': [row['id'] for row in voices]} if spec.kind == 'speech' else {})}
 
     def uninstall(self, capability):
+        if capability == IRODORI_CAPABILITY:
+            account = self.account(capability)
+            iro_service = getattr(self.b, 'irodoriTts', None)
+            if iro_service is not None:
+                iro_service.stopServer()
+            if not account:
+                return {'capability': capability}
+            identifier = account['id']
+            from .generation import generation_config
+            from .multimodal_settings import clear_selections
+            old_gen_cfg = generation_config(self.b.store.data)
+            self.b.store.data['providers'] = [p for p in self.b.store.data['providers'] if p.get('id') != identifier]
+            self.b.store.data['multimodal'] = clear_selections(self.b.store.data['multimodal'], {identifier})
+            self.b.store.save()
+            if generation_config(self.b.store.data) != old_gen_cfg:
+                if iro_service is not None and hasattr(iro_service, '_restart_pi_or_defer'):
+                    iro_service._restart_pi_or_defer()
+                elif hasattr(self.b, '_restart_pi'):
+                    self.b._restart_pi()
+            if hasattr(self.manager, 'refresh_irodori_rows'):
+                self.manager.refresh_irodori_rows()
+            self.b.changed.emit()
+            if iro_service is not None:
+                iro_service.changed.emit()
+            return {'capability': capability, 'providerId': identifier}
         spec = PROVIDERS[capability]
         account = self.account(capability)
         if not account:

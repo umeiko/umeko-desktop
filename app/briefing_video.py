@@ -95,7 +95,9 @@ def narrators(data):
     choices = []
     for provider in data.get('providers', []):
         spec = PROVIDERS.get(provider.get('localCapability'))
-        if not spec or spec.kind != 'speech' or provider.get('api') != 'plugin' or provider.get('pluginId') != spec.plugin:
+        if not spec or spec.kind != 'speech' or provider.get('pluginId') != spec.plugin:
+            continue
+        if provider.get('api') not in ('plugin', 'speech'):
             continue
         catalog = speech_voices(provider)
         for model in provider_models(provider, 'speech'):

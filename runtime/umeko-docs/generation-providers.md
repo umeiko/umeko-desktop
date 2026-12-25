@@ -19,7 +19,7 @@
 | `config` 字段 | 开关与用途 | 其他字段 |
 | --- | --- | --- |
 | `image` | `toolEnabled` 控制 `image_gen`，默认开启 | `size`、`quality`、`count`（1–10，受供应商限制）、`format` |
-| `speech` | `toolEnabled` 控制 `voice_gen`，默认开启 | `voice`、`format`、`speed`。以账号的音色、格式和速度范围为准 |
+| `speech` | `toolEnabled` 控制 `voice_gen`，默认开启 | `voice`、`format`、`speed`、`language`（`zh`/`ja`/`auto`）、`steps`（1–64）、`decoder`（`fast-24k`/`distilled-48k`/`dacvae-48k`）、`expressivePromptEnabled`（默认 `false`）、`expressivePromptExtra`。以账号的音色、格式和速度范围为准 |
 | `video` | `toolEnabled` 控制 `video_gen`，默认开启 | `seconds` 为正整数字符串，`size` 形如 `1280x720`。空字符串沿用供应商默认值 |
 | `transcription` | `toolEnabled` 控制 `audio_recognition`，处理本地工作区中已有的音频文件。 `voiceInputEnabled` 控制输入框麦克风。两个开关独立，默认关闭 | `microphoneId`、`correctionProviderId`、`correctionModel` |
 
@@ -69,9 +69,59 @@
 
 - `{"config":{}}` 返回当前的 `provider`、`model`、默认音色 ID `voice` 和音色列表 `voices`。列表中的 `id` 用于切换，`name` 和可选的 `nameZh` 用于展示。如果没有音色目录，可先在供应商设置中添加。
 - `{"config":{"voice":"narrator_male"}}` 将列表中的音色保存为默认值，即时反映在语音生成设置中。下一次合成即可使用。若查询结果的 `providerDefaultAvailable` 为 `true`，可传 `{"config":{"voice":""}}` 选择供应商默认音色。
-- 合成时传 `{"text":"你好","voice":"narrator_male"}` 可仅为这一段指定音色。省略 `voice` 时使用已保存的默认值。
+- 合成时传 `{"text":"你好","voice":"narrator_male"}` 可仅为这一段指定音色。也可传可选 `lang`（`zh`、`ja`、`auto`）与 `instructions`（映射到 Irodori-TTS 的 `style_caption`）。省略时使用已保存的默认值。
 
 查询和切换只操作本机设置。询问模式下，切换默认音色前会请求确认。
+
+## 推荐本地语音引擎：Irodori-TTS v5（`speech-irodori`）
+
+`Irodori-TTS` 是 Umeko 的首选推荐本地语音合成引擎（纯 Rust 运行时，支持本机托管 `iro serve` 或直连已有 `iro serve` 服务地址，无需 Python 依赖），取代了原先的 GPT-SoVITS 与 Qwen3-TTS 新建推荐入口（已配置旧引擎的历史配置仍向后兼容）。
+
+### 语言、模型与表现力模式
+
+- **语言**：默认 `zh`（中文，推荐 `irodori-v5-zh-mf` 6 步 MeanFlow + `Fast-Decoder 24k` 与内置 Rust G2P，也支持 4 步极速与 `irodori-v5-zh-rf`），另支持 `ja`（日文：`irodori-v5-ja-mf` / `irodori-v5-ja-rf`）和 `auto`（自动检测）。单次调用 `voice_gen` 时可传 `lang` 覆盖。
+- **效率优先 vs 表现力语气提示词模式**：
+  - `expressivePromptEnabled: false`（默认）：不向 `voice_gen` 注入任何额外语气提示词，走纯文本快速合成路径，零额外 token 开销。
+  - `expressivePromptEnabled: true`：首次调用 `voice_gen` 时注入 Irodori-TTS 行内标签规范（`<whisper>`、`<soft>`、`<emphasis>`、`<fast>`、`<slow>`、`[giggle]`、`[soft breathy giggle]`、`[happy]`、`[soft, gentle]`、`[determined, dramatic]`）及 `instructions`（`style_caption`）风格说明，并追加可选 `expressivePromptExtra`。
+
+### 自定义音色（3 种方式）
+
+所有自定义音色保存在 `<profile>/speech-voices/<account>/` 下：
+1. **参考音频克隆（`mode: "wav"`）**：提供 3–30 秒清晰 `.wav`（无需参考原文），本机存在 `iro` 与 DACVAE 编解码器时自动在后台通过 `iro pack-speaker` 打包为 `.irospk`（返回 `accepted` + `jobId`），否则保留校验后的 `.wav` 并在合成时经 `/api/upload-ref` 自动上传缓存。
+2. **直接导入 `.irospk`（`mode: "irospk"`）**：直接导入带 `IROSPK01` 文件头的预编码 `.irospk` 便携音色包。
+3. **零音频文本捏声线（`mode: "voice_caption"`）**：无需音频，通过 `voiceCaption`（及可选 `styleCaption`）直接定义目标音色。
+
+### Agent 端到端自助配置与验证（`irodoriTts.*`）
+
+Agent 可在活跃会话回合内通过 `umeko_desktop` 连续完成 `configure` → `addVoice` → `test` 全部配置、音色注册、持久化与连通性/合成验收（启用 Windows Sandbox 时，禁止通过桌面控制配置宿主机本地可执行文件/模型目录或启动宿主机 `iro` 进程）：
+
+- `irodoriTts.status`：查询部署模式、本地发现的 `iro`/权重/解码器路径、语言、模型、步数、表现力开关与音色列表。
+- `irodoriTts.configure`：传入 `config` 即时持久化并启用 Irodori-TTS（若在活跃会话中改变工具暴露，则于回合空闲后自动刷新 Pi），例如：
+
+```json
+{
+  "operation": "irodoriTts.configure",
+  "arguments": {
+    "config": {
+      "activate": true,
+      "deployMode": "url",
+      "serverUrl": "http://127.0.0.1:7865",
+      "language": "zh",
+      "model": "irodori-v5-zh-mf",
+      "steps": 6,
+      "decoder": "fast-24k",
+      "expressivePromptEnabled": false
+    }
+  }
+}
+```
+
+（本机托管模式可传 `"deployMode": "managed"`、`"binaryPath"`（文件名须为 `iro.exe` 或 `iro`）、`"modelDir"`、`"backend": "cpu"`、`"lowRam": true`、`"idleUnloadSecs": 300`。）
+
+- `irodoriTts.voices`：列出全部自定义音色与服务端预设音色。
+- `irodoriTts.addVoice`：注册自定义音色（`{"mode":"voice_caption","name":"沉稳旁白","voiceCaption":"低沉清晰的男声","setDefault":true}`，或 `mode: "irospk"` / `mode: "wav"` 加本地绝对 `path`；本地 `wav` 打包 `.irospk` 时异步返回 `jobId`，通过 `jobs.get` 查询结果）。
+- `irodoriTts.deleteVoice`：按 `id` 删除自定义音色。
+- `irodoriTts.test`：异步操作，传 `{"config":{"checkOnly":true}}` 仅检测 `/health` 与 `/api/presets`，或传 `{"config":{"text":"你好"}}` 执行受控短句试合成，返回 `{"status":"accepted","jobId":"..."}`，通过 `jobs.get` 读取 `{ok, path, durationMs, latencyMs}`。
 
 ## 核对结果
 
@@ -89,11 +139,9 @@
 
 收到 `MODEL_NOT_READY` 时，先检查本地能力管理显示的旧版路径及 Provider 账号中的自定义路径，再按需下载或导入缺少的资产。已有 Haidass ASR All-in-One 包的用户可以用同批发布的 `umeko-asr.zip.sha256` 校验原包，继续使用原来的引擎和权重目录。
 
+- `speech-irodori` 对应 **Irodori-TTS v5（推荐）**，支持本机托管 `iro serve` 或连接已有服务地址，详见上文 `irodoriTts.*` 操作。
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
-- `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
-  - 八奈见杏菜可通过 `localCapabilities.deploy` 部署资产 `tts-yanami-anna`。在 `umeko-local-tts` 中使用音色 ID `yanami_anna`。
-- `speech-qwen3` 对应 Haidass Qwen3-TTS。默认使用 `qwen3-tts-0.6b-base` 和八奈见杏菜（`yanami-anna`）。福建小哥（`fujian-xiaoge`）和私人克隆音色也使用 Base。另可部署 `qwen3-tts-0.6b-customvoice` 或 `qwen3-tts-1.7b-bangdream`。输出 WAV，语速 1。两个本地合成引擎均可在语音合成页面切换。
-- 需要新音色时，引导用户在「账号与供应商 → 多模态 → 语音合成 → 克隆音色」录音或选择自己拥有或已获授权的本地音频。GPT-SoVITS 使用 3–10 秒样本和准确原文，Qwen3-TTS 使用 3–15 秒样本，原文可选。用户试听并保存后，通过 `generation.get` 查询实际音色 ID。不要上传样本或猜测克隆音色 ID。
+- `speech-output`（GPT-SoVITS）与 `speech-qwen3`（Qwen3-TTS）为历史本地引擎，已退出新建推荐列表并停止首次启动自动下载；已有旧配置仍可继续正常使用。
 - Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。
 
 点击输入框中不可用的麦克风，再点「让 Umeko 帮你部署」，会直接打开本地能力管理的 Haidass ASR 详情页。这里可以查看语音转写的后台下载和部署状态，也可以手动重试。
