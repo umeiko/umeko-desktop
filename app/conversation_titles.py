@@ -261,10 +261,10 @@ class ConversationTitles(QObject):
         return data.setdefault('sessionMeta', {}).setdefault(session_id, {})
 
     def _save_store(self):
-        store = getattr(self.controller, 'store', None)
-        if store:
+        save = getattr(getattr(self.controller, 'store', None), 'save', None)
+        if callable(save):
             try:
-                store.save()
+                save()
             except OSError:
                 pass
 

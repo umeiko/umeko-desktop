@@ -130,8 +130,10 @@ class AutoTitleAndRenameTests(unittest.TestCase):
             peak_active = 0
             started_order = []
             lock = threading.Lock()
-            release_first_wave = threading.Event()
+            release_topic0 = threading.Event()
+            release_topic1 = threading.Event()
             first_wave_ready = threading.Event()
+            topic2_started = threading.Event()
 
             def fake_events(model, messages, **kwargs):
                 nonlocal active_now, peak_active
@@ -142,9 +144,13 @@ class AutoTitleAndRenameTests(unittest.TestCase):
                     peak_active = max(peak_active, active_now)
                     if len(started_order) >= titles.MAX_CONCURRENCY:
                         first_wave_ready.set()
+                    if user_text == 'Topic 2':
+                        topic2_started.set()
                 try:
-                    if user_text in ('Topic 0', 'Topic 1'):
-                        release_first_wave.wait(5.0)
+                    if user_text == 'Topic 0':
+                        release_topic0.wait(5.0)
+                    elif user_text == 'Topic 1':
+                        release_topic1.wait(5.0)
                     else:
                         time.sleep(0.02)
                     return [user_text]
@@ -175,20 +181,28 @@ class AutoTitleAndRenameTests(unittest.TestCase):
             # Sessions 2 & 3 are queued via FIFO, NOT dropped!
             self.assertEqual(len(manager.jobs), 4)
             self.assertEqual(len(manager._queue), 2)
+            self.assertEqual([entry[0].text for entry in manager._queue], ['Topic 2', 'Topic 3'])
             # Even if a fast turn finishes while its title job is waiting in FIFO queue, discard_unstarted keeps it.
             manager.discard_unstarted(records[2])
             manager.discard_unstarted(records[3])
             self.assertIn(records[2].key, manager.jobs)
             self.assertIn(records[3].key, manager.jobs)
 
-            release_first_wave.set()
+            # Release one slot first: Topic 2 must dequeue strictly before Topic 3.
+            release_topic0.set()
+            deadline = time.monotonic() + 5.0
+            while not topic2_started.is_set() and time.monotonic() < deadline:
+                QTest.qWait(15)
+            self.assertTrue(topic2_started.is_set())
+
+            release_topic1.set()
             deadline = time.monotonic() + 5.0
             while len(desktop.sent) < 4 and time.monotonic() < deadline:
                 QTest.qWait(15)
 
             self.assertEqual(len(desktop.sent), 4)
             self.assertLessEqual(peak_active, titles.MAX_CONCURRENCY)
-            self.assertEqual(started_order[:2], ['Topic 0', 'Topic 1'])
+            self.assertEqual(set(started_order[:2]), {'Topic 0', 'Topic 1'})
             self.assertEqual(started_order[2:], ['Topic 2', 'Topic 3'])
             sent_by_id = {payload['id']: payload['title'] for payload, _ in desktop.sent}
             for idx, rec in enumerate(records):

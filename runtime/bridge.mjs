@@ -2398,7 +2398,7 @@ async function execute(input) {
     }
     return;
   }
-  if (input.type === "rename" && (runtime || executing || input.nonBlocking)) {
+  if (input.type === "rename" && (input.nonBlocking || executing)) {
     const nextTitle = cleanSessionRenameTitle(input.title);
     if (!nextTitle) {
       emit({ type: "rename", id: input.id || runtime?.session?.sessionManager?.getSessionId() || "", key: input.key, title: typeof input.title === "string" ? input.title : "", ok: false, error: "会话名称需为 1–120 个字符，且不能包含控制字符" });

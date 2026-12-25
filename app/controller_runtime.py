@@ -311,10 +311,12 @@ class PiControllerMixin:
         if record.external_pi:
             metadata["runtime"] = "external-pi"
         if old_metadata and ("titleFallback" in old_metadata or "titleManual" in old_metadata):
-            try:
-                self.store.save()
-            except OSError:
-                pass
+            save_store = getattr(self.store, "save", None)
+            if callable(save_store):
+                try:
+                    save_store()
+                except OSError:
+                    pass
         record.file = info.get("file") or record.file
         pending_title = getattr(record, "pending_manual_title", "")
         if pending_title:
@@ -828,6 +830,7 @@ class PiControllerMixin:
         title_text = title_input_for_turn(record, user_text) if composer_text_match else ''
         want_title = (
             auto_title_enabled
+            and hasattr(self, "_titles")
             and composer_text_match
             and bool(title_text)
             and eligible(record, meta_before, allow_backfill=True)
@@ -852,10 +855,12 @@ class PiControllerMixin:
             if not meta.get("titleManual") and not meta.get("titleAutoDone"):
                 meta["titleFallback"] = record.title
                 if not record.id.startswith("pending-"):
-                    try:
-                        self.store.save()
-                    except OSError:
-                        pass
+                    save_store = getattr(self.store, "save", None)
+                    if callable(save_store):
+                        try:
+                            save_store()
+                        except OSError:
+                            pass
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
