@@ -17,7 +17,8 @@ from PySide6.QtGui import QGuiApplication
 from .filesystem_paths import filesystem_path, ordinary_path
 from .pi_runtime import node_executable
 from .plugin_file_actions import reveal_file
-from .windows_job import manage_qprocess
+from .startup_scheduler import DEFAULT_PHASE3_DELAY_MS, env_delay_ms, record_startup_phase
+from .windows_job import IDLE_PRIORITY_CLASS, manage_low_priority_qprocess, manage_qprocess
 
 
 def update_environment():
@@ -39,7 +40,72 @@ def save_job(file, job):
     file.chmod(0o600)
 
 
-def start_update_cleanup(root, profile):
+def default_update_cleanup_delay_ms():
+    return env_delay_ms(('UMEKO_UPDATE_CLEANUP_DELAY_MS',), DEFAULT_PHASE3_DELAY_MS)
+
+
+def stop_update_cleanup(app=None, *, wait_ms=1500):
+    """Cancel pending deferred cleanup timers and politely abort active workers."""
+    app = app if app is not None else QGuiApplication.instance()
+    if app is None:
+        return
+    timers = getattr(app, '_update_cleanup_timers', None)
+    if timers:
+        for timer in list(timers):
+            try:
+                timer.stop()
+                timer.deleteLater()
+            except RuntimeError:
+                pass
+        timers.clear()
+    workers = getattr(app, '_update_cleanup_workers', None)
+    if not workers:
+        return
+    for process in list(workers):
+        try:
+            if process.state() == QProcess.NotRunning:
+                continue
+            try:
+                process.write(b'abort\n')
+                process.closeWriteChannel()
+            except RuntimeError:
+                pass
+            if not process.waitForFinished(max(50, int(wait_ms))):
+                process.terminate()
+                if not process.waitForFinished(400):
+                    process.kill()
+                    process.waitForFinished(400)
+        except RuntimeError:
+            pass
+
+
+def schedule_update_cleanup(root, profile, *, delay_ms=None, parent=None):
+    """Schedule post-update cleanup after an idle delay; returns the QTimer."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    app = QGuiApplication.instance()
+    if app is None:
+        return None
+    delay = default_update_cleanup_delay_ms() if delay_ms is None else max(0, int(delay_ms))
+    timer = QTimer(parent if parent is not None else app)
+    timer.setSingleShot(True)
+    timers = getattr(app, '_update_cleanup_timers', None)
+    if timers is None:
+        app._update_cleanup_timers = timers = []
+    timers.append(timer)
+
+    def fire():
+        if timer in timers:
+            timers.remove(timer)
+        timer.deleteLater()
+        start_update_cleanup(root, profile)
+
+    timer.timeout.connect(fire)
+    timer.start(delay)
+    return timer
+
+
+def start_update_cleanup(root, profile, *, low_priority=True):
     """Best-effort cleanup after the packaged application's UI has started."""
     if not getattr(sys, 'frozen', False): return None
     try:
@@ -56,14 +122,24 @@ def start_update_cleanup(root, profile):
             version=info['version'], updatesDir=str(cache / 'updates'), downloadsDir=str(downloads),
             tempDir=tempfile.gettempdir(), keepDownloadedArchives=True))
         app = QGuiApplication.instance()
-        process = manage_qprocess(QProcess(app))
+        process = (manage_low_priority_qprocess(QProcess(app), priority_class=IDLE_PRIORITY_CLASS)
+                   if low_priority else manage_qprocess(QProcess(app)))
         # Retain the worker until it exits. It never feeds the updater UI or toast.
         workers = getattr(app, '_update_cleanup_workers', None)
         if workers is None: app._update_cleanup_workers = workers = []
         workers.append(process)
         process.setProcessEnvironment(update_environment())
         process.setStandardErrorFile(str(cache / 'update-cleanup.log'), QProcess.Append)
-        def finished(*_):
+        started_at = time.monotonic()
+        cleaned = [False]
+        def finished(*args):
+            if cleaned[0]:
+                return
+            cleaned[0] = True
+            code = args[0] if args else -1
+            record_startup_phase('update_cleanup_done',
+                                 duration_ms=(time.monotonic() - started_at) * 1000.0,
+                                 exit_code=code)
             try: job_file.unlink(missing_ok=True)
             except OSError: logging.exception('Unable to remove update cleanup job')
             if process in workers: workers.remove(process)
@@ -71,8 +147,9 @@ def start_update_cleanup(root, profile):
         process.finished.connect(finished)
         def failed(error):
             logging.warning('Update cleanup worker: %s', process.errorString())
-            if error == QProcess.FailedToStart: finished()
+            if error == QProcess.FailedToStart: finished(-1)
         process.errorOccurred.connect(failed)
+        record_startup_phase('update_cleanup_start', low_priority=int(bool(low_priority)))
         process.start(node_executable(), [str(Path(root) / 'runtime/update-engine.mjs'), 'cleanup-startup', str(job_file)])
         return process
     except (OSError, ValueError, KeyError, RuntimeError):
@@ -143,6 +220,7 @@ class AppUpdater(QObject):
 
     def install(self, release, download):
         if self.process or self.handoff_active(): return
+        stop_update_cleanup()
         self.job = {}
         if not getattr(sys, 'frozen', False):
             self.publish(state='error', message='仅打包版支持安装更新；源码版本请使用 Git 更新。', busy=False)
@@ -221,6 +299,7 @@ class AppUpdater(QObject):
         self.publish(state='available', message='下载已取消，可以重新下载。', busy=False)
 
     def launch_installer(self):
+        stop_update_cleanup()
         try:
             job = json.loads(self.job_file.read_text(encoding='utf-8'))
             p = QProcess(self)

@@ -6,6 +6,8 @@ import "SettingsRegistry.js" as SettingsRegistry
 
 Item {
     id: root
+    objectName: "settingsPage"
+    visible: false
     property int tab: 0
     signal tabSelected(int value)
     signal back()
@@ -654,10 +656,15 @@ Item {
 
                 }
                 Loader {
+                    id: modelGroupTabLoader
                     width: parent.width
                     active: root.tab === 0 && root.modelGroupOpen
                     visible: active
-                    sourceComponent: ModelGroupSettings { onBackRequested: root.openModelGroup(false) }
+                    source: active ? Qt.resolvedUrl("ModelGroupSettings.qml") : ""
+                }
+                Connections {
+                    target: modelGroupTabLoader.item
+                    function onBackRequested() { root.openModelGroup(false) }
                 }
 
                 MultimodalSettings {
@@ -793,31 +800,40 @@ Item {
                     width: parent.width
                     active: root.tab === 10
                     visible: root.tab === 10
-                    onLoaded: active = true
-                    sourceComponent: DesktopSettings {
-                        width: parent ? parent.width : 0
-                        section: "general"
-                        onRequestHeadersRequested: root.openRequestHeaders()
+                    source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => generalTabLoader.width)
+                        item.section = "general"
                     }
+                }
+                Connections {
+                    target: generalTabLoader.item
+                    function onRequestHeadersRequested() { root.openRequestHeaders() }
                 }
 
                 Loader {
+                    id: databaseTabLoader
                     objectName: "databaseTabLoader"
                     width: parent.width
                     active: root.tab === 15
                     visible: active
-                    sourceComponent: DatabaseSettings { width: parent ? parent.width : 0 }
+                    source: active ? Qt.resolvedUrl("DatabaseSettings.qml") : ""
+                    onLoaded: item.width = Qt.binding(() => databaseTabLoader.width)
                 }
 
                 Loader {
+                    id: quoteMemTabLoader
                     objectName: "quoteMemTabLoader"
                     width: parent.width
                     active: root.tab === 14
                     visible: active
-                    sourceComponent: QuoteMemSettings {
-                        width: parent ? parent.width : 0
-                        onOpenEmbeddingSettings: root.openMultimodalCategory("embedding")
-                    }
+                    source: active ? Qt.resolvedUrl("QuoteMemSettings.qml") : ""
+                    onLoaded: item.width = Qt.binding(() => quoteMemTabLoader.width)
+                }
+                Connections {
+                    target: quoteMemTabLoader.item
+                    function onOpenEmbeddingSettings() { root.openMultimodalCategory("embedding") }
                 }
 
                 // tab 11: 本地能力与环境
@@ -827,12 +843,16 @@ Item {
                     width: parent.width
                     active: root.tab === 11
                     visible: root.tab === 11
-                    onLoaded: active = true
-                    sourceComponent: DesktopSettings {
-                        width: parent ? parent.width : 0
-                        section: "environment"
-                        onRequestHeadersRequested: root.openRequestHeaders()
+                    source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => environmentTabLoader.width)
+                        item.section = "environment"
                     }
+                }
+                Connections {
+                    target: environmentTabLoader.item
+                    function onRequestHeadersRequested() { root.openRequestHeaders() }
                 }
 
                 // tab 3: 权限与工具
@@ -842,13 +862,17 @@ Item {
                     width: parent.width
                     active: root.tab === 3
                     visible: root.tab === 3
-                    onLoaded: active = true
-                    sourceComponent: AgentPage {
-                        width: parent ? parent.width : 0
-                        section: "tools"
-                        availableHeight: settingsScroll.availableHeight
-                        onNavigated: Qt.callLater(() => settingsScroll.contentItem.contentY = 0)
+                    source: active ? Qt.resolvedUrl("AgentPage.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => toolsAgentLoader.width)
+                        item.section = "tools"
+                        item.availableHeight = Qt.binding(() => settingsScroll.availableHeight)
                     }
+                }
+                Connections {
+                    target: toolsAgentLoader.item
+                    function onNavigated() { Qt.callLater(() => settingsScroll.contentItem.contentY = 0) }
                 }
 
                 // tab 4: 内核与高级 (Pi kernel + Windows Shell / Log retention / Custom request headers)
@@ -861,25 +885,33 @@ Item {
                         objectName: "kernelAgentTabLoader"
                         width: parent.width
                         active: root.tab === 4
-                        onLoaded: active = true
-                        sourceComponent: AgentPage {
-                            width: parent ? parent.width : 0
-                            section: "kernel"
-                            availableHeight: settingsScroll.availableHeight
-                            onNavigated: Qt.callLater(() => settingsScroll.contentItem.contentY = 0)
+                        source: active ? Qt.resolvedUrl("AgentPage.qml") : ""
+                        onLoaded: {
+                            active = true
+                            item.width = Qt.binding(() => kernelAgentLoader.width)
+                            item.section = "kernel"
+                            item.availableHeight = Qt.binding(() => settingsScroll.availableHeight)
                         }
+                    }
+                    Connections {
+                        target: kernelAgentLoader.item
+                        function onNavigated() { Qt.callLater(() => settingsScroll.contentItem.contentY = 0) }
                     }
                     Loader {
                         id: advancedDesktopTabLoader
                         objectName: "advancedDesktopTabLoader"
                         width: parent.width
                         active: root.tab === 4
-                        onLoaded: active = true
-                        sourceComponent: DesktopSettings {
-                            width: parent ? parent.width : 0
-                            section: "advanced"
-                            onRequestHeadersRequested: root.requestHeadersOpen = true
+                        source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                        onLoaded: {
+                            active = true
+                            item.width = Qt.binding(() => advancedDesktopTabLoader.width)
+                            item.section = "advanced"
                         }
+                    }
+                    Connections {
+                        target: advancedDesktopTabLoader.item
+                        function onRequestHeadersRequested() { root.requestHeadersOpen = true }
                     }
                 }
 
@@ -906,8 +938,11 @@ Item {
                     height: visible ? settingsScroll.availableHeight : 0
                     active: root.tab === 7
                     visible: root.tab === 7
+                    source: active ? Qt.resolvedUrl("DesktopPluginsPage.qml") : ""
                     onLoaded: {
                         active = true
+                        item.width = Qt.binding(() => pluginsTabLoader.width)
+                        item.height = Qt.binding(() => settingsScroll.availableHeight)
                         if (root.pendingPluginId) {
                             item.selectedId = root.pendingPluginId
                             root.pendingPluginId = ""
@@ -917,29 +952,33 @@ Item {
                             Qt.callLater(() => item.openImport())
                         }
                     }
-                    sourceComponent: DesktopPluginsPage {
-                        width: parent ? parent.width : 0
-                        height: settingsScroll.availableHeight
-                    }
                 }
 
                 // tab 8: 桌宠与陪伴
                 Loader {
+                    id: petCompanionTabLoader
                     objectName: "petCompanionTabLoader"
                     width: parent.width
                     active: root.tab === 8
                     visible: active
-                    sourceComponent: PetCompanionSettings { width: parent ? parent.width : 0 }
+                    source: active ? Qt.resolvedUrl("PetCompanionSettings.qml") : ""
+                    onLoaded: item.width = Qt.binding(() => petCompanionTabLoader.width)
                 }
 
                 // tab 9: 消息接入
                 Loader {
+                    id: imBotTabLoader
                     objectName: "imBotTabLoader"
                     width: parent.width
                     height: active ? settingsScroll.availableHeight : 0
                     active: root.tab === 9
                     visible: active
-                    sourceComponent: ImBotSettings { width: parent ? parent.width : 0; height: settingsScroll.availableHeight; availableHeight: settingsScroll.availableHeight }
+                    source: active ? Qt.resolvedUrl("ImBotSettings.qml") : ""
+                    onLoaded: {
+                        item.width = Qt.binding(() => imBotTabLoader.width)
+                        item.height = Qt.binding(() => settingsScroll.availableHeight)
+                        item.availableHeight = Qt.binding(() => settingsScroll.availableHeight)
+                    }
                 }
 
                 AppearanceSettings { visible: root.tab === 5; width: parent.width }

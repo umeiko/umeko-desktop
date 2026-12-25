@@ -85,7 +85,12 @@ class DesktopPlugins(QObject):
         self._git_progress_lock=threading.Lock()
         self._git_progress_pending={}
         self._git_progress_queued=set()
-        self._cleanup_git_staging()
+        scheduler = getattr(backend, '_startup_scheduler', None)
+        self._defer_subprocess_autostart = scheduler is not None
+        if scheduler is not None:
+            scheduler.schedule(2, 'desktop_plugins_git_cleanup', self._cleanup_git_staging)
+        else:
+            self._cleanup_git_staging()
         # A tiny import may complete before begin_import returns its token.
         # Deliver after call_for has registered that token's pending request.
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
@@ -97,6 +102,16 @@ class DesktopPlugins(QObject):
         from .pet_assistant import PetAssistant
         self._pet.assistant = PetAssistant(self._pet)
         self.synchronize()
+        if scheduler is not None:
+            scheduler.schedule(1, 'desktop_plugin_workers', self._start_deferred_workers)
+
+    def _start_deferred_workers(self):
+        if self.closed:
+            return
+        self._defer_subprocess_autostart = False
+        for identifier, e in self.entries.items():
+            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+                self.start(identifier)
     @Property(QObject, notify=pageChanged)
     def agentConversation(self):
         return self.global_agents.presentation if self._page == 'global-agents' else None
@@ -528,7 +543,10 @@ class DesktopPlugins(QObject):
             self.changed.emit()
         for identifier in list(self.workers):self.send(identifier,{'id':uuid.uuid4().hex,'operation':'session','arguments':{'session':self.worker_session(identifier,value)}})
         for identifier,e in self.entries.items():
-            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):self.start(identifier)
+            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+                if self._defer_subprocess_autostart and not (identifier in ('desktop-pet', 'global-agents') and e.get('builtin')):
+                    continue
+                self.start(identifier)
     @Slot(str,bool)
     def setEnabled(self,identifier,value):
         if identifier not in self.entries:return
@@ -687,7 +705,10 @@ class DesktopPlugins(QObject):
                 if self._page==identifier:self._error='插件启动超时'
                 else:self._status=self.entries[identifier]['name']+'：插件启动超时'
                 self.stop(identifier);self.pageChanged.emit()
-        QTimer.singleShot(20000,self,timeout)
+        timeout_timer = QTimer(p)
+        timeout_timer.setSingleShot(True)
+        timeout_timer.timeout.connect(timeout)
+        timeout_timer.start(20000)
     def frame(self,request):return (json.dumps(request,ensure_ascii=True)+'\n').encode()
     def send(self,identifier,request):
         w=self.workers.get(identifier)

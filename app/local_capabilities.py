@@ -272,7 +272,11 @@ class LocalCapabilities(QObject):
             self.b.jobDone.connect(_trace_job_done, Qt.ConnectionType.DirectConnection)
         self.b.jobDone.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self._legacyScanDone.connect(self._finish_legacy_scan, Qt.ConnectionType.QueuedConnection)
-        QTimer.singleShot(0, self.refresh)
+        scheduler = getattr(backend, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.schedule(2, 'local_capabilities_refresh', self.refresh)
+        else:
+            QTimer.singleShot(0, self.refresh)
 
     @Property(str, notify=changed)
     def root(self):
@@ -616,6 +620,9 @@ class LocalCapabilities(QObject):
         """Only the primary desktop instance starts background downloads."""
         if self._startup_enabled:
             return
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.run_now('local_capabilities_refresh')
         self._startup_enabled = True
         self._startup_speech = [key for key in STARTUP_SPEECH if key not in self._disabled_startup]
         if self.b.store.data.get('desktop', {}).get('remoteWorkspaceEnabled', True):
@@ -724,7 +731,19 @@ class LocalCapabilities(QObject):
             self.refresh()
 
     @Slot()
+    def ensureRefreshed(self):
+        """Trigger the deferred startup scan immediately when opened on demand."""
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None and scheduler.run_now('local_capabilities_refresh'):
+            return
+        if not self._rows and not self._pending and not self.b._closing:
+            self.refresh()
+
+    @Slot()
     def refresh(self):
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.cancel('local_capabilities_refresh')
         if not self._pending and not self.b._closing:
             self._start('', lambda root: None, operation='refresh')
 

@@ -71,7 +71,22 @@ class WindowsSandbox(QObject):
         self._retry = None
         self._progress_changed.connect(self._set_progress)
         self._prepared.connect(self._finish_preparation)
+        self._status_checked = False
         if self._supported and self.home.is_dir() and self.launcher.is_file():
+            scheduler = getattr(backend, '_startup_scheduler', None)
+            if scheduler is not None:
+                scheduler.schedule(2, 'windows_sandbox_status', self.ensure_status_checked)
+            else:
+                self.ensure_status_checked()
+
+    def ensure_status_checked(self):
+        if self._status_checked:
+            return
+        self._status_checked = True
+        scheduler = getattr(self.backend, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.cancel('windows_sandbox_status')
+        if self._supported and self.home.is_dir() and self.launcher.is_file() and self._process is None:
             self._launch("status")
 
     @Property("QVariantMap", notify=changed)
@@ -133,6 +148,7 @@ class WindowsSandbox(QObject):
         if not self._supported:
             raise ValueError("The Windows command sandbox is only available on Windows")
         if enabled:
+            self.ensure_status_checked()
             if not self.launcher.is_file():
                 self._configuration_error(MISSING_ERROR)
             try:
@@ -199,6 +215,7 @@ class WindowsSandbox(QObject):
     def prepare_for_command(self):
         if not self.state["enabled"]:
             return
+        self.ensure_status_checked()
         if self._retry is not None:
             if self._retry.isActive() and self._preparing:
                 return

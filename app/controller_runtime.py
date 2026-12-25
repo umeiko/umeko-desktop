@@ -423,6 +423,15 @@ class PiControllerMixin:
             self._pool.start(record, node_executable(), ext_bridge, payload,
                              spool_events=ext_bridge.with_name("desktop-output.mjs").is_file())
             return
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            self._begin_startup_kernel_verification()
+            record.phase = "loading"
+            record.tool_status = "正在验证 Pi 内核…"
+            self._pending_pi_starts = [
+                item for item in self._pending_pi_starts if item[0] is not record
+            ]
+            self._pending_pi_starts.append((record, payload, plugin_policy))
+            return
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")
@@ -1633,6 +1642,16 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        pending = getattr(self, "_pending_pi_starts", None)
+        if pending and any(item[0] is record for item in pending):
+            self._pending_pi_starts = [item for item in pending if item[0] is not record]
+            record.cancelled = True
+            record.phase = "idle"
+            record.tool_status = ""
+            self._finish_turn(record, failed=False)
+            record.prompt_started = None
+            self.chatChanged.emit()
+            return
         if record.phase == "running" and not record.cancelled:
             if hasattr(self, "_titles"):
                 self._titles.cancel(record)

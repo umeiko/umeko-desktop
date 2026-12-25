@@ -18,6 +18,159 @@ const sleep = milliseconds => new Promise(resolve=>setTimeout(resolve,millisecon
 // when the app exits (via the Windows job object), and the installer waits up
 // to about 25 s for a running cleanup, so this bounds how long it can hold the lock.
 const cleanupRetryBudget = 20000;
+const defaultCleanupBatchSize = 64;
+const defaultCleanupYieldMs = 8;
+
+function envPositiveInt(name, fallback, minimum = 0) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : fallback;
+}
+
+function abortError() {
+  return Object.assign(Error('更新清理已中止'), {code: 'ABORT_ERR'});
+}
+
+function checkAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+async function retryBusy(operation, {wait=sleep, budget, signal}={}) {
+  for(let attempt=0;;attempt++) {
+    checkAborted(signal);
+    try {return await operation();}
+    catch(error) {
+      if(error.code==='ENOENT')return;
+      const delay=(attempt+1)*removeRetries.retryDelay;
+      if(!busyCodes.has(error.code) || attempt>=removeRetries.maxRetries || budget && budget.left<delay)throw error;
+      if(budget)budget.left-=delay;
+      await wait(delay);
+      checkAborted(signal);
+    }
+  }
+}
+
+async function unlinkEntry(target, {isDirectory=false, isLink=false, wait=sleep, budget, signal}={}) {
+  return retryBusy(async () => {
+    try {
+      if(isDirectory && !isLink) {
+        await fs.rmdir(target);
+      } else {
+        await fs.unlink(target);
+      }
+    } catch(error) {
+      if(error.code==='ENOENT')return;
+      if(isLink && process.platform==='win32' && ['EPERM','EISDIR','EACCES'].includes(error.code)) {
+        // Windows directory junctions are unlinked via rmdir without traversing their target.
+        await fs.rmdir(target);
+        return;
+      }
+      if(['EPERM','EACCES'].includes(error.code)) {
+        await fs.chmod(target, isDirectory ? 0o777 : 0o666).catch(()=>{});
+        if(isDirectory && !isLink) await fs.rmdir(target);
+        else await fs.unlink(target);
+        return;
+      }
+      throw error;
+    }
+  }, {wait, budget, signal});
+}
+
+// Iterative, paced bottom-up removal for large backup trees (e.g. 18,000+ files
+// in Umeko.previous-*). Yields briefly between small batches so disk I/O does
+// not starve interactive UI or database/QML startup, never follows symlinks or
+// Windows junctions, and aborts cleanly between batches when signaled.
+export async function removeTreePaced(file, options={}) {
+  const batchSize = Math.max(1, options.batchSize ?? envPositiveInt('UMEKO_CLEANUP_BATCH_SIZE', defaultCleanupBatchSize, 1));
+  const yieldMs = Math.max(0, options.yieldMs ?? envPositiveInt('UMEKO_CLEANUP_YIELD_MS', defaultCleanupYieldMs, 0));
+  const wait = options.wait || sleep;
+  const budget = options.budget;
+  const signal = options.signal;
+  const onBatch = options.onBatch;
+  checkAborted(signal);
+  let rootStat;
+  try {rootStat = await fs.lstat(file);}
+  catch(error) {if(error.code==='ENOENT')return; throw error;}
+  if(rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    await unlinkEntry(file, {isDirectory:false, isLink:rootStat.isSymbolicLink(), wait, budget, signal});
+    return;
+  }
+  let opsInBatch = 0;
+  async function pace() {
+    opsInBatch++;
+    if(opsInBatch >= batchSize) {
+      opsInBatch = 0;
+      onBatch?.();
+      if(yieldMs > 0) await wait(yieldMs);
+      checkAborted(signal);
+    }
+  }
+  const stack = [{dir: file, expanded: false}];
+  let firstError = null;
+  while(stack.length) {
+    checkAborted(signal);
+    const frame = stack[stack.length - 1];
+    if(!frame.expanded) {
+      frame.expanded = true;
+      let children;
+      try {
+        children = await fs.readdir(frame.dir, {withFileTypes: true});
+      } catch(error) {
+        stack.pop();
+        if(error.code==='ENOENT')continue;
+        if(['EPERM','EACCES'].includes(error.code)) {
+          await fs.chmod(frame.dir, 0o777).catch(()=>{});
+          try {children = await fs.readdir(frame.dir, {withFileTypes: true});}
+          catch(retryError) {if(retryError.code!=='ENOENT') firstError ||= retryError; continue;}
+          stack.push({dir: frame.dir, expanded: true});
+        } else {
+          firstError ||= error;
+          continue;
+        }
+      }
+      const subdirs = [];
+      for(const entry of children) {
+        checkAborted(signal);
+        const childPath = path.join(frame.dir, entry.name);
+        if(entry.isSymbolicLink()) {
+          try {await unlinkEntry(childPath, {isDirectory:false, isLink:true, wait, budget, signal});}
+          catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+          await pace();
+          continue;
+        }
+        if(entry.isDirectory()) {
+          // On Windows double-check lstat so directory junctions are never traversed.
+          if(process.platform==='win32') {
+            let childStat;
+            try {childStat = await fs.lstat(childPath);}
+            catch(error) {if(error.code==='ENOENT')continue; firstError ||= error; continue;}
+            if(childStat.isSymbolicLink()) {
+              try {await unlinkEntry(childPath, {isDirectory:false, isLink:true, wait, budget, signal});}
+              catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+              await pace();
+              continue;
+            }
+          }
+          subdirs.push(childPath);
+          continue;
+        }
+        try {await unlinkEntry(childPath, {isDirectory:false, isLink:false, wait, budget, signal});}
+        catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+        await pace();
+      }
+      for(let i = subdirs.length - 1; i >= 0; i--) {
+        stack.push({dir: subdirs[i], expanded: false});
+      }
+      continue;
+    }
+    stack.pop();
+    try {await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});}
+    catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+    await pace();
+  }
+  if(firstError) throw firstError;
+}
 // fs.rm applies maxRetries again at every directory level of a recursive
 // delete, so one busy file deep in a backup multiplies the wait by the depth.
 // Retry the whole removal instead, which bounds the wait at about 16.5 s.
@@ -253,13 +406,17 @@ async function canonical(file) {
 export async function cleanupStartup(context, options={}) {
   const repo=context.repo || 'umeko-desktop';
   const budget={left:options.retryBudget ?? cleanupRetryBudget};
-  const remove=options.remove || (file=>removeTree(file,options.rm,undefined,budget));
+  const signal=options.signal;
+  const remove=options.remove || (options.rm
+    ? (file=>removeTree(file,options.rm,undefined,budget))
+    : (file=>removeTreePaced(file,{budget,signal,batchSize:options.batchSize,yieldMs:options.yieldMs,wait:options.wait,onBatch:options.onBatch})));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
   const report={removed:[],failed:[],refused:[]}, cutoff=options.cutoff ?? Date.now();
   const staleCutoff=options.cutoff ?? Date.now()-retention;
   const note=(kind,file,error)=>{report[kind].push(file);log({kind,path:file,...(error?{message:error.message}:{})});};
   let installLock, held;
   try {
+    checkAborted(signal);
     const install=await fs.realpath(context.installDir), profile=await canonical(context.profileDir);
     const updates=await canonical(context.updatesDir), downloads=await canonical(context.downloadsDir);
     const temporary=context.tempDir ? await canonical(context.tempDir) : null;
@@ -300,7 +457,7 @@ export async function cleanupStartup(context, options={}) {
         // The next start removes a marker left without its folder.
         if(mark)await fs.rm(marker(target),{force:true}).catch(error=>note('failed',marker(target),error));
         return true;
-      } catch(error) {if(error.code==='ENOENT')return true;note('failed',target,error);return false;}
+      } catch(error) {if(error.code==='ENOENT')return true;if(error.code==='ABORT_ERR')throw error;note('failed',target,error);return false;}
     }
     const jobs=[], runtimes=[];
     for(const entry of await entries(updates)) {
@@ -348,6 +505,7 @@ export async function cleanupStartup(context, options={}) {
     // Old cleaners removed job records but left these uniquely named program backups.
     const siblingNames=new Set((await entries(parent)).map(entry=>entry.name));
     for(const entry of await entries(parent)) {
+      checkAborted(signal);
       const backup=path.join(parent,entry.name);
       if(entry.isFile() && markerName.test(entry.name) && !siblingNames.has(entry.name.slice(1,-'.deleting'.length))) {
         await erase(backup,parent,markerName);
@@ -363,9 +521,10 @@ export async function cleanupStartup(context, options={}) {
         }
         handledBackups.add(backup);
         await erase(backup,parent,backupName,{mark:true});
-      } catch(error) {note('failed',backup,error);}
+      } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',backup,error);}
     }
     for(const item of jobs) {
+      checkAborted(signal);
       const {job,result,file,directory}=item;
       let done=true;
       if(result?.backup) {
@@ -420,7 +579,7 @@ export async function cleanupStartup(context, options={}) {
           await handle?.close();
           try{if((await read(lockFile)).token===token)await fs.unlink(lockFile);}catch(error){if(error.code!=='ENOENT')throw error;}
         }
-      } catch(error) {note('failed',directory,error);}
+      } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',directory,error);}
     }
     if(!downloading) {
       if(!context.keepDownloadedArchives) {
@@ -434,10 +593,10 @@ export async function cleanupStartup(context, options={}) {
         try {
           const job=await read(path.join(directory,'job.json'));
           if(await canonical(job.cache)===downloads && !alive(job.parentPid) && await lastActivity(directory)<staleCutoff)await erase(directory,temporary,/^umeko-download-job-[a-z0-9_-]{8}$/);
-        } catch(error) {note('failed',directory,error);}
+        } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',directory,error);}
       }
     }
-  } catch(error) {note('failed',context.installDir,error);}
+  } catch(error) {if(error.code==='ABORT_ERR'){log({kind:'aborted',path:context.installDir});report.aborted=true;} else note('failed',context.installDir,error);}
   finally {if(held)await held.release().catch(error=>{note('failed',installLock,error);});}
   return report;
 }

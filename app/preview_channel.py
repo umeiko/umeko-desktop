@@ -37,7 +37,11 @@ class PreviewChannel(QObject):
         self.progress.connect(self._progress)
         controller.jobDone.connect(self._finished)
         if getattr(sys, 'frozen', False) and self.cleanupPending:
-            QTimer.singleShot(0, self.finishRemoval)
+            scheduler = getattr(controller, '_startup_scheduler', None)
+            if scheduler is not None:
+                scheduler.schedule(3, 'preview_channel_cleanup', self.finishRemoval)
+            else:
+                QTimer.singleShot(0, self.finishRemoval)
 
     @Property(str, notify=changed)
     def channel(self): return self._state.get('channel', 'release')

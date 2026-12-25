@@ -9,9 +9,23 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
-from pypinyin import lazy_pinyin
 
 from .skill_management import skill_command
+
+
+_lazy_pinyin_fn = None
+
+
+def _title_pinyin(text: str) -> list[str]:
+    if not text:
+        return []
+    if text.isascii():
+        return [text]
+    global _lazy_pinyin_fn
+    if _lazy_pinyin_fn is None:
+        from pypinyin import lazy_pinyin
+        _lazy_pinyin_fn = lazy_pinyin
+    return _lazy_pinyin_fn(text)
 
 
 _DESCRIPTION_SPACING = re.compile(r'[\s\x00-\x1f\x7f-\x9f]+')
@@ -39,13 +53,12 @@ class SlashCommands(QObject):
         # the menu reads again and reports when the user opens it.
         self._pending_quiet = False
         self._loaded_at = 0
-        self._entries = []
+        self._entries = None
         backend.viewChanged.connect(self.invalidate)
         backend.viewChanged.connect(self._prefetch_remote_project)
         backend.desktopPlugins.changed.connect(self._widgets_changed)
         backend.jobDone.connect(self.finished)
         backend.appearanceChanged.connect(self._publish)
-        self._publish()
 
     def key(self):
         r = self.b._view
@@ -79,6 +92,8 @@ class SlashCommands(QObject):
         self._publish()
 
     def _publish(self):
+        if self._entries is None:
+            return
         rows = self._build_entries()
         if rows != self._entries:
             self._entries = rows
@@ -86,6 +101,8 @@ class SlashCommands(QObject):
 
     @Property('QVariantList', notify=changed)
     def entries(self):
+        if self._entries is None:
+            self._entries = self._build_entries()
         return self._entries
 
     @Property(bool, notify=loadingChanged)
@@ -112,7 +129,7 @@ class SlashCommands(QObject):
             rows.extend({**row, 'description': row.get('descriptions', {}).get(self.b.language, row['description']),
                          'scope': labels.get(row['scopeKey'], labels['global'])[english]}
                         for row in self._skills)
-        return [{**row, 'titlePinyin': lazy_pinyin(row['title'])} for row in rows]
+        return [{**row, 'titlePinyin': _title_pinyin(row['title'])} for row in rows]
 
     @Slot()
     def refresh(self):
@@ -137,10 +154,14 @@ class SlashCommands(QObject):
         from .remote_project_config import remote_project
         remote = remote_project(self.b, r) if key[6] is None else None
         def load():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_release = getattr(self.b, '_release', release)
             # A remote project's Skills are on the server; read them on this worker thread.
             if remote:
                 options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
-            return skill_command(release, cwd, agent_dir, agent, action='list', **options)
+            return skill_command(current_release, cwd, agent_dir, agent, action='list', **options)
         self._pending, self._pending_quiet = key, quiet
         self.loadingChanged.emit()
         self.b._job('slash-skills', load)
