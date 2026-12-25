@@ -82,6 +82,11 @@ QtObject {
             [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
             [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
             [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
+            [/^已接入皮肤仓库：([\s\S]+)$/, "Added theme repository: $1"],
+            [/^已安装并应用「([\s\S]+)」$/, "Installed and applied \"$1\""],
+            [/^主题已导出：([\s\S]+)$/, "Theme exported: $1"],
+            [/^界面皮肤安装失败：([\s\S]+)$/, "Failed to install interface skin: $1"],
+            [/^主题导出失败：([\s\S]+)$/, "Failed to export theme: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

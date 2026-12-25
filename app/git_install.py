@@ -816,14 +816,29 @@ _SKIN_PATH_RE = re.compile(
     re.ASCII,
 )
 
+_THEME_REPO_PATH_RE = re.compile(
+    r"^(?:catalog\.json|theme-catalog\.json"
+    r"|preview/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:png|jpg|jpeg|webp)"
+    r"|(?:dist|themes)/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:json|zip))$",
+    re.ASCII,
+)
 
-def _validate_skin_repo_path(path: str) -> str:
-    if not isinstance(path, str) or not _SKIN_PATH_RE.fullmatch(path):
+
+def _validate_repo_relative_path(path: str, pattern: re.Pattern[str]) -> str:
+    if not isinstance(path, str) or not pattern.fullmatch(path):
         raise ValueError("Invalid catalog path")
     parts = path.split("/")
     if any(part in ("", ".", "..") or part.endswith((" ", ".")) or part.casefold() == ".git" for part in parts):
         raise ValueError("Invalid catalog path")
     return path
+
+
+def _validate_skin_repo_path(path: str) -> str:
+    return _validate_repo_relative_path(path, _SKIN_PATH_RE)
+
+
+def _validate_theme_repo_path(path: str) -> str:
+    return _validate_repo_relative_path(path, _THEME_REPO_PATH_RE)
 
 
 def _check_sparse_index(output: str, expected_limits: dict[str, int]) -> set[str]:
@@ -848,22 +863,17 @@ def _check_sparse_index(output: str, expected_limits: dict[str, int]) -> set[str
     return found
 
 
-def fetch_skin_repo_files(
+def _fetch_sparse_repo_files(
     source: str | GitSource,
     requests: dict[str, tuple[Path, int]],
     *,
+    validator: Callable[[str], str],
     cancel=None,
     progress: Optional[Callable[[str], None]] = None,
     progress_detail=None,
     parent: str | os.PathLike | None = None,
     timeout: float = 180,
 ) -> tuple[str, set[str]]:
-    """Fetch specific skin-repo files via blobless sparse checkout (zero hooks, no full clone).
-
-    ``requests`` maps repository-relative POSIX paths (e.g. ``catalog.json``,
-    ``preview/foo.png``, ``dist/foo.zip``) to ``(destination_path, byte_limit)``.
-    Returns ``(resolved_commit, fetched_relative_paths)``.
-    """
     if not requests:
         raise ValueError("Invalid path")
     parsed = parse_git_source(source)
@@ -872,7 +882,7 @@ def fetch_skin_repo_files(
     repo_to_rel: dict[str, str] = {}
     expected_limits: dict[str, int] = {}
     for rel_path, (dest, limit) in requests.items():
-        clean = _validate_skin_repo_path(rel_path)
+        clean = validator(rel_path)
         if not isinstance(limit, int) or limit < 1 or limit > MAX_WORKTREE_BYTES:
             raise ValueError("Invalid limit")
         repo_path = repo_prefix + clean
@@ -971,9 +981,45 @@ def fetch_skin_repo_files(
         cleanup(staging)
 
 
+def fetch_skin_repo_files(
+    source: str | GitSource,
+    requests: dict[str, tuple[Path, int]],
+    *,
+    cancel=None,
+    progress: Optional[Callable[[str], None]] = None,
+    progress_detail=None,
+    parent: str | os.PathLike | None = None,
+    timeout: float = 180,
+) -> tuple[str, set[str]]:
+    """Fetch specific pet/character skin-repo files via blobless sparse checkout."""
+    return _fetch_sparse_repo_files(
+        source, requests, validator=_validate_skin_repo_path,
+        cancel=cancel, progress=progress, progress_detail=progress_detail,
+        parent=parent, timeout=timeout,
+    )
+
+
+def fetch_theme_repo_files(
+    source: str | GitSource,
+    requests: dict[str, tuple[Path, int]],
+    *,
+    cancel=None,
+    progress: Optional[Callable[[str], None]] = None,
+    progress_detail=None,
+    parent: str | os.PathLike | None = None,
+    timeout: float = 180,
+) -> tuple[str, set[str]]:
+    """Fetch pure-data frontend theme-repo files via blobless sparse checkout."""
+    return _fetch_sparse_repo_files(
+        source, requests, validator=_validate_theme_repo_path,
+        cancel=cancel, progress=progress, progress_detail=progress_detail,
+        parent=parent, timeout=timeout,
+    )
+
+
 __all__ = [
     "GitSource", "GitInstallError", "GitInstallCancelled", "GitInstallTimeout",
     "parse_git_source", "sanitize_git_url", "find_git", "clone_git_source",
-    "fetch_skin_repo_files", "cleanup",
+    "fetch_skin_repo_files", "fetch_theme_repo_files", "cleanup",
     "_is_link_or_junction",
 ]

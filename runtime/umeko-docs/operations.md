@@ -6,7 +6,7 @@
 
 `pi.run` 的 `arguments.command` 可传 Pi 管理命令、斜杠命令或 `!<Bash 命令>`。`!` 后的命令使用当前会话的 Bash 工具，沿用工具审批、工作区和 Windows 沙箱设置。
 
-只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`。
+只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`themes.catalog`、`themes.repos`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`。
 
 会话专用：`models.select(provider, model, sessionId?)`、`sessions.reasoning(value, sessionId?)`。缺省关联调用会话。
 
@@ -51,6 +51,10 @@
 | `sessions.reasoning`（仅 python） | `value: string`, `sessionId: string=""` | target | 否 |
 | `agent.defaultReasoning`（仅 python） | `value: string` | 无 | 否 |
 | `themes.import` | `path: string` | 无 | ZIP |
+| `themes.export`（仅 python） | `id: string`, `path: string` | 无 | 否 |
+| `themes.catalog`（仅 python） | `repoId: string=""` | 无 | 否 |
+| `themes.repos`（仅 python） | 无 | 无 | 否 |
+| `themes.installFromCatalog`（仅 python） | `id: string`, `repoId: string="official"` | 无 | 是 |
 | `characters.import` | `path: string` | 无 | 否 |
 | `characters.select` | `id: string` | 无 | 否 |
 | `characters.configure` | `config: json` | 无 | 否 |

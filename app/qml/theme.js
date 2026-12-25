@@ -12,4 +12,12 @@ const bases = {
         button: "#F2D474", buttonText: "#35280C", danger: "#A23432"
     }
 }
-function palette(base, colors) { return Object.assign({}, bases[base] || bases.white, colors || {}) }
+function palette(base, colors, variants, activeVariant) {
+    let effectiveBase = base
+    let variantColors = null
+    if (variants && (activeVariant === "light" || activeVariant === "dark") && variants[activeVariant]) {
+        effectiveBase = activeVariant === "dark" ? "dark" : (base === "dark" ? "white" : base)
+        variantColors = variants[activeVariant]
+    }
+    return Object.assign({}, bases[effectiveBase] || bases.white, colors || {}, variantColors || {})
+}

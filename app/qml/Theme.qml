@@ -4,7 +4,45 @@ import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property bool lineIcons: backend.iconStyle === "line"
-    readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
+    readonly property var style: backend.themeStyle || ({})
+    readonly property var tokens: (style && style.tokens && typeof style.tokens === "object") ? style.tokens : ({})
+    readonly property var variants: (style && style.variants && typeof style.variants === "object") ? style.variants : null
+    readonly property bool hasVariants: !!(variants && variants.light && variants.dark)
+    readonly property string activeVariant: {
+        const v = style && style.activeVariant
+        return (v === "light" || v === "dark") && variants && variants[v] ? v : ""
+    }
+    readonly property real radiusScale: {
+        const raw = Number(tokens.radiusScale)
+        return isFinite(raw) && raw > 0 ? Math.max(0.5, Math.min(1.6, raw)) : 1.0
+    }
+    readonly property int cardRadius: {
+        const raw = Number(tokens.cardRadius)
+        if (tokens.cardRadius !== undefined && isFinite(raw))
+            return Math.round(Math.max(4, Math.min(24, raw)))
+        return Math.round(12 * radiusScale)
+    }
+    readonly property int controlRadius: {
+        const raw = Number(tokens.controlRadius)
+        if (tokens.controlRadius !== undefined && isFinite(raw))
+            return Math.round(Math.max(4, Math.min(20, raw)))
+        return Math.round(8 * radiusScale)
+    }
+    readonly property real sidebarOpacity: {
+        const raw = Number(tokens.sidebarOpacity)
+        return tokens.sidebarOpacity !== undefined && isFinite(raw) ? Math.max(0.75, Math.min(1.0, raw)) : 1.0
+    }
+    readonly property string surfaceStyle: {
+        const v = tokens.surfaceStyle
+        return (v === "soft" || v === "tinted") ? v : "solid"
+    }
+    readonly property string density: {
+        const v = tokens.density
+        return (v === "compact" || v === "comfortable") ? v : "standard"
+    }
+    readonly property real densityScale: density === "compact" ? 0.88 : density === "comfortable" ? 1.12 : 1.0
+    readonly property string skinFontFamily: (typeof tokens.fontFamily === "string" && tokens.fontFamily.length > 0 && tokens.fontFamily.length <= 64) ? tokens.fontFamily : ""
+    readonly property string fontFamily: backend.config.fontFamily || skinFontFamily || Qt.application.font.family
     readonly property string monoFont: {
         const available = Qt.fontFamilies()
         for (const name of ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"]) {
@@ -21,19 +59,26 @@ QtObject {
     }
     function icon(size) { return Math.max(1, Math.round(size * fontScale)) }
     function control(size) { return Math.round(size * Math.max(1, fontScale)) }
-    readonly property var style: backend.themeStyle
+    function radius(size) { return Math.max(2, Math.round(size * radiusScale)) }
+    function space(size) { return Math.max(2, Math.round(size * densityScale)) }
     readonly property string base: style.base || backend.config.theme
-    readonly property bool dark: base === "dark"
-    readonly property bool yanami: base === "yanami"
+    readonly property bool dark: activeVariant ? (activeVariant === "dark") : (base === "dark")
+    readonly property bool yanami: base === "yanami" && activeVariant !== "dark"
     readonly property string defaultWallpaper: base === "lemon-yellow" ? String(Qt.resolvedUrl("wallpapers/lemon-yellow.png")) : ""
     readonly property real defaultWallpaperOpacity: defaultWallpaper !== "" ? 32 : yanami ? 5.5 : 0
     function wallpaperOpacity(configured, custom) {
         return typeof configured === "number" ? configured : custom ? 24 : defaultWallpaperOpacity
     }
-    readonly property var palette: Colors.palette(base, style.colors)
+    readonly property var palette: Colors.palette(base, style.colors, variants, activeVariant)
     readonly property color bg: palette.bg
     readonly property color sidebar: palette.sidebar
+    readonly property color sidebarFill: sidebarOpacity >= 0.999 ? sidebar : Qt.rgba(sidebar.r, sidebar.g, sidebar.b, sidebarOpacity)
     readonly property color surface: palette.surface
+    readonly property color surfaceFill: surfaceStyle === "tinted"
+        ? Qt.tint(surface, Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.10 : 0.065))
+        : surfaceStyle === "soft"
+        ? Qt.tint(surface, Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.05 : 0.03))
+        : surface
     readonly property color userBubble: palette.userBubble
     readonly property color hover: palette.hover
     readonly property color line: palette.line

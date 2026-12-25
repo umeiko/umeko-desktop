@@ -54,6 +54,8 @@ class NativeWindowChrome(QObject):
             return False
         style = getattr(self.controller, "themeStyle", None)
         if isinstance(style, dict) and style.get("base"):
+            if style.get("activeVariant") in ("light", "dark"):
+                return style["activeVariant"] == "dark"
             return style.get("base") == "dark"
         config = getattr(self.controller, "config", None)
         return isinstance(config, dict) and config.get("theme") == "dark"
