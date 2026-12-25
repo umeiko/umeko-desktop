@@ -227,6 +227,20 @@ class VoiceTests(unittest.TestCase):
         fallback = json.loads(self.b.saveMultimodalSettings.call_args.args[0])['speech']
         self.assertEqual((fallback['model'], fallback['voice']), (QWEN_BASE, QWEN_DEFAULT_VOICE))
 
+    def test_bangdream_020_automatic_backend_on_apple_silicon(self):
+        params = {'voice': '丰川祥子', 'speed': 1.1}
+        def resolve(version='0.2.0', platform='macos-arm64', config=None, **extra):
+            return bangdream.synthesis_parameters({**params, **extra}, version, platform, config or {})
+
+        self.assertEqual(resolve(), {'voice': 'mujica_sakiko', 'speed': 1.1, 'backend': 'cpu'})
+        self.assertEqual(resolve(backend='auto')['backend'], 'cpu')
+        self.assertEqual(resolve(backend='mlx')['backend'], 'mlx')
+        self.assertNotIn('backend', resolve(config={'backend': 'mlx'}))
+        for version in ('0.1.0', '0.2.1'):
+            self.assertNotIn('backend', resolve(version=version))
+        for platform in ('windows-x64', 'linux-x64'):
+            self.assertNotIn('backend', resolve(platform=platform))
+
     def test_bangdream_synthesis_only_uses_character_model_and_codec(self):
         self.assertEqual(bangdream.voice_id('高松灯'), 'mygo_tomori')
         self.assertEqual(bangdream.voice_id(''), 'mygo_anon')

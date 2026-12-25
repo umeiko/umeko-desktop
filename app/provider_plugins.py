@@ -599,7 +599,7 @@ class ProviderPlugins(QObject):
         _, (manifest, _, _) = self._package(record)
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
-        if (manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
+        if (kind == 'speech' and manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
                 and self._managed_generation and self._managed_generation.assets.rows):
             from .irodori import bind_library
             bind_library(self, provider_id, self._managed_generation.assets)
@@ -614,7 +614,9 @@ class ProviderPlugins(QObject):
             if plugin == QWEN_TTS and record.get('localCapability') == capability:
                 # The upstream default speaker (Vivian) belongs to CustomVoice.
                 if model == bangdream.MODEL:
-                    parameters = {**parameters, 'voice': bangdream.voice_id(parameters.get('voice'))}
+                    parameters = bangdream.synthesis_parameters(
+                        parameters, manifest['version'], self._managed_generation.assets.platform,
+                        client.context.config)
                 elif model == QWEN_BASE and not parameters.get('voice'):
                     parameters = {**parameters, 'voice': default_speech_voice(record, QWEN_BASE) or QWEN_DEFAULT_VOICE}
             credentials = self._secrets(provider_id).get('credentials', {})

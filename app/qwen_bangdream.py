@@ -65,3 +65,14 @@ def voice_id(value):
         if value == key or value in names:
             return key
     raise ValueError('请选择已部署的 BanG Dream! 音色')
+
+
+def synthesis_parameters(parameters, version, platform, config):
+    result = {**parameters, 'voice': voice_id(parameters.get('voice'))}
+    # The 0.2.0 MLX talker returns noise without an error for this Q4_K_M model.
+    # Keep explicit backend choices and leave other versions to the provider.
+    if version == '0.2.0' and platform == 'macos-arm64':
+        backend = parameters.get('backend') or config.get('backend') or 'auto'
+        if str(backend).strip().lower() == 'auto':
+            result['backend'] = 'cpu'
+    return result

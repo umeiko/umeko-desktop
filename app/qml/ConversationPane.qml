@@ -682,7 +682,10 @@ Item {
             const first = Math.max(0, count - Math.max(20, pane.firstFrameRows));
             urgentFirst = first;
             urgentLast = count - 1;
-            activeFirst = first;
+            // A retained tail can include a neighbouring group. Narrowing it to
+            // the cold-start range destroys bodies that updateGroups immediately reloads.
+            const retainedTail = !pane.firstFrameRows && activeLast === count - 1;
+            activeFirst = retainedTail ? Math.min(activeFirst, first) : first;
             activeLast = count - 1;
             activeEnd = count - 1;
             pinTail();

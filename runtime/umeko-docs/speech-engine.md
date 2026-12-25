@@ -18,7 +18,7 @@
 在本地能力管理搜索「丰川祥子」或 Sakiko，即可看到两种来源。优先使用用户已经安装的引擎。两者都能合成新文本，不会安装或切换桌宠形象。
 
 - **Irodori 参考音色**。安装中文引擎后，下载并部署 `irodori-sakiko`。也可调用 `localCapabilities.deploy`，传 `{"id":"irodori-sakiko"}`。部署会补齐缺少的必需组件。[参考音色包](https://github.com/Haidass/Haidass_rs/releases/tag/irodori-voices-v1.0.0) 由 Haidass 的 Qwen3-TTS 预设 `mujica_sakiko` 合成新语音，再用 Irodori 编码为 `.irospk`。它只包含参考特征，实际朗读由 Irodori 生成。中文朗读无需安装日语模型。
-- **Qwen3-TTS 模型音色**。下载并部署 `qwen3-tts-bangdream`，在模型 `qwen3-tts-1.7b-bangdream` 下可选 `mujica_sakiko` 或 `mujica_sakiko_tsuki`（月之森）。两者共用 BanG Dream! 权重。
+- **Qwen3-TTS 模型音色**。下载并部署 `qwen3-tts-bangdream`，在模型 `qwen3-tts-1.7b-bangdream` 下可选 `mujica_sakiko` 或 `mujica_sakiko_tsuki`（月之森）。两者共用 BanG Dream! 权重。Apple 芯片 Mac 上，受管的 Qwen3-TTS 0.2.0 在自动模式下会用 CPU 朗读这组音色，避免 MLX 输出噪声。Irodori 的自动加速不受影响。
 
 部署后用 `generation.get` 核对账号、模型及音色。当前模型已匹配时，可用 `voice_gen` 的 `config.voice` 切换音色。用户自备的 WAV 或 .irospk 可通过下文的引擎配置登记。修改 `voices` 时保留已有条目。
 
