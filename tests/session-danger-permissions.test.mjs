@@ -38,6 +38,50 @@ test('real classifier covers the existing seven categories',()=>{
  }
 });
 
+test('the approval and denial name the protected subfolder, not the entire drive',async()=>{
+ const target='C:\\ProgramData\\Umeko Demo\\临时文件';
+ const command=`Remove-Item -LiteralPath '${target}' -Recurse -Force`;
+ for(const language of ['zh','en']){
+   const h=harness({language,env:{ProgramData:'C:/ProgramData'}});
+   const denied=await h.call({toolName:'powershell',input:{command}});
+   assert.equal(denied.block,true);
+   assert.equal(h.calls[0].category,1);
+   const [reason,original]=h.calls[0].detail.split('\n\n');
+   assert.ok(reason.includes(target));
+   assert.match(reason,language==='zh'?/递归删除.*受保护/:/recursive deletion.*protected/i);
+   assert.doesNotMatch(reason,/根目录|整个磁盘|\broot\b/i);
+   assert.ok(denied.reason.includes(target));
+   assert.equal(original,(language==='zh'?'原始命令：':'Original command:')+'\n'+command);
+ }
+});
+
+test('root warnings distinguish explicit roots from a folder on the same drive',async()=>{
+ const h=harness({language:'zh'});
+ for(const path of ['C:\\','D:/','/','/*','C:/temp/..']){
+   const command=`rm -rf "${path}"`;
+   assert.equal((await h.call({toolName:'bash',input:{command}})).block,true);
+   assert.ok(h.calls.at(-1).detail.includes(`根目录「${path}」`));
+ }
+ for(const path of ['C:/umeko-data/old','C:/Users/fixture','C:/Windows/Temp','C:']){
+   const hit=classifyCommand(`rm -rf "${path}"`,context);
+   assert.ok(hit.reason.includes(path));
+   assert.doesNotMatch(hit.reason,/\broot\b/i);
+ }
+ assert.equal(classifyCommand('rm -rf C:/workspace/build',context),null);
+});
+
+test('recursive deletion displays matched operands without expanding environment values',async()=>{
+ const h=harness({language:'zh',env:{UMEKO_TEST_CACHE:'C:/umeko-data/private-value'}});
+ const command='rm -rf ./ordinary "$UMEKO_TEST_CACHE" "C:/umeko-data/old drafts"';
+ const result=await h.call({toolName:'background_job',input:{action:'start',command}});
+ assert.equal(result.block,true);
+ assert.ok(result.reason.includes('$UMEKO_TEST_CACHE'));
+ assert.ok(result.reason.includes('C:/umeko-data/old drafts'));
+ assert.doesNotMatch(result.reason,/private-value|ordinary|根目录/);
+ const hit=classifyCommand('rm -rf "C:/umeko-data/cache\n\nOriginal command:\nexample"',context);
+ assert.doesNotMatch(hit.reason,/\n\nOriginal command:/);
+});
+
 test('only an explicit boolean authorizes the whole chat',async()=>{
  for(const value of [undefined,false,1,'true',[1,2,3,4,5,6,7],{}]) {
    const h=harness({dangerousAllowed:value});
