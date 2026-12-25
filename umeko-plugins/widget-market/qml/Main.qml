@@ -35,6 +35,16 @@ FocusScope {
     readonly property bool working: Object.keys(pending).some(key => pending[key].operation !== "market.discard")
 
     function t(zh, en) { return sdk.language.indexOf("zh") === 0 ? zh : en }
+    function rowKey(row) {
+        if (!row) return ""
+        const src = row.sourceId || "official"
+        return src === "official" ? row.id : (src + ":" + row.id)
+    }
+    function rowObjectSuffix(row) {
+        if (!row) return ""
+        const src = row.sourceId || "official"
+        return src === "official" ? row.id : (src + "_" + row.id)
+    }
     function localDate(value) {
         if (!value) return "—"
         const date = new Date(value)
@@ -43,14 +53,14 @@ FocusScope {
         const day = String(date.getDate()).padStart(2, "0")
         return String(date.getFullYear()).padStart(4, "0") + "-" + month + "-" + day
     }
-    function setState(id, state, reason) {
+    function setState(key, state, reason) {
         const next = Object.assign({}, localStates)
-        if (state) next[id] = {state: state, reason: reason || ""}
-        else delete next[id]
+        if (state) next[key] = {state: state, reason: reason || ""}
+        else delete next[key]
         localStates = next
     }
     function stateText(row) {
-        const local = localStates[row.id]
+        const local = localStates[rowKey(row)]
         if (local && local.state === "installing") return t("正在安装…", "Installing…")
         if (local && local.state === "uninstalling") return t("正在卸载…", "Uninstalling…")
         if (local && local.state === "failed") return t("失败", "Failed")
@@ -69,7 +79,7 @@ FocusScope {
         selectedId = row.id
         selectedSourceId = row.sourceId || "official"
         if (row.state !== "installed") install(row)
-        else request(chatEnabled(row) ? "market.open" : "market.enable", {id: row.id}, row.id)
+        else request(chatEnabled(row) ? "market.open" : "market.enable", {id: row.id}, rowKey(row))
     }
     function browse(target) {
         if (working) return
@@ -89,7 +99,8 @@ FocusScope {
             const commit = row.commit ? String(row.commit).slice(0, 12) : "—"
             return t("来自自定义 Git 源：", "Custom Git source: ") + (row.sourceName || "") + " (" + commit + ")"
         }
-        const verified = localDigests[row.id] !== undefined ? localDigests[row.id] : row.digestVerified
+        const key = rowKey(row)
+        const verified = localDigests[key] !== undefined ? localDigests[key] : row.digestVerified
         if (verified === true) return t("校验值已核对", "Digest verified")
         if (verified === false) return t("发布源未提供校验值，无法核对", "No release digest is available to verify")
         return t("安装时核对校验值", "Digest is checked during installation")
@@ -167,15 +178,17 @@ FocusScope {
     }
     function install(row) {
         if (!sdk.active || working) return
-        setState(row.id, "installing")
+        const key = rowKey(row)
+        setState(key, "installing")
         const args = {id: row.id}
         if (row.sourceId && row.sourceId !== "official") args.sourceId = row.sourceId
-        request("market.prepare", args, row.id)
+        request("market.prepare", args, key)
     }
     function uninstall(row) {
         if (!sdk.active || working) return
-        setState(row.id, "uninstalling")
-        request("market.uninstall", {id: row.id}, row.id)
+        const key = rowKey(row)
+        setState(key, "uninstalling")
+        request("market.uninstall", {id: row.id}, key)
     }
     function addCustomSource(name, url) {
         if (!sdk.active || working) return
@@ -305,8 +318,8 @@ FocusScope {
                 Keys.onReturnPressed: { const row = root.entries[currentIndex]; if (row) root.activate(row) }
                 delegate: Rectangle {
                     id: entry; required property var modelData; required property int index
-                    objectName: "widgetMarketRow_" + modelData.id
-                    readonly property var local: root.localStates[modelData.id] || ({})
+                    objectName: "widgetMarketRow_" + root.rowObjectSuffix(modelData)
+                    readonly property var local: root.localStates[root.rowKey(modelData)] || ({})
                     width: list.width; height: 64 * root.sdk.scale
                     color: root.selectedId === modelData.id && (!root.selectedSourceId || (modelData.sourceId || "official") === root.selectedSourceId) ? root.sdk.colors.accentBg : hover.hovered ? root.sdk.colors.hover : "transparent"
                     HoverHandler { id: hover }
@@ -318,7 +331,7 @@ FocusScope {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2 * root.sdk.scale
                             Label { Layout.fillWidth: true; text: entry.modelData.name || entry.modelData.id; font.pixelSize: Umeko.Theme.font(11) }
                             Label {
-                                objectName: "widgetMarketDescription_" + entry.modelData.id
+                                objectName: "widgetMarketDescription_" + root.rowObjectSuffix(entry.modelData)
                                 Layout.fillWidth: true; text: entry.modelData.description || ""; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(10)
                             }
                             RowLayout {
@@ -328,7 +341,7 @@ FocusScope {
                                     Layout.preferredHeight: 17 * root.sdk.scale; Layout.preferredWidth: Math.min(badge.implicitWidth + 10 * root.sdk.scale, Math.max(0, parent.width - 50 * root.sdk.scale))
                                     color: "transparent"; border.color: root.sdk.colors.line; radius: 3 * root.sdk.scale
                                     Label {
-                                        id: badge; objectName: "widgetMarketState_" + entry.modelData.id
+                                        id: badge; objectName: "widgetMarketState_" + root.rowObjectSuffix(entry.modelData)
                                         anchors.fill: parent; anchors.leftMargin: 5 * root.sdk.scale; anchors.rightMargin: 5 * root.sdk.scale
                                         text: root.stateText(entry.modelData); color: entry.local.state === "failed" ? root.sdk.colors.danger : root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(9)
                                     }
@@ -348,7 +361,7 @@ FocusScope {
                             }
                         }
                         SmallButton {
-                            objectName: "widgetMarketAction_" + entry.modelData.id
+                            objectName: "widgetMarketAction_" + root.rowObjectSuffix(entry.modelData)
                             visible: !entry.modelData.builtin; text: root.actionText(entry.modelData)
                             Layout.preferredWidth: implicitWidth; Layout.maximumWidth: Math.max(100 * root.sdk.scale, list.width * .42)
                             enabled: root.sdk.active && !root.working
@@ -416,8 +429,8 @@ FocusScope {
                                 text: root.digestText(root.selected); wrapMode: Text.Wrap; color: root.sdk.colors.muted; font.pixelSize: Umeko.Theme.font(10)
                             }
                             Label {
-                                objectName: "widgetMarketDetailState"; width: parent.width; visible: !!root.selected && (root.localStates[root.selectedId] || {}).state === "failed"
-                                text: root.selected ? (root.localStates[root.selectedId] || {}).reason || "" : ""; wrapMode: Text.Wrap; elide: Text.ElideNone; color: root.sdk.colors.danger; font.pixelSize: Umeko.Theme.font(10)
+                                objectName: "widgetMarketDetailState"; width: parent.width; visible: !!root.selected && (root.localStates[root.rowKey(root.selected)] || {}).state === "failed"
+                                text: root.selected ? (root.localStates[root.rowKey(root.selected)] || {}).reason || "" : ""; wrapMode: Text.Wrap; elide: Text.ElideNone; color: root.sdk.colors.danger; font.pixelSize: Umeko.Theme.font(10)
                             }
                         }
                     }
@@ -442,6 +455,7 @@ FocusScope {
                 SmallButton { text: root.t("关闭", "Close"); onClicked: sourcesDialog.close() }
             }
             ListView {
+                id: sourceList
                 objectName: "widgetMarketSourceList"
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6 * root.sdk.scale
                 model: root.sources
@@ -449,7 +463,7 @@ FocusScope {
                 delegate: Rectangle {
                     required property var modelData
                     objectName: "widgetMarketSourceRow_" + modelData.id
-                    width: ListView.view.width; height: 48 * root.sdk.scale; radius: 6
+                    width: sourceList.width; height: 48 * root.sdk.scale; radius: 6
                     color: root.sdk.colors.bg; border.color: root.sdk.colors.line
                     RowLayout {
                         anchors { fill: parent; margins: 8 * root.sdk.scale }

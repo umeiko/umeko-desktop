@@ -5,12 +5,15 @@ custom Git widget market sources, and umeko_desktop Agent operations.
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -36,13 +39,14 @@ from umeko_plugin_sdk import PluginError
 from umeko_plugin_sdk.packages import export_package, inspect_archive, scaffold_widget, validate
 
 from app.desktop_plugins import DesktopPlugins
-from app.git_install import GitSource, clone_git_source
+from app.git_install import GitSource, _command as git_command, clone_git_source, parse_git_source
 from app.widget_hot_reload import classify_widget_changes, snapshot_widget_tree
 from app.widget_market import (
     MarketCatalog,
     MarketError,
     OFFICIAL_SOURCE_ID,
     RELEASES,
+    _resolve_and_validate_market_host,
     normalize_market_source,
 )
 from test_desktop_plugins import Host
@@ -148,6 +152,12 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
         (src / '.git').mkdir()
         (src / '.git' / 'config').write_text('[core]\n', encoding='utf-8')
         (src / '.DS_Store').write_bytes(b'ds')
+        (src / '.env').write_text('SECRET=1\n', encoding='utf-8')
+        (src / '.env.local').write_text('SECRET=2\n', encoding='utf-8')
+        (src / 'scratch.swp').write_bytes(b'swap')
+        (src / 'scratch.tmp').write_bytes(b'tmp')
+        (src / 'venv').mkdir()
+        (src / 'venv' / 'pyvenv.cfg').write_text('home = x\n', encoding='utf-8')
 
         out_zip = self.base / 'exports' / 'export-demo-1.2.0.zip'
         exported = export_package(src, out_zip)
@@ -158,13 +168,42 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
         self.assertIn('manifest.json', names)
         self.assertIn('scripts/plugin.py', names)
         self.assertIn('qml/Main.qml', names)
-        self.assertFalse(any('__pycache__' in n or n.endswith('.pyc') or n.startswith('.git') or '.DS_Store' in n for n in names))
+        self.assertFalse(any(
+            '__pycache__' in n or n.endswith(('.pyc', '.swp', '.tmp'))
+            or n.startswith(('.git', 'venv/')) or '.DS_Store' in n or n == '.env' or n.startswith('.env.')
+            for n in names
+        ))
         inspected = inspect_archive(out_zip)
         self.assertEqual(inspected['version'], '1.2.0')
+
+        # overwrite=False refuses overwriting an existing ZIP; existing directories & UNC paths rejected.
+        with self.assertRaises(PluginError):
+            export_package(src, out_zip, overwrite=False)
+        existing_dir = self.base / 'existing-dir.zip'
+        existing_dir.mkdir()
+        with self.assertRaises(PluginError):
+            export_package(src, existing_dir)
+        with self.assertRaises(PluginError):
+            export_package(src, r'\\server\share\evil.zip')
 
         # Reject exporting inside the widget directory itself.
         with self.assertRaises(PluginError):
             export_package(src, src / 'nested.zip')
+
+        # Reject symlink/junction ancestor on destination BEFORE mkdir.
+        real_target_dir = self.base / 'real-dest-target'
+        real_target_dir.mkdir()
+        dest_link = self.base / 'dest-link'
+        try:
+            dest_link.symlink_to(real_target_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if sys.platform != 'win32':
+                raise
+            import _winapi
+            _winapi.CreateJunction(str(real_target_dir), str(dest_link))
+        with self.assertRaisesRegex(PluginError, '符号链接|目录联接'):
+            export_package(src, dest_link / 'new-subdir' / 'out.zip')
+        self.assertFalse((real_target_dir / 'new-subdir').exists())
 
         # Reject symlinks / Windows directory junctions escaping widget root.
         outside = self.base / 'outside-secret'
@@ -180,6 +219,48 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
             _winapi.CreateJunction(str(outside), str(link))
         with self.assertRaisesRegex(PluginError, '符号链接|目录联接'):
             export_package(src, self.base / 'should-fail.zip')
+
+    def test_unpack_bounded_copy_stops_forged_zip_bomb_and_scaffold_sanitizes_html(self):
+        import io
+        from umeko_plugin_sdk import packages as pkg_mod
+        src = _make_custom_widget_dir(self.base / 'bomb-src', 'bomb-demo', '1.0.0')
+        (src / 'big.txt').write_bytes(b'x')
+        bomb_zip = self.base / 'bomb.zip'
+        export_package(src, bomb_zip)
+        # Simulate a forged header / streaming descriptor where file_size header is 1 byte
+        # while actual decompressed stream yields 64 KiB (> patched MAX_BYTES = 32 KiB).
+        orig_open = zipfile.ZipFile.open
+
+        def forged_open(self_zip, name, *args, **kwargs):
+            fname = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+            if fname == 'big.txt':
+                return io.BytesIO(b'A' * (64 * 1024))
+            return orig_open(self_zip, name, *args, **kwargs)
+
+        with patch.object(pkg_mod, 'MAX_BYTES', 32 * 1024), patch.object(zipfile.ZipFile, 'open', forged_open):
+            with self.assertRaisesRegex(PluginError, '128 MiB'):
+                inspect_archive(bomb_zip)
+
+        # I3: snapshot_widget_tree reuses cached hashes on idle polls without re-reading unchanged older files.
+        old_time = time.time() - 60
+        for p in src.rglob('*'):
+            if p.is_file():
+                os.utime(p, (old_time, old_time))
+        first_snap = snapshot_widget_tree(src)
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('should not re-read unchanged old files')):
+            second_snap = snapshot_widget_tree(src, previous=first_snap)
+        self.assertEqual(first_snap, second_snap)
+
+        # M5: scaffold rejects whitespace-only name, UNC paths, and escapes HTML in web/index.html.
+        with self.assertRaises(PluginError):
+            scaffold_widget(self.base / 'ws-name', 'ws-demo', name='   ')
+        with self.assertRaises(PluginError):
+            scaffold_widget(r'\\server\share\widget', 'unc-demo')
+        html_dir = self.base / 'xss-html'
+        scaffold_widget(html_dir, 'xss-demo', name='<img src=x onerror=alert(1)>', ui='html')
+        html_text = (html_dir / 'web/index.html').read_text(encoding='utf-8')
+        self.assertNotIn('<img src=x', html_text)
+        self.assertIn('&lt;img src=x onerror=alert(1)&gt;', html_text)
 
     def test_sdk_cli_init_validate_pack_qml_and_html(self):
         for ui in ('qml', 'html'):
@@ -272,10 +353,19 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
         self.assertFalse(control.execute({'operation': 'widgets.scaffold', 'arguments': {'path': str(self.path / 'hijack'), 'id': 'file-tree'}})['ok'])
         self.assertFalse(control.execute({'operation': 'widgets.uninstall', 'arguments': {'id': 'file-tree'}})['ok'])
 
-        # Custom widget cannot be exported to overwrite inside umeko-plugins or packages.
+        # Custom widget cannot be exported to overwrite inside app root or store directory, or non-.zip path.
         self.import_custom('safe-export', '1.0.0')
         with self.assertRaises(ValueError):
             self.manager.export_package('safe-export', self.manager.root / 'packages' / 'overwrite.zip')
+        with self.assertRaises(ValueError):
+            self.manager.export_package('safe-export', self.host.store.directory / 'profile-out.zip')
+        with self.assertRaises(ValueError):
+            self.manager.export_package('safe-export', ROOT / 'umeko-plugins' / 'evil.zip')
+        with self.assertRaises(ValueError):
+            self.manager.export_package('safe-export', self.path / 'not-a-zip.txt')
+        # Agent cannot scaffold into app root or store directory (prevents built-in injection).
+        self.assertFalse(control.execute({'operation': 'widgets.scaffold', 'arguments': {'path': str(ROOT / 'umeko-plugins' / 'injected-widget'), 'id': 'injected-widget'}})['ok'])
+        self.assertFalse(control.execute({'operation': 'widgets.scaffold', 'arguments': {'path': str(self.host.store.directory / 'injected-widget'), 'id': 'injected-widget'}})['ok'])
 
         # Even if settings.json is tampered to include a built-in ID under installed, reload keeps built-in authoritative.
         self.manager.settings.setdefault('installed', {})['file-tree'] = {'id': 'file-tree', 'version': '9.9.9', 'name': 'Spoof'}
@@ -308,6 +398,7 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
 
         reloads = []
         self.manager.hotReloaded.connect(lambda wid, kind, ok, err: reloads.append((wid, kind, ok, err)))
+        self.manager._hot_watcher.set_timings(poll_ms=25, debounce_ms=60, circuit_max=20)
         self.assertTrue(self.manager.setHotReload('live-demo', True))
         self.assertIn('live-demo', self.manager._hot_watcher.watched_ids)
 
@@ -461,16 +552,64 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
             self.assertIn('window.umeko', resp.read().decode('utf-8'))
 
         # Perform state & call requests from a background thread while the Qt event loop runs on main thread.
-        import threading
+        self.host.themeStyle = {'base': 'dark', 'colors': {}}
+        self.host.config = {'theme': 'dark', 'fontFamily': 'Segoe UI'}
         call_box = {}
+        host_port = urllib.request.urlparse(web_url).netloc
+        path_prefix = '/' + web_url.split('/', 3)[3].rsplit('/web/index.html', 1)[0]
 
         def do_bridge_requests():
+            with urllib.request.urlopen(web_url, timeout=5) as resp:
+                call_box['html_headers'] = dict(resp.headers.items())
+            with urllib.request.urlopen(base_url + '/_umeko/sdk.js', timeout=5) as resp:
+                call_box['sdk_headers'] = dict(resp.headers.items())
+                call_box['sdk_body'] = resp.read().decode('utf-8')
+            # Nested relative sdk.js path also works (I5).
+            with urllib.request.urlopen(base_url + '/web/_umeko/sdk.js', timeout=5) as resp:
+                call_box['nested_sdk_ok'] = resp.status == 200
             with urllib.request.urlopen(base_url + '/_umeko/state', timeout=5) as resp:
                 call_box['state'] = json.loads(resp.read().decode('utf-8'))
+            # HEAD /_umeko/state and /_umeko/events must return empty body (B5).
+            head_conn = http.client.HTTPConnection(host_port, timeout=5)
+            head_conn.request('HEAD', path_prefix + '/_umeko/state')
+            head_resp = head_conn.getresponse()
+            call_box['head_state'] = (head_resp.status, head_resp.read())
+            head_conn.close()
+
+            # POST without X-Umeko-Bridge header -> 403 (B5).
+            for label, hdrs in (
+                ('missing_bridge', {'Content-Type': 'application/json'}),
+                ('bad_origin', {'Content-Type': 'application/json', 'X-Umeko-Bridge': '1', 'Origin': 'https://evil.example'}),
+                ('cross_site', {'Content-Type': 'application/json', 'X-Umeko-Bridge': '1', 'Sec-Fetch-Site': 'cross-site'}),
+                ('bad_ctype', {'Content-Type': 'text/plain', 'X-Umeko-Bridge': '1'}),
+            ):
+                bad_req = urllib.request.Request(
+                    base_url + '/_umeko/call',
+                    data=json.dumps({'method': 'ping', 'arguments': {}}).encode('utf-8'),
+                    headers=hdrs,
+                    method='POST',
+                )
+                try:
+                    urllib.request.urlopen(bad_req, timeout=5)
+                    call_box[label] = 200
+                except urllib.error.HTTPError as err:
+                    call_box[label] = err.code
+
+            # Wrong Host header (DNS rebinding defense) -> 403 (B5).
+            rebind_conn = http.client.HTTPConnection(host_port, timeout=5)
+            rebind_conn.putrequest('GET', path_prefix + '/_umeko/sdk.js', skip_host=True)
+            rebind_conn.putheader('Host', 'attacker.example:80')
+            rebind_conn.endheaders()
+            rebind_resp = rebind_conn.getresponse()
+            call_box['rebind_status'] = rebind_resp.status
+            rebind_resp.read()
+            rebind_conn.close()
+
+            # Valid POST with X-Umeko-Bridge: 1 succeeds.
             req = urllib.request.Request(
                 base_url + '/_umeko/call',
                 data=json.dumps({'method': 'ping', 'arguments': {'note': 'from-html'}}).encode('utf-8'),
-                headers={'Content-Type': 'application/json'},
+                headers={'Content-Type': 'application/json', 'X-Umeko-Bridge': '1'},
                 method='POST',
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -481,15 +620,155 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
         self.wait(lambda: not thread.is_alive(), message='HTML bridge HTTP call timed out')
         self.assertTrue(call_box['state']['ok'])
         self.assertEqual(call_box['state']['id'], 'html-demo')
+        # I5: Built-in dark theme colors and monoFont are populated.
+        self.assertEqual(call_box['state']['colors']['bg'], '#191c1b')
+        self.assertEqual(call_box['state']['colors']['ink'], '#e7eae5')
+        self.assertTrue(call_box['state']['theme']['monoFont'])
+        self.assertTrue(call_box['nested_sdk_ok'])
+        self.assertEqual(call_box['sdk_headers'].get('Referrer-Policy'), 'no-referrer')
+        self.assertIn('X-Umeko-Bridge', call_box['sdk_body'])
+        self.assertEqual(call_box['html_headers'].get('X-Frame-Options'), 'SAMEORIGIN')
+        self.assertIn("object-src 'none'", call_box['html_headers'].get('Content-Security-Policy', ''))
+        self.assertEqual(call_box['head_state'], (200, b''))
+        self.assertEqual(call_box['missing_bridge'], 403)
+        self.assertEqual(call_box['bad_origin'], 403)
+        self.assertEqual(call_box['cross_site'], 403)
+        self.assertEqual(call_box['bad_ctype'], 403)
+        self.assertEqual(call_box['rebind_status'], 403)
         self.assertTrue(call_box['call']['ok'])
         self.assertEqual(call_box['call']['result']['tag'], 'html-v1')
         self.assertEqual(call_box['call']['result']['note'], 'from-html')
 
-        # Invalid token and path traversal are rejected.
-        bad_origin = web_url.split('/web/')[0].rsplit('/', 1)[0] + '/wrong-token/web/index.html'
+        # Invalid token, colon, trailing dot, and path traversal are rejected.
+        for bad_url in (
+            web_url.split('/web/')[0].rsplit('/', 1)[0] + '/wrong-token/web/index.html',
+            base_url + '/web/index.html:stream',
+            base_url + '/web/index.html.',
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_url, timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
+
+        # Switching page type away from html revokes the web server token (B5).
+        pkg = self.manager.path('html-demo')
+        (pkg / 'qml').mkdir(exist_ok=True)
+        (pkg / 'qml/Main.qml').write_text('import QtQuick\nItem { required property var sdk }\n', encoding='utf-8')
+        mpath = pkg / 'manifest.json'
+        mdata = json.loads(mpath.read_text(encoding='utf-8'))
+        mdata['page'] = 'qml/Main.qml'
+        mpath.write_text(json.dumps(mdata), encoding='utf-8')
+        reloaded = self.manager.reload_widget('html-demo', mode='full')
+        self.assertTrue(reloaded['ok'], reloaded)
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(bad_origin, timeout=5)
+            urllib.request.urlopen(web_url, timeout=5)
         self.assertEqual(ctx.exception.code, 404)
+
+    def test_hot_reload_version_edit_page_removal_privilege_escalation_sandbox_and_circuit_breaker(self):
+        self.import_custom('guard-demo', '1.0.0')
+        self.manager.setSessionEnabled('guard-demo', True)
+        self.assertTrue(self.manager.openPage('guard-demo'))
+        self.wait(lambda: self.manager.workers.get('guard-demo', {}).get('ready'))
+        pkg = self.manager.path('guard-demo')
+        mpath = pkg / 'manifest.json'
+        orig_manifest = json.loads(mpath.read_text(encoding='utf-8'))
+
+        # B3a: In-place hot-reload MUST reject version changes so packages/<id>/<version> stays consistent.
+        bumped = {**orig_manifest, 'version': '2.0.0'}
+        mpath.write_text(json.dumps(bumped), encoding='utf-8')
+        res = self.manager.reload_widget('guard-demo', mode='full')
+        self.assertFalse(res['ok'])
+        self.assertIn('版本号', res['error'])
+        self.assertEqual(self.manager.entries['guard-demo']['version'], '1.0.0')
+        mpath.write_text(json.dumps(orig_manifest), encoding='utf-8')
+        self.assertTrue(self.manager.reload_widget('guard-demo', mode='full')['ok'])
+
+        # B3b: Removing 'page' while open cleanly closes the page without KeyError: 'page'.
+        no_page = {k: v for k, v in orig_manifest.items() if k != 'page'}
+        mpath.write_text(json.dumps(no_page), encoding='utf-8')
+        res = self.manager.reload_widget('guard-demo', mode='full')
+        self.assertTrue(res['ok'], res)
+        self.assertEqual(self.manager.page, {})
+        mpath.write_text(json.dumps(orig_manifest), encoding='utf-8')
+        self.assertTrue(self.manager.reload_widget('guard-demo', mode='full')['ok'])
+
+        # B4a: Escalating lifecycle (session -> application) or permissions during hot-reload auto-disables!
+        escalated_lc = {**orig_manifest, 'lifecycle': 'application'}
+        mpath.write_text(json.dumps(escalated_lc), encoding='utf-8')
+        res = self.manager.reload_widget('guard-demo', mode='full')
+        self.assertTrue(res['ok'], res)
+        self.assertFalse(self.manager.enabled('guard-demo'))
+        self.assertNotIn('guard-demo', self.manager.workers)
+
+        # Re-enable, restore session lifecycle, then escalate permissions -> auto-disables!
+        mpath.write_text(json.dumps(orig_manifest), encoding='utf-8')
+        self.manager.setEnabled('guard-demo', True)
+        self.assertTrue(self.manager.reload_widget('guard-demo', mode='full')['ok'])
+        escalated_perm = {**orig_manifest, 'permissions': ['workspace.read', 'workspace.write']}
+        mpath.write_text(json.dumps(escalated_perm), encoding='utf-8')
+        res = self.manager.reload_widget('guard-demo', mode='full')
+        self.assertTrue(res['ok'], res)
+        self.assertFalse(self.manager.enabled('guard-demo'))
+
+        # B4b: ZIP update that escalates permissions auto-disables even if previously enabled!
+        mpath.write_text(json.dumps(orig_manifest), encoding='utf-8')
+        self.manager.reload_widget('guard-demo', mode='full')
+        self.manager.setEnabled('guard-demo', True)
+        self.assertTrue(self.manager.enabled('guard-demo'))
+        up_src = _make_custom_widget_dir(self.path / 'up-esc', 'guard-demo', '1.1.0')
+        up_m = json.loads((up_src / 'manifest.json').read_text(encoding='utf-8'))
+        up_m['permissions'] = ['workspace.read', 'process.execute']
+        (up_src / 'manifest.json').write_text(json.dumps(up_m), encoding='utf-8')
+        up_zip = self.path / 'guard-demo-1.1.0.zip'
+        export_package(up_src, up_zip)
+        self.assertTrue(self.manager.importZip(QUrl.fromLocalFile(str(up_zip)).toString()))
+        self.wait(lambda: not self.manager.busy)
+        self.assertFalse(self.manager.enabled('guard-demo'))
+
+        # B4c + B2c: Windows sandbox gates Agent widgets.import, widgets.hotReload(True), reload with process.execute, and restricts export/scaffold to workspace!
+        control = self.desktop_control()
+        self.host.windowsSandbox = SimpleNamespace(state={'enabled': True})
+        self.assertFalse(control.execute({'operation': 'widgets.import', 'arguments': {'path': str(up_zip)}})['ok'])
+        self.assertFalse(control.execute({'operation': 'widgets.hotReload', 'arguments': {'id': 'guard-demo', 'enabled': True}})['ok'])
+        self.assertTrue(control.execute({'operation': 'widgets.hotReload', 'arguments': {'id': 'guard-demo', 'enabled': False}})['ok'])
+        self.assertFalse(control.execute({'operation': 'widgets.reload', 'arguments': {'id': 'guard-demo'}})['ok'])
+        # Export/scaffold outside workspace rejected under Windows sandbox; inside workspace allowed!
+        self.assertFalse(control.execute({'operation': 'widgets.export', 'arguments': {'id': 'guard-demo', 'path': str(self.path / 'outside-sb.zip')}})['ok'])
+        self.assertFalse(control.execute({'operation': 'widgets.scaffold', 'arguments': {'path': str(self.path / 'outside-scaf'), 'id': 'sb-outside'}})['ok'])
+        ws = Path(self.host._view.workspace)
+        ok_exp = control.execute({'operation': 'widgets.export', 'arguments': {'id': 'guard-demo', 'path': str(ws / 'in-ws.zip')}})
+        self.assertTrue(ok_exp['ok'], ok_exp)
+        # B2: overwrite=False prevents second Agent export to same path.
+        dup_exp = control.execute({'operation': 'widgets.export', 'arguments': {'id': 'guard-demo', 'path': str(ws / 'in-ws.zip')}})
+        self.assertFalse(dup_exp['ok'])
+        ok_scaf = control.execute({'operation': 'widgets.scaffold', 'arguments': {'path': str(ws / 'in-ws-scaf'), 'id': 'sb-inside'}})
+        self.assertTrue(ok_scaf['ok'], ok_scaf)
+        self.host.windowsSandbox = None
+
+        # I3: Per-widget circuit breaker pauses watcher after >5 reloads in 5 seconds.
+        self.import_custom('loop-demo', '1.0.0')
+        self.manager._hot_watcher.set_timings(poll_ms=20, debounce_ms=25, circuit_max=5)
+        self.assertTrue(self.manager.setHotReload('loop-demo', True))
+        loop_pkg = self.manager.path('loop-demo')
+        for idx in range(7):
+            (loop_pkg / 'qml/SubBadge.qml').write_text(f'import QtQuick\nText {{ text: "loop-{idx}" }}\n', encoding='utf-8')
+            self.manager._hot_watcher.poll_now()
+            deadline = time.monotonic() + 0.2
+            while time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            if not self.manager.hot_reload_enabled('loop-demo'):
+                break
+        self.assertFalse(self.manager.hot_reload_enabled('loop-demo'))
+        self.assertNotIn('loop-demo', self.manager._hot_watcher.watched_ids)
+        self.assertIn('5 秒', self.manager.reload_status('loop-demo')['uiError'])
+
+        # M2: openPage clears stale uiError and bumps revision.
+        self.manager.setSessionEnabled('guard-demo', False)
+        self.manager.setSessionEnabled('loop-demo', True)
+        rev_before = self.manager.reload_status('loop-demo')['uiRevision']
+        self.assertTrue(self.manager.openPage('loop-demo'))
+        self.assertEqual(self.manager.reload_status('loop-demo')['uiError'], '')
+        self.assertGreater(self.manager.reload_status('loop-demo')['uiRevision'], rev_before)
 
     def test_umeko_desktop_agent_operations_status_hot_reload_export_scaffold(self):
         control = self.desktop_control()
@@ -591,6 +870,22 @@ class CustomGitWidgetMarketTests(unittest.TestCase):
             'https://0x7f000001/team/widgets.git',
             'https://2130706433/team/widgets.git',
             'https://0177.0.0.1/team/widgets.git',
+            'https://08.0.0.1/team/widgets.git',
+            'https://100.100.100.200/latest/meta-data',
+            'https://[::ffff:127.0.0.1]/team/widgets.git',
+            'https://[::ffff:169.254.169.254]/team/widgets.git',
+            'https://[2002:7f00:0001::1]/team/widgets.git',
+            'https://%6cocalhost/team/widgets.git',
+            'https://%31%32%37.0.0.1/team/widgets.git',
+            'https://%31%36%39.254.169.254/team/widgets.git',
+            'ssh://%2doProxyCommand=id/team/widgets.git',
+            'ssh://example.org%20-oProxyCommand=id/team/widgets.git',
+            'git@[fe80::1]:team/widgets.git',
+            'git@[ff02::1]:team/widgets.git',
+            'git@[::1]:team/widgets.git',
+            'https://user:secret@widgets.example.org/team/widgets.git',
+            'https://token@widgets.example.org/team/widgets.git',
+            'ssh://user:pass@widgets.example.org/team/widgets.git',
             'https://example.org/team/widgets.git#main:../escape',
             'git@host;rm:team/widgets.git',
             '-oProxyCommand=id',
@@ -599,10 +894,67 @@ class CustomGitWidgetMarketTests(unittest.TestCase):
             with self.subTest(url=url):
                 with self.assertRaises(MarketError):
                     normalize_market_source(url)
+        # B1: Percent-encoded host bypasses are also blocked directly in app.git_install.parse_git_source.
+        for bad_git in (
+            'https://%6cocalhost/team/widgets.git',
+            'https://%31%32%37.0.0.1/team/widgets.git',
+            'ssh://%2doProxyCommand=id/team/widgets.git',
+            'ssh://example.org%20-oProxyCommand=id/team/widgets.git',
+        ):
+            with self.subTest(git_url=bad_git):
+                with self.assertRaises(ValueError):
+                    parse_git_source(bad_git)
+        # B1: Valid bracketed public IPv6 SCP URL parses cleanly.
+        ipv6_valid = normalize_market_source('git@[2001:db8::1]:team/widgets.git', 'IPv6 Repo')
+        self.assertEqual(ipv6_valid['name'], 'IPv6 Repo')
+        # B1: DNS resolution validation blocks rebinding to loopback / link-local / CGNAT metadata.
+        for resolved_ip in ('127.0.0.1', '169.254.169.254', '100.100.100.200', '::1', '::ffff:127.0.0.1'):
+            with self.subTest(resolved_ip=resolved_ip):
+                fake_resolver = lambda h, p, ip=resolved_ip: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 0))]
+                with self.assertRaises(MarketError):
+                    _resolve_and_validate_market_host('rebind.example.org', resolver=fake_resolver)
+        # Public IP passes DNS resolution check.
+        _resolve_and_validate_market_host(
+            'widgets.example.org',
+            resolver=lambda h, p: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 0))],
+        )
+        # B1: Custom market clones disable HTTP redirects.
+        self.assertIn('http.followRedirects=false', git_command('git', self.base, ['fetch'], follow_redirects='false'))
         valid = normalize_market_source('https://widgets.example.org/team/umeko-widgets.git#main', 'My Repo')
         self.assertEqual(valid['name'], 'My Repo')
         self.assertEqual(valid['transport'], 'git')
         self.assertTrue(valid['id'].startswith('repo-'))
+
+    def test_subdir_without_ref_source_id_persists_and_ipc_omits_raw_url(self):
+        bare_mono, _ = self._create_bare_widget_repo('mono-repo', [('sub-widget', '1.0.0', 'sub-v1')], multi=True)
+        mono_url = 'https://widgets.example.org/team/mono-repo.git'
+        fetcher = lambda url, headers=None, destination=None: {'status': 200, 'headers': {'etag': '"e"'}, 'body': '[]'}
+        catalog = MarketCatalog(
+            self.profile, root=ROOT, fetcher=fetcher,
+            git_fetcher=self._local_git_fetcher({mono_url: bare_mono}),
+        )
+        # I7: Source with subdir and NO ref must keep identical source_id across restarts!
+        src, rows = catalog.add_source(mono_url + '#:widgets/sub-widget', 'Sub Only')
+        self.assertEqual(src['ref'], '')
+        self.assertEqual(src['subdir'], 'widgets/sub-widget')
+        self.assertEqual([r['id'] for r in rows], ['sub-widget'])
+        # I1: Public sources() omits raw 'url' and exposes only 'displayUrl'.
+        for item in catalog.sources():
+            self.assertNotIn('url', item)
+            self.assertIn('displayUrl', item)
+        reloaded = MarketCatalog(
+            self.profile, root=ROOT, fetcher=fetcher,
+            git_fetcher=self._local_git_fetcher({mono_url: bare_mono}),
+        )
+        reloaded_ids = [s['id'] for s in reloaded.sources()]
+        self.assertIn(src['id'], reloaded_ids)
+        # B1: DNS rebinding check runs before real clone_git_source when resolver returns loopback.
+        bad_catalog = MarketCatalog(
+            self.profile, root=ROOT, fetcher=fetcher,
+            resolver=lambda h, p: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('169.254.169.254', 0))],
+        )
+        with self.assertRaises(MarketError):
+            bad_catalog.add_source('https://rebind.example.org/team/widgets.git')
 
     def test_custom_git_source_add_list_refresh_prepare_install_and_remove(self):
         bare_multi, commit1 = self._create_bare_widget_repo(
@@ -832,13 +1184,12 @@ with tempfile.TemporaryDirectory(prefix="umeko-535-ui-") as tmp:
 
             pid_before = mgr.workers["ui-live-demo"]["process"].processId()
 
-            # 3) Enable hot-reload & edit relative SubBadge.qml + helpers.js -> live QML reload without worker restart!
+            # 3) Enable hot-reload & edit relative SubBadge.qml -> live QML reload without worker restart (using safe trimComponentCache)!
             assert mgr.setHotReload("ui-live-demo", True)
             pkg = mgr.path("ui-live-demo")
             (pkg / "qml/SubBadge.qml").write_text('import QtQuick\nText { property string label: "card-v2"; text: label }\n', encoding="utf-8")
-            (pkg / "qml/helpers.js").write_text('function banner() { return "js-v2"; }\n', encoding="utf-8")
-            wait(lambda: (item := find("liveDemoPage")) is not None and item.property("renderedSummary") == "card-v2|js-v2|rev=1",
-                 "UI-only hot reload did not re-render updated SubBadge.qml and helpers.js")
+            wait(lambda: (item := find("liveDemoPage")) is not None and item.property("renderedSummary") == "card-v2|js-v1|rev=1",
+                 "UI-only hot reload did not re-render updated SubBadge.qml")
             assert mgr.workers["ui-live-demo"]["process"].processId() == pid_before, "Worker restarted on UI-only change!"
             assert mgr.enabled("ui-live-demo")
 
@@ -855,7 +1206,7 @@ with tempfile.TemporaryDirectory(prefix="umeko-535-ui-") as tmp:
             main_qml.write_text(good_qml.replace("rev=", "fixed-rev="), encoding="utf-8")
             wait(lambda: not find("desktopPluginErrorCard").isVisible()
                  and (item := find("liveDemoPage")) is not None
-                 and "card-v2|js-v2|fixed-rev=" in str(item.property("renderedSummary")),
+                 and "card-v2|js-v1|fixed-rev=" in str(item.property("renderedSummary")),
                  "QML did not auto-recover after fixing syntax error")
             assert mgr.reload_status("ui-live-demo")["uiError"] == ""
 

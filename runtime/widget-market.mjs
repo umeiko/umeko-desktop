@@ -24,11 +24,27 @@ export function normalizeRepositorySlug(value) {
 
 export function allowedMarketURL(value, targetRepository = repository) {
   const repo = normalizeRepositorySlug(targetRepository);
+  if (typeof value !== 'string') throw Error('Widget 市场地址无效');
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw Error('Widget 市场地址无效');
+  if (/%2f|%5c/i.test(url.pathname)) throw Error('Widget 市场地址无效');
+  for (const segment of url.pathname.split('/')) {
+    if (!segment) continue;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      throw Error('Widget 市场地址无效');
+    }
+    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+      throw Error('Widget 市场地址无效');
+    }
+  }
   const escaped = escapeRegex(repo);
   const valid = url.hostname === 'api.github.com' && url.pathname === `/repos/${repo}/releases` &&
-    [...url.searchParams.keys()].every(key => ['per_page','page'].includes(key)) && url.searchParams.get('per_page') === '100' && /^[1-9][0-9]*$/.test(url.searchParams.get('page') || '') ||
+    [...url.searchParams.keys()].every(key => ['per_page','page'].includes(key)) &&
+    url.searchParams.getAll('per_page').length === 1 && url.searchParams.get('per_page') === '100' &&
+    url.searchParams.getAll('page').length === 1 && /^[1-9][0-9]*$/.test(url.searchParams.get('page') || '') ||
     url.hostname === 'raw.githubusercontent.com' && !url.search && new RegExp(`^/${escaped}/[^/]+/widgets/[a-z0-9][a-z0-9-]{0,63}/manifest\\.json$`).test(url.pathname) ||
     url.hostname === 'github.com' && !url.search && new RegExp(`^/${escaped}/releases/download/[^/]+/[^/]+\\.zip$`).test(url.pathname);
   if (!valid) {
@@ -42,8 +58,7 @@ export function officialURL(value) {
 }
 
 export async function marketRequest(job, fetcher = updateRequest) {
-  const targetRepository = job.repository === undefined ? repository : job.repository;
-  const url = allowedMarketURL(job.url, targetRepository);
+  const url = officialURL(job.url);
   const headers = {'User-Agent':'Umeko-Widget-Market','Accept':'application/vnd.github+json'};
   if (typeof job.headers?.['If-None-Match'] === 'string') headers['If-None-Match'] = job.headers['If-None-Match'];
   const response = await fetcher(url, {headers});

@@ -102,28 +102,26 @@ class MarketJobs(QObject):
         if operation=='market.browse':
             source_id = args.get('sourceId') or OFFICIAL_SOURCE_ID
             url = 'https://github.com/umeiko/umeko-desktop-widgets'
+            def _https_browse_url(source_entry):
+                if not source_entry:
+                    raise ValueError('Widget repository source not found')
+                raw_url = str(source_entry.get('url') or source_entry.get('displayUrl') or '').split('#', 1)[0]
+                if not raw_url.startswith('https://') or '***@' in raw_url:
+                    raise ValueError(self._tr('自定义 SSH 仓库不支持直接打开网页。', 'Cannot open a browser link for an SSH repository.'))
+                return raw_url[:-4] if raw_url.endswith('.git') else raw_url
             if args['target']=='readme':
                 row = self.catalog._find_row(args['id'], source_id if args.get('sourceId') else None)
                 if not row:
                     raise ValueError('Refresh the Widget list before opening its README')
                 if row.get('sourceKind') == 'git':
-                    source_url = str(row.get('sourceUrl', '')).split('#', 1)[0]
-                    if not source_url.startswith('https://'):
-                        raise ValueError(self._tr('自定义 SSH 仓库不支持直接打开网页。', 'Cannot open a browser link for an SSH repository.'))
-                    url = source_url[:-4] if source_url.endswith('.git') else source_url
+                    url = _https_browse_url(self.catalog.get_source(row.get('sourceId', '')))
                 else:
                     readme = row.get('readme','README.md')
                     if not isinstance(readme,str) or not readme or '\\' in readme or ':' in readme or PurePosixPath(readme).is_absolute() or any(part in ('','..','.') for part in readme.split('/')):
                         raise ValueError('The Widget README path is invalid')
                     url += '/blob/'+quote(row['tag'],safe='')+'/widgets/'+row['id']+'/'+quote(readme,safe='/')
             elif source_id != OFFICIAL_SOURCE_ID:
-                source = self.catalog.get_source(source_id)
-                if not source:
-                    raise ValueError('Widget repository source not found')
-                source_url = str(source.get('displayUrl', '')).split('#', 1)[0]
-                if not source_url.startswith('https://'):
-                    raise ValueError(self._tr('自定义 SSH 仓库不支持直接打开网页。', 'Cannot open a browser link for an SSH repository.'))
-                url = source_url[:-4] if source_url.endswith('.git') else source_url
+                url = _https_browse_url(self.catalog.get_source(source_id))
             if not QDesktopServices.openUrl(QUrl(url)):
                 raise ValueError(self._tr('无法打开链接，请稍后重试。','Could not open the link. Please retry.'))
             self.host._reply(request, {'ok':True})
@@ -180,7 +178,7 @@ class MarketJobs(QObject):
                     result = self.catalog.refresh(force=args.get('force', False), source_id=source_id) if source_id else self.catalog.refresh(force=args.get('force', False))
                 elif operation == 'market.addSource':
                     source, discovered = self.catalog.add_source(args['url'], args.get('name', ''))
-                    result = {'source': source, 'count': len(discovered), 'sources': self.catalog.sources()}
+                    result = {'source': self.catalog.public_source(source), 'count': len(discovered), 'sources': self.catalog.sources()}
                 else:
                     source_id = args.get('sourceId') or None
                     result = self.catalog.prepare(args['id'], source_id=source_id) if source_id else self.catalog.prepare(args['id'])

@@ -78,4 +78,11 @@ test('custom GitHub repository slug validation allows scoped repos and blocks tr
   }
   assert.throws(() => allowedMarketURL('https://github.com/other/repo/releases/download/v1/a-1.0.0.zip', customRepo));
   assert.throws(() => allowedMarketURL('http://127.0.0.1/repos/team-org/custom-widgets/releases?per_page=100&page=1', customRepo));
+  // I9: Reject encoded path separators/traversal, duplicate query params, and stdin job.repository override.
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/v1%2f..%2fother/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/v1%5cother/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/%2e%2e/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://api.github.com/repos/${customRepo}/releases?per_page=100&page=1&page=2`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://api.github.com/repos/${customRepo}/releases?per_page=100&per_page=100&page=1`, customRepo));
+  await assert.rejects(marketRequest({url: customApi, repository: customRepo}, async () => { throw Error('must not fetch'); }));
 });

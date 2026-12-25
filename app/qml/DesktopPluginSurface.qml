@@ -13,9 +13,14 @@ FocusScope {
     property int loadedRevision: -1
     property string loadedPageId: ""
     property string uiLoadError: ""
+    property string webLoadError: ""
+    property bool webEverLive: false
+    property string webActivePageId: ""
     property int reloadTicket: 0
     readonly property bool isHtmlPage: !root.page.builtin && root.page.pageType === "html"
-    readonly property string effectiveError: root.page.error || root.uiLoadError || (!root.isHtmlPage && content.status === Loader.Error ? I18n.t("插件页面加载失败，请检查 QML 文件") : "")
+    readonly property string effectiveError: root.page.error || (root.isHtmlPage
+        ? (root.webLoadError || (webContent.status === Loader.Error ? I18n.t("网页组件加载失败，请检查内置网页视图设置。") : ""))
+        : (root.uiLoadError || (content.status === Loader.Error ? I18n.t("插件页面加载失败，请检查 QML 文件") : "")))
 
     QtObject {
         id: themeTokens
@@ -103,12 +108,23 @@ FocusScope {
             root.loadedPageId = html ? pageId : ""
             root.loadedRevision = html ? rev : -1
             root.uiLoadError = ""
-            if (html && webContent.item && root.page.webUrl) {
+            if (!html || !root.page.webUrl || root.webActivePageId !== pageId) {
+                root.webEverLive = false
+                root.webLoadError = ""
+                root.webActivePageId = html ? pageId : ""
+            } else if (webContent.item && root.page.webUrl) {
                 const target = root.page.webUrl + "?rev=" + rev
-                if (String(webContent.item.url) !== target) webContent.item.url = target
+                if (String(webContent.item.url) !== target) {
+                    root.webLoadError = ""
+                    webContent.item.errorMessage = ""
+                    webContent.item.url = target
+                }
             }
             return
         }
+        root.webEverLive = false
+        root.webLoadError = ""
+        root.webActivePageId = ""
         if (root.page.builtin) {
             reloadTimer.stop()
             root.uiLoadError = ""
@@ -194,14 +210,40 @@ FocusScope {
         Component.onCompleted: root.syncPage()
         Connections {target:root.manager;function onPageChanged() { root.syncPage() }}
     }
+    // WebView2 needs a settled, visible native parent on first load, and once
+    // initialized must not be torn down when the pane resizes or overlays open.
+    Timer {
+        interval: 0
+        running: root.isHtmlPage && root.live && !!backend.webviewAvailable && !!root.page.webUrl && !root.page.error && !root.webEverLive
+        onTriggered: {
+            root.webActivePageId = root.page.id || ""
+            root.webEverLive = true
+        }
+    }
     Loader {
         id: webContent; objectName: "desktopPluginWebLoader"
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: panelConfirmation.visible ? panelConfirmation.top : parent.bottom }
-        active: root.isHtmlPage && !root.effectiveError && !!backend.webviewAvailable && !!root.page.webUrl && root.live
-        visible: active
+        active: root.isHtmlPage && !!backend.webviewAvailable && !!root.page.webUrl && root.webEverLive && !root.page.error
+        visible: active && root.live && !root.effectiveError
         source: active ? "WebSurface.qml" : ""
+        onStatusChanged: {
+            if (status === Loader.Error && root.isHtmlPage) {
+                root.webLoadError = I18n.t("网页组件加载失败，请检查内置网页视图设置。")
+            }
+        }
         onLoaded: {
-            if (item && root.page.webUrl) item.url = root.page.webUrl + "?rev=" + Number(root.page.uiRevision || 0)
+            root.webLoadError = ""
+            if (item && root.page.webUrl) {
+                item.errorMessage = ""
+                item.url = root.page.webUrl + "?rev=" + Number(root.page.uiRevision || 0)
+            }
+        }
+    }
+    Connections {
+        target: webContent.item
+        ignoreUnknownSignals: true
+        function onErrorMessageChanged() {
+            root.webLoadError = webContent.item ? String(webContent.item.errorMessage || "") : ""
         }
     }
     ColumnLayout {

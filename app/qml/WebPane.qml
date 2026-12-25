@@ -144,6 +144,7 @@ Rectangle {
         ActionButton {
             id: widgetHotReloadButton; objectName: "widgetPaneHotReloadButton"
             visible: heading.customPluginActive
+            enabled: !backend.desktopPlugins.busy
             anchors.right: widgetReloadButton.left; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
             width: Theme.control(28); height: width; quiet: true; glyph: "spark"
             background: Rectangle { radius: 7; color: backend.desktopPlugins.page.hotReload ? Theme.accentBg : widgetHotReloadButton.interactionHovered ? Theme.hover : "transparent" }
@@ -153,6 +154,7 @@ Rectangle {
         ActionButton {
             id: widgetReloadButton; objectName: "widgetPaneReloadButton"
             visible: heading.customPluginActive
+            enabled: !backend.desktopPlugins.busy
             anchors.right: closeWebPaneButton.left; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
             width: Theme.control(28); height: width; quiet: true; glyph: "refresh-cw"
             hint: I18n.t("重载自定义 Widget")

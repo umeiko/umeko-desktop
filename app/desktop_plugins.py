@@ -1,10 +1,10 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
-import copy, hashlib, json, os, re, shutil, sys, threading, time, uuid
+import copy, hashlib, json, os, re, shutil, sys, threading, time, uuid, zipfile
 from pathlib import Path
 from shiboken6 import isValid
 from .git_install import cleanup as cleanup_git_tree, _is_link_or_junction
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
+from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from PySide6.QtQml import QQmlComponent, qmlEngine
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 from .widget_hot_reload import WidgetHotReloadWatcher, WidgetWebServer
@@ -62,6 +62,7 @@ class DesktopPlugins(QObject):
         self._web_server=None
         self._hot_watcher=WidgetHotReloadWatcher(self)
         self._hot_watcher.reloadTriggered.connect(self._on_hot_reload_detected)
+        self._hot_watcher.circuitTripped.connect(self._on_hot_reload_circuit_tripped)
         self._review_loops={};self._review_requests={}
         self._review_cards = {}
         self._scheduled_sessions = set()
@@ -197,9 +198,7 @@ class DesktopPlugins(QObject):
         engine = self._resolve_qml_engine(anchor)
         if engine is not None and isValid(engine):
             engine.collectGarbage()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             engine.trimComponentCache()
-            engine.clearComponentCache()
 
     @Slot(QObject, str, str, result=str)
     def checkQmlPage(self, anchor, identifier, url):
@@ -290,6 +289,22 @@ class DesktopPlugins(QObject):
             return
         self.reload_widget(identifier, mode=kind, changed_paths=changed_paths)
 
+    def _on_hot_reload_circuit_tripped(self, identifier, message):
+        if self.closed or identifier not in self.entries or self.is_builtin(identifier):
+            return
+        self.settings.setdefault('hotReload', {})[identifier] = False
+        self.save()
+        state = self._reload_state(identifier)
+        state['uiError'] = message
+        state['lastReloadAt'] = time.time()
+        state['lastReloadKind'] = 'ui'
+        self._status = self.entries[identifier]['name'] + '：' + message
+        if self._page == identifier:
+            self._error = message
+            self.pageChanged.emit()
+        self.changed.emit()
+        self.hotReloaded.emit(identifier, 'ui', False, message)
+
     @Slot(str, result=bool)
     def reloadWidget(self, identifier):
         return bool(self.reload_widget(identifier, mode='full').get('ok'))
@@ -297,6 +312,63 @@ class DesktopPlugins(QObject):
     @Slot(str, str, result=bool)
     def reloadWidgetMode(self, identifier, mode='auto'):
         return bool(self.reload_widget(identifier, mode=mode).get('ok'))
+
+    def _windows_sandbox_enabled(self):
+        sandbox = getattr(self.b, 'windowsSandbox', None)
+        return bool(sandbox is not None and sandbox.state.get('enabled'))
+
+    @staticmethod
+    def _resolve_output_path(path: Path) -> Path:
+        """Resolve a possibly non-existent destination path fail-closed."""
+        if os.path.lexists(path):
+            if _is_link_or_junction(path):
+                raise ValueError('导出目标路径不能是符号链接或目录联接')
+            return path.resolve(strict=True)
+        missing = []
+        cursor = path
+        while not os.path.lexists(cursor):
+            missing.append(cursor.name)
+            parent = cursor.parent
+            if parent == cursor:
+                raise ValueError('导出路径无效')
+            cursor = parent
+        for ancestor in (cursor, *cursor.parents):
+            if os.path.lexists(ancestor) and _is_link_or_junction(ancestor):
+                raise ValueError('导出目标路径的上级目录不能包含符号链接或目录联接')
+        resolved = cursor.resolve(strict=True)
+        for segment in reversed(missing):
+            resolved = resolved / segment
+        return resolved
+
+    @staticmethod
+    def _peek_archive_id(archive_path: str) -> str:
+        """Inertly read a ZIP's manifest ID without extracting or running code."""
+        try:
+            with zipfile.ZipFile(archive_path) as stream:
+                infos = stream.infolist()
+                if len(infos) > 2048:
+                    return ''
+                candidates = []
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    norm = info.orig_filename.replace('\\', '/').strip('/')
+                    parts = [p for p in norm.split('/') if p and p != '.']
+                    if parts and parts[-1] == 'manifest.json' and len(parts) <= 2:
+                        candidates.append(info)
+                if len(candidates) != 1 or candidates[0].file_size > 65536:
+                    return ''
+                with stream.open(candidates[0]) as fh:
+                    raw = fh.read(65537)
+                if len(raw) > 65536:
+                    return ''
+                manifest = json.loads(raw.decode('utf-8-sig'))
+                identifier = manifest.get('id', '') if isinstance(manifest, dict) else ''
+                if isinstance(identifier, str) and re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', identifier):
+                    return identifier
+        except (OSError, ValueError, zipfile.BadZipFile):
+            return ''
+        return ''
 
     def reload_widget(self, identifier, *, mode='auto', changed_paths=None):
         if identifier not in self.entries:
@@ -338,6 +410,8 @@ class DesktopPlugins(QObject):
             manifest, defaults, schema = validate_package(folder, ignore_junk=True)
             if manifest['id'] != identifier or manifest['id'] in self._builtin_ids:
                 raise ValueError('热重载时不能更改插件 ID 或覆盖内置插件')
+            if manifest['version'] != self.entries[identifier].get('version'):
+                raise ValueError('热重载时不能修改版本号，请通过重新导入更新版本')
             saved_configs = self.settings.get('config', {})
             if identifier in saved_configs:
                 validate_config(saved_configs[identifier], schema)
@@ -347,6 +421,8 @@ class DesktopPlugins(QObject):
             state['lastReloadAt'] = time.time()
             state['lastReloadKind'] = 'full'
             if self._page == identifier:
+                if self._web_server is not None:
+                    self._web_server.revoke()
                 self._error = message
                 self.pageChanged.emit()
             self._status = self.entries[identifier]['name'] + '：' + message
@@ -361,11 +437,36 @@ class DesktopPlugins(QObject):
 
         was_enabled = self.enabled(identifier)
         was_session_enabled = self.session_enabled(identifier)
+        was_application = self.application(identifier)
+        old_perms = set(self.entries[identifier].get('permissions', ()))
         was_open = self._page == identifier
         old_tools = self.has_session_tools(identifier)
         old_global = self.has_global_tools(identifier)
+
+        new_lifecycle = manifest.get('lifecycle', 'session')
+        new_perms = set(manifest.get('permissions', ()))
+        escalated_lifecycle = (not was_application) and (new_lifecycle == 'application')
+        escalated_perms = bool(new_perms - old_perms)
+        sandbox_blocked = self._windows_sandbox_enabled() and ('process.execute' in new_perms)
+        app_cap_exceeded = (
+            was_enabled and new_lifecycle == 'application'
+            and sum(self.application(k) and self.enabled(k) for k in self.entries if k != identifier) >= 8
+        )
+        must_disable = escalated_lifecycle or escalated_perms or sandbox_blocked or app_cap_exceeded
+
+        if was_open and (not manifest.get('page') or must_disable):
+            self.closePage()
+            was_open = False
+
+        old_process = self.workers.get(identifier, {}).get('process')
+        self.stop(identifier)
+        if old_process is not None:
+            self._reap_worker(old_process, 500)
+
         self.entries[identifier] = {**manifest, 'builtin': False}
         self.settings.setdefault('config', {}).setdefault(identifier, defaults)
+        if must_disable:
+            self.settings.setdefault('enabled', {})[identifier] = False
         self.save()
         self._failed_services.discard(identifier)
         state['manifestError'] = ''
@@ -376,10 +477,12 @@ class DesktopPlugins(QObject):
         state['reloadCount'] = int(state.get('reloadCount', 0)) + 1
         if was_open:
             self._error = ''
-        self.stop(identifier)
+        if self._web_server is not None and (self._page != identifier or self._page_type(identifier) != 'html'):
+            self._web_server.revoke()
         self._ui_revisions[identifier] = self._ui_revisions.get(identifier, 0) + 1
         self._hot_watcher.refresh_baseline(identifier, folder, self.entries[identifier])
-        should_start = was_enabled and (
+        effective_enabled = False if must_disable else was_enabled
+        should_start = effective_enabled and (
             was_open
             or self.application(identifier)
             or (was_session_enabled and not manifest.get('page'))
@@ -392,7 +495,14 @@ class DesktopPlugins(QObject):
         self._refresh_trusted_widget(identifier)
         if old_tools or self.has_session_tools(identifier):
             self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
-        self._status = self.entries[identifier]['name'] + '：已热重载'
+        if sandbox_blocked:
+            self._status = self.entries[identifier]['name'] + '：沙箱模式下含进程执行权限的插件已停用'
+        elif escalated_lifecycle or escalated_perms:
+            self._status = self.entries[identifier]['name'] + '：权限或生命周期已提升，已暂停启用，请重新确认'
+        elif app_cap_exceeded:
+            self._status = self.entries[identifier]['name'] + '：应用级后台服务最多同时启用 8 个，已暂停启用'
+        else:
+            self._status = self.entries[identifier]['name'] + '：已热重载'
         if was_open:
             self.pageChanged.emit()
         self.changed.emit()
@@ -406,27 +516,34 @@ class DesktopPlugins(QObject):
             'changedPaths': list(changed_paths or ()),
         }
 
-    def export_package(self, identifier, destination_zip):
+    def export_package(self, identifier, destination_zip, *, overwrite=True):
         if identifier not in self.entries:
             raise ValueError('Widget ID 不存在')
         if self.is_builtin(identifier):
             raise ValueError('不能导出内置官方插件')
+        raw_dest = str(destination_zip)
+        if raw_dest.startswith('\\\\') or raw_dest.startswith('//'):
+            raise ValueError('导出路径不支持网络共享路径（UNC）')
         dest = Path(destination_zip)
+        if dest.drive.startswith('\\\\') or dest.drive.startswith('//'):
+            raise ValueError('导出路径不支持网络共享路径（UNC）')
         if not dest.is_absolute():
             raise ValueError('导出路径必须是绝对路径')
-        resolved_parent = dest.parent.resolve() if dest.parent.exists() else dest.parent
-        resolved_dest = resolved_parent / dest.name
-        for protected in (self.b.root / 'umeko-plugins', self.root / 'packages'):
-            try:
-                if resolved_dest.resolve().is_relative_to(protected.resolve()):
-                    raise ValueError('不能将插件导出覆盖到插件安装目录或内置目录')
-            except OSError:
-                pass
+        if dest.suffix.lower() != '.zip':
+            raise ValueError('导出目标路径必须以 .zip 结尾')
+        try:
+            resolved_dest = self._resolve_output_path(dest)
+            protected_roots = (self.b.root.resolve(strict=True), self.b.store.directory.resolve())
+        except OSError as error:
+            raise ValueError('无法校验导出路径安全性') from error
+        for protected in protected_roots:
+            if resolved_dest == protected or resolved_dest.is_relative_to(protected):
+                raise ValueError('不能将插件导出到应用安装目录或配置目录内部')
         sdk = str(self.b.root / 'plugin-runtime')
         if sdk not in sys.path:
             sys.path.insert(0, sdk)
         from umeko_plugin_sdk.packages import export_package as pack_zip
-        return pack_zip(self.path(identifier), dest)
+        return pack_zip(self.path(identifier), dest, overwrite=overwrite)
 
     @Slot(str, str, result=bool)
     def exportPlugin(self, identifier, url):
@@ -798,8 +915,9 @@ class DesktopPlugins(QObject):
         return result
     @Property('QVariantMap',notify=pageChanged)
     def page(self):
-        if not self._page:return {}
+        if not self._page or self._page not in self.entries:return {}
         e=self.entries[self._page];worker=self.workers.get(self._page)
+        if not e.get('page'):return {}
         if self._native_page(self._page):
             return {'id': self._page, 'title': e['name'], 'builtin': True,
                     **self.icon_for(self._page), 'loading': False, 'error': '',
@@ -982,7 +1100,12 @@ class DesktopPlugins(QObject):
                 recent[self.recent_key()]=identifier;self.save();self.changed.emit()
             self.b.sideChat.open()
             return True
-        if self._page==identifier and not self._error and (native_page or identifier in self.workers):return True
+        if not self.is_builtin(identifier):
+            state = self._reload_states.get(identifier)
+            if state and state.get('uiError'):
+                state['uiError'] = ''
+                self._ui_revisions[identifier] = self._ui_revisions.get(identifier, 0) + 1
+        if self._page==identifier and not self._error and not self._reload_error(identifier) and (native_page or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
         recent=self.settings.setdefault('recentPages',{})
@@ -1578,7 +1701,7 @@ class DesktopPlugins(QObject):
                         raise ValueError(value.get('error','插件检查失败'))
                     manifest = value['result']['manifest']
                     identifier = manifest['id']
-                    if identifier in self.entries and self.entries[identifier].get('builtin'):
+                    if self.is_builtin(identifier):
                         raise ValueError('不能覆盖内置官方插件')
                     source = job['source']
                     preview = {'ok': True, 'token': token, 'id': identifier,
@@ -1729,18 +1852,33 @@ class DesktopPlugins(QObject):
         was_installed = identifier in self.entries and not self.entries[identifier].get('builtin')
         was_enabled = self.enabled(identifier) if was_installed else None
         was_session_enabled = self.session_enabled(identifier) if was_installed else False
+        was_application = self.application(identifier) if was_installed else False
+        old_perms = set(self.entries[identifier].get('permissions', ())) if was_installed else set()
         was_open = self._page == identifier if was_installed else False
         was_hot_reload = self.hot_reload_enabled(identifier) if was_installed else False
         old_path=self.path(identifier) if was_installed else None
         old_tools = self.has_session_tools(identifier)
         old_global = self.has_global_tools(identifier)
-        if self._page==identifier and not (was_installed and was_enabled and m.get('page')):
+        new_lifecycle = m.get('lifecycle', 'session')
+        new_perms = set(m.get('permissions', ()))
+        escalated = was_installed and (((not was_application) and new_lifecycle == 'application') or bool(new_perms - old_perms))
+        sandbox_blocked = self._windows_sandbox_enabled() and ('process.execute' in new_perms)
+        app_cap_exceeded = (
+            was_installed and bool(was_enabled) and new_lifecycle == 'application'
+            and sum(self.application(k) and self.enabled(k) for k in self.entries if k != identifier) >= 8
+        )
+        must_disable = escalated or sandbox_blocked or app_cap_exceeded
+        effective_enabled = False if must_disable else bool(was_enabled)
+        if self._page==identifier and not (was_installed and effective_enabled and m.get('page')):
             self.closePage()
+            was_open = False
         self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
         if was_installed:
-            if was_enabled is not None:
+            if must_disable:
+                self.settings.setdefault('enabled',{})[identifier]=False
+            elif was_enabled is not None:
                 self.settings.setdefault('enabled',{})[identifier]=was_enabled
-        elif disable or self.application(identifier):
+        elif disable or self.application(identifier) or sandbox_blocked:
             self.settings.setdefault('enabled',{})[identifier]=False
         if not self.save():self.entries=old;self.settings=options;return False
         self._refresh_trusted_widget(identifier)
@@ -1753,10 +1891,12 @@ class DesktopPlugins(QObject):
             self._ui_revisions[identifier]=self._ui_revisions.get(identifier,0)+1
             if was_hot_reload:
                 self._hot_watcher.watch(identifier,self.path(identifier),self.entries[identifier])
-            keep_open = was_open and bool(was_enabled) and bool(m.get('page'))
+            keep_open = was_open and effective_enabled and bool(m.get('page'))
             if keep_open:
                 self._error=''
-            should_restart = bool(was_enabled) and (
+            if self._web_server is not None and (not keep_open or self._page_type(identifier) != 'html'):
+                self._web_server.revoke()
+            should_restart = effective_enabled and (
                 keep_open or self.application(identifier) or (was_session_enabled and not m.get('page'))
             )
             if should_restart:
@@ -1765,13 +1905,30 @@ class DesktopPlugins(QObject):
                     self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
             if keep_open:
                 self.pageChanged.emit()
-            self._status='插件已更新并重新加载' if was_enabled else '插件已更新'
+            if sandbox_blocked:
+                self._status='插件已更新；沙箱模式下含进程执行权限的插件已停用'
+            elif escalated:
+                self._status='插件已更新；因权限或生命周期提升已停用，请重新确认后启用'
+            elif app_cap_exceeded:
+                self._status='插件已更新；应用级后台服务已达上限，请手动启用'
+            else:
+                self._status='插件已更新并重新加载' if effective_enabled else '插件已更新'
         else:
-            self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
+            if sandbox_blocked:
+                self._status='插件已导入；沙箱模式下含进程执行权限的插件默认保持停用'
+            else:
+                self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
     @Slot(str,result=str)
     def importZip(self,url):
+        if self._busy or self.closed:return ''
         path=QUrl(url).toLocalFile()
         if not path:self._status='请选择本机插件 ZIP 文件';self.changed.emit();return ''
+        target_id = self._peek_archive_id(path)
+        if target_id and target_id in self.entries and not self.is_builtin(target_id):
+            worker = self.workers.get(target_id, {}).get('process')
+            self.stop(target_id)
+            if worker is not None:
+                self._reap_worker(worker, 1000)
         return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':sorted(self._builtin_ids),'configs':self.settings.get('config',{}),'replace':True}},self._apply_import_result)
     @Slot(str,str,result=str)
     def saveConfig(self,identifier,raw):

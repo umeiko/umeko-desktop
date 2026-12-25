@@ -13,6 +13,7 @@ import ipaddress
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,10 @@ _BLOCKED_HOSTS = frozenset({
     'localhost', 'localhost.localdomain', 'ip6-localhost', 'ip6-loopback',
     'metadata.google.internal', 'metadata.goog', 'metadata.internal', 'instance-data',
 })
+# CGNAT / Alibaba Cloud & shared metadata address space (incl. 100.100.100.200).
+# RFC1918 intranet Git servers remain allowed consistent with app.git_install,
+# while loopback, link-local, unspecified, multicast, reserved, and metadata ranges are strictly blocked.
+_CGNAT_METADATA_NET = ipaddress.ip_network('100.64.0.0/10')
 
 
 def semver_key(value):
@@ -76,6 +81,8 @@ class MarketError(ValueError):
 
 
 def _extract_git_host(url: str) -> str:
+    if url.startswith('git@[') and ']:' in url:
+        return url[5:].split(']:', 1)[0].rstrip('.').lower()
     if url.startswith('git@') and ':' in url:
         host_part = url[4:].split(':', 1)[0]
         return host_part.strip('[]').rstrip('.').lower()
@@ -83,14 +90,32 @@ def _extract_git_host(url: str) -> str:
     return (parsed.hostname or '').strip('[]').rstrip('.').lower()
 
 
+def _validate_market_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            _validate_market_ip(ip_obj.ipv4_mapped)
+        if ip_obj.sixtofour is not None:
+            _validate_market_ip(ip_obj.sixtofour)
+        if ip_obj.teredo is not None:
+            _validate_market_ip(ip_obj.teredo[0])
+            _validate_market_ip(ip_obj.teredo[1])
+    if (ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified
+            or ip_obj.is_multicast or ip_obj.is_reserved
+            or (isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_METADATA_NET)):
+        raise MarketError('不允许使用本机、链路本地、保留或元数据 IP 作为自定义 Widget 仓库', 'source')
+
+
 def _validate_market_host(host: str) -> None:
-    if not host or host in _BLOCKED_HOSTS or host.endswith('.localhost') or host.endswith('.localdomain'):
+    if (not host or '%' in host or any(ch.isspace() for ch in host)
+            or host in _BLOCKED_HOSTS or host.endswith('.localhost') or host.endswith('.localdomain')):
         raise MarketError('不允许使用本机或元数据地址作为自定义 Widget 仓库', 'source')
     if re.fullmatch(r'(?:0x[0-9a-f]+|[0-9]+)', host):
         raise MarketError('不允许使用非常规数字 IP 作为自定义 Widget 仓库', 'source')
-    # Reject shorthand octal/hex dotted IPv4 forms such as 0177.0.0.1 or 127.1
+    # Reject shorthand, hex, or leading-zero dotted IPv4 forms such as 0177.0.0.1, 08.0.0.1, or 127.1
     dotted = host.split('.')
-    if len(dotted) <= 4 and all(re.fullmatch(r'(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)', seg) for seg in dotted):
+    if len(dotted) <= 4 and all(re.fullmatch(r'(?:0x[0-9a-f]+|[0-9]+)', seg) for seg in dotted):
+        if len(dotted) != 4 or any(seg.startswith('0x') or re.fullmatch(r'0[0-9]+', seg) for seg in dotted):
+            raise MarketError('不允许使用非常规 IP 格式作为自定义 Widget 仓库', 'source')
         try:
             ip_obj = ipaddress.ip_address(host)
         except ValueError:
@@ -101,8 +126,44 @@ def _validate_market_host(host: str) -> None:
         except ValueError:
             ip_obj = None
     if ip_obj is not None:
-        if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast or ip_obj.is_reserved:
-            raise MarketError('不允许使用本机、链路本地或保留 IP 作为自定义 Widget 仓库', 'source')
+        _validate_market_ip(ip_obj)
+
+
+def _resolve_and_validate_market_host(host: str, resolver=None) -> None:
+    """Validate both syntactic host and all DNS-resolved IP addresses before cloning."""
+    _validate_market_host(host)
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    lookup = resolver or socket.getaddrinfo
+    try:
+        infos = lookup(host, None)
+    except OSError as error:
+        raise MarketError('无法解析自定义 Widget 仓库域名', 'network') from error
+    if not infos:
+        raise MarketError('无法解析自定义 Widget 仓库域名', 'network')
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr or not isinstance(sockaddr[0], str):
+            continue
+        raw_ip = sockaddr[0].split('%', 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError as error:
+            raise MarketError('自定义 Widget 仓库域名解析出无效 IP 地址', 'source') from error
+        _validate_market_ip(ip_obj)
+
+
+def _format_selector_suffix(ref: str, subdir: str) -> str:
+    if ref and subdir:
+        return f'#{ref}:{subdir}'
+    if ref:
+        return f'#{ref}'
+    if subdir:
+        return f'#:{subdir}'
+    return ''
 
 
 def normalize_market_source(url: str, name: str = '') -> dict:
@@ -119,19 +180,20 @@ def normalize_market_source(url: str, name: str = '') -> dict:
         parsed = parse_git_source(raw)
     except ValueError as error:
         raise MarketError(str(error), 'source') from error
+    if not parsed.url.startswith('git@'):
+        split = urlsplit(parsed.url)
+        if split.username is not None or split.password is not None:
+            raise MarketError('自定义 Widget 仓库地址不能包含内嵌账号或密码，请使用系统凭据或 SSH 密钥', 'source')
     host = _extract_git_host(parsed.url)
     _validate_market_host(host)
-    canonical = parsed.url + (f'#{parsed.ref}' if parsed.ref else '') + (
-        f':{parsed.subdir}' if parsed.subdir else ''
-    )
+    suffix = _format_selector_suffix(parsed.ref, parsed.subdir)
+    canonical = parsed.url + suffix
     source_id = 'repo-' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]
     inferred_name = clean_name
     if not inferred_name:
         tail = parsed.url.rstrip('/').rsplit('/', 1)[-1].rsplit(':', 1)[-1]
         inferred_name = tail[:-4] if tail.endswith('.git') else (tail or '自定义 Widget 仓库')
-    display_url = sanitize_git_url(parsed.url) + (
-        f'#{parsed.ref}' if parsed.ref else ''
-    ) + (f':{parsed.subdir}' if parsed.subdir else '')
+    display_url = sanitize_git_url(parsed.url) + suffix
     return {
         'id': source_id,
         'name': inferred_name[:80],
@@ -168,13 +230,14 @@ def _ensure_sdk(root: Path):
 
 
 class MarketCatalog:
-    def __init__(self, profile, root=None, fetcher=None, git_fetcher=None):
+    def __init__(self, profile, root=None, fetcher=None, git_fetcher=None, resolver=None):
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
         self.directory = Path(profile) / 'widget-market'
         self.cache_file = self.directory / 'catalog.json'
         self.sources_file = self.directory / 'sources.json'
         self.fetcher = fetcher or self._fetch
         self.git_fetcher = git_fetcher
+        self.resolver = resolver
         self._owned = {}
         self._sources = [dict(OFFICIAL_SOURCE)]
         self._cache = {'checkedAt': 0, 'rows': [], 'responses': {}, 'customSources': {}}
@@ -215,7 +278,7 @@ class MarketCatalog:
                 if item.get('ref'):
                     url = f"{url}#{item['ref']}" + (f":{item['subdir']}" if item.get('subdir') else '')
                 elif item.get('subdir'):
-                    url = f"{url}#HEAD:{item['subdir']}"
+                    url = f"{url}#:{item['subdir']}"
                 spec = normalize_market_source(url, item.get('name', ''))
             except MarketError:
                 continue
@@ -234,17 +297,23 @@ class MarketCatalog:
         temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         temporary.replace(self.sources_file)
 
+    @staticmethod
+    def public_source(source: dict) -> dict:
+        """Project source metadata for IPC without exposing raw internal URL fields."""
+        return {k: v for k, v in source.items() if k != 'url'}
+
     def sources(self) -> list[dict]:
         custom_cache = self._cache.get('customSources', {})
         rows = []
         for source in self._sources:
+            public = self.public_source(source)
             if source['id'] == OFFICIAL_SOURCE_ID:
                 count = len(self._cache.get('rows', []))
-                rows.append({**source, 'count': count})
+                rows.append({**public, 'count': count})
             else:
                 cached = custom_cache.get(source['id'], {})
                 rows.append({
-                    **source,
+                    **public,
                     'count': len(cached.get('rows', [])),
                     'commit': cached.get('commit', ''),
                     'warning': cached.get('warning', ''),
@@ -258,9 +327,15 @@ class MarketCatalog:
         return None
 
     def _clone_source(self, source: dict, parent: Path):
+        host = _extract_git_host(source['url'])
+        if self.resolver is not None or self.git_fetcher is None:
+            _resolve_and_validate_market_host(host, resolver=self.resolver)
+        else:
+            _validate_market_host(host)
         git_source = GitSource(source['url'], source.get('ref', ''), source.get('subdir', ''))
-        fetcher = self.git_fetcher or clone_git_source
-        return fetcher(git_source, parent=parent)
+        if self.git_fetcher is not None:
+            return self.git_fetcher(git_source, parent=parent)
+        return clone_git_source(git_source, parent=parent, follow_redirects=False)
 
     def _discover_git_widgets(self, target_dir: Path, source: dict, commit: str) -> tuple[list[dict], str]:
         _ensure_sdk(self.root)

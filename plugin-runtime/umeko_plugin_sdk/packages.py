@@ -1,14 +1,14 @@
 """Validate/import inert plugin ZIPs before any Python or QML is activated."""
-import hashlib, json, os, re, shutil, stat, tempfile, time, zipfile
+import hashlib, html, json, os, re, shutil, stat, tempfile, time, zipfile
 import math
 import uuid
 from pathlib import Path, PurePosixPath
 from . import PluginError
 MAX_BYTES=128*1024*1024
 MAX_FILES=2048
-EXPORT_EXCLUDED_DIRS=frozenset({'__pycache__','.git','.venv','.mypy_cache','.pytest_cache'})
-EXPORT_EXCLUDED_FILES=frozenset({'.DS_Store','Thumbs.db'})
-EXPORT_EXCLUDED_SUFFIXES=frozenset({'.pyc','.pyo'})
+EXPORT_EXCLUDED_DIRS=frozenset({'__pycache__','.git','.venv','venv','.mypy_cache','.pytest_cache'})
+EXPORT_EXCLUDED_FILES=frozenset({'.DS_Store','Thumbs.db','.env'})
+EXPORT_EXCLUDED_SUFFIXES=frozenset({'.pyc','.pyo','.tmp','.swp','.swx'})
 PERMISSIONS={'workspace.read','workspace.write','session.read','session.write','sessions.manage','process.execute','git.read','git.write','pi.read','pi.manage','pi.observe','skills.read','skills.manage','tasks.read','tasks.manage'}
 PERMISSIONS.add('workflows.run')
 BUILTIN_ICONS={row['id'] for row in json.loads(Path(__file__).with_name('icons.json').read_text(encoding='utf-8'))}
@@ -175,13 +175,19 @@ def _unpack(archive, stage):
         roots=[name for info,name in normalized if not info.is_dir() and name.endswith('manifest.json') and PurePosixPath(name).name=='manifest.json']
         prefix='' if 'manifest.json' in roots else roots[0].split('/')[0]+'/' if len(roots)==1 and roots[0].count('/')==1 else None
         if prefix is None:raise PluginError('ZIP 根目录必须有一个 manifest.json')
+        extracted_total=0
         for info,name in normalized:
             if info.is_dir():continue
             if prefix and not name.startswith(prefix):raise PluginError('ZIP 包含插件目录外的文件')
             target=stage/relative(name[len(prefix):])
             target.parent.mkdir(parents=True,exist_ok=True)
             with stream.open(info) as source,target.open('xb') as output:
-                shutil.copyfileobj(source,output,65536)
+                while True:
+                    chunk=source.read(65536)
+                    if not chunk:break
+                    extracted_total+=len(chunk)
+                    if extracted_total>MAX_BYTES:raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+                    output.write(chunk)
             if os.name!='nt' and info.external_attr>>16 & 0o111:target.chmod(0o755)
 
 def inspect_archive(archive, temporary_root=None):
@@ -195,10 +201,25 @@ def _is_excluded_export_dir(name):
     return name in EXPORT_EXCLUDED_DIRS or name.casefold() in {d.casefold() for d in EXPORT_EXCLUDED_DIRS}
 
 def _is_excluded_export_file(name):
-    if name in EXPORT_EXCLUDED_FILES or name.casefold() in {f.casefold() for f in EXPORT_EXCLUDED_FILES}:
-        return True
     lower = name.casefold()
+    if name in EXPORT_EXCLUDED_FILES or lower in {f.casefold() for f in EXPORT_EXCLUDED_FILES}:
+        return True
+    if lower.startswith('.env.'):
+        return True
     return any(lower.endswith(suffix) for suffix in EXPORT_EXCLUDED_SUFFIXES)
+
+
+def _reject_unc_and_link_ancestors(raw_path):
+    text = str(raw_path)
+    if text.startswith('\\\\') or text.startswith('//'):
+        raise PluginError('目标路径不支持网络共享路径（UNC）')
+    path = Path(raw_path)
+    if path.drive.startswith('\\\\') or path.drive.startswith('//'):
+        raise PluginError('目标路径不支持网络共享路径（UNC）')
+    for ancestor in (path, *path.parents):
+        if os.path.lexists(ancestor) and _is_link_or_junction(ancestor):
+            raise PluginError('目标路径或其上级目录不能包含符号链接或目录联接')
+    return path
 
 def _check_directory_limits(folder, *, ignore_junk=False):
     """Check a checked-out package without following links or executing code."""
@@ -371,21 +392,25 @@ def install(archive, destination, reserved=(), current_configs=None, replace=Fal
             shutil.rmtree(backup, ignore_errors=True)
         return {'manifest':m,'config':config,'path':str(target)}
 
-def export_package(source_dir, destination_zip):
+def export_package(source_dir, destination_zip, *, overwrite=True):
     """Pack a validated custom Widget folder into a normalized, re-importable ZIP.
 
-    Skips transient artifacts (__pycache__, *.pyc, *.pyo, .git, .DS_Store, etc.)
-    and strictly rejects any symbolic links or Windows directory junctions.
+    Skips transient artifacts (__pycache__, *.pyc, *.pyo, .env*, swap files,
+    .git, .DS_Store, etc.) and strictly rejects UNC paths, symbolic links, or
+    Windows directory junctions.
     """
     source = Path(source_dir)
-    destination = Path(destination_zip)
+    destination = _reject_unc_and_link_ancestors(destination_zip)
     if _is_link_or_junction(source):
         raise PluginError('插件目录不存在或不是安全目录')
     root = source.resolve()
     if not root.is_dir() or _is_link_or_junction(root):
         raise PluginError('插件目录不存在或不是安全目录')
-    if os.path.lexists(destination) and _is_link_or_junction(destination):
-        raise PluginError('导出目标路径不能是符号链接')
+    if os.path.lexists(destination):
+        if destination.is_dir():
+            raise PluginError('导出目标路径不能是已存在的目录')
+        if not overwrite:
+            raise PluginError('目标 ZIP 文件已存在，拒绝覆盖')
     dest_parent = destination.parent
     dest_parent.mkdir(parents=True, exist_ok=True)
     if _is_link_or_junction(dest_parent):
@@ -393,6 +418,8 @@ def export_package(source_dir, destination_zip):
     resolved_dest = dest_parent.resolve() / destination.name
     if resolved_dest.is_relative_to(root):
         raise PluginError('不能将插件导出到插件目录内部')
+    if not overwrite and os.path.lexists(resolved_dest):
+        raise PluginError('目标 ZIP 文件已存在，拒绝覆盖')
     manifest, _, _ = validate(root, ignore_junk=True)
     files = []
     seen = set()
@@ -454,11 +481,15 @@ def scaffold_widget(folder, identifier, *, name='', summary='', ui='qml', lifecy
         raise PluginError('ui 必须为 qml 或 html')
     if lifecycle not in ('session', 'application'):
         raise PluginError('lifecycle 必须为 session 或 application')
-    target = Path(folder)
+    if not isinstance(name, str) or (name != '' and not name.strip()):
+        raise PluginError('插件名称不能为空白')
+    target = _reject_unc_and_link_ancestors(folder)
+    if os.path.lexists(target) and not target.is_dir():
+        raise PluginError('目标路径已存在且不是目录')
     if target.exists() and any(target.iterdir()):
         raise PluginError('目标目录非空，请选择空目录或新目录')
-    display_name = (name or identifier.replace('-', ' ').title()).strip()[:80]
-    short_summary = (summary or (display_name[:16] + ' 自定义面板')).strip()[:20]
+    display_name = (name.strip() if name else identifier.replace('-', ' ').title())[:80]
+    short_summary = (summary.strip() if isinstance(summary, str) and summary.strip() else (display_name[:16] + ' 自定义面板'))[:20]
     page_entry = 'qml/Main.qml' if ui == 'qml' else 'web/index.html'
     manifest = {
         'kind': 'umeko-plugin',
@@ -634,7 +665,7 @@ def scaffold_widget(folder, identifier, *, name='', summary='', ui='qml', lifecy
             '  <script src="../_umeko/sdk.js"></script>\n'
             '</head>\n'
             '<body>\n'
-            f'  <h3>{display_name}</h3>\n'
+            f'  <h3>{html.escape(display_name)}</h3>\n'
             '  <div class="card"><div id="status">Loading…</div></div>\n'
             '  <button id="pingBtn">Ping Backend</button>\n'
             '  <script src="app.js"></script>\n'

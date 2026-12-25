@@ -18,9 +18,69 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from .git_install import _is_link_or_junction
 
-IGNORED_DIRS = frozenset({'__pycache__', '.git', '.venv', '.mypy_cache', '.pytest_cache'})
+IGNORED_DIRS = frozenset({'__pycache__', '.git', '.venv', 'venv', '.mypy_cache', '.pytest_cache'})
 IGNORED_FILES = frozenset({'.DS_Store', 'Thumbs.db'})
 IGNORED_SUFFIXES = frozenset({'.pyc', '.pyo', '.tmp', '.swp', '.swx'})
+
+CIRCUIT_WINDOW_SECONDS = 5.0
+CIRCUIT_MAX_RELOADS = 5
+RECENT_MTIME_WINDOW_NS = 2_000_000_000
+
+_BUILTIN_THEME_PALETTES = {
+    'white': {
+        'bg': '#ffffff', 'sidebar': '#f7f9fc', 'surface': '#ffffff', 'userBubble': '#f0f5ff',
+        'hover': '#edf3ff', 'line': '#e3e8f0', 'ink': '#182238', 'muted': '#667085',
+        'accent': '#2864f0', 'accentBg': '#edf3ff', 'selectionBg': '#2864f0', 'selectionText': '#ffffff',
+        'button': '#2864f0', 'buttonText': '#ffffff', 'danger': '#c24141',
+    },
+    'light': {
+        'bg': '#fcfcfa', 'sidebar': '#f2f3ef', 'surface': '#ffffff', 'userBubble': '#f0f1ee',
+        'hover': '#e9ede7', 'line': '#e5e8e1', 'ink': '#252d28', 'muted': '#828b83',
+        'accent': '#365e47', 'accentBg': '#eaf0e8', 'selectionBg': '#315e47', 'selectionText': '#ffffff',
+        'button': '#365e47', 'buttonText': '#ffffff', 'danger': '#a25a44',
+    },
+    'dark': {
+        'bg': '#191c1b', 'sidebar': '#141716', 'surface': '#212523', 'userBubble': '#2b302e',
+        'hover': '#2a302c', 'line': '#343a36', 'ink': '#e7eae5', 'muted': '#929e95',
+        'accent': '#9dc5ac', 'accentBg': '#2b3c31', 'selectionBg': '#a5cdb3', 'selectionText': '#13271a',
+        'button': '#8dbd9e', 'buttonText': '#19271e', 'danger': '#e7a791',
+    },
+    'yanami': {
+        'bg': '#f4f7ff', 'sidebar': '#e9effd', 'surface': '#ffffff', 'userBubble': '#e5ecfc',
+        'hover': '#dce6fc', 'line': '#d6e1f7', 'ink': '#283957', 'muted': '#7b8dac',
+        'accent': '#456fbe', 'accentBg': '#e6edff', 'selectionBg': '#2f5597', 'selectionText': '#ffffff',
+        'button': '#4d75c1', 'buttonText': '#ffffff', 'danger': '#a25a44',
+    },
+    'lemon-yellow': {
+        'bg': '#FFFCED', 'sidebar': '#FFF2BF', 'surface': '#FFFFF8', 'userBubble': '#FFF0B1',
+        'hover': '#F8E6A3', 'line': '#DED09B', 'ink': '#292719', 'muted': '#635941',
+        'accent': '#2D6846', 'accentBg': '#E7F2DC', 'selectionBg': '#CFE6BF', 'selectionText': '#203B26',
+        'button': '#F2D474', 'buttonText': '#35280C', 'danger': '#A23432',
+    },
+}
+
+
+def resolve_theme_colors(base: str, overrides: dict | None = None) -> dict[str, str]:
+    palette = dict(_BUILTIN_THEME_PALETTES.get(base or 'white', _BUILTIN_THEME_PALETTES['white']))
+    if isinstance(overrides, dict):
+        for key, value in overrides.items():
+            if isinstance(key, str) and isinstance(value, str) and value:
+                palette[key] = value
+    return palette
+
+
+def _resolve_mono_font() -> str:
+    try:
+        from PySide6.QtGui import QFontDatabase, QGuiApplication
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return 'monospace'
+        available = set(QFontDatabase.families())
+        for name in ('Cascadia Mono', 'Consolas', 'SF Mono', 'Menlo', 'JetBrains Mono', 'DejaVu Sans Mono'):
+            if name in available:
+                return name
+    except Exception:
+        pass
+    return 'monospace'
 
 UI_ONLY_SUFFIXES = frozenset({
     '.qml', '.js', '.mjs', '.css', '.html', '.htm', '.svg', '.png', '.jpg',
@@ -82,26 +142,34 @@ def classify_widget_changes(changed_paths, entry=None) -> str:
     return 'ui'
 
 
-def snapshot_widget_tree(root: Path) -> dict[str, tuple[int, int, str]]:
+def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] | None = None) -> dict[str, tuple[int, int, str]]:
     """Take a lock-free recursive snapshot of files under ``root``.
 
     Uses ``os.scandir`` inside ``with`` blocks so directory handles close
     immediately (never locking folders on Windows) and tracks newly added
-    subdirectories and deleted files automatically.
+    subdirectories and deleted files automatically.  To avoid repeated
+    main-thread disk reads during idle polls, files are hashed only when new,
+    when their ``(mtime_ns, size)`` signature changes, or when modified within
+    the last ~2 seconds (catching rapid same-tick edits).
     """
     result: dict[str, tuple[int, int, str]] = {}
     root = Path(root)
     if not root.is_dir() or _is_link_or_junction(root):
         return result
+    previous = previous or {}
+    now_ns = time.time_ns()
     stack = [('', root)]
     count = 0
+    ignored_dirs_lower = {d.casefold() for d in IGNORED_DIRS}
+    ignored_files_lower = {f.casefold() for f in IGNORED_FILES}
     while stack:
         prefix, folder = stack.pop()
         try:
             with os.scandir(folder) as entries:
-                items = list(entries)
+                items = sorted(entries, key=lambda entry: entry.name)
         except OSError:
             continue
+        subdirs = []
         for item in items:
             name = item.name
             entry_path = Path(item.path)
@@ -112,12 +180,11 @@ def snapshot_widget_tree(root: Path) -> dict[str, tuple[int, int, str]]:
             except OSError:
                 continue
             if is_dir:
-                if name in IGNORED_DIRS or name.casefold() in {d.casefold() for d in IGNORED_DIRS}:
+                if name in IGNORED_DIRS or name.casefold() in ignored_dirs_lower:
                     continue
-                next_prefix = f'{prefix}{name}/'
-                stack.append((next_prefix, entry_path))
+                subdirs.append((f'{prefix}{name}/', entry_path))
                 continue
-            if name in IGNORED_FILES or name.casefold() in {f.casefold() for f in IGNORED_FILES}:
+            if name in IGNORED_FILES or name.casefold() in ignored_files_lower:
                 continue
             if any(name.casefold().endswith(suffix) for suffix in IGNORED_SUFFIXES):
                 continue
@@ -130,13 +197,24 @@ def snapshot_widget_tree(root: Path) -> dict[str, tuple[int, int, str]]:
             count += 1
             if count > MAX_WATCH_FILES:
                 return result
-            digest = ''
+            rel = prefix + name
+            prev = previous.get(rel)
+            stat_sig = (info.st_mtime_ns, info.st_size)
+            recently_modified = abs(now_ns - info.st_mtime_ns) <= RECENT_MTIME_WINDOW_NS
             if info.st_size <= SMALL_HASH_LIMIT and count <= 256:
-                try:
-                    digest = hashlib.sha1(entry_path.read_bytes()).hexdigest()
-                except OSError:
-                    continue
-            result[prefix + name] = (info.st_mtime_ns, info.st_size, digest)
+                if prev is not None and prev[:2] == stat_sig and not recently_modified:
+                    digest = prev[2]
+                else:
+                    try:
+                        digest = hashlib.sha1(entry_path.read_bytes()).hexdigest()
+                    except OSError:
+                        continue
+            else:
+                digest = ''
+            result[rel] = (info.st_mtime_ns, info.st_size, digest)
+        # Push subdirs in reverse so alphabetical order is preserved on LIFO pop.
+        for sub in reversed(subdirs):
+            stack.append(sub)
     return result
 
 
@@ -144,14 +222,17 @@ class WidgetHotReloadWatcher(QObject):
     """Debounced, lock-free recursive watcher for custom user Widgets only."""
 
     reloadTriggered = Signal(str, str, list)
+    circuitTripped = Signal(str, str)
 
-    def __init__(self, parent=None, *, poll_ms=150, debounce_ms=250):
+    def __init__(self, parent=None, *, poll_ms=350, debounce_ms=250):
         super().__init__(parent)
         self._poll_ms = max(30, int(poll_ms))
         self._debounce_ms = max(20, int(debounce_ms))
+        self._circuit_max = CIRCUIT_MAX_RELOADS
         self._watched: dict[str, dict] = {}
         self._pending: dict[str, set[str]] = {}
         self._timers: dict[str, QTimer] = {}
+        self._reload_history: dict[str, deque[float]] = {}
         self._poll = QTimer(self)
         self._poll.setInterval(self._poll_ms)
         self._poll.timeout.connect(self._scan)
@@ -160,7 +241,7 @@ class WidgetHotReloadWatcher(QObject):
     def watched_ids(self) -> set[str]:
         return set(self._watched)
 
-    def set_timings(self, *, poll_ms=None, debounce_ms=None):
+    def set_timings(self, *, poll_ms=None, debounce_ms=None, circuit_max=None):
         if poll_ms is not None:
             self._poll_ms = max(10, int(poll_ms))
             self._poll.setInterval(self._poll_ms)
@@ -168,6 +249,8 @@ class WidgetHotReloadWatcher(QObject):
             self._debounce_ms = max(10, int(debounce_ms))
             for timer in self._timers.values():
                 timer.setInterval(self._debounce_ms)
+        if circuit_max is not None:
+            self._circuit_max = max(1, int(circuit_max))
 
     def watch(self, identifier: str, path: Path, entry: dict):
         if not identifier or not isinstance(entry, dict) or entry.get('builtin'):
@@ -178,6 +261,7 @@ class WidgetHotReloadWatcher(QObject):
             'entry': dict(entry),
             'snapshot': snapshot_widget_tree(folder),
         }
+        self._reload_history[identifier] = deque()
         self._pending.pop(identifier, None)
         if identifier in self._timers:
             self._timers[identifier].stop()
@@ -185,24 +269,31 @@ class WidgetHotReloadWatcher(QObject):
             self._poll.start()
 
     def refresh_baseline(self, identifier: str, path: Path, entry: dict):
-        if identifier not in self._watched:
+        record = self._watched.get(identifier)
+        if record is None:
             return
         if entry.get('builtin'):
             self.unwatch(identifier)
             return
         folder = Path(path)
-        self._watched[identifier] = {
-            'path': folder,
-            'entry': dict(entry),
-            'snapshot': snapshot_widget_tree(folder),
-        }
-        self._pending.pop(identifier, None)
-        if identifier in self._timers:
-            self._timers[identifier].stop()
+        if record['path'] != folder:
+            # Package directory moved (e.g., version upgrade); reset baseline.
+            self._watched[identifier] = {
+                'path': folder,
+                'entry': dict(entry),
+                'snapshot': snapshot_widget_tree(folder),
+            }
+            self._pending.pop(identifier, None)
+            if identifier in self._timers:
+                self._timers[identifier].stop()
+        else:
+            # Preserve snapshot and pending edits so concurrent saves during reload are never swallowed.
+            record['entry'] = dict(entry)
 
     def unwatch(self, identifier: str):
         self._watched.pop(identifier, None)
         self._pending.pop(identifier, None)
+        self._reload_history.pop(identifier, None)
         timer = self._timers.pop(identifier, None)
         if timer is not None:
             timer.stop()
@@ -217,6 +308,7 @@ class WidgetHotReloadWatcher(QObject):
             timer.deleteLater()
         self._timers.clear()
         self._pending.clear()
+        self._reload_history.clear()
         self._watched.clear()
 
     def poll_now(self):
@@ -225,8 +317,8 @@ class WidgetHotReloadWatcher(QObject):
 
     def _scan(self):
         for identifier, record in list(self._watched.items()):
-            current = snapshot_widget_tree(record['path'])
             previous = record['snapshot']
+            current = snapshot_widget_tree(record['path'], previous=previous)
             if current == previous:
                 continue
             changed = {
@@ -252,6 +344,18 @@ class WidgetHotReloadWatcher(QObject):
         record = self._watched.get(identifier)
         if not changed or record is None:
             return
+        now = time.monotonic()
+        history = self._reload_history.setdefault(identifier, deque())
+        while history and now - history[0] > CIRCUIT_WINDOW_SECONDS:
+            history.popleft()
+        if len(history) >= self._circuit_max:
+            self.unwatch(identifier)
+            self.circuitTripped.emit(
+                identifier,
+                '热重载在 5 秒内连续触发超过 5 次，已自动暂停监听，请检查插件是否持续改写自身目录',
+            )
+            return
+        history.append(now)
         kind = classify_widget_changes(changed, record['entry'])
         self.reloadTriggered.emit(identifier, kind, changed)
 
@@ -261,8 +365,17 @@ _SDK_JS = """(function() {
   const scripts = document.getElementsByTagName("script");
   const current = document.currentScript || scripts[scripts.length - 1];
   const src = current ? current.getAttribute("src") || "" : "";
-  const tokenMatch = new URL(src, window.location.href).pathname.match(/^\\/([^/]+)\\/_umeko\\/sdk\\.js$/);
-  const base = tokenMatch ? "/" + tokenMatch[1] + "/_umeko" : "/_umeko";
+  let token = "";
+  try {
+    const match = new URL(src, window.location.href).pathname.match(/^\\/([^/]+)\\/(?:.*\\/)?_umeko\\/sdk\\.js$/);
+    if (match) token = match[1];
+  } catch (e) {}
+  if (!token) {
+    const parts = (window.location.pathname || "").split("/");
+    if (parts.length > 1 && parts[1]) token = parts[1];
+  }
+  const base = token ? "/" + token + "/_umeko" : "/_umeko";
+  const postHeaders = { "Content-Type": "application/json", "X-Umeko-Bridge": "1" };
   let eventSeq = 0;
   const listeners = new Set();
   function applyTheme(colors, theme) {
@@ -289,7 +402,7 @@ _SDK_JS = """(function() {
   async function call(method, args) {
     const res = await fetch(base + "/call", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: postHeaders,
       body: JSON.stringify({ method: String(method || ""), arguments: args || {} })
     });
     return await res.json();
@@ -297,7 +410,7 @@ _SDK_JS = """(function() {
   async function saveConfig(config) {
     const res = await fetch(base + "/config", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: postHeaders,
       body: JSON.stringify({ config: config || {} })
     });
     return await res.json();
@@ -305,7 +418,7 @@ _SDK_JS = """(function() {
   async function reload() {
     const res = await fetch(base + "/reload", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: postHeaders,
       body: "{}"
     });
     return await res.json();
@@ -345,6 +458,7 @@ class WidgetWebServer(QObject):
         super().__init__(manager)
         self.m = manager
         self._lock = threading.Lock()
+        self._closed = False
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._widget_id = ''
@@ -365,6 +479,12 @@ class WidgetWebServer(QObject):
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            def _valid_host(self):
+                if owner._server is None:
+                    return False
+                expected_host = f'127.0.0.1:{owner._server.server_port}'
+                return self.headers.get('Host') == expected_host
+
             def _authorized(self, parts):
                 with owner._lock:
                     widget_id, root, token = owner._widget_id, owner._root, owner._token
@@ -372,14 +492,24 @@ class WidgetWebServer(QObject):
                     return '', None, ''
                 return widget_id, root, token
 
-            def _same_origin(self):
-                origin = self.headers.get('Origin')
-                if not origin:
-                    return True
+            def _valid_post_origin(self):
+                if owner._server is None:
+                    return False
                 expected = f'http://127.0.0.1:{owner._server.server_port}'
-                return origin == expected
+                origin = self.headers.get('Origin')
+                if origin is not None and origin != expected:
+                    return False
+                sec_fetch = self.headers.get('Sec-Fetch-Site')
+                if sec_fetch is not None and sec_fetch.lower() not in ('same-origin', 'none'):
+                    return False
+                if self.headers.get('X-Umeko-Bridge') != '1':
+                    return False
+                ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+                if ctype != 'application/json':
+                    return False
+                return True
 
-            def _send_json(self, status_code, payload):
+            def _send_json(self, status_code, payload, *, send_body=True):
                 raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
                 self.send_response(status_code)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -388,7 +518,8 @@ class WidgetWebServer(QObject):
                 self.send_header('Referrer-Policy', 'no-referrer')
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.end_headers()
-                self.wfile.write(raw)
+                if send_body:
+                    self.wfile.write(raw)
 
             def do_GET(self):
                 self._serve_get(True)
@@ -397,6 +528,9 @@ class WidgetWebServer(QObject):
                 self._serve_get(False)
 
             def _serve_get(self, send_body):
+                if not self._valid_host():
+                    self.send_error(403)
+                    return
                 parsed = urlsplit(self.path)
                 parts = unquote(parsed.path).split('/')
                 widget_id, root, _ = self._authorized(parts)
@@ -404,12 +538,13 @@ class WidgetWebServer(QObject):
                     self.send_error(404)
                     return
                 relative = parts[2:]
-                if relative == ['_umeko', 'sdk.js']:
+                if len(relative) >= 2 and relative[-2:] == ['_umeko', 'sdk.js']:
                     data = _SDK_JS.encode('utf-8')
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/javascript; charset=utf-8')
                     self.send_header('Content-Length', str(len(data)))
                     self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Referrer-Policy', 'no-referrer')
                     self.send_header('X-Content-Type-Options', 'nosniff')
                     self.end_headers()
                     if send_body:
@@ -417,7 +552,7 @@ class WidgetWebServer(QObject):
                     return
                 if relative == ['_umeko', 'state']:
                     payload = owner._invoke_main('state', widget_id, {})
-                    self._send_json(200 if payload.get('ok', True) else 400, payload)
+                    self._send_json(200 if payload.get('ok', True) else 400, payload, send_body=send_body)
                     return
                 if relative == ['_umeko', 'events']:
                     query = parse_qs(parsed.query)
@@ -427,23 +562,30 @@ class WidgetWebServer(QObject):
                         after = 0
                     with owner._lock:
                         rows = [item for item in owner._events if item['seq'] > after]
-                    self._send_json(200, {'ok': True, 'events': rows})
+                    self._send_json(200, {'ok': True, 'events': rows}, send_body=send_body)
                     return
-                if any(not part or part.startswith('.') or '\\' in part or '\0' in part for part in relative):
+                if any(
+                    not part or part.startswith('.') or '\\' in part or '\0' in part
+                    or ':' in part or part.endswith(('.', ' '))
+                    for part in relative
+                ):
                     self.send_error(404)
                     return
                 try:
-                    candidate = root.joinpath(*relative)
-                    if _is_link_or_junction(candidate):
-                        raise OSError('Blocked symlink')
-                    target = candidate.resolve(strict=True)
+                    current = root
+                    for segment in relative:
+                        current = current / segment
+                        if _is_link_or_junction(current):
+                            raise OSError('Blocked symlink or junction')
+                    target = current.resolve(strict=True)
                     if not target.is_relative_to(root) or target.suffix.lower().lstrip('.') not in STATIC_WEB_SUFFIXES:
                         raise OSError('Blocked static path')
                     info = target.lstat()
                     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_WEB_ASSET_BYTES:
                         raise OSError('Blocked file size or type')
                     data = target.read_bytes()
-                    ctype = 'text/html; charset=utf-8' if target.suffix.lower() in ('.html', '.htm') else (
+                    is_html = target.suffix.lower() in ('.html', '.htm')
+                    ctype = 'text/html; charset=utf-8' if is_html else (
                         mimetypes.guess_type(target.name)[0] or 'application/octet-stream'
                     )
                     self.send_response(200)
@@ -452,6 +594,12 @@ class WidgetWebServer(QObject):
                     self.send_header('Cache-Control', 'no-store')
                     self.send_header('Referrer-Policy', 'no-referrer')
                     self.send_header('X-Content-Type-Options', 'nosniff')
+                    if is_html:
+                        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+                        self.send_header(
+                            'Content-Security-Policy',
+                            "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'self'",
+                        )
                     self.end_headers()
                     if send_body:
                         self.wfile.write(data)
@@ -462,15 +610,32 @@ class WidgetWebServer(QObject):
                         except OSError:
                             pass
 
+            def _drain_small_body(self):
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                except ValueError:
+                    return
+                if 0 < length <= MAX_WEB_POST_BYTES:
+                    try:
+                        self.rfile.read(length)
+                    except OSError:
+                        pass
+
             def do_POST(self):
+                if not self._valid_host():
+                    self._drain_small_body()
+                    self.send_error(403)
+                    return
                 parsed = urlsplit(self.path)
                 parts = unquote(parsed.path).split('/')
                 widget_id, root, _ = self._authorized(parts)
-                if not widget_id or root is None or not self._same_origin():
+                if not widget_id or root is None or not self._valid_post_origin():
+                    self._drain_small_body()
                     self.send_error(403)
                     return
                 relative = parts[2:]
                 if relative not in (['_umeko', 'call'], ['_umeko', 'config'], ['_umeko', 'reload']):
+                    self._drain_small_body()
                     self.send_error(404)
                     return
                 try:
@@ -530,6 +695,8 @@ class WidgetWebServer(QObject):
             event.set()
 
     def close(self):
+        with self._lock:
+            self._closed = True
         self.revoke()
         if self._server is not None:
             self._server.shutdown()
@@ -561,15 +728,31 @@ class WidgetWebServer(QObject):
     def _invoke_main(self, action: str, widget_id: str, body: dict, timeout=22.0) -> dict:
         event = threading.Event()
         box: dict = {}
-        self._dispatchRequested.emit(action, widget_id, body, (event, box))
-        if not event.wait(timeout=timeout):
-            return {'ok': False, 'error': 'Widget web bridge timed out'}
-        return box.get('result', {'ok': False, 'error': 'Widget web bridge failed'})
+        with self._lock:
+            if self._closed:
+                return {'ok': False, 'error': 'Widget web bridge closed'}
+        try:
+            self._dispatchRequested.emit(action, widget_id, body, (event, box))
+        except RuntimeError:
+            return {'ok': False, 'error': 'Widget web bridge closed'}
+        try:
+            if not event.wait(timeout=timeout):
+                return {'ok': False, 'error': 'Widget web bridge timed out'}
+            return box.get('result', {'ok': False, 'error': 'Widget web bridge failed'})
+        finally:
+            pending_kind = box.get('_pending_kind')
+            pending_key = box.get('_pending_key')
+            if pending_kind and pending_key:
+                with self._lock:
+                    if pending_kind == 'call':
+                        self._pending_calls.pop(pending_key, None)
+                    elif pending_kind == 'managed':
+                        self._pending_managed.pop(pending_key, None)
 
     def _handle_on_main(self, action, widget_id, body, waiter):
         event, box = waiter
         try:
-            if self.m.closed or self.m._page != widget_id or self.m.is_builtin(widget_id):
+            if self.m.closed or self._closed or self.m._page != widget_id or self.m.is_builtin(widget_id):
                 box['result'] = {'ok': False, 'error': 'Widget page is no longer active'}
                 event.set()
                 return
@@ -577,6 +760,8 @@ class WidgetWebServer(QObject):
                 page = self.m.page
                 theme_style = getattr(self.m.b, 'themeStyle', {}) or {}
                 config = getattr(self.m.b, 'config', {}) or {}
+                base_theme = theme_style.get('base') or config.get('theme') or 'light'
+                colors = resolve_theme_colors(base_theme, theme_style.get('colors'))
                 box['result'] = {
                     'ok': True,
                     'id': widget_id,
@@ -585,10 +770,11 @@ class WidgetWebServer(QObject):
                     'language': getattr(self.m.b, 'language', 'zh'),
                     'uiRevision': page.get('uiRevision', 0),
                     'hotReload': page.get('hotReload', False),
-                    'colors': theme_style.get('colors', {}),
+                    'colors': colors,
                     'theme': {
-                        'base': theme_style.get('base', config.get('theme', 'light')),
+                        'base': base_theme,
                         'fontFamily': config.get('fontFamily', ''),
+                        'monoFont': _resolve_mono_font(),
                         'fontScale': getattr(self.m.b, 'fontScale', 1.0),
                     },
                 }
@@ -611,6 +797,8 @@ class WidgetWebServer(QObject):
                     event.set()
                     return
                 with self._lock:
+                    box['_pending_kind'] = 'managed'
+                    box['_pending_key'] = token
                     self._pending_managed[token] = (event, box)
                 return
             if action == 'call':
@@ -626,6 +814,8 @@ class WidgetWebServer(QObject):
                     event.set()
                     return
                 with self._lock:
+                    box['_pending_kind'] = 'call'
+                    box['_pending_key'] = req_id
                     self._pending_calls[req_id] = (event, box)
                 return
             box['result'] = {'ok': False, 'error': 'Unknown bridge action'}

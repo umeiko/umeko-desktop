@@ -122,6 +122,41 @@ class WidgetChannel(QObject):
                 'directTools':direct.get(identifier, [])})
         return rows
 
+    def _validate_agent_output_path(self, raw_path, target, *, require_zip=False):
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError('path 必须是本机绝对路径')
+        text = raw_path.strip()
+        if text.startswith('\\\\') or text.startswith('//'):
+            raise ValueError('不支持网络共享路径（UNC）')
+        path = Path(text).expanduser()
+        if path.drive.startswith('\\\\') or path.drive.startswith('//'):
+            raise ValueError('不支持网络共享路径（UNC）')
+        if not path.is_absolute():
+            raise ValueError('path 必须是本机绝对路径')
+        if require_zip and path.suffix.lower() != '.zip':
+            raise ValueError('导出目标路径必须以 .zip 结尾')
+        try:
+            resolved = self.m._resolve_output_path(path)
+            app_root = self.b.root.resolve(strict=True)
+            store_root = self.b.store.directory.resolve()
+        except OSError as error:
+            raise ValueError('无法校验目标路径安全性') from error
+        for protected in (app_root, store_root):
+            if resolved == protected or resolved.is_relative_to(protected):
+                raise ValueError('不能写入应用安装目录或配置目录内部')
+        sandbox = getattr(self.b, 'windowsSandbox', None)
+        if sandbox is not None and sandbox.state.get('enabled'):
+            ws = getattr(target, 'workspace', '') or ''
+            if not ws:
+                raise ValueError('Windows 沙箱模式下需要有效工作区才能导出或创建脚手架')
+            try:
+                ws_root = Path(ws).resolve(strict=True)
+            except OSError as error:
+                raise ValueError('当前会话工作区不可用') from error
+            if resolved != ws_root and not resolved.is_relative_to(ws_root):
+                raise ValueError('Windows 沙箱模式下，路径必须位于当前会话工作区内')
+        return path
+
     def sdk_path(self):
         for relative in ('desktop-plugin-resources/umeko-plugin-sdk.zip','build/desktop-plugin-resources/umeko-plugin-sdk.zip'):
             path=self.b.root/relative
@@ -218,14 +253,13 @@ class WidgetChannel(QObject):
             if not result.get('ok'):raise ValueError(result.get('error','Widget 重载失败'))
             return {'status':'applied',**result}
         elif name=='export':
-            self.require(identifier);path=Path(args.get('path','')).expanduser()
-            if not path.is_absolute():raise ValueError('path 必须是本机绝对路径')
-            exported=self.m.export_package(identifier,path)
+            self.require(identifier)
+            path=self._validate_agent_output_path(args.get('path',''),target,require_zip=True)
+            exported=self.m.export_package(identifier,path,overwrite=False)
             return {'status':'applied','id':identifier,'version':exported['manifest']['version'],'path':exported['path'],'files':exported['files'],'size':exported['size']}
         elif name=='scaffold':
-            path=Path(args.get('path','')).expanduser()
-            if not path.is_absolute():raise ValueError('path 必须是本机绝对路径')
-            if identifier in self.m._builtin_ids:raise ValueError('不能使用内置 Widget ID')
+            path=self._validate_agent_output_path(args.get('path',''),target,require_zip=False)
+            if self.m.is_builtin(identifier):raise ValueError('不能使用内置 Widget ID')
             import sys
             sdk=str(self.b.root/'plugin-runtime')
             if sdk not in sys.path:sys.path.insert(0,sdk)
