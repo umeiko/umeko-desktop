@@ -5,12 +5,17 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import re
 
-_TAIL_BYTES = 16384
-_HEAD_BYTES = 4096
+_TAIL_WINDOWS = (16384, 65536, 262144, 1048576)
+_BACKWARD_CHUNK = 65536
+_LINE_PREFIX_BYTES = 4096
 _ACTIVITY_ENTRY_TYPES = frozenset(("message", "custom_message", "compaction"))
 _ACTIVITY_CUSTOM_TYPES = frozenset(("umeko-compaction", "umeko-write-interrupted"))
 _ACTIVITY_ROLES = frozenset(("user", "assistant", "toolResult", "bashExecution"))
+_TYPE_RE = re.compile(r'"type"\s*:\s*"([^"]+)"')
+_CUSTOM_TYPE_RE = re.compile(r'"customType"\s*:\s*"([^"]+)"')
+_TIMESTAMP_RE = re.compile(r'"timestamp"\s*:\s*(?:"([^"]+)"|([0-9]+(?:\.[0-9]+)?))')
 
 
 def normalize_epoch_ms(value) -> int:
@@ -59,6 +64,63 @@ def _entry_activity_ms(entry) -> tuple[bool, int]:
     return False, 0
 
 
+def _prefix_activity_ms(prefix_bytes: bytes) -> tuple[bool, int]:
+    """Inspect the opening prefix of an oversized (>1 MiB) single JSONL line."""
+    text = prefix_bytes.lstrip().decode("utf-8", errors="replace")
+    if not text.startswith("{"):
+        return False, 0
+    type_match = _TYPE_RE.search(text)
+    if not type_match:
+        return False, 0
+    kind = type_match.group(1)
+    if kind in _ACTIVITY_ENTRY_TYPES:
+        is_activity = True
+    elif kind == "custom":
+        custom_match = _CUSTOM_TYPE_RE.search(text)
+        is_activity = bool(custom_match and custom_match.group(1) in _ACTIVITY_CUSTOM_TYPES)
+    else:
+        return False, 0
+    if not is_activity:
+        return False, 0
+    for match in _TIMESTAMP_RE.finditer(text):
+        raw_val = match.group(1) if match.group(1) is not None else match.group(2)
+        ts = normalize_epoch_ms(raw_val)
+        if ts > 0:
+            return True, ts
+    return True, 0
+
+
+def _find_prev_line_start(handle, end_offset: int) -> int:
+    """Locate the starting byte offset of the last non-empty line ending at or before end_offset."""
+    pos = end_offset
+    while pos > 0:
+        step = min(pos, _BACKWARD_CHUNK)
+        pos -= step
+        handle.seek(pos)
+        chunk = handle.read(step)
+        idx = len(chunk) - 1
+        while idx >= 0 and chunk[idx] in (10, 13, 32, 9):
+            idx -= 1
+        if idx >= 0:
+            end_offset = pos + idx + 1
+            nl = chunk.rfind(b"\n", 0, idx + 1)
+            if nl != -1:
+                return pos + nl + 1
+            break
+    else:
+        return -1
+
+    while pos > 0:
+        step = min(pos, _BACKWARD_CHUNK)
+        pos -= step
+        handle.seek(pos)
+        chunk = handle.read(step)
+        nl = chunk.rfind(b"\n")
+        if nl != -1:
+            return pos + nl + 1
+    return 0
+
+
 def extract_messages_last_run_ms(messages) -> int:
     """Extract the most recent valid activity timestamp from in-memory message rows."""
     if not isinstance(messages, (list, tuple)):
@@ -79,10 +141,11 @@ def extract_messages_last_run_ms(messages) -> int:
 def extract_jsonl_last_run_ms(path_str: str) -> int:
     """Read the tail of a Pi JSONL transcript to determine its last activity timestamp.
 
-    Ignores pure session headers and rename-only metadata lines so never-run
-    blank transcripts return 0. Falls back to file mtime only when activity
-    lines exist without parsable timestamps (e.g. truncated giant tail lines or
-    legacy synthetic fixtures).
+    Expands the tail read window geometrically (16 KiB -> 64 KiB -> 256 KiB -> 1 MiB)
+    so oversized final lines are parsed accurately rather than falling back to older
+    lines at the start of the file. Ignores session headers, rename metadata, and
+    corrupt/non-activity data; falls back to file mtime only when a real activity
+    entry exists without a parsable timestamp.
     """
     if not isinstance(path_str, str) or not path_str or "\0" in path_str:
         return 0
@@ -94,49 +157,51 @@ def extract_jsonl_last_run_ms(path_str: str) -> int:
     size = info.st_size
     if size <= 0:
         return 0
-    mtime_ms = int(info.st_mtime_ns // 1_000_000) if getattr(info, "st_mtime_ns", 0) > 0 else normalize_epoch_ms(info.st_mtime)
-    saw_activity = False
-    truncated_tail = size > _TAIL_BYTES
+    mtime_ms = (
+        int(info.st_mtime_ns // 1_000_000)
+        if getattr(info, "st_mtime_ns", 0) > 0
+        else normalize_epoch_ms(info.st_mtime)
+    )
     try:
         with path.open("rb") as handle:
-            if truncated_tail:
-                handle.seek(size - _TAIL_BYTES)
-            tail_raw = handle.read(_TAIL_BYTES)
-            lines = tail_raw.splitlines()
-            if truncated_tail and lines:
-                # First slice may start mid-line when seeking into the middle of a file.
-                lines = lines[1:]
-            for raw in reversed(lines):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    entry = json.loads(raw.decode("utf-8", errors="replace"))
-                except ValueError:
-                    continue
-                is_activity, ts = _entry_activity_ms(entry)
+            for window in _TAIL_WINDOWS:
+                read_size = min(size, window)
+                truncated = read_size < size
+                handle.seek(size - read_size)
+                tail_raw = handle.read(read_size)
+                lines = tail_raw.splitlines()
+                if truncated and lines:
+                    # Drop the leading partial slice; the next larger window will cover it.
+                    lines = lines[1:]
+                for raw in reversed(lines):
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        entry = json.loads(raw.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        continue
+                    is_activity, ts = _entry_activity_ms(entry)
+                    if is_activity:
+                        return ts if ts > 0 else mtime_ms
+                if not truncated:
+                    return 0
+
+            # Even a 1 MiB tail held no complete activity line (e.g. a >1 MiB final line).
+            # Walk back line-by-line from EOF inspecting each line's opening prefix only.
+            cursor = size
+            for _ in range(16):
+                line_start = _find_prev_line_start(handle, cursor)
+                if line_start < 0:
+                    return 0
+                handle.seek(line_start)
+                prefix = handle.read(min(_LINE_PREFIX_BYTES, cursor - line_start))
+                is_activity, ts = _prefix_activity_ms(prefix)
                 if is_activity:
-                    saw_activity = True
-                    if ts > 0:
-                        return ts
-            if saw_activity:
-                return mtime_ms
-            if truncated_tail:
-                # A single activity entry may exceed _TAIL_BYTES. Check the start
-                # of the file to confirm there is activity beyond the session header.
-                handle.seek(0)
-                head_lines = [line.strip() for line in handle.read(_HEAD_BYTES).splitlines() if line.strip()]
-                if len(head_lines) >= 2:
-                    for raw in head_lines[1:]:
-                        try:
-                            entry = json.loads(raw.decode("utf-8", errors="replace"))
-                        except ValueError:
-                            # Second line is itself larger than _HEAD_BYTES -> real content.
-                            return mtime_ms
-                        is_activity, ts = _entry_activity_ms(entry)
-                        if is_activity:
-                            return ts if ts > 0 else mtime_ms
-                    return mtime_ms
+                    return ts if ts > 0 else mtime_ms
+                if line_start == 0:
+                    return 0
+                cursor = line_start - 1
     except OSError:
         return 0
     return 0

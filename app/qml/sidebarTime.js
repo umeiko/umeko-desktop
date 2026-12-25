@@ -65,16 +65,19 @@ function formatRemaining(targetMs, nowMs, language) {
     let amount
     if (diffSec < 60) {
         amount = "<1m"
-    } else if (diffSec < 3600) {
-        amount = Math.ceil(diffSec / 60) + "m"
-    } else if (diffSec < 86400) {
-        const h = Math.floor(diffSec / 3600)
-        const m = Math.floor((diffSec % 3600) / 60)
-        amount = m > 0 ? h + "h " + m + "m" : h + "h"
     } else {
-        const d = Math.floor(diffSec / 86400)
-        const h = Math.floor((diffSec % 86400) / 3600)
-        amount = h > 0 ? d + "d " + h + "h" : d + "d"
+        const totalMins = Math.ceil(diffSec / 60)
+        if (totalMins < 60) {
+            amount = totalMins + "m"
+        } else if (totalMins < 1440) {
+            const h = Math.floor(totalMins / 60)
+            const m = totalMins % 60
+            amount = m > 0 ? h + "h " + m + "m" : h + "h"
+        } else {
+            const d = Math.floor(totalMins / 1440)
+            const h = Math.floor((totalMins % 1440) / 60)
+            amount = h > 0 ? d + "d " + h + "h" : d + "d"
+        }
     }
     return language === "en" ? "in " + amount : "剩余 " + amount
 }

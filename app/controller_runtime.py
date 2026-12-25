@@ -168,7 +168,7 @@ class PiControllerMixin:
             meta['lastRunAt'] = finished_at
             run_times = getattr(self, '_session_run_times', None)
             if isinstance(run_times, dict):
-                run_times[record.id] = (record.file or '', finished_at)
+                run_times[record.id] = (record.file or '', -1, -1, finished_at)
             row = next((s for s in self._sessions if isinstance(s, dict) and s.get('id') == record.id), None)
             if row is not None:
                 row['lastRunAt'] = finished_at
@@ -262,7 +262,17 @@ class PiControllerMixin:
                     self._ensure_project(workspace)
                     known_projects.add(key)
             if previous is not None:
+                changed_file = (
+                    session.get('file') and (
+                        previous.get('file') != session.get('file')
+                        or previous.get('fileModifiedAt') != session.get('fileModifiedAt')
+                    )
+                )
                 previous.update(session)
+                if changed_file:
+                    invalidate = getattr(self, '_invalidate_session_run_time', None)
+                    if callable(invalidate):
+                        invalidate(session_id, session['file'])
             else:
                 row = dict(session)
                 self._sessions.append(row)
@@ -329,6 +339,9 @@ class PiControllerMixin:
         if old_id and old_id != record.id:
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
             metadata.pop("dangerousAllowed", None)
+            invalidate = getattr(self, "_invalidate_session_run_time", None)
+            if callable(invalidate):
+                invalidate(old_id, drop_cached=True)
         if record.draft_compaction_model:
             metadata["compactionModel"] = record.draft_compaction_model
             record.draft_compaction_model = {}
@@ -1518,6 +1531,17 @@ class PiControllerMixin:
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True
+            if record.id and record.messages:
+                from .session_timestamps import extract_messages_last_run_ms, normalize_epoch_ms
+                msg_ts = extract_messages_last_run_ms(record.messages)
+                if msg_ts > 0:
+                    meta_entry = self.store.data["sessionMeta"].get(record.id)
+                    if isinstance(meta_entry, dict) and msg_ts > normalize_epoch_ms(meta_entry.get("lastRunAt")):
+                        meta_entry["lastRunAt"] = msg_ts
+            if record.id and record.file:
+                invalidate = getattr(self, "_invalidate_session_run_time", None)
+                if callable(invalidate):
+                    invalidate(record.id, record.file)
             self._update_pi_resources(record, event["resources"])
             self._subagents.sync(record)
             record.context_usage = event.get("contextUsage") or {}

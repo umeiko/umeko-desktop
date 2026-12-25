@@ -14,7 +14,9 @@ os.environ["UMEKO_PET_TEST_MUTE"] = "1"
 os.environ["UMEKO_LANGUAGE"] = "zh"
 os.environ["PI_OFFLINE"] = "1"
 
-from PySide6.QtCore import QObject, QPointF, Qt
+from PySide6.QtCore import QObject, QUrl, Qt
+from PySide6.QtGui import QWindow
+from PySide6.QtQml import QQmlComponent
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -66,10 +68,21 @@ def run(screenshot_dir=None):
         def settle(ms=160):
             QTest.qWait(ms)
 
+        def wait_for(predicate, label, timeout=5.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                QTest.qWait(25)
+                if predicate():
+                    return
+            raise AssertionError(label)
+
         def must_find(name, root=None):
             item = find_item(window, name, root)
             assert item is not None, f"Missing item: {name}"
             return item
+
+        def center_pt(item):
+            return item.mapToScene(item.boundingRect().center()).toPoint()
 
         def capture(name):
             if not screenshot_dir:
@@ -87,7 +100,7 @@ def run(screenshot_dir=None):
             now_ms = int(time.time() * 1000)
             window.setProperty("sidebarNowMs", now_ms)
 
-            # Historical JSONL file on disk (proves disk-loaded sessions populate left elapsed time).
+            # Historical JSONL file on disk (proves async off-thread disk backfill populates left elapsed time).
             hist_path = base / "historical-disk.jsonl"
             hist_ts_ms = now_ms - 2 * 3600_000 - 15 * 60_000
             hist_path.write_text(
@@ -153,9 +166,9 @@ def run(screenshot_dir=None):
                     "topic": "scheduledTasks.sessionDetails",
                     "data": {
                         "updated": {
-                            "s-running": {"state": "active", "activeCount": 1, "pausedCount": 0, "nextAt": now_ms + 12 * 60_000, "delivering": False},
-                            "s-sched-active": {"state": "active", "activeCount": 2, "pausedCount": 1, "nextAt": now_ms + 38 * 60_000, "delivering": False},
-                            "s-sched-paused": {"state": "paused", "activeCount": 0, "pausedCount": 1, "nextAt": 0, "delivering": False},
+                            "s-running": {"state": "active", "activeCount": 1, "pausedCount": 0, "nextAt": now_ms + 3570_000},
+                            "s-sched-active": {"state": "active", "activeCount": 2, "pausedCount": 1, "nextAt": now_ms + 38 * 60_000},
+                            "s-sched-paused": {"state": "paused", "activeCount": 0, "pausedCount": 1, "nextAt": 0},
                         },
                         "removed": [],
                     },
@@ -166,7 +179,14 @@ def run(screenshot_dir=None):
             backend.store.data["activeProject"] = project["id"]
             backend.changed.emit()
             backend.chatChanged.emit()
-            settle(250)
+
+            # Wait for async off-thread JSONL backfill of s-read-done to update sidebar!
+            wait_for(
+                lambda: (find_item(window, "sidebarElapsed_s-read-done") is not None
+                         and find_item(window, "sidebarElapsed_s-read-done").property("text") == "2h"),
+                "async JSONL backfill did not populate s-read-done elapsed time",
+            )
+            settle(120)
 
             # 1. Verify left elapsed labels & never-run blankness & future skew clamp.
             expected_elapsed = {
@@ -193,32 +213,30 @@ def run(screenshot_dir=None):
             assert not blank_el.isVisible(), "never-run session should hide elapsed label"
             assert not must_find("sessionStatus_s-blank").isVisible(), "never-run session should hide right status"
 
-            # All session titles align vertically regardless of elapsed text presence.
             title_xs = [rect_x(must_find("sidebarTitle_" + s["id"]))[0] for s in sessions]
             assert max(title_xs) - min(title_xs) < 0.5, ("Session titles misaligned", title_xs)
 
-            # 2. Verify right-side persistent completion status & timer indicators.
-            # Running + active clock + live duration.
+            # 2. Verify right-side persistent completion status & timer indicators + 60m rollover fix.
             st_run = must_find("sessionStatus_s-running")
             assert st_run.isVisible()
             assert must_find("taskScheduledClock", st_run).isVisible()
             assert must_find("taskStatusSpinner", st_run).isVisible()
             assert_left_of(must_find("taskScheduledClock", st_run), must_find("taskStatusSpinner", st_run), "running clock vs spinner")
             assert "s" in must_find("taskStatusText", st_run).property("text") or "m" in must_find("taskStatusText", st_run).property("text")
+            # 3570s (59m 30s) must format as "剩余 1h", NEVER "剩余 60m"!
+            run_tip = st_run.property("tooltipText")
+            assert "剩余 1h" in run_tip and "60m" not in run_tip, run_tip
 
-            # Waiting approval -> amber hourglass, spinner hidden.
             st_ap = must_find("sessionStatus_s-approval")
             assert st_ap.isVisible()
             assert must_find("taskWaitingIcon", st_ap).isVisible()
             assert not must_find("taskStatusSpinner", st_ap).isVisible()
             assert "等待你的确认" in st_ap.property("tooltipText")
 
-            # Completed (Unread) -> blue dot.
             st_unread = must_find("sessionStatus_s-unread-done")
             assert st_unread.isVisible() and must_find("taskStatusDot", st_unread).isVisible()
             assert not must_find("taskStatusIcon", st_unread).isVisible()
 
-            # Completed (Read) -> PERSISTENT check glyph!
             st_read = must_find("sessionStatus_s-read-done")
             assert st_read.isVisible() and st_read.property("unread") is False
             assert not must_find("taskStatusDot", st_read).isVisible()
@@ -227,7 +245,6 @@ def run(screenshot_dir=None):
             assert not must_find("taskStatusText", st_read).isVisible()
             assert "已完成" in st_read.property("tooltipText")
 
-            # Completed (Read) + Active Timer -> clock + check side-by-side, zero overlap, next-run tooltip.
             st_sa = must_find("sessionStatus_s-sched-active")
             assert st_sa.isVisible()
             sa_clock = must_find("taskScheduledClock", st_sa)
@@ -237,7 +254,6 @@ def run(screenshot_dir=None):
             sa_tip = st_sa.property("tooltipText")
             assert "2 个定时任务" in sa_tip and "下次" in sa_tip and "已完成" in sa_tip, sa_tip
 
-            # Completed (Read) + Paused Timer -> paused clock + check, active clock hidden!
             st_sp = must_find("sessionStatus_s-sched-paused")
             assert st_sp.isVisible()
             assert not must_find("taskScheduledClock", st_sp).isVisible()
@@ -247,18 +263,15 @@ def run(screenshot_dir=None):
             assert_left_of(sp_paused, sp_check, "paused clock vs check")
             assert "定时任务已暂停" in st_sp.property("tooltipText")
 
-            # Failed & Stopped.
             st_fail = must_find("sessionStatus_s-failed")
             assert must_find("taskStatusIcon", st_fail).isVisible() and must_find("taskStatusIcon", st_fail).property("name") == "x"
             st_stop = must_find("sessionStatus_s-stopped")
             assert must_find("taskStatusIcon", st_stop).isVisible() and must_find("taskStatusIcon", st_stop).property("name") == "stop"
 
-            # Legacy unread.
             st_lu = must_find("sessionStatus_s-legacy-unread")
             assert must_find("taskStatusIcon", st_lu).property("name") == "chat"
             assert must_find("taskStatusText", st_lu).property("text") == "未读"
 
-            # Long title + Pinned + External Pi + Completed (Read): zero overlap!
             long_title = must_find("sidebarTitle_s-long-pin-ext")
             long_ext = must_find("externalPiRowBadge_s-long-pin-ext")
             long_status = must_find("sessionStatus_s-long-pin-ext")
@@ -267,9 +280,70 @@ def run(screenshot_dir=None):
             assert_left_of(long_title, long_ext, "long title vs externalPiBadge")
             assert_left_of(long_ext, long_status, "externalPiBadge vs status")
 
-            # 3. Lightweight shared clock refresh: advancing sidebarNowMs updates labels with ZERO sidebarChanged!
+            # 3. Real pointer hover tests (B1): BOTH sidebarElapsedTip and TaskStatus HoverTip activate & show,
+            # while suppressing sidebarRowTip_!
+            QTest.mouseMove(window, center_pt(must_find("sidebarElapsed_s-long-pin-ext")))
+            wait_for(
+                lambda: must_find("sidebarElapsedTip_s-long-pin-ext").property("shown") is True,
+                "sidebarElapsedTip did not show on real mouse hover",
+                timeout=3.0,
+            )
+            assert must_find("sidebarElapsedTip_s-long-pin-ext").property("active") is True
+            assert must_find("sidebarRowTip_s-long-pin-ext").property("active") is False
+
+            QTest.mouseMove(window, center_pt(must_find("sessionStatus_s-sched-active")))
+            status_tip = must_find("taskStatusTip", st_sa)
+            wait_for(
+                lambda: status_tip.property("shown") is True,
+                "TaskStatus HoverTip did not show on real mouse hover",
+                timeout=3.0,
+            )
+            assert status_tip.property("active") is True
+            assert must_find("sidebarRowTip_s-sched-active").property("active") is False
+
+            QTest.mouseMove(window, center_pt(long_title))
+            wait_for(
+                lambda: must_find("sidebarRowTip_s-long-pin-ext").property("active") is True,
+                "truncated title HoverTip did not activate on mouse hover",
+                timeout=3.0,
+            )
+            assert must_find("sidebarElapsedTip_s-long-pin-ext").property("active") is False
+            assert must_find("taskStatusTip", long_status).property("active") is False
+            QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+            settle(80)
+
+            # 4. Shared clock refresh (zero backend rebuilds) + page/search/minimize lifecycle (I5)!
             clock_timer = window.findChild(QObject, "sidebarElapsedClock")
+            live_timer = st_run.findChild(QObject, "taskStatusLiveTimer")
             assert clock_timer is not None and clock_timer.property("running") is True
+            assert live_timer is not None and live_timer.property("running") is True
+
+            # Stays active on non-chat pages where sidebar remains visible (e.g. settings).
+            window.setProperty("page", "settings")
+            settle(40)
+            assert clock_timer.property("running") is True
+            window.setProperty("page", "chat")
+            settle(40)
+
+            # Pauses while conversation search covers the sidebar, resumes when closed.
+            window.setProperty("searchVisible", True)
+            settle(40)
+            assert clock_timer.property("running") is False
+            window.setProperty("searchVisible", False)
+            settle(40)
+            assert clock_timer.property("running") is True
+
+            # Pauses BOTH sidebarElapsedClock and TaskStatus live timer when window is minimized!
+            window.setVisibility(QWindow.Minimized)
+            settle(60)
+            assert clock_timer.property("running") is False
+            assert live_timer.property("running") is False
+            window.showNormal()
+            QTest.qWaitForWindowExposed(window, 2000)
+            settle(60)
+            assert clock_timer.property("running") is True
+            assert live_timer.property("running") is True
+
             rebuilds = []
             backend.sidebarChanged.connect(lambda: rebuilds.append(True))
             window.setProperty("sidebarNowMs", now_ms + 10 * 60_000)
@@ -279,10 +353,27 @@ def run(screenshot_dir=None):
             window.setProperty("sidebarNowMs", now_ms)
             settle(50)
 
-            # 4. Capture screenshots & validate geometry across themes, languages, narrow width, large fontScale!
+            # 5. Component-level check: waitingApproval + finished must NOT show finishedDot/Icon (I6)
+            # and non-finite elapsed must not produce NaN!
+            comp = QQmlComponent(engine, QUrl.fromLocalFile(str(ROOT / "app/qml/TaskStatus.qml")))
+            combo = comp.createWithInitialProperties({
+                "boldIcons": True, "compact": True, "waitingApproval": True, "unread": True,
+                "status": {"state": "finished", "elapsed": float("nan")},
+            })
+            assert combo is not None, comp.errorString()
+            try:
+                assert combo.property("finishedDot") is False
+                assert combo.property("finishedRead") is False
+                assert combo.findChild(QObject, "taskWaitingIcon").property("visible") is True
+                assert combo.findChild(QObject, "taskStatusDotSlot").property("visible") is False
+                assert combo.findChild(QObject, "taskStatusIcon").property("visible") is False
+                assert "NaN" not in combo.property("tooltipText")
+            finally:
+                combo.deleteLater()
+
+            # 6. Capture screenshots & validate geometry across themes, languages, narrow width, large fontScale!
             capture("01-light-zh-244")
 
-            # Also check line-icon style renders cleanly without losing active vs paused distinction.
             backend.setIconStyle("line")
             settle(160)
             capture("01b-line-icons-light-zh-244")
@@ -298,7 +389,7 @@ def run(screenshot_dir=None):
             assert "Last run: " in must_find("sidebarElapsedTip_s-unread-done").property("text")
             assert "Done" in must_find("sessionStatus_s-read-done").property("tooltipText")
             assert "Timer paused" in must_find("sessionStatus_s-sched-paused").property("tooltipText")
-            assert "Approval" in must_find("taskStatusText", must_find("sessionStatus_s-approval")).property("text") or "Awaiting your confirmation" in must_find("sessionStatus_s-approval").property("tooltipText")
+            assert "in 1h" in must_find("sessionStatus_s-running").property("tooltipText")
             capture("03-dark-en-244")
 
             backend.setTheme("white")
@@ -317,12 +408,20 @@ def run(screenshot_dir=None):
                 assert_left_of(title, st, f"210px title vs status ({sid})")
             capture("05-narrow-210-zh")
 
+            # Extreme narrow + extreme large fontScale (width=200, fontScale=2.0) (I6):
+            # title width stays strictly positive, icons capped <= 20px, zero overlap!
             assert backend.saveSidebarLayout(200, False)
-            settle(200)
+            backend.setFontScale(2.0)
+            settle(220)
             for sid in ("s-running", "s-sched-active", "s-read-done", "s-long-pin-ext"):
-                assert_left_of(must_find("sidebarTitle_" + sid), must_find("sessionStatus_" + sid), f"200px title vs status ({sid})")
+                title = must_find("sidebarTitle_" + sid)
+                st = must_find("sessionStatus_" + sid)
+                assert title.width() >= 40, (sid, "title collapsed at 200px / 2.0x", title.width())
+                assert_left_of(title, st, f"200px/2.0x title vs status ({sid})")
+            assert must_find("taskScheduledClock", must_find("sessionStatus_s-sched-active")).width() <= 20
+            assert not must_find("externalPiRowBadge_s-long-pin-ext").isVisible()
 
-            # Large fontScale (1.35x and 1.5x) at 244px — zero overlap!
+            # Large fontScale (1.35x) at 244px — zero overlap!
             assert backend.saveSidebarLayout(244, False)
             backend.setFontScale(1.35)
             settle(220)
@@ -331,13 +430,7 @@ def run(screenshot_dir=None):
                 assert_left_of(must_find("sidebarTitle_" + sid), must_find("sessionStatus_" + sid), f"1.35x title vs status ({sid})")
             capture("06-large-font-135-zh")
 
-            backend.setFontScale(1.5)
-            settle(200)
-            for sid in ("s-running", "s-sched-active", "s-read-done"):
-                assert_left_of(must_find("sidebarElapsed_" + sid), must_find("sidebarTitle_" + sid), f"1.5x elapsed vs title ({sid})")
-                assert_left_of(must_find("sidebarTitle_" + sid), must_find("sessionStatus_" + sid), f"1.5x title vs status ({sid})")
-
-            # 5. Cowork grouped view check (left elapsed + right persistent check, zero overlap).
+            # 7. Cowork grouped view check (left elapsed + right persistent check + draft/session title alignment!).
             backend.setFontScale(1.0)
             cowork = backend.cowork
             office_dir = base / "cowork-docs"
@@ -346,19 +439,24 @@ def run(screenshot_dir=None):
             cowork.profiles[inst] = cowork._instance(inst, "office", ("文档生成", "Office creator"), str(office_dir))
             cowork._save()
             backend._sessions.insert(0, {"id": "cw-done", "cowork": inst, "workspace": str(office_dir), "title": "季度复盘文档", "file": ""})
-            backend._sessions.insert(0, {"id": "cw-blank", "cowork": inst, "workspace": str(office_dir), "title": "空白草稿会话", "file": ""})
+            backend._sessions.insert(0, {"id": "cw-blank", "cowork": inst, "workspace": str(office_dir), "title": "空白历史会话", "file": ""})
             meta["cw-done"] = {"lastTurn": {"state": "finished", "elapsed": 14.0}, "lastRunAt": now_ms - 4 * 3600_000, "unread": False}
-            cowork.openRole(inst)
+            cowork.configureTask(inst, str(office_dir), "未发送草稿任务")
             cowork.refresh_rows()
             settle(350)
             assert cowork.active, "Cowork mode did not activate"
             cw_el = must_find("sidebarElapsed_cw-done")
             cw_title = must_find("sidebarTitle_cw-done")
+            cw_draft_title = must_find("sidebarTitle_" + inst)
             cw_st = must_find("sessionStatus_cw-done")
             assert cw_el.isVisible() and cw_el.property("text") == "4h"
             assert cw_st.isVisible() and must_find("taskStatusIcon", cw_st).property("name") == "check"
             assert_left_of(cw_el, cw_title, "cowork elapsed vs title")
             assert_left_of(cw_title, cw_st, "cowork title vs status")
+            assert abs(rect_x(cw_draft_title)[0] - rect_x(cw_title)[0]) < 0.5, (
+                "Cowork draft and session titles misaligned",
+                rect_x(cw_draft_title)[0], rect_x(cw_title)[0],
+            )
             assert not must_find("sidebarElapsed_cw-blank").isVisible()
             capture("07-cowork-grouped-zh")
 
@@ -370,7 +468,7 @@ def run(screenshot_dir=None):
             assert must_find("sessionStatus_cw-done").isVisible()
 
             assert not warnings, "QML warnings:\n" + "\n".join(warnings)
-            print("SIDEBAR_ELAPSED_STATUS_UI_OK: left elapsed, persistent completion, active/paused timer, narrow/large-font, light/dark, zh/en, cowork verified", flush=True)
+            print("SIDEBAR_ELAPSED_STATUS_UI_OK: all tooltips, async backfill, minimize/page clock, 200px/2x, waiting+finished, cowork alignment verified", flush=True)
         finally:
             window.hide()
             backend.close()

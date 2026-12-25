@@ -42,6 +42,7 @@ class ScheduledTasksPlugin(Plugin):
         self.commands, self.waiting = Queue(), deque()
         self._published_sessions = set()
         self._published_session_details = {}
+        self._next_paused_expiry = None
         self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3',
                                     on_schedule_change=lambda: self.commands.put(('badges', None)))
         self.active, self.pending = {}, {}
@@ -183,7 +184,8 @@ class ScheduledTasksPlugin(Plugin):
             for i in range(0, len(changed), 256):
                 self.context.publish('scheduledTasks.sessions', {'enabled': enabled, 'ids': changed[i:i+256]})
         self._published_sessions = current
-        details = self.store.scheduled_session_details(self.now())
+        details, self._next_paused_expiry = self.store.scheduled_session_details(
+            self.now(), include_paused_expiry=True)
         updated = {sid: info for sid, info in details.items() if self._published_session_details.get(sid) != info}
         removed = sorted(set(self._published_session_details) - set(details))
         if updated or removed:
@@ -210,6 +212,8 @@ class ScheduledTasksPlugin(Plugin):
         previous = self.last_scan
         earliest = max(self.started_at, previous) if 0 < now - previous <= MAX_POLL_GAP_SECONDS else now
         for run in self.store.claim_due(now, eligible_since=earliest):self._enqueue(run)
+        if self._next_paused_expiry is not None and now >= self._next_paused_expiry:
+            self._publish_sessions()
         self.last_scan = now
         # The host returns delivery receipts, never fabricated model results.
         polling = {key for kind, keys in self.pending.values() if kind == 'status' for key in keys}

@@ -1,6 +1,6 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
-import copy, hashlib, json, os, re, shutil, sys, threading, uuid
+import copy, hashlib, json, math, os, re, shutil, sys, threading, uuid
 from pathlib import Path
 from shiboken6 import isValid
 from .git_install import cleanup as cleanup_git_tree, _is_link_or_junction
@@ -158,23 +158,26 @@ class DesktopPlugins(QObject):
 
     @Property('QVariantMap', notify=scheduledSessionsChanged)
     def scheduledSessions(self):
-        return dict.fromkeys(self._scheduled_sessions, True)
+        return dict.fromkeys(getattr(self, '_scheduled_sessions', ()), True)
 
     @Property('QVariantMap', notify=scheduledSessionsChanged)
     def scheduledSessionDetails(self):
-        return copy.deepcopy(self._scheduled_session_details)
+        return copy.deepcopy(getattr(self, '_scheduled_session_details', {}))
 
     def _set_scheduled_sessions(self, sessions, *, clear_details=False):
-        changed = sessions != self._scheduled_sessions
+        current = getattr(self, '_scheduled_sessions', set())
+        details = getattr(self, '_scheduled_session_details', {})
+        changed = sessions != current
         self._scheduled_sessions = sessions
-        if clear_details and self._scheduled_session_details:
+        if clear_details and details:
             self._scheduled_session_details = {}
             changed = True
         if changed:
             self.scheduledSessionsChanged.emit()
 
     def _update_scheduled_session_details(self, updated, removed):
-        next_details = dict(self._scheduled_session_details)
+        current_details = getattr(self, '_scheduled_session_details', {})
+        next_details = dict(current_details)
         for sid in removed:
             if isinstance(sid, str):
                 next_details.pop(sid, None)
@@ -187,20 +190,17 @@ class DesktopPlugins(QObject):
             active_count = info.get('activeCount', 0)
             paused_count = info.get('pausedCount', 0)
             next_at = info.get('nextAt', 0)
-            delivering = info.get('delivering', False)
             if (type(active_count) is not int or active_count < 0
                     or type(paused_count) is not int or paused_count < 0
-                    or type(next_at) not in (int, float) or next_at < 0
-                    or type(delivering) is not bool):
+                    or type(next_at) not in (int, float) or not math.isfinite(next_at) or next_at < 0):
                 continue
             next_details[sid] = {
                 'state': state,
                 'activeCount': active_count,
                 'pausedCount': paused_count,
                 'nextAt': int(next_at),
-                'delivering': delivering,
             }
-        if next_details != self._scheduled_session_details:
+        if next_details != current_details:
             self._scheduled_session_details = next_details
             self.scheduledSessionsChanged.emit()
 
@@ -898,8 +898,8 @@ class DesktopPlugins(QObject):
                 data = args.get('data')
                 if isinstance(data, dict) and isinstance(data.get('ids'), list) and type(data.get('enabled')) is bool:
                     ids = {key for key in data['ids'] if isinstance(key, str) and key}
-                    self._set_scheduled_sessions(self._scheduled_sessions | ids if data['enabled']
-                                                 else self._scheduled_sessions - ids)
+                    current = getattr(self, '_scheduled_sessions', set())
+                    self._set_scheduled_sessions(current | ids if data['enabled'] else current - ids)
                 return
             if (identifier == 'scheduled-tasks' and self.entries[identifier].get('builtin')
                     and args.get('topic') == 'scheduledTasks.sessionDetails'):

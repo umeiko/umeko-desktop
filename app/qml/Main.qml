@@ -35,11 +35,14 @@ ApplicationWindow {
         objectName: "sidebarElapsedClock"
         interval: 30000
         repeat: true
-        running: window.visible && !window.sidebarLayoutCollapsed && window.page === "chat"
+        running: window.visible && window.visibility !== Window.Minimized
+                 && !window.sidebarLayoutCollapsed && !window.searchVisible
         onTriggered: window.sidebarNowMs = Date.now()
     }
     onVisibleChanged: if (visible) sidebarNowMs = Date.now()
+    onVisibilityChanged: if (visible && visibility !== Window.Minimized) sidebarNowMs = Date.now()
     onSidebarLayoutCollapsedChanged: if (!sidebarLayoutCollapsed) sidebarNowMs = Date.now()
+    onSearchVisibleChanged: if (!searchVisible) sidebarNowMs = Date.now()
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
     property bool wallpaperDialogVisible: false
     readonly property var sharedRequestInspector: requestInspector
@@ -1257,8 +1260,9 @@ ApplicationWindow {
                     readonly property real extraWidth: extraFeatures.active ? extraFeatures.implicitWidth + 6 : 0
                     readonly property bool sessionRow: modelData.kind === "session"
                     readonly property bool showElapsedSlot: sessionRow && !sidebarRowGlyph.visible && !featureLetter.visible
+                    readonly property bool alignWithElapsedSlot: (sessionRow || coworkDraft) && !sidebarRowGlyph.visible && !featureLetter.visible
                     readonly property int elapsedFontSize: Math.min(Theme.font(9.5, true), 12)
-                    readonly property real elapsedSlotWidth: showElapsedSlot ? Math.min(Math.max(30, Math.round(elapsedFontSize * 3.0)), 38) : 0
+                    readonly property real elapsedSlotWidth: alignWithElapsedSlot ? Math.min(Math.max(30, Math.round(elapsedFontSize * 3.0)), 38) : 0
                     readonly property double runTimestampMs: sessionRow
                         ? (modelData.running && modelData.startedAt > 0 ? modelData.startedAt : (modelData.lastRunAt || 0))
                         : 0
@@ -1266,6 +1270,14 @@ ApplicationWindow {
                         ? SidebarTime.formatElapsed(runTimestampMs, window.sidebarNowMs) : ""
                     readonly property string elapsedTooltipText: runTimestampMs > 0
                         ? (modelData.running ? I18n.t("开始运行：") : I18n.t("上次运行：")) + SidebarTime.formatTimestamp(runTimestampMs) : ""
+                    readonly property bool elapsedHovered: rowMouse.containsMouse && !rowVisual.lifted && sidebarElapsed.visible
+                        && rowMouse.mouseX >= sidebarElapsed.x - 2 && rowMouse.mouseX <= sidebarElapsed.x + sidebarElapsed.width + 2
+                        && rowMouse.mouseY >= 0 && rowMouse.mouseY <= sidebarItem.height
+                    readonly property bool statusHovered: rowMouse.containsMouse && !rowVisual.lifted && sidebarStatus.visible
+                        && rowMouse.mouseX >= sidebarStatus.x - 2 && rowMouse.mouseX <= sidebarStatus.x + sidebarStatus.width + 2
+                        && rowMouse.mouseY >= 0 && rowMouse.mouseY <= sidebarItem.height
+                    readonly property real externalPiBudget: sidebarItem.width - sidebarRowTitle.x - sidebarItem.pinWidth - sidebarItem.extraWidth
+                        - (sidebarStatus.visible ? sidebarStatus.implicitWidth + 18 : 16) - (externalPiBadgeText.implicitWidth + 16)
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
                     Item {
@@ -1327,6 +1339,7 @@ ApplicationWindow {
                             visible: sidebarItem.elapsedLabelText.length > 0
                             x: 6
                             width: sidebarItem.elapsedSlotWidth
+                            clip: true
                             anchors.verticalCenter: sidebarRowTitle.verticalCenter
                             horizontalAlignment: Text.AlignRight
                             text: sidebarItem.elapsedLabelText
@@ -1335,10 +1348,9 @@ ApplicationWindow {
                             font.pixelSize: sidebarItem.elapsedFontSize
                             color: modelData.running ? Theme.accent : Theme.muted
                             opacity: modelData.running ? 0.95 : 0.85
-                            HoverHandler { id: elapsedPointer; enabled: sidebarElapsed.visible }
                             HoverTip {
                                 objectName: "sidebarElapsedTip_" + modelData.id
-                                active: elapsedPointer.hovered && !rowVisual.lifted
+                                active: sidebarItem.elapsedHovered
                                 text: sidebarItem.elapsedTooltipText
                             }
                         }
@@ -1348,7 +1360,7 @@ ApplicationWindow {
                             x: modelData.kind === "label" ? 17
                                : Math.max(sidebarItem.coworkType || sidebarItem.coworkGrouped || sidebarItem.coworkMore ? 40 : modelData.cowork ? 48 : 42,
                                           sidebarRowGlyph.visible || featureLetter.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6
-                                          : sidebarItem.showElapsedSlot ? sidebarElapsed.x + sidebarItem.elapsedSlotWidth + 6 : 0)
+                                          : sidebarItem.alignWithElapsedSlot ? sidebarElapsed.x + sidebarItem.elapsedSlotWidth + 6 : 0)
                             width: Math.max(0, parent.width - x - sidebarItem.pinWidth - sidebarItem.externalPiWidth - sidebarItem.extraWidth
                                 - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
                                     : sidebarStatus.visible ? sidebarStatus.implicitWidth + 18
@@ -1409,7 +1421,8 @@ ApplicationWindow {
                         Rectangle {
                             id: externalPiBadge; objectName: "externalPiRowBadge_" + modelData.id
                             visible: modelData.kind === "session" && modelData.externalPi === true && !sidebarItem.actionsWidth
-                                     && !modelData.running && !modelData.unread && !modelData.waiting && sidebarItem.width >= 200
+                                     && !modelData.running && !modelData.unread && !modelData.waiting
+                                     && sidebarItem.externalPiBudget >= sidebarRowTitle.font.pixelSize * 4
                             anchors.right: parent.right
                             anchors.rightMargin: sidebarPin.visible ? sidebarPin.anchors.rightMargin + sidebarPin.width + 6
                                                  : sidebarStatus.visible ? sidebarStatus.implicitWidth + 16 : 10
@@ -1420,7 +1433,7 @@ ApplicationWindow {
                             Text {
                                 id: externalPiBadgeText; anchors.centerIn: parent
                                 text: I18n.t("外 Pi"); textFormat: Text.PlainText
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible); font.weight: Font.DemiBold
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9); font.weight: Font.DemiBold
                                 color: Theme.dark ? "#6ee7b7" : "#047857"
                             }
                         }
@@ -1462,10 +1475,11 @@ ApplicationWindow {
                             timerInfo: modelData.kind === "session" ? (window.scheduledSessionDetails[modelData.id] || null) : null
                             nowMs: window.sidebarNowMs
                             waitingApproval: modelData.kind === "session" && modelData.waiting === true
+                            externalHovered: sidebarItem.statusHovered
                             compact: true
                             boldIcons: true
                             hideUnreadIcon: !!modelData.cowork
-                            iconOnly: (state === "finished" || state === "stopped" || failed)
+                            iconOnly: (!waitingApproval && (state === "finished" || state === "stopped" || failed))
                                       || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + sidebarItem.extraWidth + fullWidth + 20 > sidebarItem.width
                             status: ({
                                 state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : "",
@@ -1773,7 +1787,7 @@ ApplicationWindow {
                                  || sidebarItem.remoteLabel !== ""
                                  || (sidebarItem.sessionRow && sidebarRowTitle.truncated))
                                 && !rowVisual.lifted && rowMouse.containsMouse
-                                && !elapsedPointer.hovered && !sidebarStatus.hovered
+                                && !sidebarItem.elapsedHovered && !sidebarItem.statusHovered
                         anchors.fill: parent
                         // Feature rows name the feature and a collapsed running or failed
                         // state; conversation rows show the full title, then the folder.
