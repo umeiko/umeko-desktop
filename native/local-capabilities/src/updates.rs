@@ -1,8 +1,25 @@
-//! Only the official catalog supplies updates. Keep the executable layout,
+//! Use the official catalog and QuoteMem's own stable releases. Keep the executable layout,
 //! paths, permissions and extraction rules from this build of the desktop.
 use super::*;
 
+pub(crate) mod cleanup;
+
 const INDEX: &str = "https://raw.githubusercontent.com/umeiko/umeko-desktop/main/native/local-capabilities/catalog.json";
+const QUOTEMEM: &str = "quotemem-service";
+const LATEST: &str = "https://api.github.com/repos/QuoteMem/QuoteMem/releases/latest";
+
+fn package_name(version: &str, platform: &str) -> Option<String> {
+    let suffix = match platform {
+        "windows-x64" => "windows-x64.zip",
+        "macos-arm64" => "macos-arm64.dmg",
+        _ => return None,
+    };
+    Some(format!("QuoteMem-{version}-{suffix}"))
+}
+
+fn package_url(version: &str, name: &str) -> String {
+    format!("https://github.com/QuoteMem/QuoteMem/releases/download/v{version}/{name}")
+}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Pin {
@@ -48,6 +65,12 @@ impl Pin {
         let Some((base, _)) = source.url.split_once("/releases/download/") else {
             return false;
         };
+        if asset.id == QUOTEMEM
+            && !package_name(&self.version, platform)
+                .is_some_and(|name| self.url == package_url(&self.version, &name))
+        {
+            return false;
+        }
         Url::parse(&self.url).is_ok_and(|url| {
             release_url(&url)
                 && url.host_str() == Some("github.com")
@@ -113,15 +136,15 @@ fn compatible(store: &Store, local: &Catalog, remote: &Catalog) -> BTreeMap<Stri
     pins
 }
 
-async fn fetch(client: Client) -> Result<Catalog> {
+async fn fetch<T: serde::de::DeserializeOwned>(client: Client, index: &str) -> Result<T> {
     let mut response = client
-        .get(INDEX)
+        .get(index)
         .timeout(Duration::from_secs(12))
         .header("Cache-Control", "no-cache")
         .send()
         .await?
         .error_for_status()?;
-    if response.url().as_str() != INDEX {
+    if response.url().as_str() != index {
         bail!("Unexpected catalog redirect");
     }
     let mut data = Vec::new();
@@ -131,11 +154,7 @@ async fn fetch(client: Client) -> Result<Catalog> {
         }
         data.extend_from_slice(&chunk);
     }
-    let catalog: Catalog = serde_json::from_slice(&data)?;
-    if catalog.schema != 1 || catalog.assets.is_empty() {
-        bail!("Unsupported catalog");
-    }
-    Ok(catalog)
+    Ok(serde_json::from_slice(&data)?)
 }
 
 pub(super) fn check(request: &Request, store: &Store, catalog: &Catalog) -> Result<Value> {
@@ -144,7 +163,9 @@ pub(super) fn check(request: &Request, store: &Store, catalog: &Catalog) -> Resu
         .build()?;
     for route in download_routes(request)? {
         if let Ok(client) = route.client
-            && let Ok(remote) = runtime.block_on(fetch(client))
+            && let Ok(remote) = runtime.block_on(fetch::<Catalog>(client, INDEX))
+            && remote.schema == 1
+            && !remote.assets.is_empty()
         {
             return Ok(json!({"updates":compatible(store,catalog,&remote)}));
         }
@@ -154,9 +175,129 @@ pub(super) fn check(request: &Request, store: &Store, catalog: &Catalog) -> Resu
     )
 }
 
+fn release_info(store: &Store, asset: &Asset, release: &Value) -> Result<Value> {
+    let (platform, _) = store
+        .variant(asset)
+        .context("Unsupported QuoteMem platform")?;
+    let tag = release["tag_name"]
+        .as_str()
+        .and_then(|v| v.strip_prefix('v'))
+        .context("Missing QuoteMem release tag")?;
+    let next = version(tag).context("Invalid QuoteMem release version")?;
+    if release["draft"] != false || release["prerelease"] != false {
+        bail!("Not a stable QuoteMem release");
+    }
+    let mut pins = BTreeMap::new();
+    if next > version(&asset.version).context("Invalid local version")? {
+        let name = package_name(tag, platform).context("Unsupported QuoteMem platform")?;
+        let mut files = release["assets"]
+            .as_array()
+            .context("Missing release assets")?
+            .iter()
+            .filter(|file| file["name"] == name);
+        let file = files.next().context("Missing QuoteMem package")?;
+        if files.next().is_some() || file["state"] != "uploaded" {
+            bail!("Invalid QuoteMem package");
+        }
+        let pin = Pin {
+            version: tag.to_owned(),
+            platform: platform.to_owned(),
+            url: file["browser_download_url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            sha256: file["digest"]
+                .as_str()
+                .and_then(|v| v.strip_prefix("sha256:"))
+                .context("Missing SHA256 digest")?
+                .to_ascii_lowercase(),
+            bytes: file["size"].as_u64().unwrap_or_default(),
+        };
+        if !pin.accepts(store, asset) || pin.bytes > 1024 * 1024 * 1024 {
+            bail!("Unexpected QuoteMem package metadata");
+        }
+        pins.insert(QUOTEMEM, pin);
+    }
+    Ok(json!({"latest":tag, "updates":pins}))
+}
+
+pub(super) fn check_quotemem(request: &Request, store: &Store, catalog: &Catalog) -> Result<Value> {
+    let asset = catalog
+        .assets
+        .iter()
+        .find(|a| a.id == QUOTEMEM)
+        .context("Missing QuoteMem catalog entry")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    for route in download_routes(request)? {
+        if let Ok(client) = route.client
+            && let Ok(release) = runtime.block_on(fetch::<Value>(client, LATEST))
+        {
+            return release_info(store, asset, &release);
+        }
+    }
+    bail!("无法检查 QuoteMem 更新，请稍后重试 / Could not check QuoteMem releases")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quotemem_only_trusts_matching_stable_official_artifacts() {
+        let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
+        let asset = catalog.assets.iter().find(|a| a.id == QUOTEMEM).unwrap();
+        let mut release = json!({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[]});
+        for platform in ["windows-x64", "macos-arm64"] {
+            let name = package_name("1.2.3", platform).unwrap();
+            release["assets"].as_array_mut().unwrap().push(json!({
+                "state":"uploaded","size":123456, "digest":format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url":package_url("1.2.3",&name),"name":name
+            }));
+        }
+        let root = Path::new(".");
+        let mut store = Store {
+            root,
+            resources: root,
+            platform: "macos-arm64".into(),
+        };
+        for platform in ["macos-arm64", "windows-x64"] {
+            store.platform = platform.into();
+            let info = release_info(&store, asset, &release).unwrap();
+            assert_eq!(info["updates"][QUOTEMEM]["platform"], platform);
+            assert_eq!(info["updates"][QUOTEMEM]["version"], "1.2.3");
+        }
+        for (key, value) in [
+            ("tag_name", json!("v1.2.3-rc1")),
+            ("prerelease", json!(true)),
+            ("draft", json!(true)),
+        ] {
+            let mut bad = release.clone();
+            bad[key] = value;
+            assert!(release_info(&store, asset, &bad).is_err());
+        }
+        for (key, value) in [
+            ("digest", json!(null)),
+            ("digest", json!("sha256:abc")),
+            ("size", json!(0)),
+            (
+                "browser_download_url",
+                json!("https://github.com/other/repo/releases/download/v1.2.3/x.zip"),
+            ),
+            ("name", json!("other.zip")),
+            ("state", json!("new")),
+        ] {
+            let mut bad = release.clone();
+            bad["assets"][0][key] = value;
+            assert!(release_info(&store, asset, &bad).is_err());
+        }
+        release["tag_name"] = json!("v0.0.1");
+        assert_eq!(
+            release_info(&store, asset, &release).unwrap()["updates"],
+            json!({})
+        );
+    }
+
     #[test]
     fn updates_are_additive_and_cannot_change_package_layout_or_repository() {
         let root = Path::new(".");
