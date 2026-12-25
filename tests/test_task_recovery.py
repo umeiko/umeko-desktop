@@ -37,6 +37,7 @@ from app.task_recovery import (
     SAFE_FIELDS,
     TaskRecoveryStore,
     build_resume_prompt,
+    close_controller_with_reason,
     is_valid_session_file,
 )
 from app.model_groups import GROUP_SELECTION
@@ -207,6 +208,27 @@ class TaskRecoveryStoreUnitTests(unittest.TestCase):
         self.assertIn("update restart", en_uncommitted)
         self.assertIn("tool call was in flight", en_uncommitted)
         self.assertIn("Finish migrating table schema", en_uncommitted)
+
+    def test_close_controller_with_reason_handles_stubs_and_does_not_swallow_type_errors(self):
+        calls = []
+
+        class StubNoReason:
+            def close(self):
+                calls.append(("no_reason",))
+
+        class StubWithReason:
+            def close(self, *, reason="app_exit"):
+                calls.append(("with_reason", reason))
+
+        class StubInternalTypeError:
+            def close(self, *, reason="app_exit"):
+                raise TypeError("internal close bug")
+
+        close_controller_with_reason(StubNoReason(), reason="update_restart")
+        close_controller_with_reason(StubWithReason(), reason="update_restart")
+        self.assertEqual(calls, [("no_reason",), ("with_reason", "update_restart")])
+        with self.assertRaisesRegex(TypeError, "internal close bug"):
+            close_controller_with_reason(StubInternalTypeError(), reason="update_restart")
 
 
 class TaskRecoveryControllerTests(unittest.TestCase):

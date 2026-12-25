@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import logging
 import math
@@ -222,6 +223,25 @@ def build_resume_prompt(entry: dict, *, prompt_committed: bool = True, language:
     if not prompt_committed and user_prompt:
         lines.append("\n上次中断前的用户请求：\n" + user_prompt)
     return "\n".join(lines)
+
+
+def close_controller_with_reason(controller, reason: str = "app_exit") -> None:
+    """Invoke controller.close(reason=...) when accepted, else controller.close()."""
+    close_fn = controller.close
+    try:
+        sig = inspect.signature(close_fn)
+    except (TypeError, ValueError):
+        close_fn()
+        return
+    params = sig.parameters
+    accepts_reason = (
+        "reason" in params
+        and params["reason"].kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    ) or any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+    if accepts_reason:
+        close_fn(reason=reason)
+    else:
+        close_fn()
 
 
 class TaskRecoveryStore:
