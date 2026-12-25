@@ -3619,6 +3619,11 @@ var strings = {
   "自动生成会话标题": "Auto-generate conversation titles",
   "新会话发送有效消息后，使用当前模型自动总结简洁标题。独立于推荐后续提问，可在侧栏右键或双击顶部标题随时重命名。": "Automatically summarize a concise title after sending a valid message in a new conversation. Independent of follow-up suggestions; rename anytime via sidebar right-click or double-clicking the header title.",
   "会话名称需为 1–120 个字符，且不能包含控制字符": "Conversation title must be 1–120 characters and cannot contain control characters",
+  "项目名称需为 1–120 个字符": "Project name must be 1–120 characters",
   "双击重命名会话（F2）": "Double-click to rename conversation (F2)",
-  "重命名会话（F2）": "Rename conversation (F2)"
+  "重命名会话（F2）": "Rename conversation (F2)",
+  "在当前会话页使用，也可双击顶部标题": "Available in the active conversation; you can also double-click the header title",
+  "未能重命名会话，请重试": "Could not rename the conversation. Please try again.",
+  "请等待当前会话就绪后再重命名": "Wait until the current conversation is ready before renaming",
+  "会话操作正在进行，请稍后再试": "Another conversation operation is already in progress. Please try again shortly."
 }

@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 import json
+import re
 import threading
 import time
 
@@ -18,6 +19,7 @@ MAX_CONCURRENCY = 2
 QUEUE_LIMIT = 64
 TIMEOUT = 45
 BIND_TIMEOUT = 120
+ACK_TIMEOUT = 10
 PENDING_DISPATCH_LIMIT = 64
 MAX_ATTEMPTS = 2
 PROMPT = (
@@ -27,15 +29,26 @@ PROMPT = (
     "Return only the title on one line without labels, markup, quotes or trailing punctuation. "
     "If no useful title is possible, output NONE."
 )
-_OUTER_WRAPPERS = (
-    ('**', '**'),
-    ('__', '__'),
-    ('*', '*'),
+_SYMMETRIC_WRAPPERS = ('**', '__', '*')
+_PAIRED_WRAPPERS = (
     ('《', '》'),
     ('「', '」'),
     ('『', '』'),
 )
+_QUOTE_CHARS = frozenset('"\'\u201c\u201d\u2018\u2019')
 _TRAILING_PUNCTUATION = '.。!！;；:：'
+_THINK_BLOCK_RE = re.compile(r'<think>.*?</think>', re.ASCII | re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(r'<think>', re.ASCII | re.IGNORECASE)
+
+
+def _strip_quotes_and_ws(value):
+    start = 0
+    end = len(value)
+    while start < end and (value[start].isspace() or value[start] in _QUOTE_CHARS):
+        start += 1
+    while end > start and (value[end - 1].isspace() or value[end - 1] in _QUOTE_CHARS):
+        end -= 1
+    return value[start:end]
 
 
 def title_prompt(language='zh'):
@@ -54,39 +67,41 @@ def clean_title_output(raw):
     """Strip harmless single-line markdown/trailing punctuation before strict title validation."""
     if not isinstance(raw, str):
         return ''
-    text = raw
-    while True:
-        lower = text.lower()
-        start = lower.find('<think>')
-        if start < 0:
-            break
-        end = lower.find('</think>', start)
-        if end < 0:
-            return ''
-        text = text[:start] + text[end + 8:]
-    value = text.strip()
-    if not value or len(value.splitlines()) != 1:
+    text = _THINK_BLOCK_RE.sub('', raw)
+    if _THINK_OPEN_RE.search(text):
         return ''
-    # Strip optional Title:/标题： label before unwrapping markdown emphasis.
-    colon_idx = min((idx for sep in (':', '：') if (idx := value.find(sep)) >= 0), default=-1)
-    if colon_idx >= 0:
-        label = value[:colon_idx].strip(' "\'\u201c\u201d\u2018\u2019*')
-        if label.lower() == 'title' or label == '标题':
-            value = value[colon_idx + 1:].strip()
+    value = text.strip()
+    if not value or '\n' in value:
+        return ''
     changed = True
     while changed and value:
         changed = False
-        stripped = value.strip('"\'\u201c\u201d\u2018\u2019 \t')
+        stripped = _strip_quotes_and_ws(value)
         if stripped != value:
             value = stripped
             changed = True
-        for left, right in _OUTER_WRAPPERS:
-            if len(value) > len(left) + len(right) and value.startswith(left) and value.endswith(right):
-                inner = value[len(left):-len(right)].strip()
-                if inner:
+        for delim in _SYMMETRIC_WRAPPERS:
+            if len(value) > 2 * len(delim) and value.startswith(delim) and value.endswith(delim):
+                inner = value[len(delim):-len(delim)].strip()
+                if inner and delim not in inner:
                     value = inner
                     changed = True
                     break
+        for left, right in _PAIRED_WRAPPERS:
+            if len(value) > len(left) + len(right) and value.startswith(left) and value.endswith(right):
+                inner = value[len(left):-len(right)].strip()
+                if inner and left not in inner and right not in inner:
+                    value = inner
+                    changed = True
+                    break
+        colon_idx = min((idx for sep in (':', '：') if (idx := value.find(sep)) >= 0), default=-1)
+        if colon_idx >= 0:
+            label = value[:colon_idx].strip(' "\'\u201c\u201d\u2018\u2019*_')
+            if (label.isascii() and label.lower() == 'title') or label == '标题':
+                body = value[colon_idx + 1:].strip()
+                if body != value:
+                    value = body
+                    changed = True
         trimmed_punct = value.rstrip(_TRAILING_PUNCTUATION).strip()
         if trimmed_punct != value:
             value = trimmed_punct
@@ -109,15 +124,6 @@ def _hard_excluded(record, metadata=None):
         or getattr(record, 'history_only', False)
         or getattr(record, 'external_pi', False)
     )
-
-
-def _fallback_prefix_from_messages(record):
-    for row in getattr(record, 'messages', ()):
-        if row.get('role') == 'user':
-            text, attachments = split_attachments(row.get('text') or '')
-            raw = text.strip() or '、'.join(item.get('name', '') for item in attachments)
-            return ' '.join((raw or row.get('text') or '').split())[:28]
-    return ''
 
 
 def title_input_for_turn(record, user_text):
@@ -151,13 +157,14 @@ def eligible(record, metadata=None, *, allow_backfill=False):
         return False
     if not record.home_fallback and record.initial_title:
         return False
-    if record.title in ('', '新会话'):
-        return True
+    # Only backfill sessions explicitly tagged with titleFallback when created with auto-title enabled.
+    # Never retroactively overwrite legacy sessions or sessions created while autoTitleEnabled was off.
     saved_fallback = meta.get('titleFallback')
-    if isinstance(saved_fallback, str) and saved_fallback and record.title == saved_fallback:
-        return True
-    first_prefix = _fallback_prefix_from_messages(record)
-    return bool(first_prefix and record.title == first_prefix)
+    return bool(
+        isinstance(saved_fallback, str)
+        and saved_fallback.strip()
+        and (record.title or '').strip() == saved_fallback.strip()
+    )
 
 
 def title_events(gateway, provider, model, messages, max_tokens):
@@ -253,6 +260,14 @@ class ConversationTitles(QObject):
             return None
         return data.setdefault('sessionMeta', {}).setdefault(session_id, {})
 
+    def _save_store(self):
+        store = getattr(self.controller, 'store', None)
+        if store:
+            try:
+                store.save()
+            except OSError:
+                pass
+
     def _is_manual(self, session_id):
         store = getattr(self.controller, 'store', None)
         if not store or not session_id:
@@ -336,6 +351,7 @@ class ConversationTitles(QObject):
         meta = self._session_meta(record.id)
         if meta is not None:
             meta['titleAttempts'] = int(meta.get('titleAttempts', 0)) + 1
+            self._save_store()
         # Per-request timeout starts only once a worker slot actually launches the HTTP request.
         job.deadline = time.monotonic() + TIMEOUT
         QTimer.singleShot(int((TIMEOUT + 2) * 1000), self, lambda j=job: self._expire_request(j))
@@ -377,7 +393,11 @@ class ConversationTitles(QObject):
             self.cancel(job.record)
 
     def _expire_request(self, job):
-        if self.jobs.get(job.record.key) is job and not job.result:
+        if self.jobs.get(job.record.key) is job and (not job.result or job.sent):
+            self.cancel(job.record)
+
+    def _expire_ack(self, job):
+        if self.jobs.get(job.record.key) is job and job.sent:
             self.cancel(job.record)
 
     def discard_unstarted(self, record):
@@ -457,6 +477,7 @@ class ConversationTitles(QObject):
             self.cancel(record)
             return
         job.sent = True
+        QTimer.singleShot(int(ACK_TIMEOUT * 1000), self, lambda j=job: self._expire_ack(j))
         self.controller._write_pi(dict(type='auto-title', id=record.id, key=record.key,
                                        file=job.identity[1], expected=record.title, title=job.result), record)
 
@@ -472,12 +493,7 @@ class ConversationTitles(QObject):
             if meta is not None:
                 meta['titleAutoDone'] = True
                 meta.pop('titleFallback', None)
-                store = getattr(self.controller, 'store', None)
-                if store:
-                    try:
-                        store.save()
-                    except OSError:
-                        pass
+                self._save_store()
             self.controller._index_record(record)
             save_session = getattr(self.controller, '_save_session', None)
             if callable(save_session):

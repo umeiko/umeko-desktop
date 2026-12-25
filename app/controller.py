@@ -1750,14 +1750,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.changed.emit()
             self.chatChanged.emit()
 
-    @staticmethod
-    def _clean_session_title(raw):
+    _DISALLOWED_TITLE_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
+
+    @classmethod
+    def _clean_session_title(cls, raw):
         if not isinstance(raw, str):
+            return ""
+        if cls._DISALLOWED_TITLE_CTRL.search(raw):
             return ""
         collapsed = " ".join(raw.split())
         if not collapsed or len(collapsed) > 120:
-            return ""
-        if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in collapsed):
             return ""
         return collapsed
 
@@ -1770,19 +1772,36 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if session_id in self._session_files.pending:
             self.toast.emit("会话数据正在删除，请稍后再试")
             return False
+        if session_id in self._management_jobs:
+            self.toast.emit("会话操作正在进行，请稍后再试")
+            return False
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         record = self._pool.find(session_id)
-        if (session and is_history_only(session)) or (record and getattr(record, "history_only", False)):
+        if (session and is_history_only(session)) or (record and (
+                getattr(record, "history_only", False)
+                or getattr(record, "cowork_builder", "")
+                or getattr(record, "global_agent", ""))):
             return False
         if not session and not record:
             return False
+        live_process = False
+        if record and record.process is not None:
+            if hasattr(record.process, "state") and record.process.state() == QProcess.NotRunning:
+                self._pool.retire(record)
+            else:
+                live_process = True
+        if not live_process and record and record.busy:
+            self.toast.emit("请等待当前会话就绪后再重命名")
+            return False
         if record:
             self._titles.cancel(record)
-        meta = self.store.data["sessionMeta"].setdefault(session_id, {})
-        meta["titleManual"] = True
-        meta.pop("titleFallback", None)
-        self.store.save()
-        if record and record.process and not record.external_pi:
+        if live_process:
+            meta = self.store.data["sessionMeta"].setdefault(session_id, {})
+            meta["titleManual"] = True
+            meta.pop("titleFallback", None)
+            self.store.save()
+            if not record.pending_manual_title:
+                record.previous_manual_title = record.title
             record.title = title
             record.pending_manual_title = title
             if record.home_fallback or record.initial_title:
@@ -1798,15 +1817,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             }, record)
             self.chatChanged.emit()
             return True
-        if record and record.busy:
-            record.title = title
-            if record.home_fallback or record.initial_title:
-                record.initial_title = title
-            self._index_record(record)
-            self._save_session()
-            self.chatChanged.emit()
-            return True
-        self._session_action("rename", session_id, title=title)
+        if not self._session_action("rename", session_id, title=title):
+            return False
+        meta = self.store.data["sessionMeta"].setdefault(session_id, {})
+        meta["titleManual"] = True
+        meta.pop("titleFallback", None)
+        self.store.save()
         return True
 
     @Slot(str, str)
@@ -1850,13 +1866,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session or is_history_only(session):
-            return
+            return False
         payload = {"action": action, "sessionFile": session.get("file"), "history": session.get("history", []),
             "cwd": session.get("workspace") or self.store.data["workspace"] or str(self.store.directory),
             "sessionDir": str(self._cowork.session_directory(session["cowork"]) if session.get("cowork")
                               else self.store.directory / "pi/sessions"), **values}
         if session_id in self._management_jobs or session_id in self._session_files.pending:
-            return
+            return False
         self._management_jobs.add(session_id)
         self.chatChanged.emit()
         def execute():
@@ -1868,6 +1884,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 raise RuntimeError(output.get("error", "会话操作失败"))
             return {"oldId": session_id, "action": action, "session": output["session"]}
         self._job("session-action:" + session_id, execute)
+        return True
 
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):

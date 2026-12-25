@@ -17,6 +17,7 @@ Item {
                                        : instanceChooser.visible ? instanceChooser.typeId : ""
     readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
     readonly property bool renameOpen: renamePopup.visible
+    readonly property bool modalOpen: menuOpen || renamePopup.visible || deletePopup.visible || deleteProjectPopup.visible || recoveryPopup.visible || transferDialog.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {
@@ -85,19 +86,26 @@ Item {
         deleteProjectPopup.open()
     }
     function saveRename() {
-        const cleaned = renameField.text.replace(/\s+/g, " ").trim()
+        const raw = renameField.text
         const limit = renamePopup.instance ? 60 : 120
-        if (!cleaned || cleaned.length > limit || /[\x00-\x1f\x7f-\x9f]/.test(cleaned)) {
+        const hasDisallowedCtrl = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(raw)
+        const cleaned = raw.replace(/\s+/g, " ").trim()
+        if (hasDisallowedCtrl || !cleaned || cleaned.length > limit) {
             renamePopup.errorText = renamePopup.instance
                 ? root.tr("实例名称需为 1–60 个字符", "Instance name must be 1–60 characters")
-                : I18n.t("会话名称需为 1–120 个字符，且不能包含控制字符")
+                : target.kind === "project"
+                    ? I18n.t("项目名称需为 1–120 个字符")
+                    : I18n.t("会话名称需为 1–120 个字符，且不能包含控制字符")
             return
         }
         if (renamePopup.instance) {
             renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, cleaned)
             if (renamePopup.errorText) return
         } else if (target.kind === "project") backend.renameProject(target.id, cleaned)
-        else if (!backend.renameSession(target.id, cleaned)) return
+        else if (!backend.renameSession(target.id, cleaned)) {
+            renamePopup.errorText = I18n.t("未能重命名会话，请重试")
+            return
+        }
         renamePopup.close()
     }
     component RowMenu: FloatingMenu {}

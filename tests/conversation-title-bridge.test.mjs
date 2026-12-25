@@ -202,3 +202,106 @@ test("Rename arriving during cold init wins over fallbackTitle without error", {
   assert.equal((await until("state")).session.title, "Renamed During Cold Init");
   await until("done");
 });
+
+test("Bridge rejects control characters and mismatched session IDs on rename with title echoed", { timeout: 30000 }, async t => {
+  const { root, agentDir, sessionDir, server, send, until } = startBridgeFixture(t);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const reqPromise = once(server, "request");
+  send({
+    type: "prompt", workspace: root, defaultCwd: root, agentDir, sessionDir, model: "fixture",
+    models: [{ id: "fixture", contextWindow: 128000 }], gateway: `http://127.0.0.1:${server.address().port}/`, token: "fixture",
+    agent: {}, text: "Hello", fallbackTitle: "Hello",
+  });
+  await until("session");
+  const [req, res] = await reqPromise;
+  req.resume();
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  res.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"finish_reason":null}]}\n\n');
+  await until("delta");
+
+  // Control char \x0b must be rejected before whitespace collapsing and echo title.
+  send({ type: "rename", id: "", key: "k1", title: "Bad\x0bTitle", nonBlocking: true });
+  const badCtrl = await until("rename");
+  assert.equal(badCtrl.ok, false);
+  assert.equal(badCtrl.title, "Bad\x0bTitle");
+
+  // Session ID mismatch must return ok:false with title echoed.
+  send({ type: "rename", id: "wrong-session-id", key: "k1", title: "Mismatch Title", nonBlocking: true });
+  const mismatch = await until("rename");
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.title, "Mismatch Title");
+
+  res.end('data: {"choices":[{"index":0,"delta":{"content":"!"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  assert.equal((await until("state")).session.title, "Hello");
+  await until("done");
+});
+
+test("External Pi bridge persists non-blocking rename via set_session_name RPC and reports failures", { timeout: 30000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "umeko-ext-rename-"));
+  const fakeCli = join(root, "fake-pi.mjs");
+  const wrapper = join(root, process.platform === "win32" ? "fake-pi.cmd" : "fake-pi.sh");
+  const { writeFileSync, chmodSync } = await import("node:fs");
+  writeFileSync(fakeCli, `
+import { createInterface } from "node:readline";
+let sessionName = "Initial Ext";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", line => {
+  const cmd = JSON.parse(line);
+  if (cmd.type === "get_state") {
+    console.log(JSON.stringify({ type: "response", id: cmd.id, command: "get_state", success: true, data: { sessionId: "ext-sess-1", sessionFile: "ext.jsonl", sessionName, model: { provider: "ext", id: "m1" }, thinkingLevel: "off" } }));
+  } else if (cmd.type === "get_available_models") {
+    console.log(JSON.stringify({ type: "response", id: cmd.id, command: "get_available_models", success: true, data: [{ provider: "ext", id: "m1", name: "m1", input: ["text"] }] }));
+  } else if (cmd.type === "get_available_thinking_levels") {
+    console.log(JSON.stringify({ type: "response", id: cmd.id, command: "get_available_thinking_levels", success: true, data: ["off"] }));
+  } else if (cmd.type === "set_session_name") {
+    if (cmd.name === "FAIL_RPC") {
+      console.log(JSON.stringify({ type: "response", id: cmd.id, command: "set_session_name", success: false, error: "RPC rejected" }));
+    } else {
+      sessionName = cmd.name;
+      console.log(JSON.stringify({ type: "response", id: cmd.id, command: "set_session_name", success: true, data: { name: sessionName } }));
+    }
+  }
+});
+rl.on("close", () => process.exit(0));
+`, "utf8");
+  if (process.platform === "win32") {
+    writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${fakeCli}" %*\r\n`, "utf8");
+  } else {
+    writeFileSync(wrapper, `#!/usr/bin/env sh\nexec "${process.execPath}" "${fakeCli}" "$@"\n`, "utf8");
+    chmodSync(wrapper, 0o755);
+  }
+  const extBridge = fileURLToPath(new URL("../runtime/external-pi-bridge.mjs", import.meta.url));
+  const child = spawn(process.execPath, [extBridge], { cwd: tmpdir(), windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const send = data => child.stdin.write(JSON.stringify(data) + "\n");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  async function until(type) {
+    while (true) {
+      const line = await lines.next();
+      assert.ok(!line.done);
+      const event = JSON.parse(line.value);
+      if (event.type === type) return event;
+    }
+  }
+  t.after(async () => {
+    if (child.exitCode === null) {
+      send({ type: "shutdown" });
+      await once(child, "exit");
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  });
+  send({ type: "warm", externalPiPath: wrapper, workspace: root, defaultCwd: root, dataDir: root });
+  const ready = await until("ready");
+  assert.equal(ready.session.id, "ext-sess-1");
+
+  send({ type: "rename", id: "ext-sess-1", key: "k-ext", title: "  External\nLive  Title  ", nonBlocking: true });
+  const okEvent = await until("rename");
+  assert.equal(okEvent.ok, true);
+  assert.equal(okEvent.title, "External Live Title");
+
+  send({ type: "rename", id: "ext-sess-1", key: "k-ext", title: "FAIL_RPC", nonBlocking: true });
+  const failEvent = await until("rename");
+  assert.equal(failEvent.ok, false);
+  assert.equal(failEvent.title, "FAIL_RPC");
+  assert.match(failEvent.error, /RPC rejected/);
+});

@@ -38,6 +38,7 @@ let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
 let thinkingLevel = "off";
 let sessionInfo = { id: "", file: "", workspace: "", title: "" };
+let pendingRename = null;
 let activeTools = new Map();
 let lastAssistantText = "";
 let lastAssistantThinking = "";
@@ -503,6 +504,28 @@ async function spawnExternalPi(input, withExtension) {
   return state;
 }
 
+function cleanSessionRenameTitle(raw) {
+  if (typeof raw !== "string") return "";
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(raw)) return "";
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed || collapsed.length > 120) return "";
+  return collapsed;
+}
+
+async function applyRename(target) {
+  if (target.id && sessionInfo.id && target.id !== sessionInfo.id) {
+    emit({ type: "rename", id: target.id, key: target.key, title: target.title, ok: false, error: "会话已切换，未重命名" });
+    return;
+  }
+  try {
+    await sendRpc({ type: "set_session_name", name: target.title }, 10000);
+    sessionInfo.title = target.title;
+    emit({ type: "rename", id: sessionInfo.id, key: target.key, file: sessionInfo.file, title: target.title, ok: true });
+  } catch (err) {
+    emit({ type: "rename", id: sessionInfo.id || target.id || "", key: target.key, title: target.title, ok: false, error: String(err?.message || err) });
+  }
+}
+
 async function ensureStarted(input) {
   if (initialized && child && !child.killed) return;
   initConfig = input;
@@ -568,6 +591,12 @@ async function ensureStarted(input) {
     } catch {}
   }
 
+  if (pendingRename) {
+    const target = pendingRename;
+    pendingRename = null;
+    await applyRename(target);
+  }
+
   emitExternalInfo();
   emit({ type: "ready", session: sessionInfo });
 }
@@ -615,10 +644,29 @@ async function handleCommand(cmd) {
     try { await sendRpc({ type: "abort" }, 6000); } catch {}
     return;
   }
+  if (type === "rename") {
+    const nextTitle = cleanSessionRenameTitle(cmd.title);
+    if (!nextTitle) {
+      emit({ type: "rename", id: cmd.id || sessionInfo.id || "", key: cmd.key, title: typeof cmd.title === "string" ? cmd.title : "", ok: false, error: "会话名称需为 1–120 个字符，且不能包含控制字符" });
+      return;
+    }
+    const target = { id: cmd.id || "", key: cmd.key || "", title: nextTitle };
+    if (!initialized || !child || child.killed) {
+      pendingRename = target;
+      return;
+    }
+    await applyRename(target);
+    return;
+  }
 
   try {
     await ensureStarted(cmd);
   } catch (err) {
+    if (pendingRename) {
+      const target = pendingRename;
+      pendingRename = null;
+      emit({ type: "rename", id: target.id, key: target.key, title: target.title, ok: false, error: String(err?.message || err) });
+    }
     emit({ type: "error", message: String(err?.message || err) });
     emit({ type: "done", action: type || "warm" });
     return;

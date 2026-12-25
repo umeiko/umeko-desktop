@@ -118,8 +118,10 @@ try:
     record.id = 'running-session-ui'
     record.file = str(base / 'running-session-ui.jsonl')
     record.title = 'Initial raw 28-char prefix'
+    record.messages = [{'role': 'user', 'text': 'Initial raw 28-char prefix', 'error': False}]
     record.phase = 'running'
     record.process = Mock()
+    backend._pool.touch(record)
     backend._index_record(record)
     backend._activate(record)
     wait(lambda: find('sidebarRow_running-session-ui') is not None, 'sidebar row did not appear')
@@ -171,17 +173,69 @@ try:
         assert find('workspacePageTitle').property('text') == 'Sidebar Running Rename'
         assert writes[-1]['title'] == 'Sidebar Running Rename'
 
-        # 3d. Press F2 shortcut while running -> opens renamePopup and saves!
+        # 3d. Press F2 shortcut while running -> opens renamePopup, shows inline error if backend rejects (M5), then saves!
+        title_text = find('workspacePageTitle')
         QTest.keyClick(window, Qt.Key_F2)
         wait(lambda: popup.property('visible') is True, 'F2 shortcut did not open renamePopup')
-        rename_input.setProperty('text', 'Shortcut F2 Title')
+        with patch.object(backend, 'renameSession', return_value=False):
+            rename_input.setProperty('text', 'Will Fail Backend')
+            QTest.keyClick(window, Qt.Key_Return)
+            QTest.qWait(60)
+            assert popup.property('visible') is True
+            assert popup.property('errorText') == '未能重命名会话，请重试'
+        rename_input.setProperty('text', 'F2')
         QTest.keyClick(window, Qt.Key_Return)
         wait(lambda: popup.property('visible') is False, 'F2 rename save did not close renamePopup')
-        assert find('workspacePageTitle').property('text') == 'Shortcut F2 Title'
-        assert writes[-1]['title'] == 'Shortcut F2 Title'
+        QTest.qWait(40)
+        plain_width = title_text.property('implicitWidth')
+
+        # I7: Header title must render HTML markup literally as Text.PlainText (much wider than plain "F2").
+        QTest.keyClick(window, Qt.Key_F2)
+        wait(lambda: popup.property('visible') is True, 'second F2 shortcut did not open renamePopup')
+        rename_input.setProperty('text', '<b><i><u>F2</u></i></b>')
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: popup.property('visible') is False, 'second F2 rename save did not close renamePopup')
+        QTest.qWait(40)
+        assert title_text.property('text') == '<b><i><u>F2</u></i></b>'
+        assert title_text.property('implicitWidth') > plain_width * 3, (title_text.property('implicitWidth'), plain_width)
+        assert writes[-1]['title'] == '<b><i><u>F2</u></i></b>'
+
+        # I5: F2 shortcut must be disabled when a modal (e.g. deletePopup) or search overlay is open!
+        shortcut = window.findChild(QObject, 'renameSessionShortcut')
+        assert shortcut is not None and shortcut.property('enabled') is True
+        delete_popup = window.findChild(QObject, 'deleteSessionPopup')
+        delete_popup.open()
+        wait(lambda: delete_popup.property('visible') is True, 'deleteSessionPopup did not open')
+        assert shortcut.property('enabled') is False
+        delete_popup.close()
+        wait(lambda: delete_popup.property('visible') is False, 'deleteSessionPopup did not close')
+        assert shortcut.property('enabled') is True
+
+        # M1: Narrow window keeps header title & controls non-overlapping.
+        window.resize(1060, 720)
+        QTest.qWait(80)
+        controls = find('windowControls')
+        title_right = title_text.mapToScene(title_text.boundingRect().topRight()).x()
+        if controls and controls.isVisible():
+            controls_left = controls.mapToScene(controls.boundingRect().topLeft()).x()
+            assert title_right <= controls_left + 1, (title_right, controls_left)
+
+    # M6: Shortcuts settings tab lists F2 rename conversation shortcut.
+    window.setProperty('settingsTab', 12)
+    window.setProperty('page', 'settings')
+    wait(lambda: find('shortcutsSettings') is not None and find('shortcutsSettings').isVisible(), 'shortcutsSettings did not appear')
+    shortcut_texts = []
+    pending = [find('shortcutsSettings')]
+    while pending:
+        item = pending.pop()
+        txt = item.property('text')
+        if isinstance(txt, str) and txt:
+            shortcut_texts.append(txt)
+        pending.extend(item.childItems())
+    assert 'F2' in shortcut_texts and '重命名会话' in shortcut_texts, shortcut_texts
 
     assert not warnings, 'Unexpected QML warnings:\n' + '\n'.join(warnings)
-    print('AUTO_TITLE_RENAME_UI_OK: independent autoTitleEnabled toggle, header double-click/button/F2 and sidebar rename while running, zero warnings')
+    print('AUTO_TITLE_RENAME_UI_OK: independent autoTitleEnabled toggle, header double-click/button/F2/PlainText/modal-guards/narrow-layout and sidebar rename while running, zero warnings')
 finally:
     if 'record' in locals():
         record.process = None

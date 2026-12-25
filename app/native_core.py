@@ -13,6 +13,7 @@ from functools import lru_cache, wraps
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import threading
@@ -436,8 +437,10 @@ def split_blocks(text: str, markdown: bool = True, compact: bool = False):
                 pass
 
 
-_TITLE_QUOTES = '"\'\u201c\u201d\u2018\u2019\u300c\u300d \t\r\n'
-_TITLE_FORBIDDEN = set('<>`{}[]。？?')
+_TITLE_QUOTE_CHARS = frozenset('"\'\u201c\u201d\u2018\u2019\u300c\u300d')
+_TITLE_FORBIDDEN = frozenset('<>`{}[]。？?')
+_THINK_BLOCK_RE = re.compile(r'<think>.*?</think>', re.ASCII | re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(r'<think>', re.ASCII | re.IGNORECASE)
 _TITLE_REFUSAL_PREFIXES = (
     'sorry',
     'i cannot',
@@ -461,6 +464,16 @@ _TITLE_REFUSAL_PREFIXES = (
 )
 
 
+def _strip_title_quotes_and_ws(value: str) -> str:
+    start = 0
+    end = len(value)
+    while start < end and (value[start].isspace() or value[start] in _TITLE_QUOTE_CHARS):
+        start += 1
+    while end > start and (value[end - 1].isspace() or value[end - 1] in _TITLE_QUOTE_CHARS):
+        end -= 1
+    return value[start:end]
+
+
 def _python_conversation_title(text: str, *, output: bool = False) -> str:
     if not isinstance(text, str):
         return ''
@@ -478,28 +491,21 @@ def _python_conversation_title(text: str, *, output: bool = False) -> str:
                 return ''
         return ' '.join(trimmed[:1000].split())
 
-    cleaned = text
-    while True:
-        lower = cleaned.lower()
-        start = lower.find('<think>')
-        if start < 0:
-            break
-        end = lower.find('</think>', start)
-        if end < 0:
-            return ''
-        cleaned = cleaned[:start] + cleaned[end + 8:]
-    value = cleaned.strip()
-    if not value or len(value.splitlines()) != 1:
+    cleaned = _THINK_BLOCK_RE.sub('', text)
+    if _THINK_OPEN_RE.search(cleaned):
         return ''
-    value = value.strip(_TITLE_QUOTES)
+    value = cleaned.strip()
+    if not value or '\n' in value:
+        return ''
+    value = _strip_title_quotes_and_ws(value)
     colon_idx = min(
         (idx for sep in (':', '：') if (idx := value.find(sep)) >= 0),
         default=-1,
     )
     if colon_idx >= 0:
         label = value[:colon_idx].strip()
-        if label.lower() == 'title' or label == '标题':
-            value = value[colon_idx + 1:].strip(_TITLE_QUOTES)
+        if label.isascii() and label.lower() == 'title' or label == '标题':
+            value = _strip_title_quotes_and_ws(value[colon_idx + 1:])
     lower = value.lower()
     if (
         not any(ch.isalnum() for ch in value)

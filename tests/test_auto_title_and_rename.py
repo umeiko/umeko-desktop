@@ -261,17 +261,19 @@ class AutoTitleAndRenameTests(unittest.TestCase):
                 record.draft = ''
                 with patch.object(controller, '_command_pi', return_value=True) as cmd1:
                     self.assertTrue(controller.send(''))
-                # Turn 1 had no text -> no title job armed, fallback title recorded.
+                # Turn 1 had no text -> no title job armed, fallback title recorded AND passed to bridge.mjs (B2).
                 self.assertNotIn('titleKey', cmd1.call_args.kwargs)
+                self.assertEqual(cmd1.call_args.kwargs.get('fallbackTitle'), 'crash_screenshot.png')
                 self.assertNotIn(record.key, controller._titles.jobs)
                 self.assertEqual(record.title, 'crash_screenshot.png')
-                # Promote pending id to real UUID and complete turn 1.
+                # Promote pending id to real UUID and verify titleFallback persists to disk (B1).
                 controller._handle_pi_event(record, {
                     'type': 'session',
                     'session': {'id': 'uuid-attach-1', 'file': 'attach.jsonl', 'title': 'crash_screenshot.png', 'workspace': ''},
                 })
                 record.phase = 'idle'
                 self.assertEqual(controller.store.data['sessionMeta']['uuid-attach-1']['titleFallback'], 'crash_screenshot.png')
+                self.assertEqual(Store(Path(temp)).data['sessionMeta']['uuid-attach-1']['titleFallback'], 'crash_screenshot.png')
 
                 # Turn 2: substantive text triggers backfill ONCE.
                 record.draft = '帮我分析这张截图里的内存溢出报错'
@@ -492,6 +494,232 @@ class AutoTitleAndRenameTests(unittest.TestCase):
         # Language tiebreaker prompt reflects UI language.
         self.assertIn('English', titles.title_prompt('en'))
         self.assertIn('Simplified Chinese', titles.title_prompt('zh'))
+
+        # I6 + M2: bold-wrapped labels, multi-span markdown rejection, and ASCII-case <think> handling.
+        self.assertEqual(titles.clean_title_output('**标题：修复数据库超时**'), '修复数据库超时')
+        self.assertEqual(titles.clean_title_output('**Title: "Log cleanup."**'), 'Log cleanup')
+        self.assertEqual(titles.clean_title_output('**foo** and **bar**'), '')
+        self.assertEqual(titles.clean_title_output('《A》和《B》'), '《A》和《B》')
+        self.assertEqual(titles.clean_title_output('<THINK>notes</think>Title: "Fix race"'), 'Fix race')
+        with patch.dict(os.environ, {'UMEKO_DISABLE_NATIVE_CORE': '1'}):
+            native_core.reset_cache()
+            # Turkish dotted capital I (length changes under Unicode .lower()) must not break <think> stripping.
+            self.assertEqual(native_core.conversation_title('İ<think>notes</think> test', output=True), 'İ test')
+        native_core.reset_cache()
+
+    def test_b1_legacy_sessions_and_disabled_sessions_never_retroactively_overwritten(self):
+        # Legacy pre-#540 sessions without titleFallback must NOT qualify for backfill even if title is prefix or 新会话.
+        for title in ('新会话', 'Fix production 504 gateway e'):
+            legacy = SessionState(
+                id='legacy-uuid',
+                file='legacy.jsonl',
+                title=title,
+                messages=[{'role': 'user', 'text': 'Fix production 504 gateway errors on checkout'}],
+            )
+            self.assertFalse(titles.eligible(legacy, {}, allow_backfill=True))
+
+        # Session created while autoTitleEnabled=False must NOT record titleFallback or backfill once re-enabled.
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                self._configure_provider(controller)
+                self.assertTrue(controller.saveDesktopSettings(json.dumps({'autoTitleEnabled': False})))
+                record = controller._view
+                record.draft = 'First turn while auto title is off'
+                with patch.object(controller, '_command_pi', return_value=True) as cmd1:
+                    self.assertTrue(controller.send(record.draft))
+                self.assertNotIn('titleKey', cmd1.call_args.kwargs)
+                self.assertEqual(cmd1.call_args.kwargs.get('fallbackTitle'), record.title)
+                controller._handle_pi_event(record, {
+                    'type': 'session',
+                    'session': {'id': 'uuid-disabled-1', 'file': 'd.jsonl', 'title': record.title, 'workspace': ''},
+                })
+                self.assertNotIn('titleFallback', controller.store.data['sessionMeta']['uuid-disabled-1'])
+
+                # Re-enable autoTitleEnabled and send turn 2 -> must NOT retroactively retitle!
+                self.assertTrue(controller.saveDesktopSettings(json.dumps({'autoTitleEnabled': True})))
+                record.phase = 'idle'
+                record.draft = 'Second turn after enabling auto title'
+                with patch.object(controller, '_command_pi', return_value=True) as cmd2:
+                    self.assertTrue(controller.send(record.draft))
+                self.assertNotIn('titleKey', cmd2.call_args.kwargs)
+                self.assertNotIn(record.key, controller._titles.jobs)
+            finally:
+                controller.close()
+
+    def test_b4_trailing_space_at_char_28_is_stripped_for_english_backfill(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                self._configure_provider(controller)
+                record = controller._view
+                # Character index 27 (the 28th char) is a space: "Fix the database connection "
+                prompt = 'Fix the database connection timeout in production'
+                self.assertEqual(prompt[:28][-1], ' ')
+                record.draft = prompt
+                with patch.object(controller, '_command_pi', return_value=True) as cmd1:
+                    self.assertTrue(controller.send(prompt))
+                self.assertEqual(record.title, 'Fix the database connection')
+                self.assertEqual(cmd1.call_args.kwargs.get('fallbackTitle'), 'Fix the database connection')
+                controller._handle_pi_event(record, {
+                    'type': 'session',
+                    'session': {'id': 'uuid-space-28', 'file': 's28.jsonl', 'title': 'Fix the database connection', 'workspace': ''},
+                })
+                controller._titles.cancel(record)
+                record.phase = 'idle'
+                record.draft = 'Please check connection pooling'
+                with patch.object(controller, '_command_pi', return_value=True) as cmd2:
+                    self.assertTrue(controller.send(record.draft))
+                self.assertEqual(cmd2.call_args.kwargs.get('titleKey'), record.key)
+            finally:
+                controller.close()
+
+    def test_i1_and_i4_unacked_auto_title_expires_and_attempts_persist_to_disk(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                self._configure_provider(controller)
+                record = controller._view
+                record.id = 'uuid-ack-1'
+                record.file = 'ack.jsonl'
+                record.title = 'Fallback title'
+                record.provider, record.model = 'fixture', 'chat'
+                record.process = Mock()
+                record.ready = True
+                controller.store.data['sessionMeta']['uuid-ack-1'] = {'titleFallback': 'Fallback title'}
+
+                # I4: _launch_worker persists titleAttempts immediately to disk.
+                controller._titles.start(record, 'Analyze memory spike')
+                controller._titles.bind(record, 'ack.jsonl')
+                job = controller._titles.jobs[record.key]
+                with patch.object(titles.threading, 'Thread') as worker, patch.object(titles, 'QTimer') as timer:
+                    controller._titles._dispatched('uuid-ack-1', 'fixture', 'chat')
+                    worker.return_value.start.assert_called_once()
+                    self.assertEqual(Store(Path(temp)).data['sessionMeta']['uuid-ack-1']['titleAttempts'], 1)
+                    # I1: sending auto-title arms ACK_TIMEOUT expiry; when unacked, _expire_ack clears self.jobs!
+                    with patch.object(controller, '_write_pi'):
+                        controller._titles._finished(job, 'Memory Spike Analysis')
+                    self.assertTrue(job.sent)
+                    self.assertIn(record.key, controller._titles.jobs)
+                    self.assertTrue(any(call.args[0] == titles.ACK_TIMEOUT * 1000 for call in timer.singleShot.call_args_list))
+                    controller._titles._expire_ack(job)
+                    self.assertNotIn(record.key, controller._titles.jobs)
+
+                # Once MAX_ATTEMPTS is reached on disk, eligible(..., allow_backfill=True) stops retrying.
+                controller.store.data['sessionMeta']['uuid-ack-1']['titleAttempts'] = titles.MAX_ATTEMPTS
+                controller.store.save()
+                reloaded_meta = Store(Path(temp)).data['sessionMeta']['uuid-ack-1']
+                self.assertFalse(titles.eligible(record, reloaded_meta, allow_backfill=True))
+            finally:
+                record.process = None
+                controller.close()
+
+    def test_b3_i2_i3_m3_rename_guards_external_pi_dead_process_warm_error_and_control_chars(self):
+        from PySide6.QtCore import QProcess
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                # M3: control characters like \x0b, \x0c, \x1f, \x85 must be rejected BEFORE collapsing whitespace.
+                for bad in ('a\x0bb', 'a\x0cb', 'a\x1fb', 'a\x85b', 'a\x00b'):
+                    with self.subTest(bad=repr(bad)):
+                        self.assertEqual(Controller._clean_session_title(bad), '')
+                self.assertEqual(Controller._clean_session_title('  Line1\n\tLine2\r\n  '), 'Line1 Line2')
+
+                # I3: cowork_builder and global_agent sessions must be rejected even when present in _sessions and pool.
+                builder = controller._new_view('')
+                builder.id = 'builder-1'
+                builder.cowork_builder = 'role-1'
+                controller._pool.touch(builder)
+                controller._sessions.append({'id': 'builder-1', 'title': 'Builder', 'file': '', 'workspace': ''})
+                self.assertFalse(controller.renameSession('builder-1', 'New Name'))
+
+                gagent = controller._new_view('')
+                gagent.id = 'global-1'
+                gagent.global_agent = 'coord'
+                controller._pool.touch(gagent)
+                controller._sessions.append({'id': 'global-1', 'title': 'Global', 'file': '', 'workspace': ''})
+                self.assertFalse(controller.renameSession('global-1', 'New Name'))
+
+                # B3: busy session WITHOUT a live process must NOT fake success!
+                busy_no_proc = controller._new_view('')
+                busy_no_proc.id = 'busy-no-proc'
+                busy_no_proc.title = 'Original'
+                busy_no_proc.phase = 'loading'
+                busy_no_proc.process = None
+                controller._pool.touch(busy_no_proc)
+                controller._index_record(busy_no_proc)
+                self.assertFalse(controller.renameSession('busy-no-proc', 'Should Reject'))
+                self.assertEqual(busy_no_proc.title, 'Original')
+                self.assertNotIn('titleManual', controller.store.data['sessionMeta'].get('busy-no-proc', {}))
+
+                # B3 + I2: running external_pi with a live process sends non-blocking rename and rolls back on ok:false.
+                ext = controller._new_view('')
+                ext.id = 'ext-run-1'
+                ext.external_pi = True
+                ext.title = 'Ext Original'
+                ext.phase = 'running'
+                ext.process = Mock()
+                ext.process.state.return_value = QProcess.Running
+                ext.ready = True
+                controller._pool.touch(ext)
+                controller._index_record(ext)
+                writes = []
+                with patch.object(controller, '_write_pi', side_effect=lambda p, r=None: writes.append(p)):
+                    self.assertTrue(controller.renameSession('ext-run-1', 'Ext Renamed'))
+                self.assertEqual(writes[-1]['type'], 'rename')
+                self.assertEqual(writes[-1]['title'], 'Ext Renamed')
+                self.assertEqual(ext.title, 'Ext Renamed')
+                # Bridge reports failure -> clears pending_manual_title and rolls back to Ext Original.
+                controller._handle_pi_event(ext, {
+                    'type': 'rename', 'id': 'ext-run-1', 'key': ext.key,
+                    'title': 'Ext Renamed', 'ok': False, 'error': 'RPC unsupported',
+                })
+                self.assertEqual(ext.pending_manual_title, '')
+                self.assertEqual(ext.title, 'Ext Original')
+                ext.process = None
+
+                # I2: warm_error with pending_manual_title clears pending flag and falls back to _session_action.
+                warm = controller._new_view('')
+                warm.id = 'warm-1'
+                warm.title = 'Warm Renamed'
+                warm.prewarming = True
+                warm.pending_manual_title = 'Warm Renamed'
+                warm.previous_manual_title = 'Warm Old'
+                controller._pool.touch(warm)
+                controller._index_record(warm)
+                with patch.object(controller, '_session_action', return_value=True) as fallback_action:
+                    controller._handle_pi_event(warm, {'type': 'warm_error', 'message': 'boom'})
+                self.assertEqual(warm.pending_manual_title, '')
+                fallback_action.assert_called_once_with('rename', 'warm-1', title='Warm Renamed')
+
+                # I3: dead QProcess is retired and falls back to _session_action.
+                dead = controller._new_view('')
+                dead.id = 'dead-proc-1'
+                dead.title = 'Dead Proc'
+                dead.phase = 'idle'
+                dead.process = Mock()
+                dead.process.state.return_value = QProcess.NotRunning
+                controller._pool.touch(dead)
+                controller._index_record(dead)
+                with patch.object(controller._pool, 'retire') as retire, patch.object(controller, '_session_action', return_value=True) as action:
+                    self.assertTrue(controller.renameSession('dead-proc-1', 'Recovered Name'))
+                retire.assert_called_once_with(dead)
+                action.assert_called_once_with('rename', 'dead-proc-1', title='Recovered Name')
+                dead.process = None
+
+                # I3: _management_jobs blocks direct renameSession AND queues umeko_desktop sessions.rename.
+                controller._sessions.append({'id': 'mgmt-busy-1', 'title': 'Mgmt Busy', 'file': '', 'workspace': ''})
+                controller._management_jobs.add('mgmt-busy-1')
+                self.assertFalse(controller.renameSession('mgmt-busy-1', 'Blocked Rename'))
+                self.assertNotIn('titleManual', controller.store.data['sessionMeta'].get('mgmt-busy-1', {}))
+                queued = controller._umeko_control.execute({
+                    'operation': 'sessions.rename',
+                    'arguments': {'id': 'mgmt-busy-1', 'title': 'Queued Rename'},
+                })
+                self.assertEqual(queued['status'], 'queued')
+                controller._management_jobs.discard('mgmt-busy-1')
+            finally:
+                controller.close()
 
 
 if __name__ == '__main__':

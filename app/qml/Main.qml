@@ -581,7 +581,31 @@ ApplicationWindow {
     Shortcut {
         objectName: "renameSessionShortcut"
         sequence: "F2"
-        enabled: window.canRenameActiveSession && !window.searchVisible && !sidebarMenus.menuOpen && !sidebarMenus.renameOpen && !coworkLauncher.visible && !modelPopup.visible && !workspacePicker.visible && !window.mediaOverlayActive
+        enabled: window.canRenameActiveSession
+            && !window.searchVisible
+            && !sidebarMenus.modalOpen
+            && !coworkLauncher.visible
+            && !coworkSessionLoader.item?.visible
+            && !coworkEditorLoader.item?.visible
+            && !modelPopup.visible
+            && !subagentMatrix.visible
+            && !workspacePicker.visible
+            && !skinCatalogDialog.visible
+            && !window.localCapabilitiesVisible
+            && !window.wallpaperDialogVisible
+            && !window.mediaOverlayActive
+            && !chatCover.visible
+            && !requestInspector.visible
+            && !welcomeOverlay.visible
+            && !composer.slashVisible
+            && !composer.backgroundJobDetailsVisible
+            && !webPane.sideInputFocused
+            && !webPane.subagentInputFocused
+            && !webPane.pluginInputFocused
+            && activeFocusItem?.objectName !== "globalAgentInput"
+            && backend.pendingApproval.id === undefined
+            && backend.sideChat.pendingApproval.id === undefined
+            && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
         onActivated: window.openActiveSessionRename()
     }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
@@ -869,6 +893,7 @@ ApplicationWindow {
                 objectName: "workspacePageTitle"
                 visible: window.page !== "chat" || !window.coworkEmpty
                 font.family: Theme.fontFamily
+                textFormat: Text.PlainText
                 text: {
                     if (window.groupPageOpen)
                         return (backend.language === "en" ? "Group chat" : "群聊")
@@ -902,9 +927,11 @@ ApplicationWindow {
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                readonly property real renameReserve: headerRenameButton.visible ? headerRenameButton.width + headerTitleRow.spacing : 0
-                readonly property real maxTitleWidth: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth - renameReserve))
-                width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(40, Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
+                readonly property real availableTitleSpace: Math.max(0, rightEdge - headerTitleRow.x - prefixWidth)
+                readonly property bool showHeaderRenameButton: window.canRenameActiveSession && availableTitleSpace >= 76
+                readonly property real renameReserve: showHeaderRenameButton ? headerRenameButton.width + headerTitleRow.spacing : 0
+                readonly property real maxTitleWidth: Math.max(0, Math.min(320, availableTitleSpace - renameReserve))
+                width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(Math.min(40, maxTitleWidth), Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
                 MouseArea {
                     id: headerTitleMouse
@@ -924,7 +951,7 @@ ApplicationWindow {
             ActionButton {
                 id: headerRenameButton
                 objectName: "headerRenameSessionButton"
-                visible: window.canRenameActiveSession
+                visible: workspacePageTitleText.showHeaderRenameButton
                 anchors.verticalCenter: parent.verticalCenter
                 width: Theme.control(26); height: Theme.control(26)
                 implicitWidth: width; implicitHeight: height

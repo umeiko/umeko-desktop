@@ -2161,9 +2161,9 @@ function stopRun() {
 
 function cleanSessionRenameTitle(raw) {
   if (typeof raw !== "string") return "";
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(raw)) return "";
   const collapsed = raw.replace(/\s+/g, " ").trim();
   if (!collapsed || collapsed.length > 120) return "";
-  if (/[\x00-\x1f\x7f-\x9f]/.test(collapsed)) return "";
   return collapsed;
 }
 
@@ -2173,15 +2173,25 @@ function applyPendingRename() {
   pendingRename = undefined;
   const manager = runtime.session.sessionManager;
   const sessionId = manager.getSessionId();
-  if (target.id && target.id !== sessionId) return;
+  if (target.id && target.id !== sessionId) {
+    emit({ type: "rename", id: target.id, key: target.key, title: target.title, ok: false, error: "会话已切换，未重命名" });
+    return;
+  }
   titleKey = undefined;
   manuallyRenamedSessions.add(sessionId);
   try {
     runtime.session.setSessionName(target.title);
     emit({ type: "rename", id: sessionId, key: target.key, file: manager.getSessionFile(), title: target.title, ok: true });
   } catch (error) {
-    emit({ type: "rename", id: sessionId, key: target.key, ok: false, error: error.message });
+    emit({ type: "rename", id: sessionId, key: target.key, title: target.title, ok: false, error: error.message });
   }
+}
+
+function failPendingRename(error) {
+  if (!pendingRename) return;
+  const target = pendingRename;
+  pendingRename = undefined;
+  emit({ type: "rename", id: target.id || "", key: target.key, title: target.title, ok: false, error: error?.message || "会话初始化失败，未重命名" });
 }
 
 async function execute(input) {
@@ -2391,7 +2401,7 @@ async function execute(input) {
   if (input.type === "rename" && (runtime || executing || input.nonBlocking)) {
     const nextTitle = cleanSessionRenameTitle(input.title);
     if (!nextTitle) {
-      emit({ type: "rename", id: input.id || runtime?.session?.sessionManager?.getSessionId() || "", key: input.key, ok: false, error: "会话名称需为 1–120 个字符，且不能包含控制字符" });
+      emit({ type: "rename", id: input.id || runtime?.session?.sessionManager?.getSessionId() || "", key: input.key, title: typeof input.title === "string" ? input.title : "", ok: false, error: "会话名称需为 1–120 个字符，且不能包含控制字符" });
       return;
     }
     if (!runtime) {
@@ -2402,7 +2412,7 @@ async function execute(input) {
     const manager = runtime.session.sessionManager;
     const sessionId = manager.getSessionId();
     if (input.id && input.id !== sessionId) {
-      emit({ type: "rename", id: input.id, key: input.key, ok: false, error: "会话已切换，未重命名" });
+      emit({ type: "rename", id: input.id, key: input.key, title: nextTitle, ok: false, error: "会话已切换，未重命名" });
       return;
     }
     titleKey = undefined;
@@ -2411,7 +2421,7 @@ async function execute(input) {
       runtime.session.setSessionName(nextTitle);
       emit({ type: "rename", id: sessionId, key: input.key, file: manager.getSessionFile(), title: nextTitle, ok: true });
     } catch (error) {
-      emit({ type: "rename", id: sessionId, key: input.key, ok: false, error: error.message });
+      emit({ type: "rename", id: sessionId, key: input.key, title: nextTitle, ok: false, error: error.message });
     }
     return;
   }
@@ -2424,6 +2434,7 @@ async function execute(input) {
       applyPendingRename();
       emit({ type: "ready", version, warm: true });
     } catch (error) {
+      failPendingRename(error);
       emit({ type: "warm_error", message: error.message });
     } finally {
       executing = false;
@@ -2469,7 +2480,7 @@ async function execute(input) {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       const manager = runtime.session.sessionManager;
       applyPendingRename();
-      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28));
+      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28).trim());
       const allowTitle = Boolean(input.titleKey && !manuallyRenamedSessions.has(manager.getSessionId()));
       emit({ type: "session", session: sessionInfo(), titleFile: allowTitle ? manager.getSessionFile() : false });
       await promptWithInterrupts(input);
@@ -2532,10 +2543,12 @@ async function execute(input) {
     else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
     else if (input.type === "reload") await reloadSession(runtime.session);
     else if (input.type === "rename") {
+      const nextTitle = cleanSessionRenameTitle(input.title);
+      if (!nextTitle) throw new Error("会话名称需为 1–120 个字符，且不能包含控制字符");
       titleKey = undefined;
       const sessionId = runtime.session.sessionManager.getSessionId();
       manuallyRenamedSessions.add(sessionId);
-      runtime.session.setSessionName(cleanSessionRenameTitle(input.title) || input.title);
+      runtime.session.setSessionName(nextTitle);
     }
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
     else if (input.type === "export") {
@@ -2559,6 +2572,7 @@ async function execute(input) {
       if (!inputQueue.hasInterrupts) break;
     }
   } catch (error) {
+    failPendingRename(error);
     if (input.type === "compact") compactionFailures.get(runtime?.session)?.(error);
     emit({ type: "error", message: error.message });
   }
