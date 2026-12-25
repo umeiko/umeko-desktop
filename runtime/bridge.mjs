@@ -2279,7 +2279,7 @@ async function execute(input) {
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
-      emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",...databaseQueueFields(input)});
+      emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",messageId:input.messageId,...databaseQueueFields(input)});
       return;
     }
     void inputQueue.submit(input).catch(error=>emit({type:"queue_rejected",text:input.text || "",message:error.message,messageId:input.messageId,...databaseQueueFields(input)}));

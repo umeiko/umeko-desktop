@@ -16,8 +16,12 @@ LOG = logging.getLogger("umeko.task_recovery")
 FILENAME = "interrupted-tasks.json"
 SCHEMA_VERSION = 1
 MAX_AGE_SECONDS = 24 * 60 * 60
+MAX_FUTURE_SKEW_SECONDS = 300.0
 MAX_RESUME_ATTEMPTS = 1
 MAX_CONCURRENT_RESUMES = 8
+MAX_STORED_TASKS = 64
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_HEADER_BYTES = 64 * 1024
 MAX_PROMPT_CHARS = 32768
 MAX_TITLE_CHARS = 200
 MAX_QUEUED_INPUTS = 32
@@ -42,6 +46,10 @@ SAFE_FIELDS = (
 )
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def _clean_str(value, *, max_len: int | None = None, allow_newlines: bool = True) -> str:
     if not isinstance(value, str):
         return ""
@@ -51,6 +59,14 @@ def _clean_str(value, *, max_len: int | None = None, allow_newlines: bool = True
         value = " ".join(value.split())
     if max_len is not None and len(value) > max_len:
         value = value[:max_len]
+    return value
+
+
+def _clean_path_str(value, *, max_len: int = 4096) -> str:
+    if not isinstance(value, str):
+        return ""
+    if len(value) > max_len or _has_control_chars(value):
+        return ""
     return value
 
 
@@ -83,18 +99,46 @@ def sanitize_queued_inputs(items) -> list[dict[str, str]]:
     return cleaned
 
 
-def is_valid_session_file(profile_dir: Path, session_file: str) -> bool:
-    """Return True only when session_file is an existing .jsonl file inside profile_dir."""
-    if not isinstance(session_file, str) or not session_file.strip() or "\0" in session_file:
+def verify_session_file_header(path: Path, expected_session_id: str) -> bool:
+    """Verify the bounded first JSONL line is a Pi session header matching expected_session_id."""
+    if not isinstance(expected_session_id, str) or not expected_session_id.strip():
         return False
     try:
-        profile_root = Path(profile_dir).resolve()
+        with path.open("rb") as handle:
+            raw_line = handle.readline(MAX_HEADER_BYTES + 1)
+        if not raw_line or len(raw_line) > MAX_HEADER_BYTES:
+            return False
+        header = json.loads(raw_line.decode("utf-8"))
+        return (
+            isinstance(header, dict)
+            and header.get("type") == "session"
+            and header.get("id") == expected_session_id
+        )
+    except (OSError, UnicodeError, ValueError):
+        return False
+
+
+def is_valid_session_file(
+    profile_dir: Path,
+    session_file: str,
+    *,
+    expected_session_id: str | None = None,
+) -> bool:
+    """Return True only when session_file is an existing .jsonl file inside <profile>/pi/sessions."""
+    if not _clean_path_str(session_file) or not session_file.strip():
+        return False
+    try:
+        sessions_root = (Path(profile_dir) / "pi" / "sessions").resolve()
         candidate = Path(session_file).resolve(strict=True)
         if not candidate.is_file():
             return False
         if candidate.suffix.lower() != ".jsonl":
             return False
-        return candidate.is_relative_to(profile_root)
+        if not candidate.is_relative_to(sessions_root):
+            return False
+        if expected_session_id is not None:
+            return verify_session_file_header(candidate, expected_session_id)
+        return True
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -118,8 +162,8 @@ def sanitize_entry(raw, *, now: float | None = None) -> dict | None:
     return {
         "sessionId": session_id,
         "sessionKey": session_key,
-        "sessionFile": _clean_str(raw.get("sessionFile", ""), max_len=4096),
-        "workspace": _clean_str(raw.get("workspace", ""), max_len=4096),
+        "sessionFile": _clean_path_str(raw.get("sessionFile", ""), max_len=4096),
+        "workspace": _clean_path_str(raw.get("workspace", ""), max_len=4096),
         "provider": _clean_str(raw.get("provider", ""), max_len=256, allow_newlines=False),
         "model": _clean_str(raw.get("model", ""), max_len=256, allow_newlines=False),
         "title": _clean_str(raw.get("title", ""), max_len=MAX_TITLE_CHARS, allow_newlines=False),
@@ -197,6 +241,13 @@ class TaskRecoveryStore:
         if not self.path.is_file():
             return [], False
         try:
+            if self.path.stat().st_size > MAX_FILE_BYTES:
+                LOG.warning(
+                    "Recovery file %s exceeds %d bytes; ignoring oversized recovery state",
+                    self.path,
+                    MAX_FILE_BYTES,
+                )
+                return [], True
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, ValueError) as error:
             LOG.warning("Failed to parse %s (%s); ignoring corrupt recovery state", self.path, error)
@@ -211,6 +262,9 @@ class TaskRecoveryStore:
             return [], True
         entries: list[dict] = []
         dirty = not isinstance(raw, dict) or raw.get("version") != SCHEMA_VERSION
+        if len(rows) > MAX_STORED_TASKS:
+            rows = rows[:MAX_STORED_TASKS]
+            dirty = True
         now = self._now()
         for row in rows:
             cleaned = sanitize_entry(row, now=now)
@@ -230,6 +284,9 @@ class TaskRecoveryStore:
             cleaned = sanitize_entry(entry, now=now)
             if cleaned is not None:
                 sanitized.append(cleaned)
+        if len(sanitized) > MAX_STORED_TASKS:
+            sanitized.sort(key=lambda row: row.get("updatedAt", 0.0), reverse=True)
+            sanitized = sanitized[:MAX_STORED_TASKS]
         payload = {"version": SCHEMA_VERSION, "tasks": sanitized}
         text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         temp = self.directory / f".{self.path.name}.{uuid.uuid4().hex}.tmp"
@@ -237,6 +294,10 @@ class TaskRecoveryStore:
             with temp.open("w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
             os.replace(temp, self.path)
         finally:
             try:
@@ -285,7 +346,7 @@ class TaskRecoveryStore:
         model: str = "",
         title: str = "",
         user_prompt: str = "",
-        queued_inputs=(),
+        queued_inputs=None,
         awaiting_approval: bool = False,
         tool_running: bool = False,
         preserve_prompt: bool = False,
@@ -310,7 +371,7 @@ class TaskRecoveryStore:
                     "model": model or existing.get("model", ""),
                     "title": title or existing.get("title", ""),
                     "userPrompt": prompt_value,
-                    "queuedInputs": list(queued_inputs) if queued_inputs else existing.get("queuedInputs", []),
+                    "queuedInputs": list(queued_inputs) if queued_inputs is not None else existing.get("queuedInputs", []),
                     "awaitingApproval": bool(awaiting_approval),
                     "toolRunning": bool(tool_running),
                     "startedAt": existing.get("startedAt", now),
@@ -493,7 +554,7 @@ class TaskRecoveryStore:
                         "model": snap.get("model") or existing.get("model", ""),
                         "title": snap.get("title") or existing.get("title", ""),
                         "userPrompt": snap.get("userPrompt") or existing.get("userPrompt", ""),
-                        "queuedInputs": snap.get("queuedInputs") or existing.get("queuedInputs", []),
+                        "queuedInputs": snap["queuedInputs"] if "queuedInputs" in snap else existing.get("queuedInputs", []),
                         "awaitingApproval": bool(snap.get("awaitingApproval", existing.get("awaitingApproval", False))),
                         "toolRunning": bool(snap.get("toolRunning", existing.get("toolRunning", False))),
                         "startedAt": existing.get("startedAt", snap.get("startedAt", now)),
@@ -535,11 +596,15 @@ class TaskRecoveryStore:
                 if not sid or sid.startswith("pending-"):
                     pruned = True
                     continue
-                if not is_valid_session_file(self.directory, sfile):
+                if not is_valid_session_file(self.directory, sfile, expected_session_id=sid):
                     pruned = True
                     continue
                 updated_at = entry.get("updatedAt", 0.0)
-                if not math.isfinite(updated_at) or (now - updated_at) > max_age_seconds:
+                if (
+                    not math.isfinite(updated_at)
+                    or (now - updated_at) > max_age_seconds
+                    or updated_at > now + MAX_FUTURE_SKEW_SECONDS
+                ):
                     pruned = True
                     continue
                 if entry.get("resumeAttempts", 0) >= max_attempts:

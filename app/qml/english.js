@@ -3613,5 +3613,6 @@ var strings = {
   "重新打开后自动续接中断的任务": "Automatically resume interrupted tasks on reopen",
   "因应用关闭、崩溃或更新重启而中断的任务，重新打开 Umeko 后会自动打开原会话并续接执行；等待工具确认的任务仅打开原会话，不会自动批准。": "Tasks interrupted by closing, crashing, or updating Umeko will reopen their conversations and resume automatically. Tasks waiting for tool approval only reopen the conversation and are never auto-approved.",
   "已自动续接上次中断的任务": "Automatically resumed interrupted task",
-  "上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。": "The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue."
+  "上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。": "The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.",
+  "上次任务在等待工具确认时中断，请在侧栏打开原会话确认后继续。": "The previous task was interrupted while waiting for tool approval. Open that conversation from the sidebar to review and continue."
 }

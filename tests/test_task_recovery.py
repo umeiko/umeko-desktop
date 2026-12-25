@@ -31,11 +31,16 @@ from app.storage import Store
 from app.task_recovery import (
     FILENAME,
     MAX_AGE_SECONDS,
+    MAX_FILE_BYTES,
+    MAX_FUTURE_SKEW_SECONDS,
+    MAX_STORED_TASKS,
     SAFE_FIELDS,
     TaskRecoveryStore,
     build_resume_prompt,
     is_valid_session_file,
 )
+from app.model_groups import GROUP_SELECTION
+from app.pi_sessions import SessionState
 
 
 def _write_minimal_jsonl(path: Path, session_id: str, workspace: str, user_text: str, assistant_text: str = "") -> Path:
@@ -567,7 +572,10 @@ class TaskRecoveryControllerTests(unittest.TestCase):
             model=record.model,
             title=record.title,
             user_prompt="Run destructive shell command",
-            queued_inputs=[{"text": "Saved draft after approval", "mode": "followUp"}],
+        )
+        c1._handle_pi_event(
+            record,
+            {"type": "queue", "items": [{"id": "q-approval", "text": "Saved draft after approval", "mode": "followUp"}]},
         )
         # Simulate Pi emitting ui_request (tool approval modal) and tool running.
         c1._handle_pi_event(record, {"type": "tool", "id": "tc-1", "name": "bash", "state": "running", "args": {"command": "rm -rf build"}})
@@ -831,6 +839,488 @@ ApplicationWindow {
         # Deleting a session cleans up its recovery record.
         c2._task_recovery.clear_sessions({sid})
         self.assertEqual(self.read_recovery()["tasks"], [])
+
+    def test_10_pre_timer_user_interaction_race_does_not_hijack_view_or_draft(self):
+        sid = "interrupted-primary"
+        sfile = _write_minimal_jsonl(self.profile / "pi/sessions/primary.jsonl", sid, str(self.workspace), "Original task")
+        other_id = "user-opened-session"
+        other_file = _write_minimal_jsonl(self.profile / "pi/sessions/other.jsonl", other_id, str(self.workspace), "Other chat")
+
+        # Case A: User opens another session and starts typing a draft before auto-resume fires.
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="k-primary",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="internal",
+            model="umeko-default",
+            title="Primary task",
+            user_prompt="Original task",
+        )
+        class StubAdapter:
+            ready = True
+
+        c = self.make_controller(StubAdapter())
+        c._sessions.append({"id": other_id, "file": str(other_file), "workspace": str(self.workspace), "title": "Other"})
+        c.openSession(other_id)
+        c.setDraft("User is actively typing here")
+        captured = []
+        with patch.object(c, "_command_pi", side_effect=lambda action, record=None, **kw: captured.append((action, record.id)) or True):
+            self.wait_for(lambda: len(captured) == 1, "interrupted primary resumed in background")
+        # User's foreground view and draft MUST NOT be hijacked!
+        self.assertEqual(c._view.id, other_id)
+        self.assertEqual(c._view.draft, "User is actively typing here")
+        self.assertEqual(captured, [("prompt", sid)])
+        c.close()
+
+        # Case B: User already started a live turn in the SAME session before auto-resume fires -> do not clobber or clear it!
+        TaskRecoveryStore(self.profile).clear_session(sid)
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="k-primary-2",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="internal",
+            model="umeko-default",
+            title="Primary task",
+            user_prompt="Original task",
+            awaiting_approval=True,
+            queued_inputs=[{"text": "Stale queued item", "mode": "followUp"}],
+        )
+        self.assertEqual(self.read_recovery()["tasks"][0]["resumeAttempts"], 0)
+        c2 = self.make_controller(StubAdapter())
+        c2._sessions.append({"id": sid, "file": str(sfile), "workspace": str(self.workspace), "title": "Primary task"})
+        c2.openSession(sid)
+        c2._view.action = "prompt"
+        c2._view.phase = "running"
+        c2._view.draft = "Live draft"
+        toasts = []
+        c2.toast.connect(toasts.append)
+        with patch.object(c2, "_command_pi", side_effect=AssertionError("Must not re-launch already busy session")):
+            QTest.qWait(150)
+        self.assertEqual(c2._view.draft, "Live draft")
+        self.assertEqual(toasts, [])
+        # Recovery entry for the live running session was NOT cleared by the skipped approval handler.
+        self.assertEqual(len(self.read_recovery()["tasks"]), 1)
+        c2._view.phase = "idle"
+        c2.close()
+
+        # Case C: User is typing a draft on a fresh chat when awaitingApproval=True fires -> non-intrusive toast, view untouched.
+        TaskRecoveryStore(self.profile).clear_session(sid)
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="k-primary-3",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="internal",
+            model="umeko-default",
+            title="Primary task",
+            user_prompt="Original task",
+            awaiting_approval=True,
+        )
+        c3 = self.make_controller(StubAdapter())
+        c3.setDraft("Fresh draft in progress")
+        toasts3 = []
+        c3.toast.connect(toasts3.append)
+        with patch.object(c3, "_command_pi", side_effect=AssertionError("Must not run awaitingApproval session")):
+            self.wait_for(lambda: len(toasts3) == 1, "non-intrusive approval toast emitted")
+        self.assertEqual(c3._view.id, "")
+        self.assertEqual(c3._view.draft, "Fresh draft in progress")
+        self.assertIn("请在侧栏打开原会话确认后继续", toasts3[0])
+
+    def test_11_missing_local_and_disabled_or_removed_remote_workspace_skipped_cleanly(self):
+        class StubAdapter:
+            ready = True
+
+        # Missing local workspace
+        missing_ws = self.base / "deleted-folder"
+        sid_missing = "missing-ws-session"
+        f_missing = _write_minimal_jsonl(self.profile / "pi/sessions/missing-ws.jsonl", sid_missing, str(missing_ws), "Task")
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid_missing,
+            session_key="km",
+            session_file=str(f_missing),
+            workspace=str(missing_ws),
+            provider="internal",
+            model="umeko-default",
+            title="Missing WS",
+            user_prompt="Task",
+        )
+        c1 = self.make_controller(StubAdapter())
+        projects_before = list(c1.store.data["projects"])
+        toasts1 = []
+        c1.toast.connect(toasts1.append)
+        with patch.object(c1, "_command_pi", side_effect=AssertionError("Missing workspace must not resume")):
+            QTest.qWait(150)
+        self.assertEqual(c1._view.id, "")
+        self.assertEqual(toasts1, [])
+        self.assertEqual(c1.store.data["projects"], projects_before)
+        self.assertEqual(self.read_recovery()["tasks"], [])
+        c1.close()
+
+        # Disabled remote workspace & removed remote environment
+        remote_mirror = self.profile / "remote-workspaces" / "prod" / "app-12345678"
+        remote_mirror.mkdir(parents=True)
+        sid_remote = "remote-ws-session"
+        f_remote = _write_minimal_jsonl(self.profile / "pi/sessions/remote-ws.jsonl", sid_remote, str(remote_mirror), "Remote task")
+        seed = Store(self.profile)
+        seed.data["desktop"]["remoteWorkspaceEnabled"] = False
+        seed.data["remoteEnvironments"] = [{"name": "prod", "host": "prod.example", "platform": "linux"}]
+        seed.data["projects"] = [
+            {
+                "id": "p-remote",
+                "name": "app",
+                "path": str(remote_mirror),
+                "environment": "prod",
+                "remotePath": "/srv/app",
+                "remoteHost": "prod.example",
+                "remotePlatform": "linux",
+            }
+        ]
+        seed.save()
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid_remote,
+            session_key="kr",
+            session_file=str(f_remote),
+            workspace=str(remote_mirror),
+            provider="internal",
+            model="umeko-default",
+            title="Remote task",
+            user_prompt="Remote task",
+        )
+        c2 = self.make_controller(StubAdapter())
+        toasts2 = []
+        c2.toast.connect(toasts2.append)
+        with patch.object(c2, "_command_pi", side_effect=AssertionError("Disabled remote workspace must not resume")):
+            QTest.qWait(150)
+        self.assertEqual(c2._view.id, "")
+        self.assertEqual(toasts2, [])
+        self.assertEqual(self.read_recovery()["tasks"], [])
+        c2.close()
+
+        # Re-enable remote workspace flag, but remove the SSH environment entry
+        seed = Store(self.profile)
+        seed.data["desktop"]["remoteWorkspaceEnabled"] = True
+        seed.data["remoteEnvironments"] = []
+        seed.save()
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid_remote,
+            session_key="kr2",
+            session_file=str(f_remote),
+            workspace=str(remote_mirror),
+            provider="internal",
+            model="umeko-default",
+            title="Remote task",
+            user_prompt="Remote task",
+        )
+        c3 = self.make_controller(StubAdapter())
+        toasts3 = []
+        c3.toast.connect(toasts3.append)
+        with patch.object(c3, "_command_pi", side_effect=AssertionError("Removed remote environment must not resume")):
+            QTest.qWait(150)
+        self.assertEqual(c3._view.id, "")
+        self.assertEqual(toasts3, [])
+        self.assertEqual(self.read_recovery()["tasks"], [])
+
+    def test_12_removed_or_generation_plugin_provider_fallback_and_zero_models_no_hijack(self):
+        sid = "model-fallback-session"
+        sfile = _write_minimal_jsonl(self.profile / "pi/sessions/model-fallback.jsonl", sid, str(self.workspace), "Keep going")
+
+        # Case A: Entry points to removed provider; profile has a generation-only plugin + a valid chat model + model group.
+        seed = Store(self.profile)
+        seed.data["providers"] = [
+            {
+                "id": "gen-plugin",
+                "name": "Image Gen Only",
+                "api": "plugin",
+                "generationOnly": True,
+                "generationCapabilities": ["image"],
+                "models": [{"upstream": "img-1", "alias": "img-1"}],
+            },
+            {
+                "id": "chat-prov",
+                "name": "Chat Provider",
+                "api": "openai",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "key": "",
+                "models": [{"upstream": "chat-1", "alias": "chat-1"}],
+            },
+        ]
+        seed.data["selectedProvider"] = "chat-prov"
+        seed.data["selectedModel"] = "chat-1"
+        seed.data["selectedModelGroup"] = True
+        seed.data["modelGroup"] = {
+            "enabled": True,
+            "routing": "failover",
+            "members": [{"provider": "chat-prov", "model": "chat-1"}],
+        }
+        seed.save()
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="kmf",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="gen-plugin",
+            model="img-1",
+            title="Fallback test",
+            user_prompt="Keep going",
+        )
+        c1 = self.make_controller()
+        self.assertTrue(c1.modelGroupReady)
+        picked = []
+        with patch.object(c1, "_command_pi", side_effect=lambda action, record=None, **kw: picked.append((record.provider, record.model)) or True):
+            self.wait_for(lambda: len(picked) == 1, "fallback model chosen")
+        self.assertEqual(picked, [GROUP_SELECTION])
+        self.assertTrue(c1.store.data.get("selectedModelGroup"))
+        c1.close()
+
+        # Case B: Only a generation-only plugin remains (zero chat models) -> skips cleanly WITHOUT hijacking view!
+        TaskRecoveryStore(self.profile).clear_session(sid)
+        seed = Store(self.profile)
+        seed.data["providers"] = [
+            {
+                "id": "gen-plugin",
+                "name": "Image Gen Only",
+                "api": "plugin",
+                "generationOnly": True,
+                "generationCapabilities": ["image"],
+                "models": [{"upstream": "img-1", "alias": "img-1"}],
+            }
+        ]
+        seed.data["selectedProvider"] = ""
+        seed.data["selectedModel"] = ""
+        seed.data["selectedModelGroup"] = False
+        seed.save()
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="kmf2",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="gen-plugin",
+            model="img-1",
+            title="Zero chat models",
+            user_prompt="Keep going",
+        )
+        c2 = self.make_controller()
+        toasts2 = []
+        c2.toast.connect(toasts2.append)
+        with patch.object(c2, "_command_pi", side_effect=AssertionError("Zero chat models must not resume")):
+            QTest.qWait(150)
+        self.assertEqual(c2._view.id, "")
+        self.assertEqual(toasts2, [])
+        self.assertEqual(self.read_recovery()["tasks"], [])
+
+    def test_13_external_pi_sessions_never_recorded_or_auto_resumed(self):
+        sid = "ext-pi-session"
+        sfile = _write_minimal_jsonl(self.profile / "pi/sessions/ext-pi.jsonl", sid, str(self.workspace), "External task")
+        c1 = self.make_controller()
+        rec = SessionState(
+            id=sid,
+            file=str(sfile),
+            workspace=str(self.workspace),
+            provider="anthropic",
+            model="claude-external",
+            title="External Pi",
+            external_pi=True,
+        )
+        c1._pool.touch(rec, current=True)
+        c1._view = rec
+        with patch.object(c1, "_start_pi"):
+            self.assertTrue(c1._command_pi("prompt", record=rec, text="External task"))
+        self.assertIsNone(self.read_recovery())
+        rec.phase = "running"
+        c1.close(reason="app_exit")
+        self.assertIsNone(self.read_recovery())
+
+        # Even if tampered into interrupted-tasks.json, sessionMeta runtime=external-pi blocks auto-resume!
+        seed = Store(self.profile)
+        seed.data["sessionMeta"][sid] = {"runtime": "external-pi"}
+        seed.save()
+        TaskRecoveryStore(self.profile).record_turn_started(
+            sid,
+            session_key="kext",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            provider="anthropic",
+            model="claude-external",
+            title="External Pi",
+            user_prompt="External task",
+        )
+        class StubAdapter:
+            ready = True
+
+        c2 = self.make_controller(StubAdapter())
+        with patch.object(c2, "_command_pi", side_effect=AssertionError("External Pi must never be auto-resumed")):
+            QTest.qWait(150)
+        self.assertEqual(c2._view.id, "")
+        self.assertEqual(self.read_recovery()["tasks"], [])
+
+    def test_14_non_recoverable_isolation_tampered_headers_oversized_and_future_timestamps(self):
+        class StubAdapter:
+            ready = True
+
+        # Non-recoverable record types must be excluded by _is_recoverable_record.
+        c = self.make_controller(StubAdapter())
+        c.store.data["sessionMeta"]["plugin-sess"] = {"pluginSession": {"plugin": "demo", "profile": "default"}}
+        for label, kwargs in (
+            ("cowork", {"id": "cw-1", "cowork": "role-1"}),
+            ("im_channel", {"id": "im-1", "im_channel": "weixin"}),
+            ("global_agent", {"id": "ga-1", "global_agent": "pet"}),
+            ("pluginSession", {"id": "plugin-sess"}),
+            ("terminal_owned", {"id": "term-1", "terminal_owned": True}),
+            ("history_only", {"id": "hist-1", "history_only": True}),
+            ("cowork_builder", {"id": "cwb-1", "cowork_builder": "builder-1"}),
+        ):
+            with self.subTest(kind=label):
+                rec = SessionState(**kwargs)
+                self.assertFalse(c._is_recoverable_record(rec))
+        # Side chat / subagent-only actions (not in RECOVERABLE_ACTIONS) never write recovery entries.
+        ordinary = c._view
+        ordinary.id = "ordinary-side"
+        ordinary.side_running = True
+        ordinary.subagents_active = True
+        ordinary.phase = "idle"
+        c.close(reason="app_exit")
+        self.assertIsNone(self.read_recovery())
+
+        # Tampered files: cowork/, plugins/, forged sessionId header mismatch, pluginSessions path, future timestamp, newlines in path.
+        now = time.time()
+        cowork_file = _write_minimal_jsonl(self.profile / "cowork/sessions/cw.jsonl", "cw", str(self.workspace), "Cowork")
+        plugin_dir_file = _write_minimal_jsonl(self.profile / "plugins/global-agents/ga.jsonl", "ga", str(self.workspace), "Global")
+        real_other = _write_minimal_jsonl(self.profile / "pi/sessions/real-other.jsonl", "real-other-id", str(self.workspace), "Real")
+        plugin_bound = _write_minimal_jsonl(self.profile / "pi/sessions/plugin-bound.jsonl", "plugin-bound-id", str(self.workspace), "Plugin")
+        future_file = _write_minimal_jsonl(self.profile / "pi/sessions/future.jsonl", "future-id", str(self.workspace), "Future")
+
+        seed = Store(self.profile)
+        seed.data["pluginSessions"] = {
+            '["demo","default","k"]': {"sessionId": "plugin-bound-id", "file": str(plugin_bound)}
+        }
+        seed.save()
+
+        tampered = [
+            {"sessionId": "cw", "sessionFile": str(cowork_file), "workspace": str(self.workspace), "updatedAt": now - 5},
+            {"sessionId": "ga", "sessionFile": str(plugin_dir_file), "workspace": str(self.workspace), "updatedAt": now - 5},
+            {"sessionId": "forged-id", "sessionFile": str(real_other), "workspace": str(self.workspace), "updatedAt": now - 5},
+            {"sessionId": "plugin-bound-id", "sessionFile": str(plugin_bound), "workspace": str(self.workspace), "updatedAt": now - 5},
+            {"sessionId": "future-id", "sessionFile": str(future_file), "workspace": str(self.workspace), "updatedAt": now + MAX_FUTURE_SKEW_SECONDS + 120},
+            {"sessionId": "newline-ws", "sessionFile": str(real_other), "workspace": str(self.workspace) + "\nmalicious", "updatedAt": now - 5},
+        ]
+        (self.profile / FILENAME).write_text(json.dumps({"version": 1, "tasks": tampered}), encoding="utf-8", newline="\n")
+        c2 = self.make_controller(StubAdapter())
+        with patch.object(c2, "_command_pi", side_effect=AssertionError("Tampered entries must never auto-resume")):
+            QTest.qWait(150)
+        self.assertEqual(c2._view.id, "")
+        self.assertEqual(self.read_recovery()["tasks"], [])
+        c2.close()
+
+        # Oversized file (>4 MiB) is rejected safely without crashing or resuming.
+        (self.profile / FILENAME).write_bytes(b" " * (MAX_FILE_BYTES + 64))
+        store = TaskRecoveryStore(self.profile)
+        self.assertFalse(store.has_pending())
+        self.assertEqual(store.load_actionable(prune=True), [])
+        self.assertLess(os.path.getsize(self.profile / FILENAME), 1024)
+
+        # Stored task cap (MAX_STORED_TASKS = 64)
+        many = [
+            {"sessionId": f"s-{i}", "sessionKey": f"k-{i}", "updatedAt": now - i}
+            for i in range(MAX_STORED_TASKS + 20)
+        ]
+        (self.profile / FILENAME).write_text(json.dumps({"version": 1, "tasks": many}), encoding="utf-8", newline="\n")
+        self.assertEqual(len(store.list_entries()), MAX_STORED_TASKS)
+
+    def test_15_queued_inputs_corner_cases_and_archive_cleanup(self):
+        class StubAdapter:
+            ready = True
+
+        # (a) stop() / exit while items are in resume_inflight_queue restores them to draft without loss!
+        c = self.make_controller(StubAdapter())
+        rec = c._view
+        rec.id, rec.action, rec.phase, rec.ready = "inflight-stop", "prompt", "running", True
+        rec.resume_inflight_queue = {"m1": {"text": "Inflight item A", "mode": "followUp"}}
+        rec.resume_queued_inputs = [{"text": "Pending item B", "mode": "followUp"}]
+        with patch.object(c._pool, "write"):
+            c.stop()
+        self.assertIn("Inflight item A", rec.draft)
+        self.assertIn("Pending item B", rec.draft)
+        self.assertEqual(rec.resume_inflight_queue, {})
+        self.assertEqual(rec.resume_queued_inputs, [])
+
+        # Same check on unexpected exit
+        rec.draft = ""
+        rec.cancelled = False
+        rec.phase = "running"
+        rec.resume_inflight_queue = {"m2": {"text": "Inflight exit item", "mode": "steering"}}
+        c._handle_pi_event(rec, {"type": "exit"})
+        self.assertIn("Inflight exit item", rec.draft)
+        self.assertEqual(rec.resume_inflight_queue, {})
+
+        # (b) mark_shutdown and record_turn_started with queued_inputs=[] do NOT resurrect old queued inputs!
+        sfile = _write_minimal_jsonl(self.profile / "pi/sessions/no-ghost.jsonl", "no-ghost", str(self.workspace), "Task")
+        store = TaskRecoveryStore(self.profile)
+        store.record_turn_started(
+            "no-ghost",
+            session_key="kng",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            queued_inputs=[{"text": "Old ghost input", "mode": "followUp"}],
+        )
+        store.record_turn_started(
+            "no-ghost",
+            session_key="kng",
+            session_file=str(sfile),
+            workspace=str(self.workspace),
+            queued_inputs=[],
+        )
+        self.assertEqual(store.get("no-ghost")["queuedInputs"], [])
+        store.update_state("no-ghost", queued_inputs=[{"text": "Temporary queued", "mode": "followUp"}])
+        store.mark_shutdown([{"sessionId": "no-ghost", "sessionKey": "kng", "queuedInputs": []}], reason="app_exit")
+        self.assertEqual(store.get("no-ghost")["queuedInputs"], [])
+
+        # (c) Switching away before _schedule_resume_followup fires still sends to original record & skips blank items!
+        orig = SessionState(id="orig-sess", title="Original", workspace=str(self.workspace), provider="internal", model="umeko-default")
+        other = SessionState(id="other-sess", title="Other", workspace=str(self.workspace), provider="internal", model="umeko-default")
+        c._pool.touch(orig)
+        c._pool.touch(other)
+        c._activate(other)
+        orig.resume_followup_after_done = [{"text": "   ", "mode": "followUp"}, {"text": "Followup for orig", "mode": "followUp"}]
+        sent = []
+        with patch.object(c, "_send", side_effect=lambda text, **kw: sent.append((text, kw.get("workflow_record").id)) or True):
+            c._schedule_resume_followup(orig)
+            QTest.qWait(50)
+        self.assertEqual(sent, [("Followup for orig", "orig-sess")])
+        self.assertEqual(c._view.id, "other-sess")
+
+        # Archiving session / project clears recovery entries.
+        c._sessions.append({"id": "no-ghost", "file": str(sfile), "workspace": str(self.workspace), "title": "No ghost"})
+        c.archiveSession("no-ghost", True)
+        self.assertIsNone(store.get("no-ghost"))
+        c.close()
+
+        # (d) awaitingApproval=True on a large transcript preserves queuedInputs on the opened record!
+        large_sid = "large-approval-sess"
+        large_file = _write_minimal_jsonl(self.profile / "pi/sessions/large-approval.jsonl", large_sid, str(self.workspace), "Large task")
+        TaskRecoveryStore(self.profile).record_turn_started(
+            large_sid,
+            session_key="kla",
+            session_file=str(large_file),
+            workspace=str(self.workspace),
+            provider="internal",
+            model="umeko-default",
+            title="Large Approval",
+            user_prompt="Large task",
+            awaiting_approval=True,
+            queued_inputs=[{"text": "Keep me on large transcript", "mode": "followUp"}],
+        )
+        c2 = self.make_controller(StubAdapter())
+        toasts = []
+        c2.toast.connect(toasts.append)
+        with patch.object(c2.transcripts, "large", return_value=True), \
+                patch.object(c2._session_preview, "open_direct") as open_direct, \
+                patch.object(c2, "_command_pi", side_effect=AssertionError("Must not auto-run approval session")):
+            self.wait_for(lambda: c2._view.id == large_sid, "large approval session activated")
+        open_direct.assert_called_once_with(large_sid)
+        self.assertEqual(c2._view.draft, "Keep me on large transcript")
+        self.assertIn("上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。", toasts)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ from .storage import Store
 from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS
-from .task_recovery import TaskRecoveryStore, build_resume_prompt, MAX_CONCURRENT_RESUMES
+from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
 from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
@@ -712,6 +712,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._titles = ConversationTitles(self)
         self._task_recovery = TaskRecoveryStore(self.store.directory)
         self._auto_resume_done = False
+        self._auto_resume_notified = False
         self._auto_resume_queue = deque()
         self._auto_resume_timer = QTimer(self)
         self._auto_resume_timer.setSingleShot(True)
@@ -1698,6 +1699,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             project['archived'] = False
         if archived:
             self._clear_dangerous_approval(session_id)
+            if getattr(self, '_task_recovery', None) is not None:
+                self._task_recovery.clear_session(session_id)
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
@@ -1718,6 +1721,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.data["sessionMeta"].setdefault(session_id, {})["archived"] = archived
             if archived:
                 self._clear_dangerous_approval(session_id)
+        if archived and ids and getattr(self, '_task_recovery', None) is not None:
+            self._task_recovery.clear_sessions(ids)
         if archived and not self._view.cowork and (self._view.id in ids or self._project_workspace_key(self._view.workspace) == self._project_workspace_key(project['path'])):
             self.store.data.update(activeProject='', workspace='')
             self._clear_current()
@@ -4327,6 +4332,130 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return str(final)
         self._job("update", update)
 
+    def _is_plugin_session_entry(self, sid: str, session_file: str) -> bool:
+        meta = self.store.data.get('sessionMeta', {}).get(sid, {})
+        if meta.get('pluginSession'):
+            return True
+        plugin_sessions = self.store.data.get('pluginSessions')
+        if not isinstance(plugin_sessions, dict) or not plugin_sessions:
+            return False
+        resolved_target = None
+        if session_file:
+            try:
+                resolved_target = Path(session_file).resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved_target = None
+        for binding in plugin_sessions.values():
+            if isinstance(binding, dict):
+                if binding.get('sessionId') == sid:
+                    return True
+                raw_path = binding.get('file', '')
+            elif isinstance(binding, str):
+                raw_path = binding
+            else:
+                continue
+            if resolved_target is not None and isinstance(raw_path, str) and raw_path:
+                try:
+                    if Path(raw_path).resolve() == resolved_target:
+                        return True
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        return False
+
+    def _is_valid_recovery_workspace(self, workspace: str) -> bool:
+        if not workspace:
+            return True
+        if not isinstance(workspace, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in workspace):
+            return False
+        remote = self._remote_project_for_workspace(workspace)
+        if remote is not None:
+            if not self.store.data['desktop'].get('remoteWorkspaceEnabled', True):
+                return False
+            if not any(row['name'] == remote['environment'] for row in self._remote_environments.configured()):
+                return False
+            try:
+                key = self._project_workspace_key(workspace)
+            except OSError:
+                return False
+            project = next((p for p in self.store.data['projects'] if os.path.normcase(p['path']) == key), None)
+            if project is not None and project.get('archived'):
+                return False
+            return True
+        try:
+            path = Path(workspace)
+            if not path.is_absolute() or not path.is_dir():
+                return False
+            resolved = path.resolve()
+            remote_mirrors = (self.store.directory / 'remote-workspaces').resolve()
+            if resolved.is_relative_to(remote_mirrors):
+                return False
+            key = self._project_workspace_key(workspace)
+        except (OSError, RuntimeError, ValueError):
+            return False
+        removed = set(self.store.data.get('removedProjects') or ())
+        if key:
+            project_id = hashlib.sha256(key.encode('utf-8', errors='replace')).hexdigest()[:16]
+            if project_id in removed or workspace in removed or key in removed:
+                return False
+            project = next((p for p in self.store.data['projects'] if os.path.normcase(p['path']) == key), None)
+            if project is not None and project.get('archived'):
+                return False
+        return True
+
+    def _is_recovery_entry_eligible(self, entry) -> tuple[bool, bool]:
+        """Return (eligible, should_clear) before mutating sessions/projects/UI."""
+        sid = entry.get('sessionId', '')
+        sfile = entry.get('sessionFile', '')
+        if not sid or sid in self._session_files.deleted or sid in self._session_files.pending:
+            return False, True
+        meta = self.store.data.get('sessionMeta', {}).get(sid, {})
+        existing_row = next((s for s in self._sessions if s.get('id') == sid), None)
+        if (meta.get('archived') or meta.get('runtime') == 'external-pi'
+                or self._is_plugin_session_entry(sid, sfile)):
+            return False, True
+        if existing_row and (
+            is_history_only(existing_row)
+            or existing_row.get('cowork')
+            or existing_row.get('runtime') == 'external-pi'
+        ):
+            return False, True
+        if not is_valid_session_file(self.store.directory, sfile, expected_session_id=sid):
+            return False, True
+        existing = self._pool.find(sid)
+        if existing is not None:
+            if not self._is_recoverable_record(existing):
+                return False, True
+            if existing.busy or existing.cancelled or existing.approval:
+                return False, False
+        workspace = (existing_row.get('workspace') if existing_row else '') or entry.get('workspace', '')
+        if not self._is_valid_recovery_workspace(workspace):
+            return False, True
+        return True, False
+
+    def _open_recovery_foreground_record(self, sid: str, session: dict, existing):
+        if existing is not None and not existing.loaded:
+            self._activate(existing)
+            self._session_preview.open_direct(sid)
+            return existing
+        if existing is None and session.get('file') and self.transcripts.large(session['file']):
+            record = self._saved_pi_record(session, read_transcript=False)
+            self._activate(record)
+            self._session_preview.open_direct(sid)
+            return record
+        self.openSession(sid)
+        return self._pool.find(sid)
+
+    def _emit_auto_resumed_toast(self):
+        if self._auto_resume_notified:
+            return
+        self._auto_resume_notified = True
+        message = (
+            'Automatically resumed interrupted task'
+            if self.language == 'en'
+            else '已自动续接上次中断的任务'
+        )
+        self.toast.emit(message)
+
     def _ensure_recovery_session_row(self, entry):
         sid = entry['sessionId']
         row = next((s for s in self._sessions if s.get('id') == sid), None)
@@ -4363,21 +4492,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self._save_session()
         return row
 
-    def _resolve_recovery_model(self, entry, record):
-        available = [
-            (p['id'], m['alias'])
-            for p in self.store.data['providers']
-            if p['api'] not in MULTIMODAL_APIS and (p['api'] != 'internal' or getattr(self.gateway.adapter, 'ready', True))
-            for m in p['models']
-            if m.get('hidden') is not True
-        ]
+    def _resolve_recovery_model(self, entry, existing_record=None, existing_row=None):
+        available = [(m['providerID'], m['id']) for m in self.gateway.models()]
         if self.modelGroupReady:
             available.append(GROUP_SELECTION)
-        candidates = (
-            (entry.get('provider', ''), entry.get('model', '')),
-            (record.provider, record.model),
-            (self.store.data.get('selectedProvider', ''), self.store.data.get('selectedModel', '')),
-        )
+        candidates = [(entry.get('provider', ''), entry.get('model', ''))]
+        if existing_record is not None:
+            candidates.append((existing_record.provider, existing_record.model))
+        elif existing_row is not None:
+            candidates.append((existing_row.get('provider', ''), existing_row.get('model', '')))
+        if self.store.data.get('selectedModelGroup') and self.modelGroupReady:
+            candidates.append(GROUP_SELECTION)
+        candidates.append((self.store.data.get('selectedProvider', ''), self.store.data.get('selectedModel', '')))
         for pair in candidates:
             if pair[0] and pair[1] and pair in available:
                 return pair
@@ -4403,36 +4529,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return False
         sid = entry['sessionId']
-        if sid in self._session_files.deleted or sid in self._session_files.pending:
-            self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
-            return False
-        meta = self.store.data.get('sessionMeta', {}).get(sid, {})
-        if meta.get('archived') or meta.get('pluginSession'):
-            self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
+        eligible, should_clear = self._is_recovery_entry_eligible(entry)
+        if not eligible:
+            if should_clear:
+                self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
             return False
         existing = self._pool.find(sid)
-        if existing is not None and (existing.busy or existing.cancelled or existing.approval):
-            return False
-        session = self._ensure_recovery_session_row(entry)
-        if is_history_only(session) or session.get('cowork'):
+        existing_row = next((s for s in self._sessions if s.get('id') == sid), None)
+        provider, model = self._resolve_recovery_model(entry, existing_record=existing, existing_row=existing_row)
+        if not provider or not model:
             self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
             return False
+        session = self._ensure_recovery_session_row({**entry, 'provider': provider, 'model': model})
+        session['provider'], session['model'] = provider, model
+        if existing is not None:
+            existing.provider, existing.model = provider, model
         if foreground:
-            if existing is None and session.get('file') and self.transcripts.large(session['file']):
-                record = self._saved_pi_record(session, read_transcript=False)
-                self._activate(record)
-                self._session_preview.open_direct(sid)
-            else:
-                self.openSession(sid)
-                record = self._pool.find(sid)
+            record = self._open_recovery_foreground_record(sid, session, existing)
         else:
             record = existing or self._saved_pi_record(session, read_transcript=False)
             self._pool.touch(record, dirty=False)
         if record is None or not self._is_recoverable_record(record):
-            self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
-            return False
-        provider, model = self._resolve_recovery_model(entry, record)
-        if not provider or not model:
             self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
             return False
         record.provider, record.model = provider, model
@@ -4448,7 +4565,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         resume_prompt = build_resume_prompt(entry, prompt_committed=prompt_committed, language=self.language)
         if not self._send(resume_prompt, workflow_record=record, use_composer=False, _auto_resume=True):
             record.resume_queued_inputs.clear()
-            if queued and foreground:
+            if queued:
                 self._restore_queued(record, queued)
             self._task_recovery.clear_session(sid, session_key=record.key)
             return False
@@ -4461,7 +4578,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._auto_resume_queue.clear()
             return
         entry = self._auto_resume_queue.popleft()
-        self._resume_interrupted_entry(entry, foreground=False)
+        if self._resume_interrupted_entry(entry, foreground=False):
+            self._emit_auto_resumed_toast()
         if self._auto_resume_queue and not self._closing:
             self._auto_resume_drain_timer.start(50)
 
@@ -4483,13 +4601,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         eligible = []
         for entry in entries:
-            sid = entry['sessionId']
-            meta = self.store.data.get('sessionMeta', {}).get(sid, {})
-            existing_row = next((s for s in self._sessions if s.get('id') == sid), None)
-            if (sid in self._session_files.deleted or sid in self._session_files.pending
-                    or meta.get('archived') or meta.get('pluginSession')
-                    or (existing_row and (is_history_only(existing_row) or existing_row.get('cowork')))):
-                self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
+            ok, should_clear = self._is_recovery_entry_eligible(entry)
+            if not ok:
+                if should_clear:
+                    self._task_recovery.clear_session(entry['sessionId'], session_key=entry.get('sessionKey', ''))
                 continue
             eligible.append(entry)
         if not eligible:
@@ -4499,39 +4614,52 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self._task_recovery.clear_session(dropped['sessionId'], session_key=dropped.get('sessionKey', ''))
             eligible = eligible[:MAX_CONCURRENT_RESUMES]
 
+        user_active = bool(
+            self._view.id or self._view.busy or self._view.draft
+            or self._view.attachments or self._cowork.active
+        )
         primary, others = eligible[0], eligible[1:]
         primary_resumed = False
         if primary.get('awaitingApproval'):
             sid = primary['sessionId']
-            self._task_recovery.clear_session(sid, session_key=primary.get('sessionKey', ''))
-            self._ensure_recovery_session_row(primary)
-            self.openSession(sid)
-            if primary.get('queuedInputs') and self._view.id == sid:
-                self._restore_queued(self._view, primary['queuedInputs'])
-            message = (
-                'The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.'
-                if self.language == 'en'
-                else '上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。'
-            )
-            self.toast.emit(message)
+            existing = self._pool.find(sid)
+            if existing is None or not (existing.busy or existing.cancelled or existing.approval):
+                self._task_recovery.clear_session(sid, session_key=primary.get('sessionKey', ''))
+                if not user_active:
+                    session = self._ensure_recovery_session_row(primary)
+                    record = self._open_recovery_foreground_record(sid, session, existing)
+                    if primary.get('queuedInputs') and record is not None:
+                        self._restore_queued(record, primary['queuedInputs'])
+                    message = (
+                        'The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.'
+                        if self.language == 'en'
+                        else '上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。'
+                    )
+                    self.toast.emit(message)
+                else:
+                    if primary.get('queuedInputs') and existing is not None:
+                        self._restore_queued(existing, primary['queuedInputs'])
+                    message = (
+                        'The previous task was interrupted while waiting for tool approval. Open that conversation from the sidebar to review and continue.'
+                        if self.language == 'en'
+                        else '上次任务在等待工具确认时中断，请在侧栏打开原会话确认后继续。'
+                    )
+                    self.toast.emit(message)
         else:
-            primary_resumed = self._resume_interrupted_entry(primary, foreground=True)
+            primary_resumed = self._resume_interrupted_entry(primary, foreground=not user_active)
 
         background_to_resume = []
         for entry in others:
             if entry.get('awaitingApproval'):
                 # Never auto-approve or re-execute unapproved tools in background sessions.
-                self._task_recovery.clear_session(entry['sessionId'], session_key=entry.get('sessionKey', ''))
+                existing = self._pool.find(entry['sessionId'])
+                if existing is None or not (existing.busy or existing.cancelled or existing.approval):
+                    self._task_recovery.clear_session(entry['sessionId'], session_key=entry.get('sessionKey', ''))
                 continue
             background_to_resume.append(entry)
 
         if primary_resumed:
-            message = (
-                'Automatically resumed interrupted task'
-                if self.language == 'en'
-                else '已自动续接上次中断的任务'
-            )
-            self.toast.emit(message)
+            self._emit_auto_resumed_toast()
 
         if background_to_resume:
             self._auto_resume_queue.extend(background_to_resume)

@@ -126,6 +126,7 @@ class SessionState:
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    recovery_pending_queue: list = field(default_factory=list)
     resume_queued_inputs: list = field(default_factory=list)
     resume_inflight_queue: dict = field(default_factory=dict)
     resume_followup_after_done: list = field(default_factory=list)
