@@ -119,7 +119,7 @@ class DesktopPlugins(QObject):
         self.synchronize()
 
     def is_builtin(self, identifier):
-        return identifier in self._builtin_ids or bool(self.entries.get(identifier, {}).get('builtin'))
+        return identifier in getattr(self, '_builtin_ids', ()) or bool(self.entries.get(identifier, {}).get('builtin'))
 
     def _page_type(self, identifier):
         entry = self.entries.get(identifier, {})
@@ -129,13 +129,17 @@ class DesktopPlugins(QObject):
         return 'html' if page.endswith(('.html', '.htm')) else 'qml'
 
     def _reload_state(self, identifier):
-        return self._reload_states.setdefault(identifier, {
+        states = getattr(self, '_reload_states', None)
+        if states is None:
+            states = {}
+            self._reload_states = states
+        return states.setdefault(identifier, {
             'lastReloadAt': 0.0, 'lastReloadKind': '', 'reloadCount': 0,
             'manifestError': '', 'workerError': '', 'uiError': '',
         })
 
     def _reload_error(self, identifier):
-        state = self._reload_states.get(identifier)
+        state = getattr(self, '_reload_states', {}).get(identifier)
         if not state:
             return ''
         for key in ('manifestError', 'workerError', 'uiError'):
@@ -1101,10 +1105,12 @@ class DesktopPlugins(QObject):
             self.b.sideChat.open()
             return True
         if not self.is_builtin(identifier):
-            state = self._reload_states.get(identifier)
+            state = getattr(self, '_reload_states', {}).get(identifier)
             if state and state.get('uiError'):
                 state['uiError'] = ''
-                self._ui_revisions[identifier] = self._ui_revisions.get(identifier, 0) + 1
+                revs = getattr(self, '_ui_revisions', None)
+                if revs is not None:
+                    revs[identifier] = revs.get(identifier, 0) + 1
         if self._page==identifier and not self._error and not self._reload_error(identifier) and (native_page or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
@@ -1119,8 +1125,9 @@ class DesktopPlugins(QObject):
     def closePage(self):
         if not self._page:return
         old=self._page;self._page='';self._selection='';self._error=''
-        if self._web_server is not None:
-            self._web_server.revoke()
+        web_server = getattr(self, '_web_server', None)
+        if web_server is not None:
+            web_server.revoke()
         voice = getattr(self.b, 'voiceInput', None)
         if old == 'global-agents' and voice is not None:
             voice.cancelDestination('global')
