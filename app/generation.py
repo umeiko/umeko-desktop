@@ -23,8 +23,8 @@ from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
 from .multimodal_settings import (
-    GENERATION_APIS, MULTIMODAL_APIS, image_prompt_instructions, is_gemini_chat_provider,
-    is_openai_chat_provider, normalize, speech_options,
+    GENERATION_APIS, IRODORI_LANGUAGES, MULTIMODAL_APIS, image_prompt_instructions,
+    is_gemini_chat_provider, is_irodori_provider, is_openai_chat_provider, normalize, speech_options,
 )
 from .provider_errors import format_http_error, safe_text
 
@@ -66,16 +66,22 @@ def selection(data, kind):
     model = settings.get('model', '').strip()
     if not model:
         raise ValueError('请先配置生成模型 ID')
+    irodori = kind == 'speech' and is_irodori_provider(provider)
     reused_chat = provider.get('api') == 'openai' and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider))
-    if (provider.get('api') in MULTIMODAL_APIS or reused_chat) and not provider.get('key'):
+    if not irodori and (provider.get('api') in MULTIMODAL_APIS or reused_chat) and not provider.get('key'):
         raise ValueError('请先配置供应商 API Key')
-    if provider.get('api') in MULTIMODAL_APIS or reused_chat:
+    if irodori:
+        from .irodori_tts import normalize_irodori_config, validate_server_url
+        iro_cfg = normalize_irodori_config(provider.get('irodori'))
+        if iro_cfg['deployMode'] == 'url':
+            validate_server_url(iro_cfg['serverUrl'])
+    elif provider.get('api') in MULTIMODAL_APIS or reused_chat:
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))
     if kind == 'image' and (provider.get('api') == 'image' or reused_chat):
         from .image_providers import profile
         profile(provider, model)
-    if kind == 'speech' and provider.get('api') != 'plugin' and not settings.get('voice', '').strip():
+    if kind == 'speech' and provider.get('api') != 'plugin' and not irodori and not settings.get('voice', '').strip():
         raise ValueError('请先配置语音 voice')
     if kind == 'speech':
         settings = speech_options(provider, settings)
@@ -85,6 +91,7 @@ def selection(data, kind):
 def generation_config(data):
     """Public tool descriptions only; selections are resolved again per request."""
     result = {}
+    ui_language = ((data.get('ui') or {}).get('language') if isinstance(data, dict) else None) or 'zh'
     for kind in GENERATION_APIS:
         try:
             provider, model, settings = selection(data, kind)
@@ -94,6 +101,21 @@ def generation_config(data):
             result[kind] = {'provider': provider.get('name', ''), 'model': model}
             if kind == 'image' and (instructions := image_prompt_instructions(provider)):
                 result[kind].update(providerId=provider['id'], promptInstructions=instructions)
+            if kind == 'speech' and is_irodori_provider(provider):
+                result[kind].update(
+                    providerId=provider['id'],
+                    irodori=True,
+                    language=settings.get('language', 'zh'),
+                    expressivePromptEnabled=bool(settings.get('expressivePromptEnabled', False)),
+                )
+                if settings.get('expressivePromptEnabled') is True:
+                    from .irodori_tts import build_expressive_prompt_guide
+                    guide = build_expressive_prompt_guide(
+                        language=ui_language,
+                        extra=settings.get('expressivePromptExtra', ''),
+                    )
+                    if guide:
+                        result[kind]['promptInstructions'] = guide
             if kind == 'image' and provider.get('api') != 'plugin':
                 from .image_providers import profile
                 preset = profile(provider, model)
@@ -476,9 +498,10 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
     if len(text) > 100_000:
         raise ValueError('生成内容过长')
     fields = {'image': ('size', 'quality', 'count', 'format'),
-              'speech': ('voice', 'format', 'speed'), 'video': ('seconds', 'size')}
+              'speech': ('voice', 'format', 'speed', 'lang', 'instructions'), 'video': ('seconds', 'size')}
     options = {key: body.get(key, defaults.get(key)) for key in fields[kind]}
     options = {key: value for key, value in options.items() if value is not None and value != ''}
+    irodori = kind == 'speech' and is_irodori_provider(provider)
     seed_omitted = False
     if kind == 'image':
         if 'seed' in body:
@@ -493,11 +516,21 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
         if options.get('format', 'mp3') not in FORMATS:
             raise ValueError('不支持此音频格式')
         voice = options.get('voice', '')
-        if not isinstance(voice, str) or (provider.get('api') != 'plugin' and not voice.strip()):
+        if not isinstance(voice, str) or (provider.get('api') != 'plugin' and not irodori and not voice.strip()):
             raise ValueError('请先配置语音 voice')
         speed = options.get('speed', 1)
         if type(speed) not in (int, float) or not .25 <= speed <= 4:
             raise ValueError('语速必须在 0.25 到 4 之间')
+        if 'lang' in options:
+            if not isinstance(options['lang'], str) or options['lang'].strip().lower() not in IRODORI_LANGUAGES:
+                raise ValueError('语言覆盖必须为 zh、ja 或 auto')
+            options['lang'] = options['lang'].strip().lower()
+        if 'instructions' in options:
+            instr = options['instructions']
+            if (not isinstance(instr, str) or len(instr.strip()) > 1000
+                    or any(ord(c) < 32 and c not in '\t\r\n' for c in instr)):
+                raise ValueError('语音风格指令须为不超过 1000 字符的文本')
+            options['instructions'] = instr.strip()
     else:
         if type(poll_interval) not in (int, float) or not 0 <= poll_interval <= 60:
             raise ValueError('视频轮询间隔无效')
@@ -520,7 +553,36 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
         with network_scope(provider.get('proxy'), records):
             if cancelled.is_set():
                 raise GenerationCancelled('生成已取消')
-            if provider['api'] == 'plugin':
+            if irodori:
+                iro_service = getattr(gateway, 'irodori_tts', None)
+                if iro_service is not None:
+                    synth = iro_service.synthesize_for_generation(provider, model, text, options, cancelled=cancelled)
+                else:
+                    from .irodori_tts import (
+                        IrodoriTtsClient, IrodoriVoiceStore, normalize_irodori_config,
+                    )
+                    iro_cfg = normalize_irodori_config(provider.get('irodori'))
+                    if iro_cfg['deployMode'] != 'url':
+                        raise ValueError('Irodori-TTS 本地托管服务尚未初始化')
+                    store_dir = getattr(gateway.store, 'directory', None)
+                    voice_id = options.get('voice', '')
+                    voice_entry = (IrodoriVoiceStore(store_dir, provider['id']).get(voice_id)
+                                   if store_dir and voice_id else None)
+                    synth = IrodoriTtsClient().synthesize(
+                        iro_cfg['serverUrl'],
+                        text,
+                        lang=options.get('lang') or defaults.get('language', 'zh'),
+                        model_id=model,
+                        voice=voice_id,
+                        voice_entry=voice_entry,
+                        instructions=options.get('instructions', ''),
+                        steps=defaults.get('steps'),
+                        speed=options.get('speed', 1.0),
+                        response_format=options.get('format', 'wav'),
+                        cancelled=cancelled,
+                    )
+                items = [_media(synth['data'], 'speech', synth['format'], synth['contentType'])]
+            elif provider['api'] == 'plugin':
                 if gateway.plugins is None:
                     raise ProviderError('供应商插件不可用')
                 if kind == 'video':
@@ -553,6 +615,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                             payload['output_format'] = options['format']
                 elif kind == 'speech':
                     payload.update(input=text, voice=options['voice'], response_format=options.get('format', 'mp3'), speed=options.get('speed', 1))
+                    if options.get('instructions'):
+                        payload['instructions'] = options['instructions']
                 else:
                     payload.update(prompt=text, **options)
                 saved = (gateway.store.data.get('multimodal') or {}).get(kind) or {}

@@ -20,6 +20,10 @@ SectionCard {
     }
 
     function editProvider(account) {
+        if (account.presetId === "irodori-tts" || account.localCapability === "speech-irodori") {
+            backend.toast(I18n.t("请在上方 Irodori-TTS 面板中配置本地目录、服务地址与自定义音色。"))
+            return
+        }
         if (account.reusedFromChat) {
             backend.toast(I18n.t("该账号复用对话供应商的 API Key，请在「模型与供应商」中管理。"))
             return

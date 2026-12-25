@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from . import qwen_bangdream as bangdream
 from .multimodal_settings import QWEN_TTS, QWEN_VOICES
 
-CLONE_ASSETS = {'speech-output': 'sovits-clone', 'speech-qwen3': 'qwen3-tts-base'}
+CLONE_ASSETS = {'speech-irodori': 'irodori-tts-engine', 'speech-output': 'sovits-clone', 'speech-qwen3': 'qwen3-tts-base'}
 QWEN_VOICE_PREFIX = 'qwen3-tts-voice-'
 QWEN_DEFAULT_VOICE = 'yanami-anna'
 QWEN_DEFAULT_ASSET = QWEN_VOICE_PREFIX + QWEN_DEFAULT_VOICE

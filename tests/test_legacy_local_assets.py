@@ -111,25 +111,28 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
             host._models_busy = lambda: False
             manager = LocalCapabilities(host)
-            manager._deployment = Mock()
-            manager._deployment.uninstall.return_value = {'capability': 'speech-input'}
-            manager._catalog_snapshot = lambda root: None
-            manager._pending = ('local-capabilities:download', 'speech-output', 'download')
-            manager._download_active = 'speech-output'
-            manager.perform('uninstallProvider', 'speech-input')
-            self.assertEqual(manager.downloads['removing'], ['speech-input'])
-            manager._deployment.uninstall.assert_not_called()
-            manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
-            manager._start_next_download()
-            app.processEvents()
-            manager._deployment.uninstall.assert_called_once_with('speech-input')
-            self.assertFalse(manager.busy)
-            reopened = LocalCapabilities(host)
-            reopened.start_automatic_assets()
-            self.assertEqual(reopened._startup_speech, ['speech-output'])
-            reopened._set_startup_asset('speech-input', True)
-            self.assertFalse(LocalCapabilities(host)._disabled_startup)
-            host._closing = True
+            try:
+                manager._deployment = Mock()
+                manager._deployment.uninstall.return_value = {'capability': 'speech-input'}
+                manager._catalog_snapshot = lambda root: None
+                manager._pending = ('local-capabilities:download', 'speech-output', 'download')
+                manager._download_active = 'speech-output'
+                manager.perform('uninstallProvider', 'speech-input')
+                self.assertEqual(manager.downloads['removing'], ['speech-input'])
+                manager._deployment.uninstall.assert_not_called()
+                manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
+                manager._start_next_download()
+                app.processEvents()
+                manager._deployment.uninstall.assert_called_once_with('speech-input')
+                self.assertFalse(manager.busy)
+                reopened = LocalCapabilities(host)
+                reopened._catalog_snapshot = lambda root: None
+                reopened.start_automatic_assets()
+                self.assertEqual(reopened._startup_speech, [])
+                reopened._set_startup_asset('speech-input', True)
+                self.assertFalse(LocalCapabilities(host)._disabled_startup)
+            finally:
+                host._closing = True
 
     def test_move_waits_for_download_and_idle_then_updates_catalog_and_reclaims_space(self):
         app = QCoreApplication.instance() or QCoreApplication([])
@@ -254,26 +257,25 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             deployment.finish.return_value = {}
             try:
                 manager.start_automatic_assets()
-                for capability in ('speech-input', 'speech-output'):
-                    manager._advance_startup_assets()
-                    app.processEvents()
-                    self.assertIn(capability, manager.downloads['waiting'])
+                manager._advance_startup_assets()
+                app.processEvents()
+                self.assertIn('speech-input', manager.downloads['waiting'])
+                self.assertNotIn('speech-output', manager.downloads['waiting'])
                 deployment.begin.assert_not_called()
                 self.assertFalse(manager.busy)
 
-                for capability in ('speech-input', 'speech-output'):
-                    details = {'capability': capability}
-                    record.busy = False
-                    manager._advance_startup_assets()
-                    deployment.begin.assert_called_with(details, automatic=True)
-                    record.busy = True
-                    manager._provider_finished(capability, {})
-                    manager._advance_startup_assets()
-                    self.assertIn(capability, manager.downloads['waiting'])
-                    self.assertFalse(manager.busy)
-                    record.busy = False
-                    manager._advance_startup_assets()
-                    deployment.finish.assert_called_with(capability, details, automatic=True)
+                details = {'capability': 'speech-input'}
+                record.busy = False
+                manager._advance_startup_assets()
+                deployment.begin.assert_called_with(details, automatic=True)
+                record.busy = True
+                manager._provider_finished('speech-input', {})
+                manager._advance_startup_assets()
+                self.assertIn('speech-input', manager.downloads['waiting'])
+                self.assertFalse(manager.busy)
+                record.busy = False
+                manager._advance_startup_assets()
+                deployment.finish.assert_called_with('speech-input', details, automatic=True)
                 self.assertFalse(manager.downloads['waiting'])
                 self.assertFalse(manager.downloads['failed'])
             finally:
@@ -563,7 +565,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                              {identifier: paths for identifier, paths in expected.items()
                               if not identifier.startswith('image-q8-')})
             self.assertEqual({row['id']: row['state'] for row in manager.providerRows}, {
-                'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
+                'speech-irodori': 'missing', 'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
             })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])

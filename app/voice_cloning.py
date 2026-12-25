@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, Qt
 
 from umeko_provider_sdk import request_scope
 
-from .multimodal_settings import QWEN_BASE, provider_models, speech_voices
+from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_LANGUAGES, QWEN_BASE, provider_models, speech_voices
 from .voice_input import _QtMicCapture, pcm16_rms, wav_bytes_from_pcm16, convert_audio_to_pcm16_16k
 from .voice_models import CLONE_ASSETS, qwen_engine, voices_dir
 
@@ -81,6 +81,8 @@ class VoiceCloning(QObject):
 
     @property
     def limit(self):
+        if self._cap == IRODORI_CAPABILITY:
+            return 30
         return 15 if self._cap == 'speech-qwen3' else 10
 
     @Slot(str)
@@ -237,6 +239,9 @@ class VoiceCloning(QObject):
     def generate(self, name, language, transcript, consent):
         if self._job or not self._source or self._draft:
             return
+        if self._cap == IRODORI_CAPABILITY:
+            self._generate_irodori(name, language, consent)
+            return
         try:
             name, transcript = name.strip(), transcript.strip()
             if not consent or not 1 <= len(name) <= 40 or len(transcript) > 500:
@@ -289,6 +294,89 @@ class VoiceCloning(QObject):
 
         threading.Thread(target=run, daemon=True, name='voice-clone').start()
 
+    def _generate_irodori(self, name, language, consent):
+        try:
+            name = name.strip()
+            if not consent or not 1 <= len(name) <= 60:
+                raise ValueError('请确认音色授权并填写 1–60 字的音色名称')
+            lang = language if language in IRODORI_LANGUAGES else 'zh'
+            iro = getattr(self.b, 'irodoriTts', None)
+            if iro is None:
+                raise ValueError('Irodori-TTS 服务不可用')
+            wav_src = Path(QUrl(self._source).toLocalFile())
+            if not wav_src.is_file():
+                raise ValueError('请先录制或选择 3–30 秒参考 WAV 音频')
+        except Exception as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return
+        self._error = ''
+        token = self._job = threading.Event()
+        temp = self._temp
+        self.changed.emit()
+
+        def run():
+            draft = dict(name=name, language=lang, irodori=True, wav_src=wav_src, pack=Path(temp.name) / '_unused')
+            try:
+                # Pack to portable .irospk if local binary + codec are configured; otherwise keep validated WAV.
+                discovered = iro._discovered()
+                pack_file = Path(temp.name) / ('iro_' + secrets.token_hex(6) + '.irospk')
+                if discovered.get('binary') and discovered.get('codec'):
+                    from .windows_job import run_managed
+                    cmd = [
+                        discovered['binary'], 'pack-speaker',
+                        '--codec', discovered['codec'],
+                        '--ref-wav', str(wav_src),
+                        '--name', name,
+                        '--max-ref-seconds', '30.0',
+                        '-o', str(pack_file),
+                    ]
+                    proc = run_managed(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    if proc.returncode != 0 or not pack_file.is_file() or not pack_file.stat().st_size:
+                        err = (proc.stderr or proc.stdout or b'').decode('utf-8', 'replace')[-250:]
+                        raise ValueError('Irodori 音色打包失败：' + err)
+                    draft['pack'] = pack_file
+                    draft['packed'] = True
+                else:
+                    draft['pack'] = wav_src
+                    draft['packed'] = False
+                # Best-effort preview synthesis when Irodori server/binary is ready; otherwise preview uses sample.
+                preview_url = QUrl.fromLocalFile(str(wav_src)).toString()
+                if iro.is_ready() and not token.is_set():
+                    try:
+                        iro_cfg = iro._iro_cfg()
+                        speech_cfg = iro._speech_cfg()
+                        base_url = iro._resolve_base_url(iro_cfg, speech_cfg, cancelled=token)
+                        sample_text = 'こんにちは、よろしくね。' if lang == 'ja' else '你好，很高兴认识你。'
+                        entry = {
+                            'mode': 'irospk' if draft['packed'] else 'wav',
+                            'filePath': str(draft['pack']),
+                            'name': name,
+                        }
+                        res = iro.client.synthesize(
+                            base_url, sample_text, lang=lang,
+                            model_id=speech_cfg.get('model') or 'irodori-v5-zh-mf',
+                            voice_entry=entry, steps=speech_cfg.get('steps'),
+                            response_format='wav', cancelled=token,
+                        )
+                        preview_file = Path(temp.name) / (pack_file.stem + '_preview.wav')
+                        preview_file.write_bytes(res['data'])
+                        preview_url = QUrl.fromLocalFile(str(preview_file)).toString()
+                    except Exception:
+                        pass
+                draft['preview'] = preview_url
+                error = ''
+            except Exception as exc:
+                error = str(exc)[:400] or '生成试听失败'
+            if token.is_set() or error:
+                if draft.get('packed') and draft['pack'].exists():
+                    draft['pack'].unlink(missing_ok=True)
+            if not token.is_set():
+                self.finished.emit(token, draft, error)
+
+        threading.Thread(target=run, daemon=True, name='voice-clone-irodori').start()
+
     @Slot(object, object, str)
     def _complete(self, token, draft, error):
         if token is not self._job:
@@ -306,6 +394,34 @@ class VoiceCloning(QObject):
         draft = self._draft
         if not draft:
             return False
+        if draft.get('irodori'):
+            try:
+                iro = getattr(self.b, 'irodoriTts', None)
+                if iro is None or self.b._models_busy():
+                    raise ValueError('请等待当前任务结束后保存音色')
+                if draft.get('packed'):
+                    iro.add_voice_dict({
+                        'mode': 'irospk',
+                        'name': draft['name'],
+                        'path': str(draft['pack']),
+                        'language': draft.get('language', 'zh'),
+                        'setDefault': True,
+                    })
+                else:
+                    iro.add_voice_dict({
+                        'mode': 'wav',
+                        'name': draft['name'],
+                        'path': str(draft['wav_src']),
+                        'language': draft.get('language', 'zh'),
+                        'setDefault': True,
+                    })
+                self._draft = None
+                self.close()
+                return True
+            except Exception as exc:
+                self._error = str(exc)
+                self.changed.emit()
+                return False
         try:
             account = self.b.localCapabilities._deployment.account(self._cap)
             identifier, model = draft['identifier'], draft['model']

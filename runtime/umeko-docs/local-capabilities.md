@@ -19,7 +19,7 @@
 - 「删除」或「卸载供应商」按钮变灰时，按钮下方会说明原因。其他包下载期间可以提交删除或卸载，管理器依次执行，并在执行前检查任务占用。
 - 「运行中」表示正在使用供应商，「已加载」表示供应商实例仍在内存中。点「停止能力占用」并确认后，Umeko 会停止该账号的调用并释放资源，保留账号、配置和已下载的文件。下一次调用时自动加载。运行中的调用可能丢失未完成的结果。
 - Haidass ASR、Umeko Local TTS 和 Haidass 生图可在各自的详情页安装供应商。安装会准备必需组件、配置本地账号、刷新模型并选中该功能。卸载移除本地能力管理配置的账号，共用同一插件的其他账号可继续使用。已下载的资产可复用。
-- Umeko Desktop 启动后会在后台准备当前平台支持的 Haidass ASR 和 Umeko Local TTS。资产齐备且任务空闲时会部署供应商。没有选定供应商的语音功能会自动启用本地供应商，已选择的供应商和开关设置会保留。
+- Umeko Desktop 启动后会在后台准备当前平台支持的 Haidass ASR（`speech-input`）。旧版 GPT-SoVITS（`speech-output`）不再随首次启动自动下载；本地语音合成推荐使用 **Irodori-TTS v5**（`speech-irodori`）。资产齐备且任务空闲时会部署供应商。没有选定供应商的语音功能会自动启用本地供应商，已选择的供应商和开关设置会保留。
 - 手动卸载语音供应商或删除其必需组件后，Umeko 会暂停该能力的启动自动部署，直到你再次安装或启用对应供应商。
 - [远程工作区](remote-environments.md)开启时，桌面端会在后台逐个下载并校验不同目标服务器的引擎（`remote-engine`）。已就绪或手动删除的组件会跳过。下载失败可在引擎详情重试，或等下次启动时自动重试。
 - Umeko Local TTS 默认准备女声旁白。其他音色按需下载，点击「部署」后可在供应商里选用。已有可用音色时会保留当前选择。
@@ -59,7 +59,7 @@
 | `localCapabilities.download` | `id` 可用资产或能力 ID。按能力准备当前平台所需的资产 |
 | `localCapabilities.import` | 传入资产 `id` 和官方原始文件在桌面设备上的绝对 `path` |
 | `localCapabilities.verify` | 传入已安装资产的 `id`，重新计算文件校验值 |
-| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`speech-qwen3`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
+| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-irodori`、`speech-input`、`speech-output`、`speech-qwen3`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
 | `localCapabilities.uninstallProvider` | 传入供应商能力 `id`，卸载管理器配置的账号 |
 | `localCapabilities.deploy` | 传入权重资产 `id`，例如 `tts-narrator-male`，部署并登记到对应供应商 |
 | `localCapabilities.setRoot` | `path` 为用户指定的本机绝对目录，空字符串恢复默认目录 |
@@ -74,10 +74,11 @@
 | `presentation-video` | `hyperframes` 渲染器和 `ffmpeg` 视频工具（含 ffprobe）。可按资产 ID 单独准备。学习助手的 `study_install_skill` 返回 HyperFrames 的 CLI、Skill 和缓存路径 |
 | `html-preview` | Linux x64 的可选 Qt WebEngine，安装后重启 Umeko |
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
+| `speech-irodori` | **推荐本地语音合成引擎（Irodori-TTS v5）**：支持本机托管 `iro serve`（导入本地 `iro` 可执行文件与模型目录）或直连已有 `iro serve` 服务地址，详见 [多模态工具](generation-providers.md) 与 `irodoriTts.*` |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
-| `speech-output` | 安装 Umeko Local TTS（GPT-SoVITS）和共享权重，再按用户选择准备音色。`sovits-clone` 是可选的克隆编码器 |
+| `speech-output` | 历史引擎 Umeko Local TTS（GPT-SoVITS），已停用首次启动自动下载，保留向后兼容 |
 | `tts-yanami-anna` | 在 Umeko Local TTS 的「可选音色」中下载八奈见杏菜（约 264 MB）并部署。音色 ID 为 `yanami_anna`，使用 GPT-SoVITS 共享组件，无需安装 Qwen3-TTS |
-| `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（`yanami-anna`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna`，约 921 MB。保留已有的音色选择和语音转写配置 |
+| `speech-qwen3` | 历史引擎 Haidass Qwen3-TTS，已退出推荐列表，保留已有配置向后兼容 |
 | `qwen3-tts-voice-fujian-xiaoge` | 可选音色「福建小哥」（`fujian-xiaoge`），与八奈见杏菜共用 `qwen3-tts-0.6b-base` 模型和编解码器 |
 | `qwen3-tts-custom` | 可选的 0.6B CustomVoice Q4_K_M 主模型（约 605 MB）。部署后可在 `qwen3-tts-0.6b-customvoice` 中选择 Vivian 等九种官方音色 |
 | `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |

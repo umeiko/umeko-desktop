@@ -19,6 +19,7 @@ from .quotemem_updates import CHECK_FAILED, SERVICE, QuoteMemUpdates
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
+from .multimodal_settings import IRODORI_CAPABILITY, is_irodori_provider
 from .voice_models import QWEN_DEFAULT_ASSET
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
@@ -355,12 +356,20 @@ class LocalCapabilities(QObject):
     def _managed_accounts(self):
         accounts = {}
         for row in self.b.store.data['providers']:
+            if is_irodori_provider(row):
+                accounts.setdefault(IRODORI_CAPABILITY, row['id'])
+                continue
             capability = row.get('localCapability')
             if capability in PROVIDERS and row.get('pluginId') == PROVIDERS[capability].plugin:
                 accounts.setdefault(capability, row['id'])
         return accounts
 
     def _activity(self, identifier):
+        iro = getattr(self.b, 'irodoriTts', None)
+        if iro is not None:
+            acct = iro.account()
+            if acct and acct['id'] == identifier:
+                return iro.activity
         if self.b.voiceInput.active_provider == identifier:
             return 'running'
         return self.b.providerPlugins.local_activity(identifier)
@@ -375,6 +384,11 @@ class LocalCapabilities(QObject):
                 'modelsBusy': self.b._models_busy()}
 
     def _interrupt(self, identifiers):
+        iro = getattr(self.b, 'irodoriTts', None)
+        if iro is not None:
+            acct = iro.account()
+            if acct and acct['id'] in identifiers:
+                iro.stopServer()
         if self.b.voiceInput.active_provider in identifiers:
             self.b.voiceInput.cancel()
         self.b.providerPlugins.interrupt_local(identifiers)
@@ -399,7 +413,68 @@ class LocalCapabilities(QObject):
     def tts_directory(self, voice):
         return self._request(self._root, 'tts-view', id=voice)['models']
 
+    def _irodori_runtime_rows(self):
+        iro = getattr(self.b, 'irodoriTts', None)
+        if iro is None:
+            return {}
+        snap = iro.snapshot()
+        discovered = snap.get('discovered') or {}
+        url_mode = snap.get('deployMode') == 'url'
+        engine_ready = snap.get('ready', False) if url_mode else bool(discovered.get('binary'))
+        has_ckpt = bool(discovered.get('zhMf') or discovered.get('zhRf') or discovered.get('jaMf') or discovered.get('jaRf'))
+        weights_ready = snap.get('ready', False) if url_mode else bool(has_ckpt and discovered.get('codec') and discovered.get('tokenizer'))
+        engine_paths = {'serverUrl': snap['configuredServerUrl']} if url_mode else (
+            {'engine': discovered['binary']} if discovered.get('binary') else {})
+        weight_paths = {'serverUrl': snap['configuredServerUrl']} if url_mode else {
+            k: v for k, v in discovered.items() if k != 'binary' and isinstance(v, str) and v
+        }
+        return {
+            'irodori-tts-engine': {
+                'id': 'irodori-tts-engine',
+                'capability': IRODORI_CAPABILITY,
+                'kind': 'engines',
+                'version': '5.0.0',
+                'names': ['Irodori-TTS 引擎（推荐 · 纯 Rust）', 'Irodori-TTS engine (Recommended · Pure Rust)'],
+                'state': 'installed' if engine_ready else 'missing',
+                'paths': engine_paths,
+                'recommended': True,
+                'removable': False,
+            },
+            'irodori-tts-weights': {
+                'id': 'irodori-tts-weights',
+                'capability': IRODORI_CAPABILITY,
+                'kind': 'weights',
+                'version': '5.0.0',
+                'names': ['Irodori-TTS v5 模型与解码器（中文 / 日文）', 'Irodori-TTS v5 weights & decoder (ZH / JA)'],
+                'state': 'installed' if weights_ready else 'missing',
+                'paths': weight_paths,
+                'recommended': True,
+                'removable': False,
+            },
+        }
+
+    def refresh_irodori_rows(self):
+        if not self._rows:
+            return
+        iro_rows = self._irodori_runtime_rows()
+        if not iro_rows:
+            return
+        updated = dict(self._rows)
+        updated.update(iro_rows)
+        if updated != self._rows:
+            self._rows = updated
+            self.assetsChanged.emit()
+            self.changed.emit()
+
     def snapshot(self, selector=''):
+        if selector == IRODORI_CAPABILITY or (selector and selector.startswith('irodori-tts-')):
+            iro_rows = self._irodori_runtime_rows()
+            rows = [row for row in iro_rows.values() if selector in (row['capability'], row['id'])]
+            providers = [row for row in self._deployment.provider_rows({**self._rows, **iro_rows}) if row['id'] == IRODORI_CAPABILITY]
+            iro = getattr(self.b, 'irodoriTts', None)
+            return {'root': self.root, 'platform': self._platform, 'assets': rows, 'providers': providers,
+                    'busy': self.busy, 'activeAsset': self.activeAsset, 'error': self.error,
+                    **({'irodori': iro.snapshot()} if iro is not None else {})}
         rows = self.rows
         providers = self.providerRows
         if selector:
@@ -801,7 +876,13 @@ class LocalCapabilities(QObject):
                     raise ValueError('本地能力正在使用，请等待当前调用结束')
                 self._cancel_startup_speech(capability)
                 return self._start(identifier, lambda root: {'uninstall': capability}, operation=operation,
-                                   pause=(account,) if account else ())
+                                   pause=(account,) if account and capability != IRODORI_CAPABILITY else ())
+            if capability == IRODORI_CAPABILITY:
+                iro = getattr(self.b, 'irodoriTts', None)
+                if iro is None:
+                    raise ValueError('Irodori-TTS 服务不可用')
+                iro.configure_dict({'activate': True, 'toolEnabled': True})
+                return self._start(identifier, lambda root: {'irodoriActivated': True}, operation=operation)
             provider = next((row for row in self.providerRows if row['id'] == capability), {})
             if not provider.get('available'):
                 raise ValueError('当前平台没有可安装的本地供应商')
@@ -1227,6 +1308,10 @@ class LocalCapabilities(QObject):
             raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
         platform = snapshot['platform']
         rows = {row['id']: row for row in snapshot['assets']}
+        iro_rows = self._irodori_runtime_rows()
+        if iro_rows:
+            for key, value in iro_rows.items():
+                rows.setdefault(key, value)
         if root == self._root:
             for identifier, row in rows.items():
                 if paths := self._rows.get(identifier, {}).get('legacyPaths'):

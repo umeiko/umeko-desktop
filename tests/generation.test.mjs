@@ -355,3 +355,43 @@ test('gateway errors remain tool errors and malformed media never creates files'
   await assert.rejects(malformed.run('image_gen',{prompt:'test'}),/unsupported/);
   assert.deepEqual(await readdir(malformed.cwd),[]);
 });
+
+test('voice_gen expressive prosody mode injects tags only when enabled and forwards lang and instructions', async t => {
+  // 1. Expressive mode OFF (default): zero expressive prompt guidelines, single-shot direct synthesis
+  const off = await fixture(t, {
+    generation: {speech: {provider: 'Irodori-TTS', providerId: 'local-irodori-tts', model: 'irodori-v5-zh-mf', irodori: true, expressivePromptEnabled: false}},
+    mode: 'auto',
+  });
+  const offTool = off.tools.find(tool => tool.name === 'voice_gen');
+  assert.ok(!offTool.promptGuidelines.some(line => line.includes('expressive prosody')));
+  await off.run('voice_gen', {text: '你好世界', lang: 'zh', instructions: '平静清晰'});
+  assert.equal(off.requests.length, 1);
+  assert.equal(off.requests[0].body.lang, 'zh');
+  assert.equal(off.requests[0].body.instructions, '平静清晰');
+
+  // 2. Expressive mode ON: promptInstructions guide precedes first synthesis, no approval on empty read, then synthesizes
+  const guideText = 'Use <whisper>...</whisper>, <emphasis>...</emphasis>, [笑い], [ため息] sparingly with instructions.';
+  const on = await fixture(t, {
+    generation: {speech: {
+      provider: 'Irodori-TTS', providerId: 'local-irodori-tts', model: 'irodori-v5-zh-mf',
+      irodori: true, expressivePromptEnabled: true, promptInstructions: guideText,
+    }},
+    mode: 'ask',
+  });
+  const onTool = on.tools.find(tool => tool.name === 'voice_gen');
+  assert.ok(onTool.promptGuidelines.some(line => line.includes('expressive prosody')));
+  const branch = [];
+  const context = {...on.ctx, sessionManager: {getBranch: () => branch}};
+  const guide = await on.run('voice_gen', {}, {context, id: 'read-speech-guide'});
+  assert.ok(guide.content[0].text.startsWith(guideText));
+  assert.equal(on.confirmations.length, 0);
+  assert.equal(on.requests.length, 0);
+  branch.push({type: 'message', message: {role: 'toolResult', toolName: 'voice_gen', ...guide}});
+
+  await on.run('voice_gen', {text: '[笑い] <emphasis>太好了</emphasis>！', lang: 'zh', instructions: '轻快喜悦'}, {context, id: 'synth-1'});
+  assert.equal(on.confirmations.length, 1);
+  assert.equal(on.requests.length, 1);
+  assert.equal(on.requests[0].body.text, '[笑い] <emphasis>太好了</emphasis>！');
+  assert.equal(on.requests[0].body.lang, 'zh');
+  assert.equal(on.requests[0].body.instructions, '轻快喜悦');
+});

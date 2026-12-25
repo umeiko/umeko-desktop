@@ -221,6 +221,7 @@ smokes=(
   tests/composer_running_ui_smoke.py
   tests/quotemem_settings_ui_smoke.py
   tests/local_capabilities_ui_smoke.py
+  tests/irodori_tts_ui_smoke.py
   tests/database_ui_offscreen.py
   tests/database_materials_offscreen.py
   tests/database_chips_offscreen.py

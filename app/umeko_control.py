@@ -414,6 +414,7 @@ class UmekoControl(QObject):
             if args: raise ValueError('generation.get takes no arguments')
             from .generation import generation_config
             voice_input = b.voiceInput
+            irodori = getattr(b, 'irodoriTts', None)
             return {
                 'config': b.multimodalPreferences,
                 'providers': [{key: value for key, value in row.items() if key != 'baseUrl'}
@@ -422,6 +423,7 @@ class UmekoControl(QObject):
                 'correctionModels': b.transcriptionCorrectionModels,
                 'voiceInput': {'configured': voice_input.configured, 'enabled': voice_input.enabled,
                                'microphones': voice_input.audioInputDevices},
+                **({'irodori': redacted(irodori.snapshot())} if irodori is not None else {}),
             }
         if operation == 'generation.speechVoice':
             if set(args) != {'config'}:
@@ -512,6 +514,29 @@ class UmekoControl(QObject):
                 raise
             finally:
                 self._dispatching = previous
+        if spec.get('target') == 'irodori':
+            service = getattr(b, 'irodoriTts', None)
+            if service is None:
+                raise ValueError('Irodori-TTS service is unavailable')
+            action = operation.split('.', 1)[1]
+            if action == 'status':
+                return {'irodori': redacted(service.snapshot())}
+            if action == 'voices':
+                snap = service.snapshot()
+                return {'defaultVoice': snap['voice'], 'voices': redacted(snap['voices'])}
+            if spec.get('idle') and self._blocked(spec, args, caller):
+                if queue:
+                    return self._queue(operation, args, caller)
+                raise ValueError('请等待当前任务结束后修改语音配置')
+            if action == 'configure':
+                return {'status': 'applied', 'irodori': redacted(service.configure_dict(values[0]))}
+            if action == 'addVoice':
+                return {'status': 'applied', **redacted(service.add_voice_dict(values[0]))}
+            if action == 'deleteVoice':
+                return {'status': 'applied', **redacted(service.delete_voice(values[0]))}
+            if action == 'test':
+                return redacted(service.run_test(values[0]))
+            raise ValueError('Unknown Irodori-TTS operation: ' + operation)
         if spec.get('target') == 'local-capabilities':
             manager = b.localCapabilities
             action = operation.split('.', 1)[1]

@@ -15,9 +15,9 @@ from umeko_provider_sdk import request_scope
 
 from .pet_voice import _build_envelope
 from .local_generation_assets import TTS
-from .multimodal_settings import QWEN_TTS
+from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_TTS, QWEN_TTS, is_irodori_provider
 
-LOCAL_SPEECH = {('speech-output', TTS), ('speech-qwen3', QWEN_TTS)}
+LOCAL_SPEECH = {('speech-output', TTS), ('speech-qwen3', QWEN_TTS), (IRODORI_CAPABILITY, IRODORI_TTS)}
 QWEN_SAMPLES = {
     'chinese': '你好，今天过得怎么样？', 'english': 'Hi, how is your day going?',
     'japanese': 'こんにちは、今日はどうだった？', 'korean': '안녕하세요, 오늘 하루 어땠어요?',
@@ -183,7 +183,7 @@ class SpeechPlugins:
                     if not items or not isinstance(items[0], dict):
                         raise ValueError('语音供应商没有返回音频')
                     return audio_info(items[0].get('data'), str(items[0].get('extension') or 'wav'))
-                # OpenAI-compatible / third-party HTTP speech API provider via unified generation pipeline.
+                # Irodori-TTS or OpenAI-compatible / third-party HTTP speech API provider via unified generation pipeline.
                 from .generation import generate as run_generation
                 saved_fmt = str(speech.get('format') or 'mp3').strip() or 'mp3'
                 body = {
@@ -193,10 +193,15 @@ class SpeechPlugins:
                     'speed': speech.get('speed', 1.0),
                     'format': 'wav',
                 }
+                if is_irodori_provider(provider):
+                    if options.get('lang') in ('zh', 'ja', 'auto'):
+                        body['lang'] = options['lang']
+                    if options.get('instructions') or options.get('instruct'):
+                        body['instructions'] = str(options.get('instructions') or options.get('instruct'))
                 try:
                     result = run_generation(self.b.gateway, body)
                 except ValueError:
-                    if saved_fmt == 'wav':
+                    if saved_fmt == 'wav' or is_irodori_provider(provider):
                         raise
                     body['format'] = saved_fmt
                     result = run_generation(self.b.gateway, body)

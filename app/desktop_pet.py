@@ -33,7 +33,7 @@ from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
 from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, QWEN_SAMPLES, is_speech_provider, _sniff_audio_ext
-from .multimodal_settings import QWEN_TTS, provider_models, speech_voices
+from .multimodal_settings import IRODORI_CAPABILITY, QWEN_TTS, is_irodori_provider, provider_models, speech_voices
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
@@ -1366,6 +1366,16 @@ class DesktopPet(QObject):
                 add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''),
                           'qwen3-tts-0.6b-base', installed=base_ready,
                           asset_id='' if base_ready else 'qwen3-tts-base')
+        elif capability == IRODORI_CAPABILITY or is_irodori_provider(provider):
+            all_voices = speech_voices(provider)
+            target_models = [current_model] if current_model else list(all_voices)
+            for m in target_models:
+                for row in all_voices.get(m, []):
+                    add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''), m, installed=True)
+            if current_voice:
+                add_voice(current_voice, current_voice, current_voice, current_model, installed=True)
+            if not voices:
+                add_voice('default', 'Default voice', '默认音色', current_model, installed=True)
         else:
             # Any third-party speech Provider plugin or OpenAI-compatible speech API provider.
             all_voices = speech_voices(provider)
@@ -1379,6 +1389,7 @@ class DesktopPet(QObject):
         voices = [v for v in voices if v['installed']]
         return {
             'ready': active_selected and bool(voices),
+            'irodori': is_irodori_provider(provider) and active_selected,
             'qwen3': provider.get('pluginId') == QWEN_TTS and provider.get('api') == 'plugin' and active_selected,
             'configured': bool(provider),
             'capability': capability,

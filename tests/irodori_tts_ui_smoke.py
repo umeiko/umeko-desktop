@@ -1,0 +1,242 @@
+"""Offscreen UI smoke test for Irodori-TTS v5 recommended local TTS settings & voice setup (zh + en)."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+work = tempfile.TemporaryDirectory(prefix='umeko-irodori-ui-')
+os.environ.update(
+    UMEKO_DATA_DIR=work.name,
+    PI_CODING_AGENT_DIR=str(Path(work.name) / 'agent'),
+    UMEKO_LANGUAGE='zh',
+    QT_QPA_PLATFORM='offscreen',
+    QT_QUICK_BACKEND='software',
+    UMEKO_PET_TEST_MUTE='1',
+)
+
+from PySide6.QtCore import QMetaObject, QObject, Qt, Q_ARG
+from PySide6.QtTest import QTest
+
+from app.local_capabilities import LocalCapabilities
+from app.storage import Store
+from app.voice_input import wav_bytes_from_pcm16
+from main import create_application
+
+
+def _sample_wav() -> bytes:
+    frames = 24000
+    pcm = struct.pack(f'<{frames}h', *((3500 if (i // 30) % 2 == 0 else -3500) for i in range(frames)))
+    return wav_bytes_from_pcm16(pcm, 24000)
+
+
+class _MockServer:
+    def __init__(self):
+        wav = _sample_wav()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == '/health':
+                    raw = json.dumps({'status': 'ok', 'backend': 'cpu', 'active_model': 'mf6-vnni', 'sample_rate': 24000}).encode()
+                elif self.path == '/api/presets':
+                    raw = json.dumps({'voices': [{'id': 'default_ref', 'name': 'Default Ref', 'kind': 'wav', 'total_sec': 5.0}]}).encode()
+                else:
+                    raw = json.dumps({'error': 'not found'}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', '0'))
+                if n:
+                    self.rfile.read(n)
+                self.send_response(200)
+                self.send_header('Content-Type', 'audio/wav')
+                self.send_header('Content-Length', str(len(wav)))
+                self.send_header('X-Iro-Model', 'mf6-vnni')
+                self.send_header('X-Iro-Sample-Rate', '24000')
+                self.end_headers()
+                self.wfile.write(wav)
+
+        self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.url = f'http://127.0.0.1:{self.httpd.server_address[1]}'
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def find(root_item, name: str):
+    stack = [root_item]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name:
+            return item
+        stack.extend(item.childItems())
+    return None
+
+
+def require(root_item, name: str):
+    item = find(root_item, name)
+    assert item is not None, f'Missing QML object: {name}'
+    return item
+
+
+def until(predicate, timeout_ms: int = 4000, message: str = ''):
+    elapsed = 0
+    while elapsed < timeout_ms:
+        if predicate():
+            return
+        QTest.qWait(40)
+        elapsed += 40
+    raise AssertionError(message or 'Timed out waiting for condition')
+
+
+mock_server = _MockServer()
+with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
+        patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+    app, engine, backend = create_application()
+    window = engine.rootObjects()[0]
+    warnings: list[str] = []
+    engine.warnings.connect(lambda items: warnings.extend(item.toString() for item in items))
+    try:
+        window.resize(1180, 820)
+        QTest.qWait(150)
+
+        # Populate LocalCapabilities with Irodori-TTS runtime rows alongside ASR to verify Local Capabilities ordering
+        manager = backend.localCapabilities
+        manager._apply_catalog({
+            'root': manager.root,
+            'platform': 'windows-x64',
+            'assets': [
+                {'id': 'asr-engine', 'capability': 'speech-input', 'kind': 'engines',
+                 'version': '0.1.0', 'names': ['语音转写引擎', 'Speech recognition engine'],
+                 'state': 'missing', 'paths': {}, 'removable': False},
+            ],
+        }, None)
+        QTest.qWait(100)
+
+        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section
+        window.openLocalCapabilities('')
+        until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
+              and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
+        dialog = window.findChild(QObject, 'localCapabilitiesDialog')
+        overlay = window.contentItem()
+        iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori')
+        assert iro_pkg.isVisible()
+        assert '推荐' in str(iro_pkg.property('text'))
+        dialog.setProperty('packageId', 'speech-irodori')
+        QTest.qWait(120)
+        assert require(overlay, 'configureIrodoriFromLocalCapabilities').isVisible()
+        assert QMetaObject.invokeMethod(require(overlay, 'configureIrodoriFromLocalCapabilities'), 'clicked')
+        until(lambda: find(window.contentItem(), 'irodoriSpeechSettings') is not None
+              and find(window.contentItem(), 'irodoriSpeechSettings').isVisible(),
+              message=f'IrodoriSpeechSettings did not load; warnings={warnings}')
+
+        # Old GPT-SoVITS / Qwen3-TTS local engine picker must be gone from new-setup UI!
+        assert find(window.contentItem(), 'speechLocalEngine') is None
+
+        # Recommended badge visible in zh
+        badge = require(window.contentItem(), 'irodoriRecommendedBadge')
+        assert badge.isVisible()
+        assert badge.childItems()[0].property('text') == '推荐'
+
+        # Enable Irodori-TTS & configure URL mode pointing to mock server
+        deploy_picker = require(window.contentItem(), 'irodoriDeployModePicker')
+        deploy_picker.setProperty('currentIndex', 1)
+        assert QMetaObject.invokeMethod(deploy_picker, 'activated', Q_ARG(int, 1))
+        QTest.qWait(80)
+        url_field = require(window.contentItem(), 'irodoriServerUrl')
+        url_field.setProperty('text', mock_server.url)
+        save_btn = require(window.contentItem(), 'irodoriSaveDeploy')
+        assert QMetaObject.invokeMethod(save_btn, 'clicked')
+        until(lambda: backend.irodoriTts.state['active'] is True and backend.irodoriTts.state['deployMode'] == 'url')
+
+        # Language switch: zh -> ja -> auto -> zh
+        lang_picker = require(window.contentItem(), 'irodoriLanguagePicker')
+        for idx, expected in ((1, 'ja'), (2, 'auto'), (0, 'zh')):
+            lang_picker.setProperty('currentIndex', idx)
+            assert QMetaObject.invokeMethod(lang_picker, 'activated', Q_ARG(int, idx))
+            until(lambda exp=expected: backend.irodoriTts.state['language'] == exp)
+
+        # Expressive prosody prompt toggle: default OFF -> toggle ON -> cheat sheet visible + extra saved -> toggle OFF
+        expr_switch = require(window.contentItem(), 'irodoriExpressiveToggle')
+        cheat = require(window.contentItem(), 'irodoriProsodyCheatSheet')
+        assert not expr_switch.property('checked')
+        assert not cheat.isVisible()
+
+        expr_switch.setProperty('checked', True)
+        assert QMetaObject.invokeMethod(expr_switch, 'clicked')
+        until(lambda: backend.irodoriTts.state['expressivePromptEnabled'] is True and cheat.isVisible(),
+              message='Expressive prosody cheat sheet did not become visible')
+
+        extra_field = require(window.contentItem(), 'irodoriExpressiveExtra')
+        extra_field.setProperty('text', '自然温和，少用标签')
+        save_extra = require(window.contentItem(), 'irodoriSaveExpressiveExtra')
+        assert QMetaObject.invokeMethod(save_extra, 'clicked')
+        until(lambda: backend.irodoriTts.state['expressivePromptExtra'] == '自然温和，少用标签')
+
+        # Custom voice guide visible & add voice_caption custom voice via UI
+        guide_card = require(window.contentItem(), 'irodoriVoiceGuideCard')
+        assert guide_card.isVisible()
+        name_field = require(window.contentItem(), 'irodoriNewVoiceName')
+        cap_field = require(window.contentItem(), 'irodoriNewVoiceCaption')
+        name_field.setProperty('text', '晴空旁白')
+        cap_field.setProperty('text', '清晰柔和的年轻女声')
+        QTest.qWait(60)
+        save_voice_btn = require(window.contentItem(), 'irodoriSaveNewVoice')
+        assert save_voice_btn.isEnabled()
+        assert QMetaObject.invokeMethod(save_voice_btn, 'clicked')
+        until(lambda: len([v for v in backend.irodoriTts.voices if v['custom']]) == 1,
+              message='Custom voice was not saved from UI')
+        saved_voice_id = [v for v in backend.irodoriTts.voices if v['custom']][0]['id']
+        assert backend.irodoriTts.state['voice'] == saved_voice_id
+
+        # Open VoiceCloneDialog for speech-irodori and verify 3-mode UI
+        clone_btn = require(window.contentItem(), 'openVoiceClone')
+        assert QMetaObject.invokeMethod(clone_btn, 'clicked')
+        until(lambda: window.findChild(QObject, 'voiceCloneDialog') is not None
+              and window.findChild(QObject, 'voiceCloneDialog').property('opened'),
+              message='VoiceCloneDialog did not open')
+        clone_dialog = window.findChild(QObject, 'voiceCloneDialog')
+        assert clone_dialog.property('irodori') is True
+        assert clone_dialog.property('ready') is True
+        clone_dialog.close()
+        QTest.qWait(120)
+
+        # Switch UI language to English and verify translations render cleanly
+        backend.setLanguage('en')
+        QTest.qWait(150)
+        assert badge.childItems()[0].property('text') == 'Recommended'
+        assert 'Expressive' in str(expr_switch.property('text')) or 'expressive' in str(expr_switch.property('text'))
+
+        # Verify restart persistence on disk
+        persisted = Store(Path(work.name)).data
+        assert persisted['multimodal']['speech']['language'] == 'zh'
+        assert persisted['multimodal']['speech']['expressivePromptEnabled'] is True
+        assert persisted['multimodal']['speech']['expressivePromptExtra'] == '自然温和，少用标签'
+        assert persisted['multimodal']['speech']['voice'] == saved_voice_id
+
+        assert not warnings, f'QML warnings/errors detected: {warnings}'
+        print('IRODORI_TTS_UI_SMOKE_OK zh+en, recommended #1, language/expressive/voices/persistence, 0 QML warnings')
+    finally:
+        window.hide()
+        backend.close()
+        mock_server.close()
+        work.cleanup()

@@ -14,22 +14,25 @@ PidPopup {
     closePolicy: Popup.CloseOnEscape
     property int step: 0
     property string capability
+    property int irodoriMode: 0 // 0=wav clone, 1=import .irospk, 2=voice_caption
+    readonly property bool irodori: capability === "speech-irodori"
     readonly property bool qwen: capability === "speech-qwen3"
     readonly property var service: backend.voiceCloning
     readonly property var state: service.state
     readonly property var manager: backend.localCapabilities
     readonly property var provider: manager.providerRows.find(p => p.id === capability)
     readonly property var asset: manager.rows.find(a => a.id === (qwen ? "qwen3-tts-base" : "sovits-clone"))
-    readonly property bool installed: ["enabled", "installed"].includes(provider?.state)
-    readonly property bool ready: installed && asset?.state === "installed"
+    readonly property bool installed: irodori ? true : ["enabled", "installed"].includes(provider?.state)
+    readonly property bool ready: irodori ? true : (installed && asset?.state === "installed")
     readonly property var transfer: manager.downloads.progress[asset?.id || ""]
     readonly property real fraction: transfer?.total ? Math.min(1, (transfer.bytes || 0) / transfer.total) : 0
-    readonly property string engine: qwen ? "Qwen3-TTS" : "GPT-SoVITS"
+    readonly property string engine: irodori ? "Irodori-TTS" : qwen ? "Qwen3-TTS" : "GPT-SoVITS"
     readonly property string phrase: I18n.t("早上好，今天的阳光很温暖，我们一起出去走走吧。")
 
     function start(id) {
         capability = id
         step = 0
+        irodoriMode = 0
         service.begin(id)
         open()
     }
@@ -38,6 +41,7 @@ PidPopup {
         player.source = ""
     }
     function listen(url) {
+        if (backend.irodoriTts && backend.irodoriTts.testAudioMuted) return
         if (player.playing) silence()
         else {
             player.source = url
@@ -52,11 +56,25 @@ PidPopup {
         target: root.service
         function onChanged() { if (root.state.preview) root.step = 2 }
     }
-    MediaPlayer { id: player; audioOutput: AudioOutput {} }
+    MediaPlayer {
+        id: player
+        audioOutput: AudioOutput {
+            muted: !!(backend.irodoriTts && backend.irodoriTts.testAudioMuted)
+            volume: Math.max(0, Math.min(1, ((backend.desktopSettings?.soundVolume ?? 70) / 100.0)))
+        }
+    }
     FileDialog {
         id: files
         nameFilters: [I18n.t("音频文件 (*.wav *.mp3 *.m4a *.flac)")]
         onAccepted: root.service.importFile(String(selectedFile))
+    }
+    FileDialog {
+        id: irospkDialog
+        nameFilters: ["Irodori Speaker (*.irospk)"]
+        onAccepted: {
+            const path = String(selectedFile).replace(/^file:\/\/\/?/, match => Qt.platform.os === "windows" ? "" : "/")
+            irospkPathField.text = decodeURIComponent(path)
+        }
     }
     component Copy: Text {
         Layout.fillWidth: true
@@ -73,6 +91,7 @@ PidPopup {
             Copy { Layout.fillWidth: false; text: root.engine + I18n.t("  ·  本地处理"); color: Theme.muted }
         }
         RowLayout {
+            visible: !root.irodori || root.irodoriMode === 0
             spacing: 6
             Repeater {
                 model: [I18n.t("采集样本"), I18n.t("音色信息"), I18n.t("试听并应用")]
@@ -86,6 +105,23 @@ PidPopup {
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                         text: (index + 1) + "   " + modelData
                     }
+                }
+            }
+        }
+        RowLayout {
+            visible: root.irodori && root.step === 0
+            Layout.fillWidth: true; spacing: 6
+            Repeater {
+                model: [I18n.t("参考音频 (WAV)"), I18n.t("导入 .irospk"), I18n.t("文本捏声线")]
+                delegate: ActionButton {
+                    required property int index
+                    required property string modelData
+                    objectName: "voiceCloneIrodoriMode_" + index
+                    Layout.fillWidth: true
+                    primary: root.irodoriMode === index
+                    quiet: root.irodoriMode !== index
+                    text: modelData
+                    onClicked: root.irodoriMode = index
                 }
             }
         }
@@ -115,9 +151,34 @@ PidPopup {
                     ProgressBar { Layout.fillWidth: true; visible: root.manager.busy; value: root.fraction; indeterminate: visible && !root.fraction }
                 }
                 ColumnLayout {
-                    visible: root.ready && root.step === 0
+                    visible: root.irodori && root.irodoriMode === 1 && root.step === 0
+                    Layout.fillWidth: true; spacing: 12
+                    Copy { text: I18n.t("直接导入已预编码的 .irospk 便携音色包（约 48 KB，加载耗时低于 1 毫秒，无需原始音频）。"); color: Theme.muted }
+                    InputField { id: irospkNameField; objectName: "cloneIrospkName"; Layout.fillWidth: true; maximumLength: 60; placeholderText: I18n.t("音色名称，例如：清爽播报") }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        InputField { id: irospkPathField; objectName: "cloneIrospkPath"; Layout.fillWidth: true; placeholderText: I18n.t("本机 .irospk 文件绝对路径") }
+                        ActionButton { text: I18n.t("浏览…"); quiet: true; onClicked: irospkDialog.open() }
+                    }
+                    CheckBox { id: irospkConsent; objectName: "cloneIrospkConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权") }
+                }
+                ColumnLayout {
+                    visible: root.irodori && root.irodoriMode === 2 && root.step === 0
+                    Layout.fillWidth: true; spacing: 12
+                    Copy { text: I18n.t("零音频文本捏声线（voice_caption）：无需参考录音，直接用自然语言描述目标声音的年龄、性别、音色质感与语境。"); color: Theme.muted }
+                    InputField { id: captionNameField; objectName: "cloneCaptionName"; Layout.fillWidth: true; maximumLength: 60; placeholderText: I18n.t("音色名称，例如：夜间电台男声") }
+                    InputField { id: captionTextField; objectName: "cloneCaptionText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("声线描述（voice_caption），例如：沉稳低沉的年轻男声，吐字清晰自然") }
+                    InputField { id: captionStyleField; objectName: "cloneCaptionStyle"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("默认风格提示（可选 style_caption），例如：温和从容、语速舒缓") }
+                }
+                ColumnLayout {
+                    visible: root.ready && root.step === 0 && (!root.irodori || root.irodoriMode === 0)
                     Layout.fillWidth: true; spacing: 14
-                    Copy { text: I18n.t("录制或导入 3–%1 秒的单人语音，尽量避开背景音乐和回声。").arg(root.state.limit); color: Theme.muted }
+                    Copy {
+                        text: root.irodori
+                            ? I18n.t("录制或导入 3–30 秒清晰单人语音（无需填写参考原文），自动通过 iro pack-speaker 打包为便携 .irospk 或直接用于合成。")
+                            : I18n.t("录制或导入 3–%1 秒的单人语音，尽量避开背景音乐和回声。").arg(root.state.limit)
+                        color: Theme.muted
+                    }
                     Rectangle {
                         Layout.fillWidth: true; implicitHeight: sample.implicitHeight + 36
                         radius: 12; color: Theme.sidebar
@@ -152,11 +213,19 @@ PidPopup {
                     Copy { text: I18n.t("音色名称和样本语言") }
                     RowLayout {
                         InputField { id: title; objectName: "cloneVoiceName"; Layout.fillWidth: true; maximumLength: 40; placeholderText: I18n.t("例如，清晨旁白") }
-                        Picker { id: language; Layout.preferredWidth: 120; model: root.qwen ? [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("自动"),I18n.t("德语"),I18n.t("法语"),I18n.t("俄语"),I18n.t("葡萄牙语"),I18n.t("西班牙语"),I18n.t("意大利语")] : [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("粤语")]; currentIndex: I18n.language === "en" ? 1 : 0 }
+                        Picker {
+                            id: language
+                            Layout.preferredWidth: 120
+                            model: root.irodori ? [I18n.t("中文"), I18n.t("日语"), I18n.t("自动")]
+                                : root.qwen ? [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("自动"),I18n.t("德语"),I18n.t("法语"),I18n.t("俄语"),I18n.t("葡萄牙语"),I18n.t("西班牙语"),I18n.t("意大利语")]
+                                : [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("粤语")]
+                            currentIndex: !root.irodori && I18n.language === "en" ? 1 : 0
+                        }
                     }
-                    Copy { text: root.qwen ? I18n.t("样本原文（可选，填写准确原文可提升还原度）") : I18n.t("样本原文（需与录音逐字一致）") }
-                    InputField { id: transcript; objectName: "cloneVoiceText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("输入录音中实际说的内容") }
-                    ActionButton { text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
+                    Copy { visible: !root.irodori; text: root.qwen ? I18n.t("样本原文（可选，填写准确原文可提升还原度）") : I18n.t("样本原文（需与录音逐字一致）") }
+                    InputField { visible: !root.irodori; id: transcript; objectName: "cloneVoiceText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("输入录音中实际说的内容") }
+                    ActionButton { visible: !root.irodori; text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
+                    Copy { visible: root.irodori; text: I18n.t("Irodori-TTS 无需提供参考音频原文，可直接生成便携 .irospk 音色包。"); color: Theme.muted }
                     CheckBox { id: rights; objectName: "cloneVoiceConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权") }
                 }
                 ColumnLayout {
@@ -180,16 +249,37 @@ PidPopup {
             }
             ActionButton {
                 primary: true; objectName: "voiceCloneNext"; visible: root.ready
-                text: [I18n.t("下一步"), I18n.t("生成试听"), I18n.t("保存并使用")][root.step]
-                enabled: root.ready && !root.state.busy && !!root.state.source &&
-                         (root.step !== 1 || (!!title.text.trim() && (root.qwen || !!transcript.text.trim()) && rights.checked))
+                text: (root.irodori && root.irodoriMode !== 0)
+                    ? I18n.t("保存并使用")
+                    : [I18n.t("下一步"), I18n.t("生成试听"), I18n.t("保存并使用")][root.step]
+                enabled: {
+                    if (!root.ready || root.state.busy) return false
+                    if (root.irodori && root.irodoriMode === 1)
+                        return !!irospkNameField.text.trim() && !!irospkPathField.text.trim() && irospkConsent.checked
+                    if (root.irodori && root.irodoriMode === 2)
+                        return !!captionNameField.text.trim() && !!captionTextField.text.trim()
+                    return !!root.state.source &&
+                        (root.step !== 1 || (!!title.text.trim() && (root.irodori || root.qwen || !!transcript.text.trim()) && rights.checked))
+                }
                 onClicked: {
                     root.silence()
+                    if (root.irodori && root.irodoriMode === 1) {
+                        if (backend.irodoriTts.importIrospk(irospkNameField.text, irospkPathField.text, backend.irodoriTts.state.language || "zh", true))
+                            root.close()
+                        return
+                    }
+                    if (root.irodori && root.irodoriMode === 2) {
+                        if (backend.irodoriTts.addVoiceCaption(captionNameField.text, captionTextField.text, captionStyleField.text, backend.irodoriTts.state.language || "zh", true))
+                            root.close()
+                        return
+                    }
                     if (root.step === 0) root.step++
-                    else if (root.step === 1)
-                        root.service.generate(title.text, ["zh","en","ja","ko",root.qwen ? "auto" : "yue","de","fr","ru","pt","es","it"][language.currentIndex],
-                                              transcript.text, rights.checked)
-                    else if (root.service.save()) root.close()
+                    else if (root.step === 1) {
+                        const langCode = root.irodori
+                            ? ["zh", "ja", "auto"][language.currentIndex]
+                            : ["zh","en","ja","ko",root.qwen ? "auto" : "yue","de","fr","ru","pt","es","it"][language.currentIndex]
+                        root.service.generate(title.text, langCode, transcript.text, rights.checked)
+                    } else if (root.service.save()) root.close()
                 }
             }
         }

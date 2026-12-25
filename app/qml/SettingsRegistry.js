@@ -39,7 +39,7 @@ var ITEMS = [
       keywords: "画图 生图 文生图 image gen gpt-image openai",
       tab: 13, subpage: "multimodal", kind: "image" },
     { id: "mm-speech", title: "语音生成 (TTS)", titleEn: "Speech generation (TTS)", category: "多模态能力", categoryEn: "Multimodal capabilities",
-      keywords: "tts 朗读 合成 声音 speech voice",
+      keywords: "tts 朗读 合成 声音 speech voice irodori irodori-tts irospk voice_caption 表现力 语气标签 prosody expressive 中文 日文",
       tab: 13, subpage: "multimodal", kind: "speech" },
     { id: "mm-transcription", title: "语音转写与语音输入 (ASR)", titleEn: "Transcription & voice input", category: "多模态能力", categoryEn: "Multimodal capabilities",
       keywords: "asr 语音输入 麦克风 听写 录音 转文字 transcription voice",
@@ -125,7 +125,7 @@ var ITEMS = [
 
     // --- 本地能力与环境 (tab 11) ---
     { id: "local-capabilities", title: "本地能力管理 (引擎与权重)", titleEn: "Local capabilities", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "本地模型 引擎 权重 asr tts 生图 cowork 远程引擎 remote engine 下载",
+      keywords: "本地模型 引擎 权重 asr tts irodori irodori-tts 生图 cowork 远程引擎 remote engine 下载",
       tab: 11, target: "openLocalCapabilities" },
     { id: "cowork", title: "Cowork 协作模式", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "cowork 协同办公 角色 目录 侧栏",
