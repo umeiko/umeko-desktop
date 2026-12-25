@@ -135,7 +135,7 @@ class PetAssistant(QObject):
 
     @property
     def soul_enabled(self):
-        return bool(self.pet._config.get('soulEnabled', False))
+        return bool(self.pet._config.get('soulEnabled', True))
 
     @property
     def soul_persona(self):
@@ -417,7 +417,7 @@ class PetAssistant(QObject):
         if hook_row.get('kind') == 'sleep_consolidation':
             return self.trigger_sleep_consolidation(manual=True, hook_row=hook_row)
         if not self.soul_enabled:
-            return {'ok': False, 'error': '请先开启「为小宠物注入人格」后再测试触发'}
+            return {'ok': False, 'error': '请先开启「为桌面伴侣注入人格」后再测试触发'}
         if not self._deliver_time_hook(hook_row, mark_day=False):
             return {'ok': False, 'error': '悬浮小助手当前未就绪、正在回复中或尚未配置可用模型'}
         return {'ok': True, 'result': self.soul_snapshot()}

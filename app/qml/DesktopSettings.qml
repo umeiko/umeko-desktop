@@ -449,11 +449,7 @@ Column {
             SettingsIcon { name: "cowork-mode" }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 5
-                RowLayout {
-                    spacing: 8
-                    Text { text: "Cowork"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-                    ExperimentalBadge {}
-                }
+                Text { text: "Cowork"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: backend.language === "en" ? "Show Cowork above Settings in the sidebar and organize tasks by role." : "在侧栏设置上方显示 Cowork，按角色管理不同目录下的任务。"

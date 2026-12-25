@@ -621,7 +621,6 @@ Popup {
                 textFormat: Text.PlainText; elide: Text.ElideRight
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(20); font.weight: Font.DemiBold
             }
-            ExperimentalBadge {}
             ActionButton {
                 glyph: "x"; quiet: true; hint: root.tr("关闭", "Close")
                 enabled: !root.service.importingSkill

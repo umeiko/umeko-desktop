@@ -126,18 +126,12 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 5
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    Text {
-                                        text: "Cowork"
-                                        color: Theme.ink
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(21)
-                                        font.weight: Font.DemiBold
-                                    }
-                                    ExperimentalBadge {}
-                                    Item { Layout.fillWidth: true }
+                                Text {
+                                    text: "Cowork"
+                                    color: Theme.ink
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(21)
+                                    font.weight: Font.DemiBold
                                 }
 
                                 Text {
