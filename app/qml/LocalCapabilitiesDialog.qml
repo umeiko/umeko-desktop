@@ -38,6 +38,7 @@ PidPopup {
         "speech-input": "Haidass ASR",
         "speech-output": "Umeko Local TTS · GPT-SoVITS",
         "speech-qwen3": "Haidass Qwen3-TTS",
+        "speech-irodori": "Haidass Irodori-TTS v5",
         "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
         "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16"),
         "remote-engine": I18n.t("远程工作区引擎")
@@ -71,7 +72,15 @@ PidPopup {
     readonly property var activity: visible ? manager.activity : ({ providers: {} })
     readonly property string providerActivity: activity.providers[packageId] || ""
     readonly property bool canStop: providerActivity === "running" || providerActivity === "loaded"
-    readonly property var components: currentPackage ? currentPackage.required.concat(currentPackage.extras) : []
+    readonly property var speakerHit: browser.speakerMatch(currentPackage)
+    readonly property var components: {
+        if (!currentPackage) return []
+        const rows = currentPackage.required.concat(currentPackage.extras)
+        // Bring the matching download into view even on small displays.
+        const hit = speakerHit ? rows.findIndex(asset => asset.id === speakerHit.id) : -1
+        if (hit > 0) rows.unshift(rows.splice(hit, 1)[0])
+        return rows
+    }
     readonly property var move: manager.migration
     readonly property bool moving: !!move.state && !["done", "incomplete", "failed"].includes(move.state)
     readonly property var activeGroup: packages.find(group => belongsTo(group, manager.activeAsset))
@@ -234,7 +243,7 @@ PidPopup {
     }
 
     function assetSubtitle(asset) {
-        const kind = I18n.t(asset.kind === "engines" ? "引擎" : "权重")
+        const kind = I18n.t(asset.id === "irodori-sakiko" ? "参考音色 · IROSPK" : asset.kind === "engines" ? "引擎" : "权重")
         const bytes = asset.installedBytes || asset.source?.bytes || 0
         return bytes ? kind + "  ·  " + sizeLabel(bytes) : kind
     }
@@ -877,9 +886,11 @@ PidPopup {
             width: listing.width - 12
             spacing: 8
             Text {
-                visible: componentEntry.index === 0 || (componentEntry.index === root.currentPackage?.required.length
-                    && componentEntry.modelData.optional)
-                text: I18n.t(componentEntry.modelData.optional ? "可选音色"
+                visible: componentEntry.index === 0
+                    || componentEntry.modelData.optional !== root.components[componentEntry.index - 1]?.optional
+                    || componentEntry.modelData.id === "irodori-sakiko"
+                text: I18n.t(componentEntry.index === 0 && root.speakerHit ? "匹配的音色"
+                    : componentEntry.modelData.optional ? (componentEntry.modelData.id === "irodori-ja" ? "可选权重" : "可选音色")
                     : root.packageId === "remote-engine" ? "目标服务器平台组件" : "必需组件")
                 color: Theme.muted
                 font.family: Theme.fontFamily
@@ -891,7 +902,7 @@ PidPopup {
                 readonly property var asset: componentEntry.modelData
                 readonly property bool ready: asset.state === "installed"
                 readonly property bool voiceAction: asset.optional || (asset.defaultVoice && asset.capability === "speech-qwen3")
-                readonly property bool providerSupported: voiceAction && !!root.currentProvider?.available
+                readonly property bool providerSupported: voiceAction && asset.id !== "irodori-ja" && !!root.currentProvider?.available
                                                            && root.currentProvider.state !== "legacy"
                 readonly property bool active: root.manager.busy && root.manager.activeAsset === asset.id
                 readonly property var updateInfo: root.currentUpdates[asset.id]
@@ -922,7 +933,9 @@ PidPopup {
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true
-                            text: row.asset.names[backend.language === "en" ? 1 : 0]
+                            text: row.asset.id === "qwen3-tts-bangdream" && root.speakerHit
+                                ? "BanG Dream! · " + root.speakerHit.names
+                                : row.asset.names[backend.language === "en" ? 1 : 0]
                             elide: Text.ElideRight
                             color: Theme.ink
                             font.family: Theme.fontFamily

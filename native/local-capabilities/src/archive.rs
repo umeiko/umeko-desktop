@@ -210,6 +210,12 @@ pub fn extract(
         #[cfg(target_os = "macos")]
         "quotemem-dmg" => quotemem_dmg(source, &mut unpack)?,
         "file" => unpack.entry(filename, file.metadata()?.len(), file)?,
+        "irodori-tokenizer" => {
+            // Irodori v5 uses <s> (1), not the generic <cls> (6) default.
+            let tokens = br#"{"bos_token":"<s>","pad_token":"<pad>"}"#;
+            unpack.entry("tokenizer.json", file.metadata()?.len(), file)?;
+            unpack.entry("tokenizer_config.json", tokens.len() as u64, &tokens[..])?;
+        }
         "zip" => {
             let mut archive = zip::ZipArchive::new(file)?;
             if archive.len() > ENTRY_LIMIT {

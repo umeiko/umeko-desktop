@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 from . import qwen_bangdream as bangdream
 from .multimodal_settings import QWEN_TTS, QWEN_VOICES
 
-CLONE_ASSETS = {'speech-output': 'sovits-clone', 'speech-qwen3': 'qwen3-tts-base'}
+CLONE_ASSETS = {'speech-output': 'sovits-clone', 'speech-qwen3': 'qwen3-tts-base',
+                'speech-irodori': 'irodori-zh'}
 QWEN_VOICE_PREFIX = 'qwen3-tts-voice-'
 QWEN_DEFAULT_VOICE = 'yanami-anna'
 QWEN_DEFAULT_ASSET = QWEN_VOICE_PREFIX + QWEN_DEFAULT_VOICE
@@ -37,10 +38,14 @@ def voices_dir(profile, identifier):
 
 
 def qwen_engine(package, platform):
+    return speech_engine(package, platform, 'haidass-qwen3-tts')
+
+
+def speech_engine(package, platform, name):
     sub = {'windows-x64':'windows-x86_64', 'macos-arm64':'macos-arm64', 'linux-x64':'linux-x86_64'}[platform]
-    path = Path(package) / 'engines' / sub / ('haidass-qwen3-tts.exe' if platform == 'windows-x64' else 'haidass-qwen3-tts')
+    path = Path(package) / 'engines' / sub / (name + '.exe' if platform == 'windows-x64' else name)
     if not path.is_file() or path.is_symlink():
-        raise ValueError('请重新安装当前平台的 Qwen3-TTS 供应商')
+        raise ValueError('请重新安装当前平台的语音供应商')
     if os.name != 'nt' and not os.access(path, os.X_OK):
         path.chmod(0o755)
     return path

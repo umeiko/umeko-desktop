@@ -14,17 +14,21 @@ PidPopup {
     closePolicy: Popup.CloseOnEscape
     property int step: 0
     property string capability
+    readonly property bool irodori: capability === "speech-irodori"
     readonly property bool qwen: capability === "speech-qwen3"
     readonly property var service: backend.voiceCloning
     readonly property var state: service.state
     readonly property var manager: backend.localCapabilities
     readonly property var provider: manager.providerRows.find(p => p.id === capability)
-    readonly property var asset: manager.rows.find(a => a.id === (qwen ? "qwen3-tts-base" : "sovits-clone"))
+    readonly property var asset: manager.rows.find(a => a.id === (irodori ? "irodori-zh" : qwen ? "qwen3-tts-base" : "sovits-clone"))
     readonly property bool installed: ["enabled", "installed"].includes(provider?.state)
     readonly property bool ready: installed && asset?.state === "installed"
+        && (!irodori || manager.displayAssets.filter(a => a.capability === capability && !a.optional)
+                            .every(a => a.state === "installed"))
+    readonly property bool needsClone: installed && !irodori
     readonly property var transfer: manager.downloads.progress[asset?.id || ""]
     readonly property real fraction: transfer?.total ? Math.min(1, (transfer.bytes || 0) / transfer.total) : 0
-    readonly property string engine: qwen ? "Qwen3-TTS" : "GPT-SoVITS"
+    readonly property string engine: irodori ? "Irodori-TTS v5" : qwen ? "Qwen3-TTS" : "GPT-SoVITS"
     readonly property string phrase: I18n.t("早上好，今天的阳光很温暖，我们一起出去走走吧。")
 
     function start(id) {
@@ -98,19 +102,20 @@ PidPopup {
                 ColumnLayout {
                     visible: !root.ready && root.step === 0
                     spacing: 14; Layout.fillWidth: true
-                    Copy { text: root.installed ? I18n.t("准备克隆权重") : I18n.t("准备本地语音引擎"); font.weight: Font.DemiBold }
+                    Copy { text: root.needsClone ? I18n.t("准备克隆权重") : I18n.t("准备本地语音引擎"); font.weight: Font.DemiBold }
                     Copy {
                         color: Theme.muted
                         text: root.provider?.state === "unsupported" ? I18n.t("当前平台暂不支持此引擎。")
+                            : root.irodori ? I18n.t("安装 Irodori 必需组件后即可在本机克隆音色，无需额外权重。安装后将切换语音合成供应商。")
                             : !root.installed ? I18n.t("请先安装并启用 %1，再下载克隆权重。安装后将切换当前语音合成供应商。").arg(root.engine)
                             : I18n.t("仅首次使用需要下载额外权重。你提供的样本和生成的音色都只保存在本机。")
                     }
                     ActionButton {
                         enabled: !!root.provider?.available && !root.manager.busy
-                        text: root.manager.busy ? (root.fraction > 0 ? I18n.t("正在下载  ") + Math.floor(root.fraction * 100) + "%" : I18n.t("正在准备资源…")) : (root.installed ? I18n.t("下载克隆权重") : I18n.t("安装并启用")) +
-                              "  ·  " + Math.ceil((root.installed ? root.asset?.source?.bytes : root.provider?.downloadBytes) / 1048576 || 0) + " MB"
-                        onClicked: root.manager.perform(root.installed ? "download" : "installProvider",
-                                                       root.installed ? root.asset.id : root.capability, "")
+                        text: root.manager.busy ? (root.fraction > 0 ? I18n.t("正在下载  ") + Math.floor(root.fraction * 100) + "%" : I18n.t("正在准备资源…")) : (root.needsClone ? I18n.t("下载克隆权重") : I18n.t("安装并启用")) +
+                              "  ·  " + Math.ceil((root.needsClone ? root.asset?.source?.bytes : root.provider?.downloadBytes) / 1048576 || 0) + " MB"
+                        onClicked: root.manager.perform(root.needsClone ? "download" : "installProvider",
+                                                       root.needsClone ? root.asset.id : root.capability, "")
                     }
                     ProgressBar { Layout.fillWidth: true; visible: root.manager.busy; value: root.fraction; indeterminate: visible && !root.fraction }
                 }
@@ -149,14 +154,15 @@ PidPopup {
                 }
                 ColumnLayout {
                     visible: root.step === 1; Layout.fillWidth: true; spacing: 10; enabled: !root.state.busy
-                    Copy { text: I18n.t("音色名称和样本语言") }
+                    Copy { text: I18n.t(root.irodori ? "音色名称" : "音色名称和样本语言") }
                     RowLayout {
                         InputField { id: title; objectName: "cloneVoiceName"; Layout.fillWidth: true; maximumLength: 40; placeholderText: I18n.t("例如，清晨旁白") }
-                        Picker { id: language; Layout.preferredWidth: 120; model: root.qwen ? [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("自动"),I18n.t("德语"),I18n.t("法语"),I18n.t("俄语"),I18n.t("葡萄牙语"),I18n.t("西班牙语"),I18n.t("意大利语")] : [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("粤语")]; currentIndex: I18n.language === "en" ? 1 : 0 }
+                        Picker { id: language; visible: !root.irodori; Layout.preferredWidth: 120; model: root.qwen ? [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("自动"),I18n.t("德语"),I18n.t("法语"),I18n.t("俄语"),I18n.t("葡萄牙语"),I18n.t("西班牙语"),I18n.t("意大利语")] : [I18n.t("中文"),I18n.t("英语"),I18n.t("日语"),I18n.t("韩语"),I18n.t("粤语")]; currentIndex: I18n.language === "en" ? 1 : 0 }
                     }
-                    Copy { text: root.qwen ? I18n.t("样本原文（可选，填写准确原文可提升还原度）") : I18n.t("样本原文（需与录音逐字一致）") }
-                    InputField { id: transcript; objectName: "cloneVoiceText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("输入录音中实际说的内容") }
-                    ActionButton { text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
+                    Copy { visible: !root.irodori; text: root.qwen ? I18n.t("样本原文（可选，填写准确原文可提升还原度）") : I18n.t("样本原文（需与录音逐字一致）") }
+                    InputField { id: transcript; visible: !root.irodori; objectName: "cloneVoiceText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("输入录音中实际说的内容") }
+                    ActionButton { visible: !root.irodori; text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
+                    Copy { visible: root.irodori; color: Theme.muted; text: I18n.t("Irodori 直接使用参考录音，无需填写原文。保存后录音将保留在本机。") }
                     CheckBox { id: rights; objectName: "cloneVoiceConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权") }
                 }
                 ColumnLayout {
@@ -182,7 +188,7 @@ PidPopup {
                 primary: true; objectName: "voiceCloneNext"; visible: root.ready
                 text: [I18n.t("下一步"), I18n.t("生成试听"), I18n.t("保存并使用")][root.step]
                 enabled: root.ready && !root.state.busy && !!root.state.source &&
-                         (root.step !== 1 || (!!title.text.trim() && (root.qwen || !!transcript.text.trim()) && rights.checked))
+                         (root.step !== 1 || (!!title.text.trim() && (root.irodori || root.qwen || !!transcript.text.trim()) && rights.checked))
                 onClicked: {
                     root.silence()
                     if (root.step === 0) root.step++

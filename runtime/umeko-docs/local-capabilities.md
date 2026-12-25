@@ -59,7 +59,7 @@
 | `localCapabilities.download` | `id` 可用资产或能力 ID。按能力准备当前平台所需的资产 |
 | `localCapabilities.import` | 传入资产 `id` 和官方原始文件在桌面设备上的绝对 `path` |
 | `localCapabilities.verify` | 传入已安装资产的 `id`，重新计算文件校验值 |
-| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`speech-qwen3`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
+| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`speech-qwen3`、`speech-irodori`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
 | `localCapabilities.uninstallProvider` | 传入供应商能力 `id`，卸载管理器配置的账号 |
 | `localCapabilities.deploy` | 传入权重资产 `id`，例如 `tts-narrator-male`，部署并登记到对应供应商 |
 | `localCapabilities.setRoot` | `path` 为用户指定的本机绝对目录，空字符串恢复默认目录 |
@@ -77,10 +77,12 @@
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
 | `speech-output` | 安装 Umeko Local TTS（GPT-SoVITS）和共享权重，再按用户选择准备音色。`sovits-clone` 是可选的克隆编码器 |
 | `tts-yanami-anna` | 在 Umeko Local TTS 的「可选音色」中下载八奈见杏菜（约 264 MB）并部署。音色 ID 为 `yanami_anna`，使用 GPT-SoVITS 共享组件，无需安装 Qwen3-TTS |
+| `speech-irodori` | Haidass Irodori-TTS v5 默认安装中文 RF、编解码器和分词器（约 5.19 GB）。日语 MeanFlow 权重 `irodori-ja` 可单独下载（约 4.78 GB）。仅在用户要求时安装。参见[语音合成引擎](speech-engine.md) |
+| `irodori-sakiko` | Irodori 可选的丰川祥子参考音色（.irospk）。部署后可按新文本合成，音色 ID 为 `irodori-sakiko`。详见[语音合成引擎](speech-engine.md) |
 | `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（`yanami-anna`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna`，约 921 MB。保留已有的音色选择和语音转写配置 |
 | `qwen3-tts-voice-fujian-xiaoge` | 可选音色「福建小哥」（`fujian-xiaoge`），与八奈见杏菜共用 `qwen3-tts-0.6b-base` 模型和编解码器 |
 | `qwen3-tts-custom` | 可选的 0.6B CustomVoice Q4_K_M 主模型（约 605 MB）。部署后可在 `qwen3-tts-0.6b-customvoice` 中选择 Vivian 等九种官方音色 |
-| `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |
+| `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用丰川祥子（`mujica_sakiko`）、丰川祥子（月之森）（`mujica_sakiko_tsuki`）、千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |
 | `image-q8` | 安装 Haidass 生图 0.2.0 轻量版 |
 | `image-bf16` | 安装 Haidass 生图 0.2.0 BF16 版，管理器会自动合并两卷主模型 |
 

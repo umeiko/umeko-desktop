@@ -12,7 +12,7 @@ RowLayout {
     readonly property var sections: [
         { id: "memory", title: I18n.t("记忆与检索"), icon: "memory-thought", packages: ["quotemem", "quotemem-embedding"] },
         { id: "documents", title: I18n.t("文档处理"), icon: "file-text", packages: ["quick-ocr", "complex-ocr", "pdf-translate", "data-qa"] },
-        { id: "speech", title: I18n.t("语音处理"), icon: "mic", packages: ["speech-input", "speech-output", "speech-qwen3"] },
+        { id: "speech", title: I18n.t("语音处理"), icon: "mic", packages: ["speech-input", "speech-output", "speech-qwen3", "speech-irodori"] },
         { id: "image", title: I18n.t("图像生成"), icon: "image", packages: ["image-q8", "image-bf16"] },
         { id: "presentation", title: I18n.t("演示与视频"), icon: "video", packages: ["html-slides", "presentation-video"] },
         { id: "tools", title: I18n.t("开发与环境"), icon: "terminal", packages: ["html-preview", "remote-engine"] },
@@ -27,6 +27,7 @@ RowLayout {
         "pdf-translate": I18n.t("识别论文版面并翻译 PDF"),
         "speech-input": I18n.t("将语音转写为文字"),
         "speech-output": I18n.t("使用本地音色朗读文本"),
+        "speech-irodori": I18n.t("本地中文语音合成，可选日语权重"),
         "speech-qwen3": I18n.t("语音合成、预设音色与声音克隆"),
         "image-q8": I18n.t("使用量化模型在本机生成图片"),
         "image-bf16": I18n.t("使用 BF16 权重在本机生成图片"),
@@ -43,11 +44,23 @@ RowLayout {
         category = id
         results.positionViewAtBeginning()
     }
-    function matches(group, terms) {
+    readonly property var terms: query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    function speakerMatch(group) {
+        if (!terms.length || !group) return null
+        for (const asset of group.extras) {
+            const names = (asset.speakers || []).filter(speaker => {
+                const keywords = speaker.join(" ").toLowerCase()
+                return terms.some(t => keywords.includes(t))
+            }).map(speaker => speaker[backend.language === "en" ? 1 : 2])
+            if (names.length) return { id: asset.id, names: names.join(" / ") }
+        }
+        return null
+    }
+    function matches(group) {
         if (!terms.length) return true
         const text = [group.id, library.packageNames[group.id], descriptions[group.id], sectionFor(group.id).title]
         for (const asset of group.required.concat(group.extras))
-            text.push(asset.id, ...(asset.names || []))
+            text.push(asset.id, ...(asset.names || []), ...(asset.speakers || []))
         const keywords = text.join(" ").toLowerCase()
         return terms.every(term => keywords.includes(term))
     }
@@ -55,14 +68,13 @@ RowLayout {
     // Keep the category order independent of the native download manifest.
     // An unfamiliar package stays discoverable under Other and All.
     readonly property var catalog: {
-        const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
         const counts = {}
         const grouped = new Map(sections.map(s => [s.id, []]))
         for (const group of library.packages) {
             const section = sectionFor(group.id)
             counts[section.id] = (counts[section.id] || 0) + 1
-            if (matches(group, terms))
-                grouped.get(section.id).push({ group, section, ready: group.required.every(library.ready) })
+            if (matches(group))
+                grouped.get(section.id).push({ group, section, hit: speakerMatch(group), ready: group.required.every(library.ready) })
         }
         const all = []
         for (const section of sections) all.push(...grouped.get(section.id))
@@ -226,7 +238,9 @@ RowLayout {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: root.descriptions[item.group.id] || item.group.id
+                            text: item.modelData.hit
+                                ? I18n.t(item.modelData.hit.id === "irodori-sakiko" ? "参考音色" : "模型音色") + " · " + item.modelData.hit.names
+                                : root.descriptions[item.group.id] || item.group.id
                             textFormat: Text.PlainText
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)

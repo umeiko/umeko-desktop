@@ -73,6 +73,7 @@ IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
 LOCAL_TTS_PROVIDER = 'umeko-tts-provider'
 QWEN_TTS = 'haidass-qwen3-tts'
+IRODORI_TTS = 'haidass-irodori-tts'
 QWEN_CUSTOM = 'qwen3-tts-0.6b-customvoice'
 QWEN_BASE = 'qwen3-tts-0.6b-base'
 QWEN_VOICES = ('vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna', 'sohee')
@@ -175,7 +176,7 @@ def speech_output_limits(provider):
     if provider.get('pluginId') == QWEN_TTS:
         return ('wav',), (1., 1.)
     # The released local TTS worker accepts only WAV and speeds from .5 to 2.
-    if provider.get('pluginId') == LOCAL_TTS_PROVIDER:
+    if provider.get('pluginId') in (LOCAL_TTS_PROVIDER, IRODORI_TTS):
         return ('wav',), (.5, 2)
     return SPEECH_FORMATS, (.25, 4)
 

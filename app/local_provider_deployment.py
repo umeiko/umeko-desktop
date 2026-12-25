@@ -3,10 +3,10 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from . import qwen_bangdream as bangdream
+from . import irodori, qwen_bangdream as bangdream
 from .bundled_providers import _version
 from .local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
-from .multimodal_settings import QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, provider_models, speech_voices
+from .multimodal_settings import IRODORI_TTS, QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, provider_models, speech_voices
 from .voice_models import QWEN_DEFAULT_ASSET, QWEN_DEFAULT_VOICE, QWEN_VOICE_PREFIX
 
 
@@ -21,6 +21,7 @@ class ProviderSpec(NamedTuple):
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
     'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
+    'speech-irodori': ProviderSpec(IRODORI_TTS, 'speech', irodori.MODEL, 'Haidass Irodori-TTS v5', 'irodori-engine'),
     'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_BASE, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
@@ -48,7 +49,9 @@ class LocalProviderDeployment:
 
     def legacy_account(self, capability, managed):
         spec = PROVIDERS[capability]
-        if spec.kind in ('image', 'speech') and managed:
+        # Independent Irodori accounts may use custom checkpoint paths.
+        # Never claim one as the library's managed installation.
+        if spec.plugin == IRODORI_TTS or (spec.kind in ('image', 'speech') and managed):
             return None
         active = self.b.store.data['multimodal'][spec.kind]['providerId']
         accounts = [row for row in self.b.store.data['providers']
@@ -60,7 +63,7 @@ class LocalProviderDeployment:
 
     @staticmethod
     def can_upgrade(capability, account, version):
-        if capability not in ('image-q8', 'image-bf16', 'speech-output', 'speech-qwen3') or not account or not version:
+        if capability not in ('image-q8', 'image-bf16', 'speech-output', 'speech-qwen3', 'speech-irodori') or not account or not version:
             return False
         try:
             return _version(account.get('pluginVersion')) < _version(version)
@@ -169,7 +172,7 @@ class LocalProviderDeployment:
     def optional(cls, row):
         if row['id'] in ('qwen3-tts-base', QWEN_DEFAULT_ASSET):
             return False
-        return row['id'] in ('sovits-clone', 'qwen3-tts-custom', bangdream.ASSET) or (
+        return row['id'] in ('irodori-ja', irodori.SAKIKO, 'sovits-clone', 'qwen3-tts-custom', bangdream.ASSET) or (
             cls.is_voice(row) and row['id'] != DEFAULT_VOICE)
 
     @staticmethod
@@ -200,6 +203,13 @@ class LocalProviderDeployment:
             elif weight_id.startswith(QWEN_VOICE_PREFIX) and weight_id != QWEN_DEFAULT_ASSET:
                 voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
                 voice = self.voice_entry(voice_row)['id']
+        elif spec.plugin == IRODORI_TTS:
+            if weight_id == irodori.SAKIKO:
+                assets.prepare(weight_id, root, publish=False, **options)
+                assets._request(root, 'verify', id=weight_id)
+                voice = weight_id
+            elif weight_id == 'irodori-ja':
+                assets.prepare(weight_id, root, publish=False, **options)
         elif spec.kind == 'speech':
             if weight_id == 'sovits-clone':
                 weight_id = ''
@@ -310,7 +320,22 @@ class LocalProviderDeployment:
         settings = {'providerId': identifier, 'model': spec.model, 'toolEnabled': True}
         if spec.kind == 'transcription':
             settings['voiceInputEnabled'] = True
-        if spec.kind == 'speech':
+        if spec.plugin == IRODORI_TTS:
+            irodori.bind_library(self.plugins, identifier, self.manager)
+            voices = speech_voices(account).get(spec.model, [])
+            settings.update(format='wav', voice=current['voice'] if current['providerId'] == identifier else '')
+            if deployment.get('voice') == irodori.SAKIKO:
+                path = self.manager.paths(irodori.SAKIKO).get('reference')
+                if not path:
+                    raise ValueError('请先安装丰川祥子参考音色')
+                irodori.set_reference(self.plugins, identifier, irodori.SAKIKO, path)
+                voices = [v for v in voices if v['id'] != irodori.SAKIKO] + [irodori.SAKIKO_VOICE]
+                choices = {'models': models, 'speechVoiceLists': {spec.model: voices}}
+                if not self.plugins.saveGenerationModels(identifier, 'speech', json.dumps(choices), background=automatic):
+                    raise ValueError('无法登记已部署音色')
+                if not settings['voice']:
+                    settings['voice'] = irodori.SAKIKO
+        elif spec.kind == 'speech':
             requested = deployment['voice']
             if spec.plugin == QWEN_TTS:
                 requested_model, lists = self._qwen_voices(account, requested)
@@ -358,7 +383,7 @@ class LocalProviderDeployment:
 
     def unregister_removed_voice(self, row):
         removed_model = {bangdream.ASSET: bangdream.MODEL, 'qwen3-tts-custom': QWEN_CUSTOM}.get(row['id'])
-        if row.get('legacyPaths') or (not removed_model and not self.is_voice(row)):
+        if row.get('legacyPaths') or (not removed_model and not self.is_voice(row) and row['id'] != irodori.SAKIKO):
             return
         capability = row['capability']
         account = self.account(capability)
@@ -375,7 +400,11 @@ class LocalProviderDeployment:
             settings = {'models': models}
             need_fallback = True
         else:
-            if capability == 'speech-qwen3':
+            if row['id'] == irodori.SAKIKO:
+                if not irodori.set_reference(self.plugins, account['id'], irodori.SAKIKO, None):
+                    return
+                voice, model = irodori.SAKIKO, PROVIDERS[capability].model
+            elif capability == 'speech-qwen3':
                 voice = row['id'].removeprefix(QWEN_VOICE_PREFIX)
                 model = QWEN_BASE
             else:
@@ -412,6 +441,8 @@ class LocalProviderDeployment:
         # deployed with the old engine until the user accepts the update.
         if capability != 'speech-qwen3' and self.can_upgrade(capability, account, package.get('version')):
             return False
+        if row['id'] == irodori.SAKIKO:
+            return any(v['id'] == irodori.SAKIKO for v in speech_voices(account).get(PROVIDERS[capability].model, ()))
         if row['id'] == bangdream.ASSET:
             return (bangdream.MODEL in provider_models(account, 'speech')
                     and {v['id'] for v in speech_voices(account).get(bangdream.MODEL, [])} == bangdream.VOICES.keys())

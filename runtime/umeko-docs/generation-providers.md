@@ -1,5 +1,7 @@
 # Generation（多模态工具与语音转写）
 
+需要切换本地语音引擎、部署 Irodori、调整后端或重启语音进程时，请查看[语音合成引擎](speech-engine.md)，也可用 `help` 的 `speech` 主题。
+
 桌面入口是「设置 → 账号与供应商 → 多模态模型选项」。Agent 用 `umeko_desktop` 调用 `help`，传 `{"topic":"generation"}` 即可读取本指南。已安装并配置账号时，直接查询模型，然后选择并启用功能。
 
 ## 查询账号和模型

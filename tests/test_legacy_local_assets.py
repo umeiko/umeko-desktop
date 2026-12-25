@@ -429,6 +429,30 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 selectors = [call.args[0] for call in assets.prepare.call_args_list]
                 self.assertEqual(selectors, ['speech-output', *([voice_id] if voice_id else []), 'provider-tts'])
 
+    def test_irodori_installs_chinese_by_default_and_japanese_on_request(self):
+        root = Path('/library')
+        rows = [{'id': 'irodori-' + name, 'capability': 'speech-irodori', 'state': 'installed',
+                 'kind': 'engines' if name == 'engine' else 'weights'}
+                for name in ('engine', 'tokenizer', 'codec', 'zh', 'ja')]
+        rows[0].update(version='0.1.0', paths={'package': 'provider.zip'})
+        rows.insert(-1, dict(rows[-1], id='irodori-sakiko', state='missing'))
+        rows[-1].update(state='missing', source={'url': 'https://huggingface.co/fixture'})
+        def request(_root, operation, **kw):
+            if operation == 'list':
+                return {'assets': rows}
+            self.assertEqual((operation, kw['id']), ('download', 'irodori-ja'))
+            return dict(rows[-1], state='installed')
+
+        manager = SimpleNamespace(b=None, _lock=Lock(), _request=Mock(side_effect=request))
+        manager.prepare = LocalCapabilities.prepare.__get__(manager)
+        deployment = manager._deployment = LocalProviderDeployment(manager)
+        result = deployment.prepare('speech-irodori', root)
+        self.assertEqual(result['deployment']['packagePath'], 'provider.zip')
+        manager._request.assert_called_once_with(root, 'list')
+        with patch('app.local_capabilities.system_proxy', return_value=''):
+            manager.prepare('irodori-ja', root, publish=False)
+        self.assertEqual(manager._request.call_args.kwargs['id'], 'irodori-ja')
+
     def test_prepares_assets_with_updater_routes_and_keeps_configured_routes_explicit(self):
         root = Path('/fixture-library')
         rows = [
@@ -563,7 +587,8 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                              {identifier: paths for identifier, paths in expected.items()
                               if not identifier.startswith('image-q8-')})
             self.assertEqual({row['id']: row['state'] for row in manager.providerRows}, {
-                'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
+                'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported',
+                'speech-irodori': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
             })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])

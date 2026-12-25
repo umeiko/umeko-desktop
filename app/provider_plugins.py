@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
 from . import qwen_bangdream as bangdream
-from .multimodal_settings import QWEN_BASE, QWEN_TTS, default_speech_voice
+from .multimodal_settings import IRODORI_TTS, QWEN_BASE, QWEN_TTS, default_speech_voice
 from .voice_models import QWEN_DEFAULT_VOICE, qwen_engine
 
 import copy
@@ -599,6 +599,10 @@ class ProviderPlugins(QObject):
         _, (manifest, _, _) = self._package(record)
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
+        if (manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
+                and self._managed_generation and self._managed_generation.assets.rows):
+            from .irodori import bind_library
+            bind_library(self, provider_id, self._managed_generation.assets)
         with self._lease(provider_id) as client:
             if kind == 'video':
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
@@ -672,6 +676,10 @@ class ProviderPlugins(QObject):
         self._client_tokens.pop(provider_id, None)
         self._pending_refresh.pop(provider_id, None)
         return self.clients.pop(provider_id, None)
+
+    def manage_speech_engine(self, provider_id, raw):
+        from .irodori import manage
+        return manage(self, provider_id, json.loads(raw))
 
     def _invalidate(self, provider_id):
         client = self._detach_client(provider_id)

@@ -363,12 +363,12 @@ class UmekoControl(QObject):
         if operation == 'help':
             docs = b.store.directory/'agent-docs'
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
-            topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
+            topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
                     'agents':'global-agents.md','sessions':'sessions.md','command_rules':'command-rules.md',
                     'local-capabilities':'local-capabilities.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
-            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database'}.get(str(topic).lower(),str(topic).lower())
+            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
             if topic and not (docs/topics[topic]).is_file():
                 docs = b._release/'umeko-docs'

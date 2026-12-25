@@ -1,5 +1,13 @@
 .pragma library
 var strings = {
+  "安装 Irodori 必需组件后即可在本机克隆音色，无需额外权重。安装后将切换语音合成供应商。": "Installing Irodori enables voice cloning locally and selects it for speech. No extra weights are needed.",
+  "Irodori 直接使用参考录音，无需填写原文。保存后录音将保留在本机。": "Irodori uses the recording directly. No transcript is needed. Saved recordings stay on this device.",
+  "匹配的音色": "Matching voices",
+  "模型音色": "Model voices",
+  "参考音色": "Reference voice",
+  "参考音色 · IROSPK": "Reference voice · IROSPK",
+  "本地中文语音合成，可选日语权重": "Local Mandarin speech with optional Japanese weights",
+  "可选权重": "Optional weights",
   "此操作无法撤销。聊天、资料、业务规则和导出文件都会保留。": "This cannot be undone. Chat messages, sources, business rules and exported files will be kept.",
   "清空当前会话的查询记录？": "Clear query history for this chat?",
   "清空记录": "Clear history",

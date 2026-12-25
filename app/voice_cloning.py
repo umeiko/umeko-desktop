@@ -11,9 +11,10 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, Qt
 
 from umeko_provider_sdk import request_scope
 
+from . import irodori
 from .multimodal_settings import QWEN_BASE, provider_models, speech_voices
 from .voice_input import _QtMicCapture, pcm16_rms, wav_bytes_from_pcm16, convert_audio_to_pcm16_16k
-from .voice_models import CLONE_ASSETS, qwen_engine, voices_dir
+from .voice_models import CLONE_ASSETS, qwen_engine, speech_engine, voices_dir
 
 
 QWEN_LANGUAGES = {'zh': 'chinese', 'en': 'english', 'ja': 'japanese', 'ko': 'korean', 'auto': 'auto',
@@ -38,26 +39,58 @@ def clone_command(manager, account, reference, output, language, transcript):
             '--ref-lang', language, *args]
 
 
-def render_preview(command, pack, synthesize, cancelled):
+def render_preview(command, pack, synthesize, cancelled, *, payload=None):
     env = {k: v for k, v in os.environ.items() if k not in ('UMEKO_OBS_URL', 'UMEKO_LOG_FILE', 'TTS_DATA_DIR')}
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    with subprocess.Popen(command, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if payload else subprocess.DEVNULL,
                           stderr=subprocess.PIPE, env=env,
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
         for _ in range(1200):
             if cancelled.is_set():
                 break
             try:
-                _, err = child.communicate(timeout=.25)
+                data, err = child.communicate(input=payload, timeout=.25)
+                if data:
+                    result = json.loads(data)
+                    if not result.get('ok'):
+                        raise ValueError(str(result.get('error') or '生成试听失败')[:250])
                 if child.returncode or not pack.is_file() or not pack.stat().st_size:
                     raise ValueError('克隆失败，请检查引擎版本和样本。' + err.decode('utf-8', 'replace')[-250:])
                 if cancelled.is_set():
                     break
                 return synthesize()
             except subprocess.TimeoutExpired:
+                payload = None  # communicate resumes the pending input on retry.
                 continue
         child.kill()
         child.communicate()
         raise ValueError('已取消' if cancelled.is_set() else '克隆超时，请稍后重试')
+
+
+def preview_irodori(manager, account, reference, work, text, cancelled):
+    """Use a private, single-request config. Never add a draft to the live voice list."""
+    plugins = manager.b.providerPlugins
+    identifier = account['id']
+    with plugins.lock:
+        irodori.bind_library(plugins, identifier, manager)
+        settings = irodori.manage(plugins, identifier, {})['settings']
+        package = plugins._package_path(account)
+        engine = speech_engine(package, manager.platform, 'haidass-irodori-tts')
+        plugins.pause_local([identifier])
+    try:
+        plugins.close_paused_clients([identifier])
+        # The engine resolves relative model paths against the config directory.
+        for key in irodori.PATH_KEYS & settings.keys():
+            settings[key] = str(plugins._state_path(identifier) / settings[key])
+        settings.update(voices={'preview': {'reference': str(reference)}}, default_voice='preview')
+        config, out = work / 'preview.json', work / 'preview.wav'
+        config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
+        out.unlink(missing_ok=True)
+        request = json.dumps({'text': text, 'output': str(out)}) + '\n'
+        return render_preview([str(engine), 'serve', '--config', str(config)], out, out.read_bytes,
+                              cancelled, payload=request.encode())
+    finally:
+        plugins.resume_local([identifier])
 
 
 class VoiceCloning(QObject):
@@ -81,7 +114,7 @@ class VoiceCloning(QObject):
 
     @property
     def limit(self):
-        return 15 if self._cap == 'speech-qwen3' else 10
+        return {'speech-qwen3': 15, 'speech-irodori': 30}.get(self._cap, 10)
 
     @Slot(str)
     def begin(self, capability):
@@ -242,18 +275,25 @@ class VoiceCloning(QObject):
             if not consent or not 1 <= len(name) <= 40 or len(transcript) > 500:
                 raise ValueError('请确认音色授权、名称和样本原文')
             qwen = self._cap == 'speech-qwen3'
-            if language not in (QWEN_LANGUAGES if qwen else ('zh', 'en', 'ja', 'ko', 'yue')):
+            iro = self._cap == 'speech-irodori'
+            if not iro and language not in (QWEN_LANGUAGES if qwen else ('zh', 'en', 'ja', 'ko', 'yue')):
                 raise ValueError('请选择有效的样本语言')
             manager = self.b.localCapabilities
             account = manager._deployment.account(self._cap)
             if not account or manager.busy:
                 raise ValueError('请等待本地引擎安装完成')
             identifier = account['id']
-            model = QWEN_BASE if qwen else 'umeko-local-tts'
-            directory = voices_dir(self.b.store.directory, identifier)
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            pack = directory / ('clone_' + secrets.token_hex(8) + ('.qvoice' if qwen else '.refpack'))
-            command = clone_command(manager, account, QUrl(self._source).toLocalFile(), pack, language, transcript)
+            reference = Path(QUrl(self._source).toLocalFile())
+            key = 'clone_' + secrets.token_hex(8)
+            if iro:
+                model = irodori.MODEL
+                pack = Path(self._temp.name) / (key + '.wav')
+            else:
+                model = QWEN_BASE if qwen else 'umeko-local-tts'
+                directory = voices_dir(self.b.store.directory, identifier)
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                pack = directory / (key + ('.qvoice' if qwen else '.refpack'))
+                command = clone_command(manager, account, reference, pack, language, transcript)
         except Exception as exc:
             self._error = str(exc)
             self.changed.emit()
@@ -275,8 +315,13 @@ class VoiceCloning(QObject):
         def run():
             draft = dict(name=name, model=model, identifier=identifier, pack=pack)
             try:
-                audio = render_preview(command, pack, synthesize, token)
-                preview = Path(temp.name) / (pack.stem + '.wav')
+                if iro:
+                    # Irodori conditions directly on a WAV; it needs no extra clone model or transcript.
+                    pack.write_bytes(reference.read_bytes())
+                    audio = preview_irodori(manager, account, pack, Path(temp.name), '你好，很高兴认识你。', token)
+                else:
+                    audio = render_preview(command, pack, synthesize, token)
+                preview = Path(temp.name) / (pack.stem + '-preview.wav')
                 preview.write_bytes(audio)
                 draft['preview'] = QUrl.fromLocalFile(str(preview)).toString()
                 error = ''
@@ -319,12 +364,33 @@ class VoiceCloning(QObject):
             def register(entries):
                 return self.b.providerPlugins.saveGenerationModels(identifier, 'speech', json.dumps(
                     {'models': models, 'speechVoiceLists': {model: entries}}), background=True)
-            if not register(rows):
-                raise ValueError('保存音色失败，请检查模型配置')
-            settings = dict(providerId=identifier, model=model, voice=voice, format='wav', speed=1., toolEnabled=True)
-            if not self.b.saveMultimodalSettings(json.dumps({'speech': settings})):
-                register(old)
-                raise ValueError('无法切换音色，请稍后重试')
+            saved_pack = None
+            linked = False
+            try:
+                if self._cap == 'speech-irodori':
+                    plugins = self.b.providerPlugins
+                    directory = plugins._state_path(identifier) / 'voices'
+                    if directory.is_symlink():
+                        raise ValueError('音色目录不支持符号链接')
+                    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    target = directory / draft['pack'].name
+                    with target.open('xb') as f:
+                        saved_pack = target
+                        f.write(draft['pack'].read_bytes())
+                    irodori.set_reference(plugins, identifier, voice, 'voices/' + target.name)
+                    linked = True
+                if not register(rows):
+                    raise ValueError('保存音色失败，请检查模型配置')
+                settings = dict(providerId=identifier, model=model, voice=voice, format='wav', speed=1., toolEnabled=True)
+                if not self.b.saveMultimodalSettings(json.dumps({'speech': settings})):
+                    register(old)
+                    raise ValueError('无法切换音色，请稍后重试')
+            except Exception:
+                if linked:
+                    irodori.set_reference(plugins, identifier, voice, None)
+                if saved_pack:
+                    saved_pack.unlink(missing_ok=True)
+                raise
             self._draft = None
             self.close()
             return True

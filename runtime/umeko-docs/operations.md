@@ -37,6 +37,7 @@
 | `localCapabilities.setRoot`（仅 python） | `path: string` | 无 | 是 |
 | `plugins.installBundled`（仅 python） | `plugin: string` | 无 | 否 |
 | `generation.get` | 无 | 无 | 否 |
+| `generation.speechEngine`（仅 python） | `id: string`, `config: json={}` | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
@@ -193,7 +194,7 @@ Widget 只读查询：`widgets.list`、`widgets.status`、`widgets.docs`、`widg
 
 `localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。
 
-`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities` 或 `database`。
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities` 或 `database`。
 
 ### `system.get`
 

@@ -14,7 +14,7 @@ from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
-from . import local_capability_updates as updates
+from . import irodori, local_capability_updates as updates, qwen_bangdream as bangdream
 from .quotemem_updates import CHECK_FAILED, SERVICE, QuoteMemUpdates
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
@@ -350,7 +350,12 @@ class LocalCapabilities(QObject):
     def displayAssets(self):
         required = [r for r in self.rows if r['capability'] == 'data-qa']
         supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
-        return [{**updates.managed_copy(row), 'optional': self._deployment.optional(row),
+        speakers = {
+            bangdream.ASSET: [[key, en, zh] for key, (en, zh) in bangdream.VOICES.items()],
+            irodori.SAKIKO: [[irodori.SAKIKO, irodori.SAKIKO_VOICE['name'], irodori.SAKIKO_VOICE['nameZh']]],
+        }
+        return [{**updates.managed_copy(row), 'speakers': speakers.get(row['id'], []),
+                 'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
@@ -551,7 +556,7 @@ class LocalCapabilities(QObject):
                 raise ValueError('Unknown local capability or asset')
             if selector == 'speech-output':
                 rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
-            elif selector == 'speech-qwen3':
+            elif selector in ('speech-qwen3', 'speech-irodori'):
                 rows = [row for row in rows if not self._deployment.optional(row)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')

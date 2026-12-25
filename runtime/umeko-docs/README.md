@@ -11,6 +11,7 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 - [协同办公与 Coworker 搭建、侧栏动作和表单](cowork.md)
 - [添加供应商、模型和网络](providers.md)
 - [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
+- [语音合成引擎、Irodori 安装与参数调整](speech-engine.md)（help 主题 speech）
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)
 - [Widget 插件：桌面面板与 Agent 交互](widget-plugins.md)
 - [制作和导入主题、生成与设置聊天背景](themes.md)（`help` 的 `themes` 主题）

@@ -33,7 +33,7 @@ from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
 from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, QWEN_SAMPLES, is_speech_provider, _sniff_audio_ext
-from .multimodal_settings import QWEN_TTS, provider_models, speech_voices
+from .multimodal_settings import IRODORI_TTS, QWEN_TTS, provider_models, speech_voices
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
@@ -1373,6 +1373,8 @@ class DesktopPet(QObject):
             for m in target_models:
                 for row in all_voices.get(m, []):
                     add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''), m, installed=True)
+            if provider.get('pluginId') == IRODORI_TTS:
+                add_voice('default', 'Provider default', '供应商默认', current_model)
             if current_voice:
                 add_voice(current_voice, current_voice, current_voice, current_model, installed=True)
 
