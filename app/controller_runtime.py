@@ -329,7 +329,8 @@ class PiControllerMixin:
             run_times = getattr(self, '_session_run_times', None)
             if isinstance(run_times, dict):
                 run_times[record.id] = (record.file or '', -1, -1, finished_at)
-            row = next((s for s in self._sessions if isinstance(s, dict) and s.get('id') == record.id), None)
+            sessions = getattr(self, '_sessions', ())
+            row = next((s for s in sessions if isinstance(s, dict) and s.get('id') == record.id), None)
             if row is not None:
                 row['lastRunAt'] = finished_at
             self.store.save()
