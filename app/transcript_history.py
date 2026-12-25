@@ -18,6 +18,7 @@ from .transcript_index import Cancelled
 # The first screen of the latest messages is drawn before the complete index
 # starts competing with it for the interpreter.
 BUILD_DELAY_MS = 600
+MAX_ERROR_RETRIES = 3
 
 
 class RecentHistory(QObject):
@@ -28,6 +29,7 @@ class RecentHistory(QObject):
         self.controller = controller
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='transcript-history')
         self.building = {}
+        self._error_counts = {}
         self.finished.connect(self._finished)
 
     def complete(self, record):
@@ -95,10 +97,14 @@ class RecentHistory(QObject):
             if recent.matches_source():
                 self.complete(record)
             return
+        err_key = (recent.origin, result['generation'])
         if result.get('error') or not result['snapshot'].matches_source():
-            if recent.matches_source():
+            retries = self._error_counts.get(err_key, 0) + 1
+            self._error_counts[err_key] = retries
+            if retries <= MAX_ERROR_RETRIES and recent.matches_source():
                 self.complete(record)
             return
+        self._error_counts.pop(err_key, None)
         record.history_pending = result
         if record.history_wanted or (result['same'] and record.follow_tail):
             self.apply(record)

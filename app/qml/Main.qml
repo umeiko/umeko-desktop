@@ -255,7 +255,7 @@ ApplicationWindow {
             else window.page = "chat"
             return
         }
-        backend.sessionPreview.cancel(); sidebarToken++
+        sidebarToken++
         pendingSidebarKind = row.kind; pendingSidebarTitle = row.title; pendingSidebarId = row.id
         pendingSidebarProject = row.kind === "project" ? row : null
         sidebarPrepared = false
@@ -265,6 +265,7 @@ ApplicationWindow {
         if (cached && conversationHost.panes[cached]) chatCover.cancel()
         else chatCover.begin()
         if (pendingSidebarKind === "project") {
+            backend.sessionPreview.cancel()
             sidebarPrepared = true
             Qt.callLater(window.commitSidebarSelection)
         } else {

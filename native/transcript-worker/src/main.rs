@@ -67,6 +67,10 @@ enum Request {
         messages: usize,
         #[serde(default = "default_chunk")]
         chunk: u64,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        min_messages: Option<usize>,
     },
     ReadCompact {
         id: u64,
@@ -991,7 +995,13 @@ fn do_scan_tail(
                 current = parent.clone();
             }
 
-            chunk = size.min(chunk.saturating_mul(4));
+            let next_chunk = chunk.saturating_mul(4);
+            let stepped = if next_chunk >= size && chunk.saturating_mul(2) < size {
+                chunk.saturating_mul(2)
+            } else {
+                next_chunk
+            };
+            chunk = size.min(stepped);
         }
 
         let res = (is_full, found.unwrap_or(0));
@@ -1021,8 +1031,10 @@ fn do_scan_tail(
             drop(reader);
             src.seek(SeekFrom::Start(start_offset))
                 .map_err(|e| format!("seek tail failed: {e}"))?;
-            let mut tail_buf = Vec::with_capacity(size.saturating_sub(start_offset) as usize);
-            src.read_to_end(&mut tail_buf)
+            let tail_len = size.saturating_sub(start_offset);
+            let mut tail_buf = Vec::with_capacity(tail_len as usize);
+            src.take(tail_len)
+                .read_to_end(&mut tail_buf)
                 .map_err(|e| format!("read tail slice failed: {e}"))?;
             dst.write_all(&tail_buf)
                 .map_err(|e| format!("write tail slice failed: {e}"))?;
@@ -1269,6 +1281,8 @@ fn main() {
                 files,
                 messages,
                 chunk,
+                max_bytes,
+                min_messages,
             } => {
                 let flag = Arc::new(AtomicBool::new(false));
                 if let Ok(mut guard) = state.prefetch_cancel.lock() {
@@ -1282,7 +1296,7 @@ fn main() {
                         if flag.load(Ordering::Relaxed) {
                             break;
                         }
-                        if do_scan_tail(&file, messages, chunk, None, None, None, &flag, &st).is_ok()
+                        if do_scan_tail(&file, messages, chunk, None, max_bytes, min_messages, &flag, &st).is_ok()
                             && do_scan_entries(&file, 0, "", None, None, "", "", &flag, &st).is_ok()
                         {
                             warmed += 1;
@@ -1292,5 +1306,167 @@ fn main() {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "umeko-tw-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write_large_transcript(path: &Path, turns: usize, tool_bytes: usize) {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "{{\"type\":\"session\",\"cwd\":\"{}\"}}\n",
+            path.parent().unwrap().to_string_lossy().replace('\\', "\\\\")
+        ));
+        let mut parent: Option<String> = None;
+        let payload = "z".repeat(tool_bytes);
+        for i in 0..turns {
+            let uid = format!("u{i}");
+            let aid = format!("a{i}");
+            let tid = format!("t{i}");
+            let fid = format!("f{i}");
+            let p_json = match &parent {
+                Some(p) => format!("\"{p}\""),
+                None => "null".to_string(),
+            };
+            out.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"{uid}\",\"parentId\":{p_json},\"message\":{{\"role\":\"user\",\"content\":\"Q {i}\"}}}}\n"
+            ));
+            out.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"{aid}\",\"parentId\":\"{uid}\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"step {i}\"}},{{\"type\":\"toolCall\",\"id\":\"c{i}\",\"name\":\"bash\",\"arguments\":{{\"command\":\"echo {i}\"}}}}]}}}}\n"
+            ));
+            out.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"{tid}\",\"parentId\":\"{aid}\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c{i}\",\"content\":[{{\"type\":\"text\",\"text\":\"{payload}\"}}]}}}}\n"
+            ));
+            out.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"{fid}\",\"parentId\":\"{tid}\",\"message\":{{\"role\":\"assistant\",\"content\":\"A {i}\"}}}}\n"
+            ));
+            parent = Some(fid);
+        }
+        fs::write(path, out).expect("write fixture");
+    }
+
+    #[test]
+    fn scan_tail_byte_cap_returns_partial_on_few_huge_messages() {
+        let dir = unique_temp_dir("byte-cap");
+        let file = dir.join("few_huge.jsonl");
+        let recent = dir.join("recent.jsonl");
+        write_large_transcript(&file, 20, 40_000);
+        let state = SharedState::new();
+        let cancel = AtomicBool::new(false);
+
+        let uncapped = do_scan_tail(
+            file.to_str().unwrap(),
+            120,
+            64 * 1024,
+            None,
+            None,
+            None,
+            &cancel,
+            &state,
+        )
+        .expect("uncapped scan");
+        assert!(uncapped.full, "without max_bytes, 80 < 120 messages must report full");
+
+        let capped = do_scan_tail(
+            file.to_str().unwrap(),
+            120,
+            64 * 1024,
+            Some(recent.to_str().unwrap()),
+            Some(256 * 1024),
+            Some(8),
+            &cancel,
+            &state,
+        )
+        .expect("capped scan");
+        assert!(!capped.full, "max_bytes cap must yield a partial tail slice");
+        assert!(capped.start > 0 && capped.start < capped.size);
+        let scan = capped.recent_scan.expect("recent_scan populated");
+        assert_eq!(scan.latest, "f19");
+        let written_len = fs::metadata(&recent).unwrap().len();
+        assert!(written_len < capped.size);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefetch_and_scan_tail_share_tail_cache_key_with_max_bytes() {
+        let dir = unique_temp_dir("cache-key");
+        let file = dir.join("prefetch.jsonl");
+        write_large_transcript(&file, 20, 20_000);
+        let state = SharedState::new();
+        let cancel = AtomicBool::new(false);
+
+        let first = do_scan_tail(
+            file.to_str().unwrap(),
+            60,
+            32 * 1024,
+            None,
+            Some(128 * 1024),
+            Some(8),
+            &cancel,
+            &state,
+        )
+        .expect("prefetch scan");
+        assert!(!first.full);
+
+        let key = (
+            file.to_str().unwrap().to_string(),
+            60usize,
+            128 * 1024u64,
+            8usize,
+            first.size,
+            first.mtime_ns,
+        );
+        let cached = state.tail_cache.lock().unwrap().get(&key);
+        assert_eq!(cached, Some((false, first.start)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_flag_interrupts_scan_entries_and_prefetch() {
+        let dir = unique_temp_dir("cancel");
+        let file = dir.join("cancel.jsonl");
+        write_large_transcript(&file, 10, 1024);
+        let state = SharedState::new();
+        let cancel = AtomicBool::new(true);
+
+        let err = do_scan_entries(
+            file.to_str().unwrap(),
+            0,
+            "",
+            None,
+            None,
+            "",
+            "",
+            &cancel,
+            &state,
+        )
+        .err()
+        .expect("must return cancelled error");
+        assert_eq!(err, "cancelled");
+
+        let prefetch_flag = Arc::new(AtomicBool::new(false));
+        *state.prefetch_cancel.lock().unwrap() = prefetch_flag.clone();
+        state.interrupt_prefetch();
+        assert!(prefetch_flag.load(Ordering::Relaxed));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

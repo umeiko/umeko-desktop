@@ -186,6 +186,7 @@ class ChatModel(QAbstractListModel):
         self._heights.clear()
         self._height_keys.clear()
         self.snapshot = snapshot
+        self._snapshot_weight = None
         self.rows, self._questions, self._source_starts = [], [], []
         self._live_hints = []
         self._reset_groups()
@@ -208,6 +209,7 @@ class ChatModel(QAbstractListModel):
             self._generation += 1
             self._pending.clear()
             self.snapshot = snapshot
+            self._snapshot_weight = None
             self._height_keys = {row: self._height_key(row) for row in self._heights}
             self.sourceChanged.emit()
             self.questionsChanged.emit()
@@ -224,6 +226,7 @@ class ChatModel(QAbstractListModel):
         self._wanted = [row + shift for row in self._wanted]
         self._questions = [{**value, 'row': value['row'] + shift} for value in self._questions]
         self.snapshot = snapshot
+        self._snapshot_weight = None
         self._height_keys = {row: self._height_key(row) for row in self._heights}
         self._reset_groups()
         self.endInsertRows()
@@ -262,6 +265,7 @@ class ChatModel(QAbstractListModel):
         elif new_count < old_count:
             self.beginRemoveRows(QModelIndex(), new_count, old_count - 1)
         self.snapshot = snapshot
+        self._snapshot_weight = None
         self._height_keys = {row: self._height_key(row) for row in self._heights}
         self._invalidate_groups(stable_prefix)
         if new_count > old_count:
@@ -393,7 +397,9 @@ class ChatModel(QAbstractListModel):
             wait = FIRST_FRAME_FORMULA_WAIT if first_frame else FORMULA_WAIT
             try:
                 return self._presentation.prepare(rows, cancelled, formula_wait=wait)
-            except TypeError:
+            except TypeError as exc:
+                if 'unexpected keyword argument' not in str(exc):
+                    raise
                 return self._presentation.prepare(rows, cancelled)
         future = self._reader.submit(read)
         def complete(job):
@@ -755,16 +761,20 @@ class ChatModel(QAbstractListModel):
 
     def row_for_entry(self, entry_id):
         if self.snapshot:
+            import sqlite3
             from .transcript_index import connect
-            with connect(self.snapshot.database, readonly=True) as db:
-                revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
-                if revision is None or int(revision[0]) != self.snapshot.revision:
-                    return -1
-                row = db.execute('''SELECT d.seq FROM native n JOIN display d
-                    ON n.pos BETWEEN d.first_native AND d.last_native WHERE n.id=? ORDER BY d.seq LIMIT 1''', (entry_id,)).fetchone()
-                if row is not None:
-                    local = row[0] - self.snapshot.row_offset
-                    return local if 0 <= local < self.snapshot.count else -1
+            try:
+                with connect(self.snapshot.database, readonly=True) as db:
+                    revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
+                    if revision is None or int(revision[0]) != self.snapshot.revision:
+                        return -1
+                    row = db.execute('''SELECT d.seq FROM native n JOIN display d
+                        ON n.pos BETWEEN d.first_native AND d.last_native WHERE n.id=? ORDER BY d.seq LIMIT 1''', (entry_id,)).fetchone()
+                    if row is not None:
+                        local = row[0] - self.snapshot.row_offset
+                        return local if 0 <= local < self.snapshot.count else -1
+            except sqlite3.Error:
+                return -1
         for row, message in enumerate(self.rows):
             if entry_id in message.get('_entries', []) or entry_id == message.get('entryId'):
                 return self.base_count + row

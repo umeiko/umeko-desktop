@@ -776,6 +776,9 @@ class MathRenderer(QObject):
             while True:
                 if cancelled is not None and cancelled():
                     return {}, False
+                if left.acquire(blocking=False):
+                    acquired = True
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     break

@@ -61,7 +61,7 @@ from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
-from .session_diagnostics import SessionOpenTrace
+from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .document_preview import DocumentPreview
@@ -813,7 +813,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             database_enabled=None)
 
     def _activate(self, record):
-        trace, self._active_open_trace = self._active_open_trace, None
+        trace = getattr(self, '_active_open_trace', None)
+        self._active_open_trace = None
+        if trace is not None and record.id and trace.session_id != sanitize_token(record.id):
+            trace = None
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
@@ -1508,7 +1511,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = os.fspath(path)
         if not isinstance(path, str) or not path or "\0" in path:
             return None
-        cached_key = self._project_workspace_keys.get(path)
+        cache = getattr(self, '_project_workspace_keys', None)
+        if cache is None:
+            cache = self._project_workspace_keys = {}
+        cached_key = cache.get(path)
         if cached_key is not None:
             project_id = hashlib.sha256(cached_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             if project_id in self.store.data["removedProjects"]:
@@ -1527,8 +1533,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (OSError, ValueError, RuntimeError):
             resolved = path
         key = os.path.normcase(resolved)
-        self._project_workspace_keys[path] = key
-        self._project_workspace_keys[resolved] = key
+        cache[path] = key
+        cache[resolved] = key
         project_id = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16]
         if project_id in self.store.data["removedProjects"]:
             if not reopen:
@@ -3973,12 +3979,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def openSession(self, session_id):
+        pending_trace = getattr(self, '_active_open_trace', None)
+        self._active_open_trace = None
         if session_id in self._session_files.pending or session_id in self._session_files.deleted:
             return
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session:
             return
-        trace = self._active_open_trace
+        trace = pending_trace if (pending_trace is not None and pending_trace.session_id == sanitize_token(session_id)) else None
         created_trace = False
         if trace is None:
             size_bytes = 0
@@ -3992,13 +4000,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             created_trace = trace is not None
         record = self._pool.find(session_id)
         if is_history_only(session) and (record is None or not record.loaded):
-            self._active_open_trace = None
             self._session_preview.open_direct(session_id, _trace=trace)
             return
         stale = record and record.transcript and not record.busy and not record.transcript.matches_source()
         if (record and (not record.loaded or stale)) or (record is None and session.get('file') and
                 (session.get('cowork') or self.transcripts.needs_async_open(session['file']))):
-            self._active_open_trace = None
             self._session_preview.open_direct(session_id, _trace=trace)
             return
         if record is None:

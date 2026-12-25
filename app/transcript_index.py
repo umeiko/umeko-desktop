@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -277,6 +278,8 @@ def _is_locked_error(error):
 
 
 def connect(path, *, readonly=False, timeout_ms=None):
+    if readonly and not Path(path).is_file():
+        raise sqlite3.OperationalError(f'database file does not exist: {path}')
     ms = (READONLY_BUSY_TIMEOUT_MS if readonly else WRITE_BUSY_TIMEOUT_MS) if timeout_ms is None else max(0, int(timeout_ms))
     db = sqlite3.connect(str(path), timeout=max(0.05, ms / 1000.0), factory=Database)
     db.row_factory = sqlite3.Row
@@ -287,13 +290,22 @@ def connect(path, *, readonly=False, timeout_ms=None):
     return db
 
 
-def _acquire_lock(lock, cancelled, *, timings=None, timeout=None):
-    """Acquire a per-file lock with frequent cancellation checks and optional deadline."""
+def _unlink_quiet(path):
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _acquire_lock(lock, cancelled, *, timings=None, timeout=None, fg_predicate=None, fg_timeout=None):
+    """Acquire a per-file lock with frequent cancellation checks and optional/dynamic deadline."""
     started = time.monotonic()
     deadline = None if timeout is None else started + max(0.0, float(timeout))
     while True:
         if cancelled():
             raise Cancelled()
+        if deadline is None and fg_predicate is not None and fg_timeout is not None and fg_predicate():
+            deadline = time.monotonic() + max(0.0, float(fg_timeout))
         step = 0.015
         if deadline is not None:
             remaining = deadline - time.monotonic()
@@ -343,6 +355,13 @@ class Snapshot:
     extends: object = None
     prefix_revision: int = -1
     prefix_rows: int = 0
+
+    def __post_init__(self):
+        repo = self.repository
+        if repo is not None and isinstance(self.database, str) and '-fg-' in self.database:
+            track = getattr(repo, '_track_scratch', None)
+            if track is not None:
+                track(self, self.database)
 
     def matches_source(self):
         try:
@@ -508,6 +527,28 @@ class TranscriptRepository:
         self.cache = WeightedLRU(cache_bytes)
         self._locks, self._lock = {}, threading.Lock()
         self._questions = OrderedDict()
+        self._live_scratches = {}
+        self._inflight_scratches = set()
+        self._cleanup_fg_scratches()
+
+    def _track_scratch(self, snapshot, db_path):
+        normalized = str(Path(db_path))
+        with self._lock:
+            self._live_scratches[normalized] = self._live_scratches.get(normalized, 0) + 1
+        weakref.finalize(snapshot, self._release_scratch, normalized)
+
+    def _release_scratch(self, db_path):
+        should_unlink = False
+        with self._lock:
+            remaining = self._live_scratches.get(db_path, 0) - 1
+            if remaining > 0:
+                self._live_scratches[db_path] = remaining
+            else:
+                self._live_scratches.pop(db_path, None)
+                should_unlink = db_path not in self._inflight_scratches
+        if should_unlink:
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                _unlink_quiet(db_path + suffix)
 
     def questions(self, database, revision):
         """Question rows and titles of one index revision, read in one query.
@@ -545,8 +586,8 @@ class TranscriptRepository:
             return False
 
     def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None):
-        """Return an existing Snapshot using only a short-timeout read-only check when unchanged."""
-        if not database.exists():
+        """Return an existing Snapshot using only a single-transaction short-timeout read-only check."""
+        if not database.is_file():
             return None
         schema, _ = _display_context(origin or file)
         t_io = time.monotonic()
@@ -554,6 +595,8 @@ class TranscriptRepository:
             stat = file.stat()
             signature = str(getattr(stat, 'st_ino', 0))
             with connect(database, readonly=True, timeout_ms=50) as db:
+                # Hold one read transaction across meta + display so both come from the same WAL snapshot.
+                db.execute('BEGIN')
                 meta = dict(db.execute('SELECT key,value FROM meta'))
                 offset = int(meta.get('offset', 0))
                 if (
@@ -581,20 +624,36 @@ class TranscriptRepository:
         except (OSError, sqlite3.Error, ValueError):
             return None
 
-    def _cleanup_fg_scratches(self, key, *, keep=None):
-        prefix = key + '-fg-'
+    def _cleanup_fg_scratches(self, key=None, *, keep=None):
+        with self._lock:
+            protected = set(self._live_scratches) | set(self._inflight_scratches)
+        pattern = (key + '-fg-*') if key else '*-fg-*'
         try:
-            for item in self.directory.glob(prefix + '*'):
+            for item in self.directory.glob(pattern):
                 if keep is not None and item.name.startswith(keep):
                     continue
-                try:
-                    item.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                base = str(item)
+                for suffix in ('-wal', '-shm', '-journal'):
+                    if base.endswith(suffix):
+                        base = base[:-len(suffix)]
+                        break
+                if base in protected:
+                    continue
+                _unlink_quiet(item)
         except OSError:
             pass
 
-    def _build_foreground_fallback(self, file, key, leaf, cancelled, *, pre_scan=None, timings=None):
+    def _build_foreground_fallback(
+        self,
+        file,
+        key,
+        leaf,
+        cancelled,
+        *,
+        pre_scan=None,
+        pre_py_scan=None,
+        timings=None,
+    ):
         """Build an isolated lock-free snapshot when the canonical DB is write-locked."""
         if timings is not None:
             timings['contended'] = True
@@ -602,11 +661,25 @@ class TranscriptRepository:
         nonce = uuid.uuid4().hex[:10]
         stem = f'{key}-fg-{nonce}.sqlite'
         scratch = self.directory / stem
+        scratch_str = str(scratch)
+        with self._lock:
+            self._inflight_scratches.add(scratch_str)
         self._cleanup_fg_scratches(key, keep=stem)
-        return self._build(
-            file, scratch, leaf, cancelled,
-            pre_scan=pre_scan, origin=file, foreground=True, ephemeral=True, timings=timings,
-        )
+        try:
+            return self._build(
+                file, scratch, leaf, cancelled,
+                pre_scan=pre_scan, pre_py_scan=pre_py_scan,
+                origin=file, foreground=True, ephemeral=True, timings=timings,
+            )
+        except BaseException:
+            with self._lock:
+                self._inflight_scratches.discard(scratch_str)
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                _unlink_quiet(scratch_str + suffix)
+            raise
+        finally:
+            with self._lock:
+                self._inflight_scratches.discard(scratch_str)
 
     def open(self, file, leaf=None, cancelled=lambda: False, focus=-1, *, foreground=False, timings=None):
         file = Path(file).resolve()
@@ -618,40 +691,68 @@ class TranscriptRepository:
                 raise Cancelled()
             fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
             if fast is not None:
-                if fast.count:
-                    target = min(fast.count - 1, focus) if focus >= 0 else fast.count - 1
-                    t_pg = time.monotonic()
-                    fast.page(target // PAGE_ROWS)
-                    _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
-                    from dataclasses import replace
-                    fast = replace(fast, focus_row=target)
-                return fast
+                try:
+                    if fast.count:
+                        target = min(fast.count - 1, focus) if focus >= 0 else fast.count - 1
+                        t_pg = time.monotonic()
+                        fast.page(target // PAGE_ROWS)
+                        _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
+                        from dataclasses import replace
+                        fast = replace(fast, focus_row=target)
+                    return fast
+                except StaleIndex:
+                    pass
         with self._lock:
             lock = self._locks.setdefault(key, threading.Lock())
-        fg_now = is_fg()
-        timeout = (FOREGROUND_LOCK_TIMEOUT_MS / 1000.0) if fg_now else None
-        acquired = _acquire_lock(lock, cancelled, timings=timings, timeout=timeout)
+        fg_timeout = FOREGROUND_LOCK_TIMEOUT_MS / 1000.0
+        timeout = fg_timeout if is_fg() else None
+        acquired = _acquire_lock(
+            lock, cancelled, timings=timings, timeout=timeout,
+            fg_predicate=is_fg, fg_timeout=fg_timeout,
+        )
         if acquired:
+            canonical_ok = False
+            scan_out = {}
             try:
                 try:
                     snapshot = self._build(
                         file, database, leaf, cancelled,
-                        foreground=is_fg, timings=timings,
+                        foreground=is_fg, timings=timings, scan_out=scan_out,
                     )
+                    canonical_ok = True
                 except sqlite3.OperationalError as exc:
                     if is_fg() and _is_locked_error(exc):
-                        snapshot = self._build_foreground_fallback(file, key, leaf, cancelled, timings=timings)
+                        snapshot = self._build_foreground_fallback(
+                            file, key, leaf, cancelled,
+                            pre_scan=scan_out.get('scan'),
+                            pre_py_scan=scan_out.get('py_scan'),
+                            timings=timings,
+                        )
                     elif cancelled():
                         raise Cancelled() from exc
                     else:
                         raise
             finally:
                 lock.release()
+            if canonical_ok:
+                self._cleanup_fg_scratches(key)
         else:
             # Foreground could not take the per-file lock quickly (e.g. a background
             # indexer has not finished unwinding). Bypass the locked canonical DB.
             fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
-            snapshot = fast if fast is not None else self._build_foreground_fallback(file, key, leaf, cancelled, timings=timings)
+            if fast is not None:
+                try:
+                    if fast.count:
+                        target = min(fast.count - 1, focus) if focus >= 0 else fast.count - 1
+                        t_pg = time.monotonic()
+                        fast.page(target // PAGE_ROWS)
+                        _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
+                        from dataclasses import replace
+                        fast = replace(fast, focus_row=target)
+                    return fast
+                except StaleIndex:
+                    fast = None
+            snapshot = self._build_foreground_fallback(file, key, leaf, cancelled, timings=timings)
         if cancelled():
             raise Cancelled()
         # Warm the requested page before handing the model to the UI thread.
@@ -724,8 +825,8 @@ class TranscriptRepository:
                 if tail_info is not None:
                     if tail_info.get('full'):
                         return None
-                    for suffix in ('', '-wal', '-shm'):
-                        Path(str(database) + suffix).unlink(missing_ok=True)
+                    for suffix in ('', '-wal', '-shm', '-journal'):
+                        _unlink_quiet(str(database) + suffix)
                     snapshot = self._build(
                         recent, database, None, cancelled,
                         origin=file, pre_scan=tail_info.get('recent_scan'),
@@ -768,7 +869,7 @@ class TranscriptRepository:
                             entry = json.loads(line)
                         except ValueError:
                             entry = None
-                        if isinstance(entry, dict) and entry.get('id'):
+                        if isinstance(entry, dict) and isinstance(entry.get('id'), str) and entry['id']:
                             entries[entry['id']] = (at, entry)
                             latest = entry['id']
                     at += len(line)
@@ -786,11 +887,16 @@ class TranscriptRepository:
                                 or (counted >= 4 and span >= max_bytes * 2)
                             )
                         )
-                        if (counted >= messages or byte_capped) and (entry.get('message') or {}).get('role') == 'user':
+                        raw_message = entry.get('message')
+                        is_user = isinstance(raw_message, dict) and raw_message.get('role') == 'user'
+                        if (counted >= messages or byte_capped) and is_user:
                             start = offset
                             break
                     current = entry.get('parentId')
-                chunk = min(size, chunk * 4)
+                next_chunk = chunk * 4
+                if next_chunk >= size and chunk * 2 < size:
+                    next_chunk = chunk * 2
+                chunk = min(size, next_chunk)
             _add_timing(timings, 'io_ms', time.monotonic() - t_tail)
             _acquire_lock(lock, cancelled, timings=timings)
             try:
@@ -799,8 +905,8 @@ class TranscriptRepository:
                 with recent.open('wb') as target:
                     target.write(header if header.endswith(b'\n') else header + b'\n')
                     target.write(source.read(size - start))
-                for suffix in ('', '-wal', '-shm'):
-                    Path(str(database) + suffix).unlink(missing_ok=True)
+                for suffix in ('', '-wal', '-shm', '-journal'):
+                    _unlink_quiet(str(database) + suffix)
                 _add_timing(timings, 'io_ms', time.monotonic() - t_slice)
                 snapshot = self._build(
                     recent, database, None, cancelled,
@@ -853,8 +959,8 @@ class TranscriptRepository:
             with self._lock:
                 for qkey in [qkey for qkey in self._questions if qkey[0] == str(database) or qkey[0].startswith(fg_prefix)]:
                     del self._questions[qkey]
-            for suffix in ('', '-wal', '-shm', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm'):
-                Path(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix).unlink(missing_ok=True)
+            for suffix in ('', '-wal', '-shm', '-journal', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm', '-recent.sqlite-journal'):
+                _unlink_quiet(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix)
             self._cleanup_fg_scratches(key)
 
     def _scan_python(self, file, offset, meta, reset, stat, cancelled, timings=None):
@@ -869,6 +975,7 @@ class TranscriptRepository:
             if reset:
                 offset = 0
             source.seek(offset)
+            limit_bytes = stat.st_size
             parsed = 0
             latest = '' if reset else meta.get('latest', '')
             cwd = str(file.parent) if reset else meta.get('cwd', str(file.parent))
@@ -877,8 +984,14 @@ class TranscriptRepository:
                 if cancelled():
                     raise Cancelled()
                 at = source.tell()
+                if at >= limit_bytes:
+                    break
                 line = source.readline()
                 if not line:
+                    break
+                if at + len(line) > limit_bytes:
+                    # Leave bytes appended after the pre-scan stat for the next open.
+                    source.seek(at)
                     break
                 try:
                     entry = json.loads(line)
@@ -956,6 +1069,8 @@ class TranscriptRepository:
             'rows': rows,
             'subagent_owners': subagent_owners,
             'compaction_events': compaction_events,
+            'size': stat.st_size,
+            'mtime_ns': stat.st_mtime_ns,
         }
 
     def _build(
@@ -966,19 +1081,21 @@ class TranscriptRepository:
         cancelled,
         *,
         pre_scan=None,
+        pre_py_scan=None,
         origin=None,
         foreground=False,
         ephemeral=False,
         timings=None,
+        scan_out=None,
     ):
         schema, workspace = _display_context(origin or file)
-        if pre_scan is None and not ephemeral:
+        if pre_scan is None and pre_py_scan is None and not ephemeral:
             fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings)
             if fast is not None:
                 return fast
         # Inspect existing meta read-only so scanning happens BEFORE taking any SQLite write lock.
         ro_meta = {}
-        if database.exists() and not ephemeral:
+        if database.is_file() and not ephemeral:
             try:
                 with connect(database, readonly=True, timeout_ms=50) as ro_db:
                     ro_meta = dict(ro_db.execute('SELECT key,value FROM meta'))
@@ -992,8 +1109,8 @@ class TranscriptRepository:
         ro_reset = ro_meta.get('schema') != schema or ro_meta.get('identity') != signature or stat.st_size < ro_offset
         from .transcript_worker import shared_worker
         scan = pre_scan
-        py_scan = None
-        if scan is None:
+        py_scan = pre_py_scan
+        if scan is None and py_scan is None:
             worker = shared_worker()
             if worker is not None:
                 t_scan = time.monotonic()
@@ -1012,6 +1129,12 @@ class TranscriptRepository:
                 _add_timing(timings, 'parse_ms', time.monotonic() - t_scan)
             if scan is None:
                 py_scan = self._scan_python(file, ro_offset, ro_meta, ro_reset, stat, cancelled, timings=timings)
+        # Preserve a completed full scan from offset 0 so lock fallback avoids re-scanning disk.
+        if scan_out is not None:
+            if scan is not None and (ro_reset or ro_offset == 0 or scan.get('reset')):
+                scan_out['scan'] = scan
+            elif py_scan is not None and (ro_reset or ro_offset == 0 or py_scan.get('reset')):
+                scan_out['py_scan'] = py_scan
 
         if cancelled():
             raise Cancelled()
@@ -1020,13 +1143,14 @@ class TranscriptRepository:
         write_timeout = FOREGROUND_LOCK_TIMEOUT_MS if fg_now else WRITE_BUSY_TIMEOUT_MS
         db = connect(database, readonly=False, timeout_ms=write_timeout)
         try:
-            mode_row = db.execute('PRAGMA journal_mode').fetchone()
-            if not mode_row or str(mode_row[0]).lower() != 'wal':
-                db.execute('PRAGMA journal_mode=WAL')
             if ephemeral:
+                db.execute('PRAGMA journal_mode=OFF')
                 db.execute('PRAGMA synchronous=OFF')
                 db.execute('PRAGMA temp_store=MEMORY')
             else:
+                mode_row = db.execute('PRAGMA journal_mode').fetchone()
+                if not mode_row or str(mode_row[0]).lower() != 'wal':
+                    db.execute('PRAGMA journal_mode=WAL')
                 db.execute('PRAGMA synchronous=NORMAL')
             has_meta = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
             if not has_meta:
@@ -1036,7 +1160,10 @@ class TranscriptRepository:
             offset = int(meta.get('offset', 0))
             reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
             # If on-disk meta diverged from our pre-write read-only snapshot, rescan cleanly.
-            if pre_scan is None and (meta.get('revision') != ro_meta.get('revision') or offset != ro_offset or reset != ro_reset):
+            if pre_scan is None and pre_py_scan is None and (meta.get('revision') != ro_meta.get('revision') or offset != ro_offset or reset != ro_reset):
+                stat = file.stat()
+                signature = str(getattr(stat, 'st_ino', 0))
+                reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
                 scan = None
                 py_scan = self._scan_python(file, offset, meta, reset, stat, cancelled, timings=timings)
 
@@ -1066,6 +1193,8 @@ class TranscriptRepository:
                 tail = scan.get('tail', '')
                 subagent_owners = set(scan.get('subagent_owners', ()))
                 compaction_events = set(scan.get('compaction_events', ()))
+                persisted_size = int(scan.get('size', stat.st_size))
+                persisted_mtime = int(scan.get('mtime_ns', stat.st_mtime_ns))
             else:
                 if reset or py_scan['reset']:
                     reset = True
@@ -1084,7 +1213,8 @@ class TranscriptRepository:
                 tail = py_scan['tail']
                 subagent_owners = py_scan['subagent_owners']
                 compaction_events = py_scan['compaction_events']
-            stat = file.stat()
+                persisted_size = int(py_scan.get('size', stat.st_size))
+                persisted_mtime = int(py_scan.get('mtime_ns', stat.st_mtime_ns))
             leaf = target_leaf or latest
             if meta and not parsed and meta.get('leaf') == leaf:
                 return self._snapshot_from_db(file, database, meta, 0, db)
@@ -1161,7 +1291,7 @@ class TranscriptRepository:
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
-            values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': stat.st_size, 'mtime': stat.st_mtime_ns,
+            values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': persisted_size, 'mtime': persisted_mtime,
                       'tail': tail, 'latest': latest, 'leaf': leaf, 'cwd': cwd, 'count': count, 'native_count': native_count,
                       'question_count': question_count, 'revision': previous_revision + 1,
                       'prefix_revision': previous_revision if append else -1, 'prefix_rows': stable_rows}
@@ -1170,7 +1300,7 @@ class TranscriptRepository:
             db.commit()
             _add_timing(timings, 'io_ms', time.monotonic() - t_commit)
             if timings is not None and 'mode' not in timings:
-                timings['mode'] = 'cold_large_full' if stat.st_size >= LARGE_FILE else 'cold_small_async'
+                timings['mode'] = 'cold_large_full' if persisted_size >= LARGE_FILE else 'cold_small_async'
             return self._snapshot_from_db(file, database, values, parsed, db)
         except Exception:
             try:

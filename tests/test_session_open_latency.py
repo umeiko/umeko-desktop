@@ -1,10 +1,13 @@
 """Regression tests and reproducible latency benchmark for session-open tail latency (Issue #539)."""
 from __future__ import annotations
 
+import gc
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,14 +24,25 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ.setdefault('UMEKO_PET_TEST_MUTE', '1')
 
-from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
 
+from app.chat_presentation import HistoryPresentation
 from app.controller import Controller
 from app.math_render import MathRenderer
 from app.session_diagnostics import SessionOpenTrace, diagnostics_enabled
 from app.storage import Store
-from app.transcript_index import LARGE_FILE, RECENT_MAX_BYTES, SYNC_PREVIEW_MAX_BYTES, TranscriptRepository
+from app.transcript_index import (
+    Cancelled,
+    LARGE_FILE,
+    RECENT_MAX_BYTES,
+    SYNC_PREVIEW_MAX_BYTES,
+    StaleIndex,
+    TranscriptRepository,
+    connect,
+)
 from app.transcript_worker import TranscriptWorker
+from tests.test_preview_channel import qt_application
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -162,7 +176,7 @@ def _write_large(path: Path, cwd: str, tag: str, *, turns: int = 260, tool_bytes
 class SessionOpenLatencyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = QCoreApplication.instance() or QCoreApplication([])
+        cls.app = qt_application()
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='umeko-open-latency-')
@@ -448,27 +462,332 @@ class SessionOpenLatencyTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5, f'wait_table ignored cancellation and blocked {elapsed:.2f}s')
 
     def test_transcript_worker_timeout_falls_back_and_recycles_wedged_process(self):
-        # Launch a tiny Python script pretending to be a wedged worker that reads stdin and never replies.
-        stub = self.root / 'wedged_worker.py'
-        stub.write_text('import sys, time\nfor _ in sys.stdin:\n    time.sleep(10)\n', encoding='utf-8')
+        # First spawn wedges (never replies); second spawn replies cleanly to verify B1 recovery.
+        wedged_stub = self.root / 'wedged_worker.py'
+        wedged_stub.write_text('import sys, time\nfor _ in sys.stdin:\n    time.sleep(10)\n', encoding='utf-8')
+        healthy_stub = self.root / 'healthy_worker.py'
+        healthy_stub.write_text(
+            'import json, sys\n'
+            'for line in sys.stdin:\n'
+            '    msg = json.loads(line)\n'
+            '    op = msg.get("op")\n'
+            '    if op == "shutdown":\n'
+            '        print(json.dumps({"id": msg["id"], "ok": True}), flush=True)\n'
+            '        break\n'
+            '    if op == "scan_tail":\n'
+            '        print(json.dumps({"id": msg["id"], "ok": True, "result": {"full": True, "start": 0, "size": 1, "mtime_ns": 1}}), flush=True)\n',
+            encoding='utf-8',
+        )
+        worker = TranscriptWorker(wedged_stub)
+        self.addCleanup(worker.close)
+        real_popen = subprocess.Popen
+        spawns = []
+
+        def fake_popen(cmd, **kwargs):
+            spawns.append(len(spawns) + 1)
+            target = wedged_stub if len(spawns) == 1 else healthy_stub
+            return real_popen([sys.executable, '-u', str(target)], **kwargs)
+
+        with patch('app.transcript_worker.subprocess.Popen', side_effect=fake_popen):
+            t0 = time.perf_counter()
+            res1 = worker.scan_tail(str(wedged_stub), messages=10, chunk=1024, timeout=0.10)
+            dt1 = time.perf_counter() - t0
+            self.assertIsNone(res1)
+            self.assertLess(dt1, 0.8)
+            res2 = worker.scan_tail(str(wedged_stub), messages=10, chunk=1024, timeout=0.10)
+            self.assertIsNone(res2)
+            # After 2 consecutive timeouts, wedged proc_1 is detached & recycled without permanently disabling worker.
+            self.assertIsNone(worker._process)
+            self.assertEqual(worker._recycles, 1)
+            self.assertEqual(worker._consecutive_failures, 0)
+            # Next request spawns healthy proc_2 and succeeds even while proc_1 exits asynchronously!
+            res3 = worker.scan_tail(str(healthy_stub), messages=10, chunk=1024, timeout=1.0)
+            self.assertIsNotNone(res3)
+            self.assertTrue(res3['full'])
+            self.assertEqual(len(spawns), 2)
+            self.assertEqual(worker._consecutive_failures, 0)
+            self.assertEqual(worker._recycles, 0)
+
+    def test_transcript_worker_concurrent_send_recycle_and_close_safe(self):
+        stub = self.root / 'echo_worker.py'
+        stub.write_text('import sys, time\nfor _ in sys.stdin:\n    time.sleep(0.05)\n', encoding='utf-8')
         worker = TranscriptWorker(stub)
         self.addCleanup(worker.close)
-        # Override Popen command so it runs python -u stub instead of executing stub directly.
-        real_popen = __import__('subprocess').Popen
+        real_popen = subprocess.Popen
 
         def fake_popen(cmd, **kwargs):
             return real_popen([sys.executable, '-u', str(stub)], **kwargs)
 
+        errors = []
+        stop_sending = threading.Event()
         with patch('app.transcript_worker.subprocess.Popen', side_effect=fake_popen):
+            self.assertTrue(worker._ensure_started())
+
+            def spammer():
+                while not stop_sending.is_set():
+                    try:
+                        worker.cancel_prefetch()
+                        worker._send({'id': 0, 'op': 'ping'})
+                    except Exception as exc:
+                        errors.append(exc)
+
+            threads = [threading.Thread(target=spammer, daemon=True) for _ in range(4)]
+            for t in threads:
+                t.start()
+            time.sleep(0.03)
+            worker._recycle_wedged(worker._process)
+            time.sleep(0.03)
+            worker.close()
+            stop_sending.set()
+            for t in threads:
+                t.join(timeout=2.0)
+        self.assertEqual(errors, [], f'Concurrent send/close raised: {errors}')
+
+    def test_timed_out_formula_omits_static_html_and_skips_cache_for_live_upgrade(self):
+        pres = HistoryPresentation()
+        fake_renderer = unittest.mock.Mock()
+        fake_renderer.style.return_value = {'px': 13, 'color': '#111111'}
+        fake_renderer.retag.side_effect = lambda h: h
+        row = {'role': 'assistant', 'text': 'Formula $E=mc^2$ here.'}
+
+        # Real QGuiApplication context + timed-out math wait_table (complete=False).
+        self.assertIsInstance(QGuiApplication.instance(), QGuiApplication)
+        fake_renderer.wait_table.return_value = ({}, False)
+        with patch('app.math_render.shared', return_value=fake_renderer):
+            prepared = pres.prepare({0: row}, formula_wait=0.05)
+            blocks = prepared[0]['_rendered']
+            self.assertTrue(blocks)
+            self.assertNotIn('html', blocks[0], 'Timed-out formula block must not bake static HTML')
+            self.assertEqual(len(pres.cache.items), 0, 'Incomplete formula body must not poison cache')
+
+            # Once MathJax finishes (complete=True with rendered entry), HTML is built and cached.
+            fake_renderer.wait_table.return_value = (
+                {'IE=mc^2': {'src': 'image://umath/abc', 'w': 20, 'h': 12, 'f': 10}},
+                True,
+            )
+            prepared_ok = pres.prepare({0: row}, formula_wait=0.05)
+            blocks_ok = prepared_ok[0]['_rendered']
+            self.assertIn('html', blocks_ok[0])
+            self.assertGreater(len(pres.cache.items), 0)
+
+    def test_cancel_before_prepare_blocks_stale_promotion_and_promoted_cancel_retries(self):
+        c = self.controller
+        path = self.root / 'promote_race.jsonl'
+        _write_heavy_under_256k(path, str(self.ws), 'prace')
+        c._sessions = [{'id': 'prace', 'title': 'Promote Race', 'file': str(path), 'workspace': str(self.ws)}]
+        c.sessionPreview.busy_until = 0.0
+        toasts = []
+        c.toast.connect(toasts.append)
+
+        # Part 1: prefetch -> cancel() -> prepare() must NOT promote stale bg job.
+        entered = threading.Event()
+        release = threading.Event()
+        real_open = c.transcripts.open
+        calls = []
+
+        def gated_open(file, **kwargs):
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                entered.set()
+                release.wait(3.0)
+                if kwargs.get('cancelled', lambda: False)():
+                    raise Cancelled()
+            return real_open(file, **kwargs)
+
+        try:
+            with patch.object(c.transcripts, 'open', side_effect=gated_open):
+                c.sessionPreview.prefetch('prace')
+                self.assertTrue(entered.wait(3.0))
+                c.sessionPreview.cancel()
+                token = self._next_token()
+                done = []
+                c.sessionPreview.ready.connect(lambda tok, ok: done.append(ok) if tok == token else None)
+                c.sessionPreview.prepare('prace', token)
+                # Fresh foreground job must launch separately instead of promoting the cancelled bg job.
+                self._wait(lambda: bool(done), 'fresh fg after cancel')
+                self.assertTrue(done[0])
+                self.assertEqual(toasts, [])
+                release.set()
+                self._wait(lambda: not c.sessionPreview._bg_reading, 'bg drain')
+        finally:
+            release.set()
+
+        # Part 2: if a promoted bg job raises Cancelled right at the boundary, SessionPreview retries cleanly.
+        c.sessionPreview.warm.clear()
+        c.sessionPreview.last_prefetch.clear()
+        c.sessionPreview.busy_until = 0.0
+        entered2 = threading.Event()
+        release2 = threading.Event()
+        calls2 = []
+
+        def cancel_once_open(file, **kwargs):
+            calls2.append(len(calls2) + 1)
+            if len(calls2) == 1:
+                entered2.set()
+                release2.wait(3.0)
+                raise Cancelled()
+            return real_open(file, **kwargs)
+
+        try:
+            with patch.object(c.transcripts, 'open', side_effect=cancel_once_open):
+                c.sessionPreview.prefetch('prace')
+                self.assertTrue(entered2.wait(3.0))
+                token2 = self._next_token()
+                done2 = []
+                c.sessionPreview.ready.connect(lambda tok, ok: done2.append(ok) if tok == token2 else None)
+                c.sessionPreview.prepare('prace', token2)
+                self.assertTrue(c.sessionPreview._fg_reading)
+                release2.set()
+                self._wait(lambda: bool(done2), 'retried promoted fg')
+                self.assertTrue(done2[0])
+                self.assertEqual(calls2, [1, 2])
+                self.assertEqual(toasts, [], 'Cancelled promoted job must never emit error toast')
+        finally:
+            release2.set()
+
+    def test_promoted_bg_lock_wait_switches_to_80ms_foreground_deadline(self):
+        repo = TranscriptRepository(self.root / 'promo-lock-cache')
+        path = self.root / 'promo_lock.jsonl'
+        _write_heavy_under_256k(path, str(self.ws), 'plock')
+        key = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
+        with repo._lock:
+            lock = repo._locks.setdefault(key, threading.Lock())
+        lock.acquire()
+        promoted = threading.Event()
+        try:
+            threading.Timer(0.03, promoted.set).start()
             t0 = time.perf_counter()
-            res1 = worker.scan_tail(str(stub), messages=10, chunk=1024, timeout=0.12)
-            dt1 = time.perf_counter() - t0
-            self.assertIsNone(res1)
-            self.assertLess(dt1, 0.8)
-            res2 = worker.scan_tail(str(stub), messages=10, chunk=1024, timeout=0.12)
-            self.assertIsNone(res2)
-            # After 2 consecutive timeouts, the wedged process handle is detached for recycling.
-            self.assertIsNone(worker._process)
+            snap = repo.open(path, foreground=promoted.is_set)
+            dt = time.perf_counter() - t0
+            self.assertGreater(snap.count, 0)
+            self.assertIn('-fg-', snap.database)
+            self.assertLess(dt, 0.5, f'Promoted lock wait did not switch to 80ms deadline: {dt:.2f}s')
+        finally:
+            lock.release()
+
+    def test_lock_free_scratch_no_ghost_db_live_survival_and_cleanup(self):
+        cache_dir = self.root / 'scratch-cache'
+        cache_dir.mkdir()
+        orphan = cache_dir / 'deadbeef-fg-orphan.sqlite'
+        orphan.write_text('stale', encoding='utf-8')
+        # B5: readonly connect on missing path must raise without creating a 0-byte ghost file.
+        missing = cache_dir / 'does-not-exist.sqlite'
+        with self.assertRaises(sqlite3.OperationalError):
+            connect(missing, readonly=True)
+        self.assertFalse(missing.exists(), 'readonly connect created a 0-byte ghost DB')
+
+        repo = TranscriptRepository(cache_dir)
+        self.assertFalse(orphan.exists(), 'TranscriptRepository.__init__ must sweep orphaned -fg- files')
+
+        path = self.root / 'scratch_live.jsonl'
+        _write_heavy_under_256k(path, str(self.ws), 'slive')
+        canon = repo.open(path)
+        with path.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'type': 'message', 'id': 'sl-extra', 'parentId': 'slive-f11', 'message': {'role': 'user', 'content': 'extra1'}}) + '\n')
+
+        locked = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            conn = sqlite3.connect(canon.database, isolation_level=None, timeout=15)
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                locked.set()
+                release.wait(3.0)
+                conn.execute('ROLLBACK')
+            finally:
+                conn.close()
+
+        tw = threading.Thread(target=hold, daemon=True)
+        tw.start()
+        self.assertTrue(locked.wait(3.0))
+        try:
+            snap1 = repo.open(path, foreground=True)
+            db1 = Path(snap1.database)
+            self.assertIn('-fg-', db1.name)
+            self.assertTrue(db1.is_file())
+            self.assertFalse(Path(str(db1) + '-wal').exists(), 'Ephemeral scratch DB must not create -wal sidecar')
+            # Second fallback while snap1 is still live must NOT delete snap1's backing DB!
+            snap2 = repo.open(path, foreground=True)
+            db2 = Path(snap2.database)
+            self.assertNotEqual(db1, db2)
+            self.assertTrue(db1.is_file(), 'Second fallback destroyed live snap1 backing DB')
+            self.assertTrue(snap1.page(0), 'Live snap1 became unreadable')
+        finally:
+            release.set()
+            tw.join(timeout=3.0)
+
+        # Canonical open succeeds while snap1 is still alive -> snap1 survives, dropped snap2 gets swept.
+        del snap2
+        gc.collect()
+        canon2 = repo.open(path, foreground=True)
+        self.assertNotIn('-fg-', Path(canon2.database).name)
+        self.assertTrue(db1.is_file(), 'Canonical open deleted still-live snap1 scratch DB')
+        self.assertFalse(db2.exists(), 'Dropped snap2 scratch DB leaked on disk')
+        del snap1
+        gc.collect()
+        self.assertFalse(db1.exists(), 'Released snap1 scratch DB was not cleaned up')
+
+    def test_fast_readonly_recovers_from_stale_index_and_handles_malformed_jsonl_and_stubs(self):
+        # B6: StaleIndex during fast.page() must fall through cleanly instead of propagating.
+        repo = TranscriptRepository(self.root / 'stale-cache')
+        path = self.root / 'stale_test.jsonl'
+        _write_heavy_under_256k(path, str(self.ws), 'stale')
+        repo.open(path)
+        from app.transcript_index import Snapshot
+        real_page = Snapshot.page
+        raised = []
+
+        def flaky_page(snap, page_no):
+            if not raised:
+                raised.append(1)
+                raise StaleIndex('concurrent writer refreshed revision')
+            return real_page(snap, page_no)
+
+        with patch.object(Snapshot, 'page', flaky_page):
+            snap = repo.open(path, foreground=True)
+        self.assertEqual(len(raised), 1)
+        self.assertGreater(snap.count, 0)
+
+        # I6: Malformed JSONL entries in Python open_recent must not crash.
+        malformed = self.root / 'malformed_big.jsonl'
+        lines = [json.dumps({'type': 'session', 'cwd': str(self.ws)})]
+        parent = None
+        for i in range(40):
+            uid, aid = f'u{i}', f'a{i}'
+            lines.append(json.dumps({'type': 'message', 'id': uid, 'parentId': parent, 'message': {'role': 'user', 'content': 'Q ' + 'x' * 8000}}))
+            lines.append(json.dumps({'type': 'message', 'id': 12345, 'parentId': uid, 'message': ['bad']}))
+            lines.append(json.dumps({'type': 'message', 'id': aid, 'parentId': uid, 'message': {'role': 'assistant', 'content': 'A ' + 'y' * 8000}}))
+            parent = aid
+        malformed.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        with patch('app.transcript_worker.shared_worker', return_value=None):
+            partial = repo.open_recent(malformed, messages=200, chunk=16384, max_bytes=128 * 1024, min_messages=6)
+        self.assertIsNotNone(partial)
+        self.assertTrue(partial.partial)
+        self.assertGreater(partial.count, 0)
+
+        # I4: Controller.__new__ stub compatibility for _ensure_project without __init__.
+        stub = Controller.__new__(Controller)
+        stub.store = Store(self.root / 'stub-store')
+        proj = stub._ensure_project(str(self.ws), reopen=True)
+        self.assertIsNotNone(proj)
+        self.assertEqual(Path(proj['path']).resolve(), self.ws.resolve())
+
+        # I9: diagnostics_enabled treats false/no/off/0 as disabled.
+        for disabled_val in ('', '0', 'false', 'FALSE', 'no', 'off'):
+            with patch.dict(os.environ, {'UMEKO_DIAGNOSTICS': disabled_val}):
+                self.assertFalse(diagnostics_enabled(), disabled_val)
+
+        # I7: wait_table with timeout=0 still collects already-completed cached formulas.
+        renderer = MathRenderer()
+        self.addCleanup(renderer.close)
+        style = renderer.style()
+        key = renderer._entry('x', False, style)[0]
+        renderer.cache.put(key, {'src': 'image://umath/' + key, 'w': 10, 'h': 10, 'f': 8, 'bytes': 32})
+        with patch.object(renderer, 'ensure', side_effect=lambda tex, disp, st, done=None: done(renderer.cache.get(key)) if done else renderer.cache.get(key)):
+            table, complete = renderer.wait_table([{'tex': 'x', 'display': False}], 0.0, style)
+        self.assertTrue(complete)
+        self.assertIn('Ix', table)
 
     def test_rapid_consecutive_switching_12_sessions_zero_bleed_or_dropped_tail(self):
         c = self.controller
@@ -577,7 +896,7 @@ class SessionOpenLatencyTests(unittest.TestCase):
 
 def run_latency_benchmark() -> dict:
     """Run a reproducible multi-scenario session-open latency benchmark and return JSON metrics."""
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = qt_application()
     with tempfile.TemporaryDirectory(prefix='umeko-539-bench-cli-') as td:
         root = Path(td)
         ws = root / 'ws'

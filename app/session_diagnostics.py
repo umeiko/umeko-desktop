@@ -7,15 +7,16 @@ import sys
 import time
 
 _SAFE_ID_RE = re.compile(r'[^A-Za-z0-9._:-]+')
+_DISABLED_VALUES = frozenset({'', '0', 'false', 'no', 'off'})
 _STDERR_VALUES = frozenset({'1', 'true', 'yes', 'stderr'})
 
 
 def diagnostics_enabled() -> bool:
     value = os.environ.get('UMEKO_DIAGNOSTICS')
-    return bool(value) and value != '0'
+    return bool(value) and value.strip().lower() not in _DISABLED_VALUES
 
 
-def _sanitize_token(value: str, default: str = 'unknown', limit: int = 64) -> str:
+def sanitize_token(value: str, default: str = 'unknown', limit: int = 64) -> str:
     if not isinstance(value, str):
         return default
     cleaned = _SAFE_ID_RE.sub('_', value.strip())[:limit]
@@ -24,10 +25,10 @@ def _sanitize_token(value: str, default: str = 'unknown', limit: int = 64) -> st
 
 def write_diagnostic_line(line: str) -> None:
     target = os.environ.get('UMEKO_DIAGNOSTICS')
-    if not target or target == '0':
+    if not target or target.strip().lower() in _DISABLED_VALUES:
         return
     try:
-        if target.lower() in _STDERR_VALUES:
+        if target.strip().lower() in _STDERR_VALUES:
             if sys.stderr is not None:
                 sys.stderr.write(line + '\n')
                 sys.stderr.flush()
@@ -47,13 +48,13 @@ class SessionOpenTrace:
     )
 
     def __init__(self, session_id: str, *, mode: str = 'unknown', size_bytes: int = 0):
-        self.session_id = _sanitize_token(session_id)
+        self.session_id = sanitize_token(session_id)
         self.start = time.monotonic()
         self.io_ms = 0.0
         self.parse_ms = 0.0
         self.lock_wait_ms = 0.0
         self.model_ms = 0.0
-        self.mode = _sanitize_token(mode)
+        self.mode = sanitize_token(mode)
         self.size_bytes = max(0, int(size_bytes))
         self.contended = False
         self.promoted = False
@@ -76,7 +77,7 @@ class SessionOpenTrace:
         if timings.get('contended'):
             self.contended = True
         if timings.get('mode'):
-            self.mode = _sanitize_token(str(timings['mode']))
+            self.mode = sanitize_token(str(timings['mode']))
         if 'size_bytes' in timings and timings['size_bytes'] is not None:
             self.size_bytes = max(0, int(timings['size_bytes']))
 
@@ -93,7 +94,7 @@ class SessionOpenTrace:
             f'parse_ms={self.parse_ms:.2f}',
             f'lock_wait_ms={self.lock_wait_ms:.2f}',
             f'model_ms={self.model_ms:.2f}',
-            f'mode={_sanitize_token(self.mode)}',
+            f'mode={sanitize_token(self.mode)}',
             f'size_bytes={self.size_bytes}',
         ]
         if self.partial:

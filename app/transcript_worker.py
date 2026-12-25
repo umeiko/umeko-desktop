@@ -20,6 +20,7 @@ from . import native_diagnostics
 EXECUTABLE = 'umeko-transcript-worker.exe' if sys.platform == 'win32' else 'umeko-transcript-worker'
 CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 MAX_CONSECUTIVE_FAILURES = 3
+MAX_RECYCLES = 3
 SCAN_TAIL_TIMEOUT = 3.0
 SCAN_ENTRIES_TIMEOUT = 8.0
 READ_COMPACT_TIMEOUT = 5.0
@@ -93,13 +94,19 @@ class TranscriptWorker:
         self._process: subprocess.Popen | None = None
         self._reader: threading.Thread | None = None
         self._pending: dict[int, tuple[threading.Event, list]] = {}
+        self._recycling: set[subprocess.Popen] = set()
         self._next_id = 1
         self._closed = False
         self._consecutive_failures = 0
+        self._recycles = 0
 
     def _ensure_started(self) -> bool:
         with self._lock:
-            if self._closed or self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            if (
+                self._closed
+                or self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES
+                or self._recycles >= MAX_RECYCLES
+            ):
                 return False
             if self._process is not None and self._process.poll() is None:
                 return True
@@ -140,40 +147,51 @@ class TranscriptWorker:
         if stdout is None:
             return
         try:
-            for raw in stdout:
-                if not raw:
-                    break
-                try:
-                    msg = json.loads(raw)
-                except ValueError:
-                    continue
-                req_id = msg.get('id')
-                if not isinstance(req_id, int):
-                    continue
-                with self._lock:
-                    entry = self._pending.pop(req_id, None)
-                if entry is not None:
-                    event, box = entry
-                    box.append(msg)
-                    event.set()
+            try:
+                for raw in stdout:
+                    if not raw:
+                        break
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        continue
+                    req_id = msg.get('id')
+                    if not isinstance(req_id, int):
+                        continue
+                    with self._lock:
+                        if self._process is not proc:
+                            entry = None
+                        else:
+                            entry = self._pending.pop(req_id, None)
+                    if entry is not None:
+                        event, box = entry
+                        box.append(msg)
+                        event.set()
+            except (OSError, ValueError):
+                pass
         finally:
             try:
                 stdout.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
-            # Wake any callers waiting on a crashed/closed process so they fall back.
+            # Only the currently active process owns _process/_pending/_consecutive_failures.
+            # An intentionally recycled older process must never wipe a replacement's state.
             with self._lock:
-                pending = list(self._pending.values())
-                self._pending.clear()
+                was_current = self._process is proc
                 closed = self._closed
-                if self._process is proc:
+                if was_current:
+                    pending = list(self._pending.values())
+                    self._pending.clear()
                     self._process = None
-                if not closed:
-                    self._consecutive_failures += 1
-                    failures = self._consecutive_failures
+                    if not closed:
+                        self._consecutive_failures += 1
+                        failures = self._consecutive_failures
+                    else:
+                        failures = 0
                 else:
+                    pending = []
                     failures = 0
-            if not closed:
+            if was_current and not closed:
                 code = proc.poll()
                 if code not in (None, 0) or pending:
                     native_diagnostics.record_fallback(
@@ -186,18 +204,36 @@ class TranscriptWorker:
             for event, _ in pending:
                 event.set()
 
-    def _send(self, payload: dict) -> bool:
-        proc = self._process
-        if proc is None or proc.stdin is None or proc.poll() is not None:
-            return False
+    def _send(self, payload: dict, *, proc: subprocess.Popen | None = None) -> bool:
         data = (json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
         try:
             with self._write_lock:
-                proc.stdin.write(data)
-                proc.stdin.flush()
+                target = proc if proc is not None else self._process
+                if target is None or target.stdin is None or target.stdin.closed or target.poll() is not None:
+                    return False
+                target.stdin.write(data)
+                target.stdin.flush()
             return True
-        except OSError:
+        except (OSError, ValueError):
             return False
+
+    def _terminate_proc(self, proc: subprocess.Popen) -> None:
+        with self._write_lock:
+            try:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
 
     def _recycle_wedged(self, proc: subprocess.Popen | None) -> None:
         """Detach and kill an unresponsive worker off the caller's critical path."""
@@ -207,31 +243,24 @@ class TranscriptWorker:
             if self._process is not proc:
                 return
             self._process = None
+            self._recycles += 1
+            # Reset consecutive failures on intentional recycle so a replacement can spawn;
+            # persistent breakage is still bounded by MAX_RECYCLES.
+            self._consecutive_failures = 0
             pending = list(self._pending.values())
             self._pending.clear()
+            self._recycling.add(proc)
         for event, _ in pending:
             event.set()
+
         def stop():
             try:
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            except OSError:
-                pass
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=0.5)
-                except (OSError, subprocess.TimeoutExpired):
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=0.5)
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
-            try:
-                if proc.stdout is not None:
-                    proc.stdout.close()
-            except OSError:
-                pass
+                # Let _read_loop close stdout once process exit delivers EOF.
+                self._terminate_proc(proc)
+            finally:
+                with self._lock:
+                    self._recycling.discard(proc)
+
         threading.Thread(target=stop, daemon=True, name='umeko-transcript-worker-recycle').start()
 
     def _request(self, op: str, params: dict, *, cancelled=lambda: False, timeout: float = SCAN_ENTRIES_TIMEOUT):
@@ -244,11 +273,13 @@ class TranscriptWorker:
         box: list = []
         with self._lock:
             proc = self._process
+            if proc is None:
+                return None
             req_id = self._next_id
             self._next_id += 1
             self._pending[req_id] = (event, box)
         payload = {'id': req_id, 'op': op, **params}
-        if not self._send(payload):
+        if not self._send(payload, proc=proc):
             with self._lock:
                 self._pending.pop(req_id, None)
             return None
@@ -261,14 +292,18 @@ class TranscriptWorker:
             if cancelled():
                 with self._lock:
                     self._pending.pop(req_id, None)
-                self._send({'id': 0, 'op': 'cancel', 'target': req_id})
+                self._send({'id': 0, 'op': 'cancel', 'target': req_id}, proc=proc)
                 raise Cancelled()
             if time.monotonic() >= deadline:
                 with self._lock:
                     self._pending.pop(req_id, None)
-                    self._consecutive_failures += 1
-                    failures = self._consecutive_failures
-                self._send({'id': 0, 'op': 'cancel', 'target': req_id})
+                    is_current = self._process is proc
+                    if is_current:
+                        self._consecutive_failures += 1
+                        failures = self._consecutive_failures
+                    else:
+                        failures = 0
+                self._send({'id': 0, 'op': 'cancel', 'target': req_id}, proc=proc)
                 native_diagnostics.record_fallback(
                     'transcript-worker',
                     stage='runtime',
@@ -278,7 +313,7 @@ class TranscriptWorker:
                 )
                 # Recycle a stalled worker so the next foreground click does not
                 # pile onto a wedged pipe before hitting MAX_CONSECUTIVE_FAILURES.
-                if failures >= 2:
+                if is_current and failures >= 2:
                     self._recycle_wedged(proc)
                 return None
         if not box:
@@ -290,6 +325,7 @@ class TranscriptWorker:
             return None
         with self._lock:
             self._consecutive_failures = 0
+            self._recycles = 0
         return reply.get('result')
 
     def cancel_prefetch(self) -> bool:
@@ -298,7 +334,7 @@ class TranscriptWorker:
             proc = self._process
         if proc is None or proc.poll() is not None:
             return False
-        return self._send({'id': 0, 'op': 'cancel', 'target': 0})
+        return self._send({'id': 0, 'op': 'cancel', 'target': 0}, proc=proc)
 
     def scan_tail(
         self,
@@ -360,45 +396,71 @@ class TranscriptWorker:
     def warmup(self):
         """Pre-spawn the persistent Rust worker asynchronously off the GUI thread."""
         with self._lock:
-            if self._closed or (self._process is not None and self._process.poll() is None):
+            if (
+                self._closed
+                or self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES
+                or self._recycles >= MAX_RECYCLES
+                or (self._process is not None and self._process.poll() is None)
+            ):
                 return
         threading.Thread(target=self._ensure_started, daemon=True, name='umeko-transcript-worker-warmup').start()
 
-    def prefetch(self, files: list[str], *, messages: int = 120, chunk: int = 256 * 1024):
+    def prefetch(
+        self,
+        files: list[str],
+        *,
+        messages: int = 120,
+        chunk: int = 256 * 1024,
+        max_bytes: int | None = None,
+        min_messages: int | None = None,
+    ):
         """Fire-and-forget async prefetch inside the Rust worker process."""
         if not files or not self._ensure_started():
             return False
         with self._lock:
+            proc = self._process
             req_id = self._next_id
             self._next_id += 1
-        return self._send({
+        payload = {
             'id': req_id,
             'op': 'prefetch',
             'files': [str(f) for f in files],
             'messages': int(messages),
             'chunk': int(chunk),
-        })
+        }
+        if max_bytes is not None:
+            payload['max_bytes'] = int(max_bytes)
+        if min_messages is not None:
+            payload['min_messages'] = int(min_messages)
+        return self._send(payload, proc=proc)
 
     def close(self):
         with self._lock:
             self._closed = True
             proc = self._process
             reader = self._reader
+            pending = list(self._pending.values())
+            recycling = list(self._recycling)
             self._process = None
             self._reader = None
+            self._pending.clear()
+        for event, _ in pending:
+            event.set()
         if proc is not None:
-            if proc.poll() is None:
+            with self._write_lock:
+                if proc.poll() is None:
+                    try:
+                        if proc.stdin is not None and not proc.stdin.closed:
+                            proc.stdin.write(b'{"id":0,"op":"shutdown"}\n')
+                            proc.stdin.flush()
+                    except (OSError, ValueError):
+                        pass
                 try:
-                    if proc.stdin is not None:
-                        proc.stdin.write(b'{"id":0,"op":"shutdown"}\n')
-                        proc.stdin.flush()
-                except OSError:
-                    pass
-                try:
-                    if proc.stdin is not None:
+                    if proc.stdin is not None and not proc.stdin.closed:
                         proc.stdin.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
+            if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
@@ -408,19 +470,16 @@ class TranscriptWorker:
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=1.0)
-            else:
-                try:
-                    if proc.stdin is not None:
-                        proc.stdin.close()
-                except OSError:
-                    pass
             if reader is not None and reader.is_alive():
                 reader.join(timeout=1.0)
-            try:
-                if proc.stdout is not None:
-                    proc.stdout.close()
-            except OSError:
-                pass
+            if reader is None or not reader.is_alive():
+                try:
+                    if proc.stdout is not None and not proc.stdout.closed:
+                        proc.stdout.close()
+                except (OSError, ValueError):
+                    pass
+        for stale in recycling:
+            self._terminate_proc(stale)
 
 
 _SHARED_LOCK = threading.Lock()

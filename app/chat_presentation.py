@@ -101,7 +101,9 @@ class HistoryPresentation:
         if requests and renderer is not None:
             try:
                 table, complete = renderer.wait_table(requests, formula_wait, style, cancelled=cancelled)
-            except TypeError:
+            except TypeError as exc:
+                if 'unexpected keyword argument' not in str(exc):
+                    raise
                 table, complete = renderer.wait_table(requests, formula_wait, style)
             if cancelled():
                 return {}
@@ -112,12 +114,24 @@ class HistoryPresentation:
                 return value
             if (text, compact) not in pending:  # evicted since pass 1
                 want(text, compact)
-            result, spans = pending[text, compact]
+            raw_result, spans = pending[text, compact]
+            result = [dict(block) for block in raw_result]
+            missing_formula = bool(
+                spans
+                and not complete
+                and any((('D' if span['display'] else 'I') + span['tex']) not in table for span in spans)
+            )
             if gui:
                 for block in result:
                     if cancelled():
                         return None
                     if not block['code']:
+                        # If any formula in this body timed out, omit static pre-rendered HTML
+                        # so QML renders immediately via markup() and subscribes to
+                        # mathRenderer.revision to swap in images as soon as they finish.
+                        if missing_formula and ('$' in block['text'] or '\\' in block['text']):
+                            block.pop('html', None)
+                            continue
                         if spans or '<br' in block['text'].lower():
                             normalized = call('forQt', block['text'], table if spans else None).toString()
                         else:
@@ -134,6 +148,8 @@ class HistoryPresentation:
                             if spans:
                                 html = renderer.retag(html)
                         block['html'] = html
+            if missing_formula:
+                return result
             return self.cache.put(key(text, compact, complete if spans else None), result)
 
         prepared = {}

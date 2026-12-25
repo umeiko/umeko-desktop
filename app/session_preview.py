@@ -13,7 +13,12 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from .legacy_history import is_history_only, read_history
 from .session_diagnostics import SessionOpenTrace, diagnostics_enabled
-from .transcript_index import RECENT_MAX_BYTES, RECENT_MESSAGES as INDEX_RECENT_MESSAGES
+from .transcript_index import (
+    Cancelled,
+    RECENT_MAX_BYTES,
+    RECENT_MESSAGES as INDEX_RECENT_MESSAGES,
+    RECENT_MIN_MESSAGES,
+)
 
 
 # About how long a click takes to show its conversation.
@@ -120,9 +125,16 @@ class SessionPreview(QObject):
         if worker is not None:
             worker.cancel_prefetch()
 
+    def _is_loaded_current(self, session_id):
+        record = self.controller._pool.find(session_id)
+        return bool(
+            record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source())
+        )
+
     @Slot()
     def cancel(self):
         self.controller._cancel_pi_warmup()
+        self.prefetch_timer.stop()
         self.epoch += 1
         self._interrupt_background()
         self.request = 0
@@ -137,8 +149,7 @@ class SessionPreview(QObject):
         saved = next((row for row in self.controller._sessions if row['id'] == session_id), None)
         if not saved or not saved.get('file') or is_history_only(saved):
             return
-        record = self.controller._pool.find(session_id)
-        if record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source()):
+        if self._is_loaded_current(session_id):
             return
         self.last_prefetch[session_id] = now
         self.last_prefetch.move_to_end(session_id)
@@ -160,7 +171,12 @@ class SessionPreview(QObject):
             files = [row['file'] for row in self.controller._sessions[:PREFETCH_SESSIONS]
                      if row.get('file') and not is_history_only(row)]
             if files:
-                worker.prefetch(files, messages=RECENT_MESSAGES)
+                worker.prefetch(
+                    files,
+                    messages=RECENT_MESSAGES,
+                    max_bytes=RECENT_MAX_BYTES,
+                    min_messages=RECENT_MIN_MESSAGES,
+                )
         for row in self.controller._sessions[:PREFETCH_SESSIONS]:
             self.prefetch(row['id'])
 
@@ -176,9 +192,11 @@ class SessionPreview(QObject):
         else:
             self.prefetch_timer.start(0)
 
-    @staticmethod
-    def _can_promote(bg_job, saved, *, recent):
+    def _can_promote(self, bg_job, saved, *, recent):
         if not bg_job or is_history_only(saved):
+            return False
+        ctrl = bg_job.get('control')
+        if ctrl is None or ctrl.speculation_epoch != self.speculation_epoch:
             return False
         bg_saved = bg_job.get('saved') or {}
         if bg_saved.get('id') != saved.get('id'):
@@ -196,6 +214,7 @@ class SessionPreview(QObject):
         transcript to appear from its latest messages first."""
         trace = _trace if _trace is not None else SessionOpenTrace.begin(session_id)
         self.controller._cancel_pi_warmup()
+        self.prefetch_timer.stop()
         self.epoch += 1
         self._builder = builder
         self.request = token
@@ -223,28 +242,33 @@ class SessionPreview(QObject):
             self.prepared = {'token': token, 'saved': saved, 'trace': trace}
             self.ready.emit(token, True)
             return
-        snapshot = self.warm.pop(session_id, None)
-        if snapshot is not None and snapshot.matches_source() and (recent or not snapshot.partial):
-            self._interrupt_background()
-            if trace is not None:
-                trace.mode = 'warm_prefetch'
-                trace.partial = bool(snapshot.partial)
-            self.prepared = {'token': token, 'saved': saved, 'snapshot': snapshot, 'trace': trace}
-            self.ready.emit(token, True)
-            return
+        snapshot = self.warm.get(session_id)
+        if snapshot is not None:
+            if not snapshot.matches_source():
+                self.warm.pop(session_id, None)
+            elif recent or not snapshot.partial:
+                self.warm.pop(session_id, None)
+                self._interrupt_background()
+                if trace is not None:
+                    trace.mode = 'warm_prefetch'
+                    trace.partial = bool(snapshot.partial)
+                self.prepared = {'token': token, 'saved': saved, 'snapshot': snapshot, 'trace': trace}
+                self.ready.emit(token, True)
+                return
         self.speculative.pop(session_id, None)
         view = self.controller._conversation_views.models.get(cached.key) if cached else None
         indexed = bool(view and view.snapshot and not view.snapshot.partial)
         recent_allowed = bool(recent and not indexed)
 
-        # If the low-priority lane is already reading this exact session, promote it
-        # in-place before bumping speculation_epoch so no I/O or parsing is wasted.
+        # If the low-priority lane is already reading this exact session and has
+        # not been invalidated by an earlier cancel(), promote it in-place before
+        # bumping speculation_epoch so no I/O or parsing is wasted.
         promoted = False
         bg = self._bg_job if (self._bg_reading and not self._fg_reading) else None
         if bg is not None and self._can_promote(bg, saved, recent=recent_allowed):
             ctrl = bg['control']
             with ctrl.lock:
-                if not ctrl.finished:
+                if not ctrl.finished and ctrl.speculation_epoch == self.speculation_epoch:
                     ctrl.lane = 'fg'
                     ctrl.token = token
                     ctrl.epoch = self.epoch
@@ -289,7 +313,12 @@ class SessionPreview(QObject):
             self._bg_job = job
 
         def read():
-            result = {'saved': job['saved'], 'recent': job['recent'], 'control': ctrl}
+            result = {
+                'saved': job['saved'],
+                'recent': job['recent'],
+                'control': ctrl,
+                'retried': bool(job.get('retried', False)),
+            }
             timings = {} if diagnostics_enabled() else None
             try:
                 saved = job['saved']
@@ -342,6 +371,8 @@ class SessionPreview(QObject):
                     result['messages'], result['tree'] = copy.deepcopy(saved.get('messages', [])), []
                     if timings is not None:
                         timings['mode'] = 'in_memory'
+            except Cancelled:
+                result['cancelled'] = True
             except Exception:
                 result['error'] = True
             if timings is not None:
@@ -381,7 +412,18 @@ class SessionPreview(QObject):
         if remaining > 0:
             self.prefetch_timer.start(max(1, int(remaining * 1000)))
             return
-        _, saved = self.speculative.popitem(last=False)
+        saved = None
+        while self.speculative:
+            sid, candidate = self.speculative.popitem(last=False)
+            if sid == self.controller._view.id or self._is_loaded_current(sid):
+                continue
+            existing = self.warm.get(sid)
+            if existing is not None and existing.matches_source():
+                continue
+            saved = candidate
+            break
+        if saved is None:
+            return
         job = {
             'token': None,
             'saved': saved,
@@ -420,8 +462,25 @@ class SessionPreview(QObject):
                 and len(self.speculative) < PREFETCH_SESSIONS
             ):
                 saved = result['saved']
-                self.speculative.setdefault(saved['id'], saved)
+                sid = saved['id']
+                if sid != self.controller._view.id and not self._is_loaded_current(sid):
+                    self.speculative.setdefault(sid, saved)
         elif result['epoch'] == self.epoch and result['token'] == self.request:
+            if result.get('cancelled'):
+                # A promoted background job could observe its earlier cancellation right
+                # before promotion landed; retry once cleanly on the foreground lane.
+                if result.get('promoted') and not result.get('retried'):
+                    self.pending = {
+                        'token': result['token'],
+                        'saved': result['saved'],
+                        'recent': result['recent'],
+                        'epoch': self.epoch,
+                        'trace': result.get('trace'),
+                        'retried': True,
+                    }
+                self._start_fg()
+                self._start_bg()
+                return
             # A slow foreground read can outlast the quiet period established
             # at the click. Give its newly attached view the same idle window
             # before speculative transcript reads resume.
@@ -445,7 +504,7 @@ class SessionPreview(QObject):
                 self.activate(result['token'])
         else:
             # Stale foreground completion: never touch the active view, only cache if valid.
-            if not result.get('error'):
+            if not result.get('error') and not result.get('cancelled'):
                 self._stash_warm(result['saved']['id'], result.get('snapshot'))
         self._start_fg()
         self._start_bg()
