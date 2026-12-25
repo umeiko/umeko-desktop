@@ -174,7 +174,7 @@ class UmekoControl(QObject):
         self._observe(identifier, ('worker', name))
 
     def _job_finished(self, name, result):
-        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:')):
+        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:', 'irodori-tts:')):
             return  # Wait until the owning controller applies the result.
         self._worker_finished(name, result)
 
@@ -524,18 +524,65 @@ class UmekoControl(QObject):
             if action == 'voices':
                 snap = service.snapshot()
                 return {'defaultVoice': snap['voice'], 'voices': redacted(snap['voices'])}
-            if spec.get('idle') and self._blocked(spec, args, caller):
-                if queue:
-                    return self._queue(operation, args, caller)
-                raise ValueError('请等待当前任务结束后修改语音配置')
+            sandbox = getattr(b, 'windowsSandbox', None)
+            sandbox_enabled = bool(sandbox is not None and sandbox.state.get('enabled'))
             if action == 'configure':
-                return {'status': 'applied', 'irodori': redacted(service.configure_dict(values[0]))}
+                cfg_patch = values[0]
+                if sandbox_enabled and isinstance(cfg_patch, dict):
+                    effective_mode = cfg_patch.get('deployMode') or service.snapshot().get('deployMode', 'managed')
+                    touches_host_exec = (
+                        'binaryPath' in cfg_patch
+                        or 'modelDir' in cfg_patch
+                        or cfg_patch.get('deployMode') == 'managed'
+                        or (effective_mode == 'managed' and (cfg_patch.get('activate') is True or cfg_patch.get('toolEnabled') is True))
+                    )
+                    if touches_host_exec:
+                        raise ValueError(
+                            'Windows Sandbox 已启用，禁止通过桌面控制配置本地可执行文件/模型目录或启动宿主机 Irodori-TTS 进程；'
+                            '请在宿主机设置页面配置，或改用已有 HTTP 服务地址。'
+                        )
+                return {'status': 'applied', 'irodori': redacted(service.configure_dict(cfg_patch))}
             if action == 'addVoice':
-                return {'status': 'applied', **redacted(service.add_voice_dict(values[0]))}
+                voice_cfg = values[0]
+                will_pack = service.will_spawn_pack_speaker(voice_cfg)
+                if sandbox_enabled and will_pack:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制在宿主机执行 iro pack-speaker 进程；'
+                        '请使用 voice_caption、已打包的 .irospk 文件，或在宿主机设置页面中导入 WAV。'
+                    )
+                if will_pack:
+                    identifier = job_id or self._new_job(operation, 'running')
+                    token = ('irodori', identifier)
+                    self._observe(identifier, token)
+                    try:
+                        service.start_add_voice_job(
+                            voice_cfg,
+                            lambda res: self._completed(identifier, token, redacted(res)),
+                        )
+                    except Exception as error:
+                        self._finish(identifier, {'ok': False, 'error': str(error)})
+                        raise
+                    return {'status': 'accepted', 'jobId': identifier}
+                return {'status': 'applied', **redacted(service.add_voice_dict(voice_cfg))}
             if action == 'deleteVoice':
                 return {'status': 'applied', **redacted(service.delete_voice(values[0]))}
             if action == 'test':
-                return redacted(service.run_test(values[0]))
+                if sandbox_enabled:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制触发宿主机 Irodori-TTS 连通性测试或进程启动。'
+                    )
+                identifier = job_id or self._new_job(operation, 'running')
+                token = ('irodori', identifier)
+                self._observe(identifier, token)
+                try:
+                    service.start_test_job(
+                        values[0],
+                        lambda res: self._completed(identifier, token, redacted(res)),
+                    )
+                except Exception as error:
+                    self._finish(identifier, {'ok': False, 'error': str(error)})
+                    raise
+                return {'status': 'accepted', 'jobId': identifier}
             raise ValueError('Unknown Irodori-TTS operation: ' + operation)
         if spec.get('target') == 'local-capabilities':
             manager = b.localCapabilities

@@ -33,6 +33,7 @@ PidPopup {
         capability = id
         step = 0
         irodoriMode = 0
+        if (backend.irodoriTts) backend.irodoriTts.clearError()
         service.begin(id)
         open()
     }
@@ -72,8 +73,8 @@ PidPopup {
         id: irospkDialog
         nameFilters: ["Irodori Speaker (*.irospk)"]
         onAccepted: {
-            const path = String(selectedFile).replace(/^file:\/\/\/?/, match => Qt.platform.os === "windows" ? "" : "/")
-            irospkPathField.text = decodeURIComponent(path)
+            if (backend.irodoriTts)
+                irospkPathField.text = backend.irodoriTts.urlToLocalPath(String(selectedFile))
         }
     }
     component Copy: Text {
@@ -121,7 +122,10 @@ PidPopup {
                     primary: root.irodoriMode === index
                     quiet: root.irodoriMode !== index
                     text: modelData
-                    onClicked: root.irodoriMode = index
+                    onClicked: {
+                        root.irodoriMode = index
+                        if (backend.irodoriTts) backend.irodoriTts.clearError()
+                    }
                 }
             }
         }
@@ -212,7 +216,7 @@ PidPopup {
                     visible: root.step === 1; Layout.fillWidth: true; spacing: 10; enabled: !root.state.busy
                     Copy { text: I18n.t("音色名称和样本语言") }
                     RowLayout {
-                        InputField { id: title; objectName: "cloneVoiceName"; Layout.fillWidth: true; maximumLength: 40; placeholderText: I18n.t("例如，清晨旁白") }
+                        InputField { id: title; objectName: "cloneVoiceName"; Layout.fillWidth: true; maximumLength: root.irodori ? 60 : 40; placeholderText: I18n.t("例如，清晨旁白") }
                         Picker {
                             id: language
                             Layout.preferredWidth: 120
@@ -236,7 +240,16 @@ PidPopup {
                     Copy { text: I18n.t("保存后将启用语音合成并设为默认音色。选择 Umeko 语音合成的小宠物也会使用此声音。"); color: Theme.muted }
                 }
                 Copy { visible: root.state.busy; text: root.step === 1 ? I18n.t("正在本机克隆音色并生成试听，请稍候…") : I18n.t("正在读取音频…"); color: Theme.accent }
-                Copy { visible: !!text; text: root.state.error || (!root.ready && root.manager.error) || player.errorString || ""; color: Theme.danger }
+                Copy {
+                    objectName: "voiceCloneError"
+                    visible: !!text
+                    text: root.state.error
+                        || (root.irodori ? (backend.irodoriTts?.state?.error || "") : "")
+                        || (!root.ready && root.manager.error)
+                        || player.errorString
+                        || ""
+                    color: Theme.danger
+                }
             }
         }
         RowLayout {

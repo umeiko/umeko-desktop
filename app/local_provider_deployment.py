@@ -372,10 +372,19 @@ class LocalProviderDeployment:
             if not account:
                 return {'capability': capability}
             identifier = account['id']
+            from .generation import generation_config
             from .multimodal_settings import clear_selections
+            old_gen_cfg = generation_config(self.b.store.data)
             self.b.store.data['providers'] = [p for p in self.b.store.data['providers'] if p.get('id') != identifier]
             self.b.store.data['multimodal'] = clear_selections(self.b.store.data['multimodal'], {identifier})
             self.b.store.save()
+            if generation_config(self.b.store.data) != old_gen_cfg:
+                if iro_service is not None and hasattr(iro_service, '_restart_pi_or_defer'):
+                    iro_service._restart_pi_or_defer()
+                elif hasattr(self.b, '_restart_pi'):
+                    self.b._restart_pi()
+            if hasattr(self.manager, 'refresh_irodori_rows'):
+                self.manager.refresh_irodori_rows()
             self.b.changed.emit()
             if iro_service is not None:
                 iro_service.changed.emit()

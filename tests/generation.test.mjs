@@ -370,7 +370,7 @@ test('voice_gen expressive prosody mode injects tags only when enabled and forwa
   assert.equal(off.requests[0].body.instructions, '平静清晰');
 
   // 2. Expressive mode ON: promptInstructions guide precedes first synthesis, no approval on empty read, then synthesizes
-  const guideText = 'Use <whisper>...</whisper>, <emphasis>...</emphasis>, [笑い], [ため息] sparingly with instructions.';
+  const guideText = 'Use <whisper>...</whisper>, <emphasis>...</emphasis>, [giggle], [soft, gentle] sparingly with instructions.';
   const on = await fixture(t, {
     generation: {speech: {
       provider: 'Irodori-TTS', providerId: 'local-irodori-tts', model: 'irodori-v5-zh-mf',
@@ -388,10 +388,10 @@ test('voice_gen expressive prosody mode injects tags only when enabled and forwa
   assert.equal(on.requests.length, 0);
   branch.push({type: 'message', message: {role: 'toolResult', toolName: 'voice_gen', ...guide}});
 
-  await on.run('voice_gen', {text: '[笑い] <emphasis>太好了</emphasis>！', lang: 'zh', instructions: '轻快喜悦'}, {context, id: 'synth-1'});
+  await on.run('voice_gen', {text: '[giggle] <emphasis>太好了</emphasis>！', lang: 'zh', instructions: '轻快喜悦'}, {context, id: 'synth-1'});
   assert.equal(on.confirmations.length, 1);
   assert.equal(on.requests.length, 1);
-  assert.equal(on.requests[0].body.text, '[笑い] <emphasis>太好了</emphasis>！');
+  assert.equal(on.requests[0].body.text, '[giggle] <emphasis>太好了</emphasis>！');
   assert.equal(on.requests[0].body.lang, 'zh');
   assert.equal(on.requests[0].body.instructions, '轻快喜悦');
 });

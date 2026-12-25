@@ -82,21 +82,21 @@
 - **语言**：默认 `zh`（中文，推荐 `irodori-v5-zh-mf` 6 步 MeanFlow + `Fast-Decoder 24k` 与内置 Rust G2P，也支持 4 步极速与 `irodori-v5-zh-rf`），另支持 `ja`（日文：`irodori-v5-ja-mf` / `irodori-v5-ja-rf`）和 `auto`（自动检测）。单次调用 `voice_gen` 时可传 `lang` 覆盖。
 - **效率优先 vs 表现力语气提示词模式**：
   - `expressivePromptEnabled: false`（默认）：不向 `voice_gen` 注入任何额外语气提示词，走纯文本快速合成路径，零额外 token 开销。
-  - `expressivePromptEnabled: true`：首次调用 `voice_gen` 时注入 Irodori-TTS 行内标签规范（`<whisper>`、`<soft>`、`<emphasis>`、`<forceful>`、`<fast>`、`<slow>`、`[笑い]`、`[ため息]`）及 `instructions`（`style_caption`）风格说明，并追加可选 `expressivePromptExtra`。
+  - `expressivePromptEnabled: true`：首次调用 `voice_gen` 时注入 Irodori-TTS 行内标签规范（`<whisper>`、`<soft>`、`<emphasis>`、`<fast>`、`<slow>`、`[giggle]`、`[soft breathy giggle]`、`[happy]`、`[soft, gentle]`、`[determined, dramatic]`）及 `instructions`（`style_caption`）风格说明，并追加可选 `expressivePromptExtra`。
 
 ### 自定义音色（3 种方式）
 
 所有自定义音色保存在 `<profile>/speech-voices/<account>/` 下：
-1. **参考音频克隆（`mode: "wav"`）**：提供 3–30 秒清晰 `.wav`（无需参考原文），本机存在 `iro` 与 DACVAE 编解码器时自动通过 `iro pack-speaker` 打包为 `.irospk`，否则保留校验后的 `.wav` 并在合成时经 `/api/upload-ref` 自动上传缓存。
-2. **直接导入 `.irospk`（`mode: "irospk"`）**：直接导入预编码的 `.irospk` 便携音色包。
+1. **参考音频克隆（`mode: "wav"`）**：提供 3–30 秒清晰 `.wav`（无需参考原文），本机存在 `iro` 与 DACVAE 编解码器时自动在后台通过 `iro pack-speaker` 打包为 `.irospk`（返回 `accepted` + `jobId`），否则保留校验后的 `.wav` 并在合成时经 `/api/upload-ref` 自动上传缓存。
+2. **直接导入 `.irospk`（`mode: "irospk"`）**：直接导入带 `IROSPK01` 文件头的预编码 `.irospk` 便携音色包。
 3. **零音频文本捏声线（`mode: "voice_caption"`）**：无需音频，通过 `voiceCaption`（及可选 `styleCaption`）直接定义目标音色。
 
 ### Agent 端到端自助配置与验证（`irodoriTts.*`）
 
-Agent 可通过 `umeko_desktop` 完成 Irodori-TTS 的全部配置、音色注册、持久化与连通性/合成验收：
+Agent 可在活跃会话回合内通过 `umeko_desktop` 连续完成 `configure` → `addVoice` → `test` 全部配置、音色注册、持久化与连通性/合成验收（启用 Windows Sandbox 时，禁止通过桌面控制配置宿主机本地可执行文件/模型目录或启动宿主机 `iro` 进程）：
 
 - `irodoriTts.status`：查询部署模式、本地发现的 `iro`/权重/解码器路径、语言、模型、步数、表现力开关与音色列表。
-- `irodoriTts.configure`：传入 `config` 持久化并启用 Irodori-TTS，例如：
+- `irodoriTts.configure`：传入 `config` 即时持久化并启用 Irodori-TTS（若在活跃会话中改变工具暴露，则于回合空闲后自动刷新 Pi），例如：
 
 ```json
 {
@@ -116,12 +116,12 @@ Agent 可通过 `umeko_desktop` 完成 Irodori-TTS 的全部配置、音色注�
 }
 ```
 
-（本机托管模式可传 `"deployMode": "managed"`、`"binaryPath"`、`"modelDir"`、`"backend": "cpu"`、`"lowRam": true`、`"idleUnloadSecs": 300`。）
+（本机托管模式可传 `"deployMode": "managed"`、`"binaryPath"`（文件名须为 `iro.exe` 或 `iro`）、`"modelDir"`、`"backend": "cpu"`、`"lowRam": true`、`"idleUnloadSecs": 300`。）
 
 - `irodoriTts.voices`：列出全部自定义音色与服务端预设音色。
-- `irodoriTts.addVoice`：注册自定义音色（`{"mode":"voice_caption","name":"沉稳旁白","voiceCaption":"低沉清晰的男声","setDefault":true}`，或 `mode: "irospk"` / `mode: "wav"` 加本地绝对 `path`）。
+- `irodoriTts.addVoice`：注册自定义音色（`{"mode":"voice_caption","name":"沉稳旁白","voiceCaption":"低沉清晰的男声","setDefault":true}`，或 `mode: "irospk"` / `mode: "wav"` 加本地绝对 `path`；本地 `wav` 打包 `.irospk` 时异步返回 `jobId`，通过 `jobs.get` 查询结果）。
 - `irodoriTts.deleteVoice`：按 `id` 删除自定义音色。
-- `irodoriTts.test`：传 `{"config":{"checkOnly":true}}` 仅检测 `/health` 与 `/api/presets`，或传 `{"config":{"text":"你好"}}` 执行受控短句试合成并返回 `{ok, path, durationMs, latencyMs}`。
+- `irodoriTts.test`：异步操作，传 `{"config":{"checkOnly":true}}` 仅检测 `/health` 与 `/api/presets`，或传 `{"config":{"text":"你好"}}` 执行受控短句试合成，返回 `{"status":"accepted","jobId":"..."}`，通过 `jobs.get` 读取 `{ok, path, durationMs, latencyMs}`。
 
 ## 核对结果
 

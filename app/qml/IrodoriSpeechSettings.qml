@@ -25,25 +25,55 @@ ColumnLayout {
     property string previewStatus: ""
     property bool loaded: false
 
-    function syncFromState() {
+    readonly property string savedDeploySignature: JSON.stringify([
+        state.deployMode || "managed",
+        state.binaryPath || "",
+        state.modelDir || "",
+        state.configuredServerUrl || "http://127.0.0.1:7865",
+        state.backend || "cpu",
+        state.lowRam !== false,
+        state.idleUnloadSecs !== undefined ? state.idleUnloadSecs : 300
+    ])
+    readonly property string savedSpeechSignature: JSON.stringify([
+        state.language || "zh",
+        state.model || "irodori-v5-zh-mf",
+        state.steps || 6,
+        state.decoder || "fast-24k",
+        state.expressivePromptEnabled === true,
+        state.expressivePromptExtra || ""
+    ])
+
+    function syncDeployFromState(force) {
         if (!state || !state.deployMode) return
         draftDeployMode = state.deployMode || "managed"
         deployModePicker.currentIndex = Math.max(0, deployModeIds.indexOf(draftDeployMode))
-        binaryField.text = state.binaryPath || ""
-        modelDirField.text = state.modelDir || ""
-        serverUrlField.text = state.configuredServerUrl || "http://127.0.0.1:7865"
+        if (force || !binaryField.activeFocus) binaryField.text = state.binaryPath || ""
+        if (force || !modelDirField.activeFocus) modelDirField.text = state.modelDir || ""
+        if (force || !serverUrlField.activeFocus) serverUrlField.text = state.configuredServerUrl || "http://127.0.0.1:7865"
         backendPicker.currentIndex = Math.max(0, backendIds.indexOf(state.backend || "cpu"))
-        idleUnloadField.text = String(state.idleUnloadSecs !== undefined ? state.idleUnloadSecs : 300)
+        if (force || !idleUnloadField.activeFocus) idleUnloadField.text = String(state.idleUnloadSecs !== undefined ? state.idleUnloadSecs : 300)
+    }
+
+    function syncSpeechFromState(force) {
+        if (!state || !state.deployMode) return
         languagePicker.currentIndex = Math.max(0, languageIds.indexOf(state.language || "zh"))
         const modelIdx = modelRows.findIndex(m => m.id === (state.model || "irodori-v5-zh-mf"))
         modelPicker.currentIndex = Math.max(0, modelIdx)
         const stepsVal = state.steps || 6
-        stepsField.text = String(stepsVal)
+        if (force || !stepsField.activeFocus) stepsField.text = String(stepsVal)
         const presetIdx = stepPresets.indexOf(stepsVal)
         stepsPicker.currentIndex = presetIdx >= 0 ? presetIdx : stepPresets.length
         decoderPicker.currentIndex = Math.max(0, decoderIds.indexOf(state.decoder || "fast-24k"))
-        expressiveExtraField.text = state.expressivePromptExtra || ""
+        if (force || !expressiveExtraField.activeFocus) expressiveExtraField.text = state.expressivePromptExtra || ""
     }
+
+    function syncFromState(force) {
+        syncDeployFromState(force)
+        syncSpeechFromState(force)
+    }
+
+    onSavedDeploySignatureChanged: if (loaded) syncDeployFromState(false)
+    onSavedSpeechSignatureChanged: if (loaded) syncSpeechFromState(false)
 
     function savePatch(patch) {
         if (!service) return false
@@ -65,7 +95,7 @@ ColumnLayout {
             patch.binaryPath = binaryField.text.trim()
             patch.modelDir = modelDirField.text.trim()
         }
-        savePatch(patch)
+        return savePatch(patch)
     }
 
     function playPreviewUrl(url) {
@@ -77,13 +107,19 @@ ColumnLayout {
     }
 
     Component.onCompleted: {
-        syncFromState()
+        syncFromState(true)
         loaded = true
     }
 
     Connections {
         target: root.service
-        function onChanged() { if (root.loaded) root.syncFromState() }
+        function onVoiceAdded(ok, err) {
+            if (ok) {
+                newVoiceNameField.text = ""
+                newVoiceCaptionField.text = ""
+                newVoicePathField.text = ""
+            }
+        }
         function onTestFinished(result) {
             if (result && result.ok) {
                 if (result.url) {
@@ -112,8 +148,7 @@ ColumnLayout {
         id: binaryDialog
         title: I18n.t("选择 iro 可执行文件")
         onAccepted: {
-            const path = String(selectedFile).replace(/^file:\/\/\/?/, match => Qt.platform.os === "windows" ? "" : "/")
-            binaryField.text = decodeURIComponent(path)
+            if (root.service) binaryField.text = root.service.urlToLocalPath(String(selectedFile))
         }
     }
 
@@ -121,8 +156,7 @@ ColumnLayout {
         id: modelDirDialog
         title: I18n.t("选择 Irodori-TTS 模型目录")
         onAccepted: {
-            const path = String(selectedFolder).replace(/^file:\/\/\/?/, match => Qt.platform.os === "windows" ? "" : "/")
-            modelDirField.text = decodeURIComponent(path)
+            if (root.service) modelDirField.text = root.service.urlToLocalPath(String(selectedFolder))
         }
     }
 
@@ -131,8 +165,7 @@ ColumnLayout {
         title: root.voiceAddModeIndex === 1 ? I18n.t("选择 .irospk 音色包") : I18n.t("选择参考 WAV 音频")
         nameFilters: root.voiceAddModeIndex === 1 ? ["Irodori Speaker (*.irospk)"] : ["WAV (*.wav)"]
         onAccepted: {
-            const path = String(selectedFile).replace(/^file:\/\/\/?/, match => Qt.platform.os === "windows" ? "" : "/")
-            newVoicePathField.text = decodeURIComponent(path)
+            if (root.service) newVoicePathField.text = root.service.urlToLocalPath(String(selectedFile))
         }
     }
 
@@ -328,10 +361,13 @@ ColumnLayout {
                     const parts = []
                     parts.push((root.discovered.binary ? "✓ " : "○ ") + "iro")
                     parts.push((root.discovered.zhMf ? "✓ " : "○ ") + "ZH-MF")
+                    parts.push((root.discovered.zhRf ? "✓ " : "○ ") + "ZH-RF")
                     parts.push((root.discovered.jaMf ? "✓ " : "○ ") + "JA-MF")
+                    parts.push((root.discovered.jaRf ? "✓ " : "○ ") + "JA-RF")
                     parts.push((root.discovered.codec ? "✓ " : "○ ") + "DACVAE")
                     parts.push((root.discovered.tokenizer ? "✓ " : "○ ") + "Tokenizer")
                     parts.push((root.discovered.fastDecoder ? "✓ " : "○ ") + "Fast-Decoder 24k")
+                    parts.push((root.discovered.distilledDecoder ? "✓ " : "○ ") + "Distilled 48k")
                     return I18n.t("本地资产检测：") + parts.join("  ·  ")
                 }
             }
@@ -364,8 +400,8 @@ ColumnLayout {
                 quiet: true
                 enabled: !root.state.testing
                 onClicked: {
-                    root.saveDeploySettings()
-                    root.service.runTestAsync(true, "", "")
+                    if (root.saveDeploySettings())
+                        root.service.runTestAsync(true, "", "")
                 }
             }
             ActionButton {
@@ -374,8 +410,8 @@ ColumnLayout {
                 quiet: true
                 enabled: !root.state.testing
                 onClicked: {
-                    root.saveDeploySettings()
-                    root.service.runTestAsync(false, "", "")
+                    if (root.saveDeploySettings())
+                        root.service.runTestAsync(false, "", "")
                 }
             }
             Item { Layout.fillWidth: true }
@@ -687,26 +723,29 @@ ColumnLayout {
                 Layout.fillWidth: true; spacing: 8
                 ActionButton {
                     objectName: "irodoriSaveNewVoice"
-                    text: I18n.t("保存为自定义音色")
-                    enabled: newVoiceNameField.text.trim().length > 0 && (
+                    text: root.state.busy ? I18n.t("处理中…") : I18n.t("保存为自定义音色")
+                    enabled: !root.state.busy && newVoiceNameField.text.trim().length > 0 && (
                         root.voiceAddModeIndex === 0
                             ? newVoiceCaptionField.text.trim().length > 0
                             : newVoicePathField.text.trim().length > 0
                     )
                     onClicked: {
                         const lang = root.state.language || "zh"
-                        let ok = false
                         if (root.voiceAddModeIndex === 0) {
-                            ok = root.service.addVoiceCaption(newVoiceNameField.text, newVoiceCaptionField.text, "", lang, true)
+                            if (root.service.addVoiceCaption(newVoiceNameField.text, newVoiceCaptionField.text, "", lang, true)) {
+                                newVoiceNameField.text = ""
+                                newVoiceCaptionField.text = ""
+                                newVoicePathField.text = ""
+                            }
                         } else if (root.voiceAddModeIndex === 1) {
-                            ok = root.service.importIrospk(newVoiceNameField.text, newVoicePathField.text, lang, true)
+                            if (root.service.importIrospk(newVoiceNameField.text, newVoicePathField.text, lang, true)) {
+                                newVoiceNameField.text = ""
+                                newVoiceCaptionField.text = ""
+                                newVoicePathField.text = ""
+                            }
                         } else {
-                            ok = root.service.addVoiceFromWav(newVoiceNameField.text, newVoicePathField.text, lang, true)
-                        }
-                        if (ok) {
-                            newVoiceNameField.text = ""
-                            newVoiceCaptionField.text = ""
-                            newVoicePathField.text = ""
+                            // Async: clears fields in Connections.onVoiceAdded when background pack-speaker finishes.
+                            root.service.addVoiceFromWav(newVoiceNameField.text, newVoicePathField.text, lang, true)
                         }
                     }
                 }

@@ -4146,7 +4146,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'irodori-tts:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}

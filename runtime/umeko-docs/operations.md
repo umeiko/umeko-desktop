@@ -39,11 +39,11 @@
 | `generation.get` | 无 | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `irodoriTts.status`（仅 python） | 无 | 无 | 否 |
-| `irodoriTts.configure`（仅 python） | `config: json` | models | 否 |
+| `irodoriTts.configure`（仅 python） | `config: json` | 无 | 否 |
 | `irodoriTts.voices`（仅 python） | 无 | 无 | 否 |
-| `irodoriTts.addVoice`（仅 python） | `config: json` | models | 否 |
-| `irodoriTts.deleteVoice`（仅 python） | `id: string` | models | 否 |
-| `irodoriTts.test`（仅 python） | `config: json={}` | 无 | 否 |
+| `irodoriTts.addVoice`（仅 python） | `config: json` | 无 | 否 |
+| `irodoriTts.deleteVoice`（仅 python） | `id: string` | 无 | 否 |
+| `irodoriTts.test`（仅 python） | `config: json={}` | 无 | 是 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
 | `providers.remove` | `id: string` | provider | 否 |

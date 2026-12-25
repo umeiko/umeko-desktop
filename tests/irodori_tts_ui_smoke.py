@@ -119,7 +119,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         window.resize(1180, 820)
         QTest.qWait(150)
 
-        # Populate LocalCapabilities with Irodori-TTS runtime rows alongside ASR to verify Local Capabilities ordering
+        # Populate LocalCapabilities with Irodori-TTS + ASR + missing legacy GPT-SoVITS / Qwen3-TTS
+        # to verify Irodori is #1 AND uninstalled legacy TTS engines are hidden on fresh installs (I7).
         manager = backend.localCapabilities
         manager._apply_catalog({
             'root': manager.root,
@@ -128,11 +129,17 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
                 {'id': 'asr-engine', 'capability': 'speech-input', 'kind': 'engines',
                  'version': '0.1.0', 'names': ['语音转写引擎', 'Speech recognition engine'],
                  'state': 'missing', 'paths': {}, 'removable': False},
+                {'id': 'tts-engine', 'capability': 'speech-output', 'kind': 'engines',
+                 'version': '0.1.0', 'names': ['GPT-SoVITS', 'GPT-SoVITS'],
+                 'state': 'missing', 'paths': {}, 'removable': False},
+                {'id': 'qwen3-tts-base', 'capability': 'speech-qwen3', 'kind': 'weights',
+                 'version': '0.1.0', 'names': ['Qwen3-TTS', 'Qwen3-TTS'],
+                 'state': 'missing', 'paths': {}, 'removable': False},
             ],
         }, None)
         QTest.qWait(100)
 
-        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section
+        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section and hides uninstalled legacy TTS
         window.openLocalCapabilities('')
         until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
               and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
@@ -141,6 +148,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori')
         assert iro_pkg.isVisible()
         assert '推荐' in str(iro_pkg.property('text'))
+        assert find(overlay, 'localCapabilityPackage_speech-output') is None
+        assert find(overlay, 'localCapabilityPackage_speech-qwen3') is None
         dialog.setProperty('packageId', 'speech-irodori')
         QTest.qWait(120)
         assert require(overlay, 'configureIrodoriFromLocalCapabilities').isVisible()
@@ -157,16 +166,36 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert badge.isVisible()
         assert badge.childItems()[0].property('text') == '推荐'
 
-        # Enable Irodori-TTS & configure URL mode pointing to mock server
+        # Verify B7: Unrelated backend.changed must NOT wipe unsaved deployMode / URL draft!
         deploy_picker = require(window.contentItem(), 'irodoriDeployModePicker')
         deploy_picker.setProperty('currentIndex', 1)
         assert QMetaObject.invokeMethod(deploy_picker, 'activated', Q_ARG(int, 1))
         QTest.qWait(80)
         url_field = require(window.contentItem(), 'irodoriServerUrl')
         url_field.setProperty('text', mock_server.url)
+        backend.changed.emit()
+        QTest.qWait(80)
+        assert str(url_field.property('text')) == mock_server.url, 'Unsaved URL draft wiped by backend.changed!'
+        assert require(window.contentItem(), 'irodoriSpeechSettings').property('draftDeployMode') == 'url'
+
+        # Verify I5: Invalid URL fails saveDeploySettings() without triggering test run
+        url_field.setProperty('text', 'not-a-valid-url')
+        check_btn = require(window.contentItem(), 'irodoriCheckConnection')
+        assert QMetaObject.invokeMethod(check_btn, 'clicked')
+        QTest.qWait(80)
+        assert backend.irodoriTts.state['error'], 'Expected validation error for invalid URL'
+        assert not backend.irodoriTts.state['testing'], 'runTestAsync should not run when saveDeploySettings fails'
+
+        # Now save valid URL
+        url_field.setProperty('text', mock_server.url)
         save_btn = require(window.contentItem(), 'irodoriSaveDeploy')
         assert QMetaObject.invokeMethod(save_btn, 'clicked')
         until(lambda: backend.irodoriTts.state['active'] is True and backend.irodoriTts.state['deployMode'] == 'url')
+
+        # Verify M6 discovery summary includes ZH-RF, JA-RF, Distilled 48k
+        disc_summary = str(require(window.contentItem(), 'irodoriDiscoverySummary').property('text'))
+        for token_label in ('ZH-RF', 'JA-RF', 'Distilled 48k'):
+            assert token_label in disc_summary, disc_summary
 
         # Language switch: zh -> ja -> auto -> zh
         lang_picker = require(window.contentItem(), 'irodoriLanguagePicker')
@@ -217,6 +246,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         clone_dialog = window.findChild(QObject, 'voiceCloneDialog')
         assert clone_dialog.property('irodori') is True
         assert clone_dialog.property('ready') is True
+        assert require(window.contentItem(), 'cloneVoiceName').property('maximumLength') == 60
         clone_dialog.close()
         QTest.qWait(120)
 

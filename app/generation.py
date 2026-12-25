@@ -71,10 +71,14 @@ def selection(data, kind):
     if not irodori and (provider.get('api') in MULTIMODAL_APIS or reused_chat) and not provider.get('key'):
         raise ValueError('请先配置供应商 API Key')
     if irodori:
-        from .irodori_tts import normalize_irodori_config, validate_server_url
+        from .irodori_tts import inspect_model_dir, normalize_irodori_config, validate_server_url
         iro_cfg = normalize_irodori_config(provider.get('irodori'))
         if iro_cfg['deployMode'] == 'url':
             validate_server_url(iro_cfg['serverUrl'])
+        else:
+            discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''))
+            if not discovered.get('ready'):
+                raise ValueError('Irodori-TTS 本地引擎、模型权重、DACVAE 或 tokenizer 尚未配置完成')
     elif provider.get('api') in MULTIMODAL_APIS or reused_chat:
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))
@@ -513,14 +517,17 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
         if options.get('format', '') not in ('', 'png', 'jpeg', 'webp'):
             raise ValueError('图片格式必须为 png、jpeg 或 webp')
     elif kind == 'speech':
-        if options.get('format', 'mp3') not in FORMATS:
-            raise ValueError('不支持此音频格式')
+        from .multimodal_settings import speech_output_limits
+        allowed_formats, (min_speed, max_speed) = speech_output_limits(provider)
+        req_format = options.get('format', allowed_formats[0] if allowed_formats else 'mp3')
+        if req_format not in FORMATS or (allowed_formats and req_format not in allowed_formats):
+            raise ValueError(f'当前语音供应商不支持此音频格式：{req_format}（支持：{", ".join(allowed_formats)}）')
         voice = options.get('voice', '')
         if not isinstance(voice, str) or (provider.get('api') != 'plugin' and not irodori and not voice.strip()):
             raise ValueError('请先配置语音 voice')
         speed = options.get('speed', 1)
-        if type(speed) not in (int, float) or not .25 <= speed <= 4:
-            raise ValueError('语速必须在 0.25 到 4 之间')
+        if type(speed) not in (int, float) or not min_speed <= speed <= max_speed:
+            raise ValueError(f'语速必须在 {min_speed} 到 {max_speed} 之间')
         if 'lang' in options:
             if not isinstance(options['lang'], str) or options['lang'].strip().lower() not in IRODORI_LANGUAGES:
                 raise ValueError('语言覆盖必须为 zh、ja 或 auto')

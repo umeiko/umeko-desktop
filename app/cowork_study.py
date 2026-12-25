@@ -1687,6 +1687,22 @@ class CoworkStudy(QObject):
         def synthesize(text, *, seed=None):
             if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
                 raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
+            if voice.get('capability') == 'speech-irodori':
+                provider = self.b.gateway.provider(voice['providerId'])
+                iro_service = getattr(self.b, 'irodoriTts', None)
+                if not provider or iro_service is None:
+                    raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
+                iro_options = {
+                    'voice': voice['id'],
+                    'format': 'wav',
+                    'lang': 'ja' if task.language == 'ja' else 'zh',
+                }
+                if seed is not None:
+                    iro_options['seed'] = seed
+                result = iro_service.synthesize_for_generation(
+                    provider, voice['model'], text, iro_options, cancelled=cancelled,
+                )
+                return result.get('data') if isinstance(result, dict) else None
             options = parameters
             if seed is not None:
                 options = {**parameters, **SAMPLING, 'seed': seed}

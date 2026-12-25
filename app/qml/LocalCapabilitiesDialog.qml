@@ -57,6 +57,25 @@ PidPopup {
         const data = groups.get("data-qa")
         if (data && (data.required.length !== 2 || data.required.some(item => item.state === "unsupported")))
             groups.delete("data-qa")
+        // Hide superseded legacy TTS engines (GPT-SoVITS / Qwen3-TTS) on fresh installs when Irodori-TTS
+        // is registered, unless the user already has installed/legacy assets, an active account, or an active transfer.
+        if (groups.has("speech-irodori")) {
+            const providerMap = new Map(manager.providerRows.map(p => [p.id, p]))
+            for (const legacyId of ["speech-output", "speech-qwen3"]) {
+                const legacyGroup = groups.get(legacyId)
+                if (!legacyGroup) continue
+                const allAssets = legacyGroup.required.concat(legacyGroup.extras)
+                const hasAssets = allAssets.some(a =>
+                    a.state === "installed" || a.state === "bundled" || a.state === "incomplete"
+                    || !!a.legacyPaths || (a.partialBytes || 0) > 0
+                    || (a.previousInstalls && Object.keys(a.previousInstalls).length > 0))
+                const prov = providerMap.get(legacyId)
+                const hasAccount = !!prov && (prov.state === "enabled" || prov.state === "legacy" || prov.state === "upgrade" || prov.removable)
+                const inFlight = !!packageTransfer(legacyGroup)
+                if (!hasAssets && !hasAccount && !inFlight)
+                    groups.delete(legacyId)
+            }
+        }
         const order = Object.keys(packageNames)
         return order.filter(id => groups.has(id)).map(id => groups.get(id))
             .concat(Array.from(groups.values()).filter(group => !order.includes(group.id)))
