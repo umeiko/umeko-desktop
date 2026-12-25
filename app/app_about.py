@@ -215,6 +215,10 @@ class AppAbout(QObject):
         self._busy, self._release, self._checked_at = False, {}, ""
         self._download = {}
         self._download_running = False
+        self._download_auto = False
+        self._paused_auto_keys = set()
+        self._failed_auto_keys = set()
+        self._dismissed_versions = set()
         self._installation = {}
         self._custom_channel_error = ""
         self._download_cancel = threading.Event()
@@ -292,12 +296,133 @@ class AppAbout(QObject):
     def installation(self): return self._installation
 
     def _update_config(self):
-        cfg = self.controller.store.data.setdefault('update', {'channel': 'release', 'customUrl': ''})
+        cfg = self.controller.store.data.setdefault(
+            'update',
+            {'channel': 'release', 'customUrl': '', 'autoDownload': True, 'deletePackageAfterInstall': True},
+        )
         if cfg.get('channel') not in ('release', 'custom'):
             cfg['channel'] = 'release'
         if not isinstance(cfg.get('customUrl'), str):
             cfg['customUrl'] = ''
+        if not isinstance(cfg.get('autoDownload'), bool):
+            cfg['autoDownload'] = True
+        if not isinstance(cfg.get('deletePackageAfterInstall'), bool):
+            cfg['deletePackageAfterInstall'] = True
         return cfg
+
+    def _save_store(self):
+        save = getattr(self.controller.store, 'save', None)
+        if callable(save):
+            save()
+
+    @Property(bool, notify=changed)
+    def autoDownload(self):
+        return self._update_config().get('autoDownload', True)
+
+    @Slot(bool)
+    def setAutoDownload(self, enabled):
+        enabled = bool(enabled)
+        cfg = self._update_config()
+        if cfg.get('autoDownload') is enabled:
+            return
+        cfg['autoDownload'] = enabled
+        self._save_store()
+        self.changed.emit()
+        if enabled:
+            self._maybe_auto_download()
+
+    @Property(bool, notify=changed)
+    def deletePackageAfterInstall(self):
+        return self._update_config().get('deletePackageAfterInstall', True)
+
+    @Slot(bool)
+    def setDeletePackageAfterInstall(self, enabled):
+        enabled = bool(enabled)
+        cfg = self._update_config()
+        if cfg.get('deletePackageAfterInstall') is enabled:
+            return
+        cfg['deletePackageAfterInstall'] = enabled
+        self._save_store()
+        self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def notificationDismissed(self):
+        version = str(self._release.get('version') or self._download.get('version') or '')
+        return bool(version and version in self._dismissed_versions)
+
+    @Slot()
+    def dismissUpdate(self):
+        version = str(self._release.get('version') or self._download.get('version') or '')
+        if version and version not in self._dismissed_versions:
+            self._dismissed_versions.add(version)
+            self.changed.emit()
+
+    def _has_active_tasks(self):
+        controller = self.controller
+        if getattr(controller, 'running', False) or getattr(controller, 'busy', False):
+            return True
+        if int(getattr(controller, 'runningCount', 0) or 0) > 0:
+            return True
+        if getattr(controller, '_kernel_busy', False):
+            return True
+        if getattr(controller, '_management_jobs', None):
+            return True
+        pool = getattr(controller, '_pool', None)
+        records = getattr(pool, 'records', None)
+        if isinstance(records, dict):
+            for record in records.values():
+                if (getattr(record, 'busy', False)
+                        or getattr(record, 'phase', '') == 'running'
+                        or getattr(record, 'subagents_active', False)
+                        or getattr(record, 'async_compaction_running', False)
+                        or getattr(record, 'approval', None)):
+                    return True
+        return False
+
+    @Property(bool, notify=changed)
+    def hasActiveTasks(self):
+        return self._has_active_tasks()
+
+    @Slot(result=bool)
+    def restartToUpdate(self):
+        """Immediately launch the detached updater when idle; return False if busy tasks need confirmation."""
+        if self._busy or self._download.get('state') != 'ready':
+            return False
+        if self._has_active_tasks():
+            return False
+        self.installUpdate()
+        return True
+
+    def _release_key(self, release=None):
+        rel = release if release is not None else self._release
+        if not isinstance(rel, dict):
+            return None
+        asset = rel.get('asset')
+        if not isinstance(asset, dict) or not asset.get('name'):
+            return None
+        return (str(rel.get('version') or ''), str(asset.get('name') or ''), str(asset.get('sha256') or ''))
+
+    def _maybe_auto_download(self):
+        if not self.autoDownload or self._busy or self._download_running or getattr(self.controller, '_closing', False):
+            return False
+        if self._preview and self._preview.channel == 'preview':
+            return False
+        if self._installation.get('state') in ('preparing', 'prepared', 'waiting', 'installing', 'blocked'):
+            return False
+        if self._release.get('state') != 'available':
+            return False
+        key = self._release_key()
+        if key is None:
+            return False
+        if self._download.get('state') in ('ready', 'downloading', 'verifying', 'paused'):
+            return False
+        if key in self._paused_auto_keys or key in self._failed_auto_keys:
+            return False
+        version = str(self._release.get('version') or '')
+        if version and version in self._dismissed_versions:
+            return False
+        self._start_download(auto=True)
+        return True
 
     @Property(bool, constant=True)
     def customChannelSupported(self): return True
@@ -335,7 +460,10 @@ class AppAbout(QObject):
         self._release = {}
         self._download = {}
         self._checked_at = ''
-        self.controller.store.save()
+        self._paused_auto_keys.clear()
+        self._failed_auto_keys.clear()
+        self._dismissed_versions.clear()
+        self._save_store()
         self.changed.emit()
 
     @Slot(str, result=bool)
@@ -348,7 +476,10 @@ class AppAbout(QObject):
             self._release = {}
             self._download = {}
             self._checked_at = ''
-            self.controller.store.save()
+            self._paused_auto_keys.clear()
+            self._failed_auto_keys.clear()
+            self._dismissed_versions.clear()
+            self._save_store()
             self.changed.emit()
             return True
         try:
@@ -363,7 +494,10 @@ class AppAbout(QObject):
         self._release = {}
         self._download = {}
         self._checked_at = ''
-        self.controller.store.save()
+        self._paused_auto_keys.clear()
+        self._failed_auto_keys.clear()
+        self._dismissed_versions.clear()
+        self._save_store()
         self.changed.emit()
         self.controller.toast.emit('已保存第三方更新通道地址')
         return True
@@ -380,7 +514,11 @@ class AppAbout(QObject):
 
     @Slot()
     def cancelUpdate(self):
-        if self._download.get('state') in ('downloading', 'verifying'): self._download_cancel.set()
+        if self._download.get('state') in ('downloading', 'verifying'):
+            key = self._release_key()
+            if key is not None:
+                self._paused_auto_keys.add(key)
+            self._download_cancel.set()
 
     @Slot()
     def startAutomaticChecks(self):
@@ -418,24 +556,50 @@ class AppAbout(QObject):
     def _finished(self, name, result):
         if name == 'app-update-download':
             self._download_running = False
+            was_auto = self._download_auto
+            self._download_auto = False
             if self.controller._closing: return
-            self._download = ({'state':'ready', 'path':result['value'], 'progress':100,
-                               'sha256':self._download_asset['sha256'], 'name':self._download_asset['name'], 'version':self._download_version,
-                               'message':'SHA-256 校验通过，可以安装。'}
-                              if result['ok'] else {**self._download, 'state':'error', 'message':result['value']})
-            if self._download_cancel.is_set() and not result['ok']:
-                self._download.update(state='paused', message='下载已暂停，进度已保存', speed=0, eta=-1)
+            key = (
+                str(self._download_version or ''),
+                str(self._download_asset.get('name') or ''),
+                str(self._download_asset.get('sha256') or ''),
+            )
+            if result['ok']:
+                version = str(self._download_version or '')
+                ready_notice = f'新版本 {version} 已就绪，重启即可更新' if version else '新版本已就绪，重启即可更新'
+                self._failed_auto_keys.discard(key)
+                self._download = {
+                    'state': 'ready', 'path': result['value'], 'progress': 100,
+                    'sha256': self._download_asset['sha256'], 'name': self._download_asset['name'],
+                    'version': self._download_version, 'message': '新版本已就绪，重启即可更新',
+                }
+                self.changed.emit()
+                if hasattr(self.controller, 'toast'):
+                    self.controller.toast.emit(ready_notice)
+                return
+            if self._download_cancel.is_set():
+                self._paused_auto_keys.add(key)
+                self._download = {**self._download, 'state': 'paused', 'message': '下载已暂停，进度已保存', 'speed': 0, 'eta': -1}
+                self.changed.emit()
+                if hasattr(self.controller, 'toast'):
+                    self.controller.toast.emit(self._download['message'])
+                return
+            if was_auto:
+                self._failed_auto_keys.add(key)
+            self._download = {**self._download, 'state': 'error', 'message': result['value']}
             self.changed.emit()
-            self.controller.toast.emit(self._download['message'])
+            if not was_auto and hasattr(self.controller, 'toast'):
+                self.controller.toast.emit(self._download['message'])
             return
         if name != "app-update-check" or self.controller._closing: return
         self._busy = False
         incoming = result["value"] if result["ok"] else {"state": "error", "message": "检查失败，请稍后重试。"}
-        if incoming.get('state') != 'error' and incoming.get('asset', {}).get('name') != self._release.get('asset', {}).get('name'):
+        if incoming.get('state') != 'error' and (incoming.get('asset') or {}).get('name') != (self._release.get('asset') or {}).get('name'):
             self._download = {}
         if incoming.get('state') != 'error' or self._release.get('state') != 'available': self._release = incoming
         self._checked_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
         self.changed.emit()
+        self._maybe_auto_download()
 
     @Slot(object)
     def _progress(self, value):
@@ -448,21 +612,37 @@ class AppAbout(QObject):
             self._download = {**self._download, 'progress':value}
         self.changed.emit()
 
-    @Slot()
-    def downloadUpdate(self):
+    def _start_download(self, *, auto=False):
         if self._busy or self._download_running: return
         asset = self._release.get('asset')
         if not asset:
-            self.controller.toast.emit('该版本没有适合当前平台的更新包，请查看发布页')
+            if not auto and hasattr(self.controller, 'toast'):
+                self.controller.toast.emit('该版本没有适合当前平台的更新包，请查看发布页')
             return
         self._download_running = True
+        self._download_auto = bool(auto)
         self._download_asset = dict(asset)
         self._download_version = self._release['version']
+        key = self._release_key()
+        if not auto:
+            if key is not None:
+                self._paused_auto_keys.discard(key)
+                self._failed_auto_keys.discard(key)
+            self._dismissed_versions.discard(str(self._download_version or ''))
         self._download_cancel = token = threading.Event()
-        self._download = {'state':'downloading', 'progress':0, 'name':asset['name'], 'message':'正在下载更新包…'}
+        self._download = {
+            'state': 'downloading', 'progress': 0, 'name': asset['name'],
+            'version': self._download_version,
+            'message': '正在后台下载更新…' if auto else '正在下载更新包…',
+            'background': bool(auto),
+        }
         self.changed.emit()
         directory = Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation) or Path.home()/'Downloads')/'Umeko'
         self.controller._job('app-update-download', lambda: download_asset(asset, directory, self.downloadProgress.emit, lambda:self.controller._closing or token.is_set()))
+
+    @Slot()
+    def downloadUpdate(self):
+        self._start_download(auto=False)
 
     @Slot()
     def showDownloadedUpdate(self):

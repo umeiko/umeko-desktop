@@ -132,7 +132,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
-    "update": {"channel": "release", "customUrl": "", "deletePackageAfterInstall": False},
+    "update": {"channel": "release", "customUrl": "", "autoDownload": True, "deletePackageAfterInstall": True},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3,
            "iconStyle": "color", "coworkSidebarView": "feature", "coworkCollapsed": []},
 }
@@ -196,6 +196,10 @@ class Store:
                 self.data["update"]["channel"] = "release"
             if not isinstance(self.data["update"].get("customUrl"), str):
                 self.data["update"]["customUrl"] = ""
+            if not isinstance(self.data["update"].get("autoDownload"), bool):
+                self.data["update"]["autoDownload"] = DEFAULTS["update"]["autoDownload"]
+            if not isinstance(self.data["update"].get("deletePackageAfterInstall"), bool):
+                self.data["update"]["deletePackageAfterInstall"] = DEFAULTS["update"]["deletePackageAfterInstall"]
             ui = saved.get("ui")
             self.data["ui"] = {**DEFAULTS["ui"], **(ui if isinstance(ui, dict) else {})}
             width = self.data["ui"]["sidebarWidth"]

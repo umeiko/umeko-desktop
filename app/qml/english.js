@@ -3608,5 +3608,15 @@ var strings = {
   "导入预览已过期，请重新选择文件生成预览。": "This import preview has expired. Select the file again to generate a new preview.",
   "部分字段在当前数据表中未找到，已保留记录但暂不生效。": "Some columns were not found in the current table; saved for reference but inactive.",
   "请等待当前回答完成后，再发送包含参考文档的消息。": "Wait for the current response to finish before sending a message with Database reference documents.",
-  "仅显示表或字段说明": "Column descriptions"
+  "仅显示表或字段说明": "Column descriptions",
+  "重启更新": "Restart to update",
+  "新版本已就绪，重启即可更新": "Update ready. Restart to update.",
+  "正在后台下载更新": "Downloading update in background",
+  "正在后台下载更新…": "Downloading update in background…",
+  "正在校验更新包…": "Verifying update package…",
+  "服务器繁忙，已自动调整下载并发…": "Server busy. Adjusting download connections…",
+  "自动后台下载更新": "Download updates automatically",
+  "发现新版本后在后台静默下载并校验，完成后提醒重启，不打断当前工作。": "Automatically download and verify new releases in the background, then notify you to restart without interrupting your work.",
+  "更新后自动删除安装包": "Delete installer package after updating",
+  "安装完成后自动清理已下载的安装包，节省磁盘空间。": "Automatically remove downloaded installer packages after updating to save disk space."
 }

@@ -180,21 +180,63 @@ class InstallerArchiveTests(unittest.TestCase):
 
             first = UpdateInstaller(root, job_file)
             first.job = json.loads(job_file.read_text(encoding='utf-8'))
-            self.assertFalse(first._load_delete_archive_preference())
-            first.setDeleteArchiveOnExit(True)
-            self.assertTrue(first.deleteArchiveOnExit)
+            self.assertTrue(first._load_delete_archive_preference())
+            first.setDeleteArchiveOnExit(False)
+            self.assertFalse(first.deleteArchiveOnExit)
             saved = json.loads(settings_path.read_text(encoding='utf-8'))
             self.assertEqual(saved['theme'], 'yanami')
             self.assertEqual(saved['update']['channel'], 'release')
-            self.assertTrue(saved['update']['deletePackageAfterInstall'])
+            self.assertFalse(saved['update']['deletePackageAfterInstall'])
 
             second = UpdateInstaller(root, job_file)
             second.job = json.loads(job_file.read_text(encoding='utf-8'))
-            self.assertTrue(second._load_delete_archive_preference())
+            self.assertFalse(second._load_delete_archive_preference())
 
-            second.setDeleteArchiveOnExit(False)
-            self.assertFalse(second.deleteArchiveOnExit)
-            self.assertFalse(json.loads(settings_path.read_text(encoding='utf-8'))['update']['deletePackageAfterInstall'])
+            second.setDeleteArchiveOnExit(True)
+            self.assertTrue(second.deleteArchiveOnExit)
+            self.assertTrue(json.loads(settings_path.read_text(encoding='utf-8'))['update']['deletePackageAfterInstall'])
+
+    def test_auto_launch_relaunches_and_deletes_archive_or_falls_back_on_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installer, archive = self.completed_installer(root, autoLaunch=True, autoLaunchDelayMs=10)
+            installer._auto_launch = True
+            installer.terminal_status = dict(state='complete')
+            with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                process.NormalExit = QProcess.NormalExit
+                process.return_value.startDetached.return_value = True
+                installer.finished(0, QProcess.NormalExit)
+                self.assertTrue(installer.autoLaunching)
+                for _ in range(100):
+                    QTest.qWait(10)
+                    if process.return_value.startDetached.called:
+                        break
+                process.return_value.startDetached.assert_called_once()
+                app.return_value.quit.assert_called_once()
+            self.assertFalse(archive.exists())
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installer, archive = self.completed_installer(root, autoLaunch=True, autoLaunchDelayMs=10)
+            installer._auto_launch = True
+            installer.terminal_status = dict(state='complete')
+            with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                process.NormalExit = QProcess.NormalExit
+                process.return_value.startDetached.return_value = False
+                installer.finished(0, QProcess.NormalExit)
+                for _ in range(100):
+                    QTest.qWait(10)
+                    if 'launchError' in installer.status:
+                        break
+                self.assertIn('launchError', installer.status)
+                self.assertFalse(installer.autoLaunching)
+                app.return_value.quit.assert_not_called()
+                self.assertTrue(archive.is_file())
+                # Manual fallback click still works
+                process.return_value.startDetached.return_value = True
+                installer.finish()
+                app.return_value.quit.assert_called_once()
+            self.assertFalse(archive.exists())
 
 
 if __name__ == '__main__': unittest.main()

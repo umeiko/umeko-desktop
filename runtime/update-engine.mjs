@@ -17,7 +17,27 @@ import {createInterface} from 'node:readline';
 import {acquireUpdateLock, cleanupStartup, updateLockBusyMessage, updateLockPath} from './update-cleanup.mjs';
 
 const MAX_ARCHIVE = 2 * 1024 ** 3, MAX_EXPANDED = 8 * 1024 ** 3;
+const MAX_DOWNLOAD_CONNECTIONS = 6;
+const MIN_SEGMENT_BYTES = 2 * 1024 * 1024;
+const MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
+const MAX_DOWNLOAD_SEGMENTS = 64;
+const DEFAULT_CONNECT_TIMEOUT = 10000;
+const DEFAULT_IDLE_TIMEOUT = 20000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function selectDownloadConcurrency(totalBytes, requestedConnections) {
+  if (Number.isSafeInteger(requestedConnections) && requestedConnections > 0) {
+    return Math.max(1, Math.min(MAX_DOWNLOAD_CONNECTIONS, requestedConnections));
+  }
+  if (totalBytes < 8 * 1024 * 1024) return 1;
+  return Math.max(1, Math.min(MAX_DOWNLOAD_CONNECTIONS, Math.floor(totalBytes / MIN_SEGMENT_BYTES)));
+}
+
+export function selectSegmentCount(totalBytes, concurrency) {
+  if (concurrency <= 1) return 1;
+  const bounded = Math.ceil(totalBytes / MAX_SEGMENT_BYTES);
+  return Math.min(MAX_DOWNLOAD_SEGMENTS, Math.max(concurrency, bounded));
+}
 let logFile;
 const emit = value => {
   const line = JSON.stringify(value) + '\n';
@@ -161,8 +181,9 @@ async function requestOnRoute(url, options, redirects = 0) {
   const nextOptions = options.initialProtocol ? options : {...options, initialProtocol: parsed.protocol};
   const address=options.proxy;
   const ca = options.ca ?? (trustedCertificates ??= updateCertificates());
-  const timeout = options.connectTimeout ?? 20000;
-  let agent=false;
+  const timeout = options.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT;
+  const idleTimeout = options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT;
+  let agent = options.agent ?? false;
   const isHttps = parsed.protocol === 'https:';
   if(address){
     const proxy=new URL(address);
@@ -200,7 +221,7 @@ async function requestOnRoute(url, options, redirects = 0) {
           } else resolve(res);
         });
         const deadline=setTimeout(()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})),timeout);
-        req.setTimeout(60000,()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})));
+        req.setTimeout(idleTimeout,()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})));
         req.on('error',error=>{clearTimeout(deadline);reject(error);});
         req.end();
       });
@@ -216,7 +237,7 @@ async function requestOnRoute(url, options, redirects = 0) {
       } else resolve(res);
     });
     const deadline=setTimeout(()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})),timeout);
-    req.setTimeout(60000,()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})));
+    req.setTimeout(idleTimeout,()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})));
     req.on('error',error=>{clearTimeout(deadline);reject(error);});
   });
 }
@@ -294,9 +315,26 @@ export async function download(job, fetch = request, options = {}) {
   const allowedOrigin = typeof job.allowedOrigin === 'string' ? job.allowedOrigin : '';
   const allowHttp = allowedOrigin.startsWith('http://');
   const extraHeaders = job.headers && typeof job.headers === 'object' ? job.headers : {};
-  if (fetch===request) fetch=(url,config)=>request(url,{...config,allowHttp,headers:{...extraHeaders,...config?.headers},network,onRoute:(route,fallback)=>{
-    if(fallback)status('downloading',route==='直连'?'系统代理连接失败，正在尝试直连…':'直连失败，正在尝试系统代理…',-1,{route});
-  }});
+  const connectTimeout = options.connectTimeout ?? job.connectTimeout;
+  const idleTimeout = options.idleTimeout ?? job.idleTimeout;
+  let directHttpAgent, directHttpsAgent;
+  if (fetch===request) {
+    directHttpAgent = new http.Agent({keepAlive:true, maxSockets:MAX_DOWNLOAD_CONNECTIONS + 2});
+    directHttpsAgent = new https.Agent({keepAlive:true, maxSockets:MAX_DOWNLOAD_CONNECTIONS + 2});
+    fetch=(url,config)=>{
+      const parsed = new URL(url);
+      const agent = parsed.protocol === 'https:' ? directHttpsAgent : directHttpAgent;
+      return request(url,{
+        ...config, allowHttp, agent,
+        ...(connectTimeout !== undefined ? {connectTimeout} : {}),
+        ...(idleTimeout !== undefined ? {idleTimeout} : {}),
+        headers:{...extraHeaders,...config?.headers}, network,
+        onRoute:(route,fallback)=>{
+          if(fallback)status('downloading',route==='直连'?'系统代理连接失败，正在尝试直连…':'直连失败，正在尝试系统代理…',-1,{route});
+        },
+      });
+    };
+  }
   const a = job.asset || selectAsset(job.assets || [], job.repo, job.version);
   if (!a || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(a.name) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || a.bytes > MAX_ARCHIVE) throw Error('更新包信息无效');
   releaseURL(a.url, job.repo, job.version, allowedOrigin);
@@ -331,15 +369,17 @@ export async function download(job, fetch = request, options = {}) {
   }
   let parts = [], received = 0, speed = 0, lastBytes = 0, lastTime = Date.now(), timer;
   let complete = false, retries = 0, message = '正在下载更新包…';
+  let activeConcurrency = 1;
   const progress = () => Math.min(0.99,received/a.bytes);
   const report = (state='downloading', text=message) => {
     const now=Date.now(), elapsed=(now-lastTime)/1000;
     if (elapsed >= .2) {const sample=Math.max(0,received-lastBytes)/elapsed;speed=speed ? speed*.5+sample*.5 : sample;lastTime=now;lastBytes=received;}
-    status(state,text,progress(),{received,total:a.bytes,speed:state==='downloading'?Math.round(speed):0,eta:speed>0?Math.ceil((a.bytes-received)/speed):-1,retries,resumable:received>0,...(network.route?{route:network.route}:{})});
+    status(state,text,progress(),{received,total:a.bytes,speed:state==='downloading'?Math.round(speed):0,eta:speed>0?Math.ceil((a.bytes-received)/speed):-1,retries,resumable:received>0,connections:activeConcurrency,...(network.route?{route:network.route}:{})});
   };
   const maximumAttempts = Math.max(1,Math.min(6,job.maxAttempts || 5));
   const delayBase = Math.max(1,Math.min(2000,job.retryDelay || 800));
   const header = (res,key) => res.headers?.[key.toLowerCase()] || '';
+  const isThrottleError = error => Boolean(error && (error.code === 'HTTP_429' || error.code === 'HTTP_503'));
   function validateResponse(res,start,end,single) {
     const code=res.statusCode || 200;
     if (code===416) throw downloadError('服务器不支持当前续传请求','RANGE_UNSUPPORTED');
@@ -360,12 +400,13 @@ export async function download(job, fetch = request, options = {}) {
     if (length && Number(length)!==end-start+1) throw downloadError('服务器返回的续传长度无效','RANGE');
     return start;
   }
-  async function transfer(part, localSignal, initial=null) {
+  async function transfer(part, localSignal, initial=null, pool=null) {
     for (let attempt=0;attempt<maximumAttempts;attempt++) {
       pauseCheck(signal);pauseCheck(localSignal);
       let response=initial;initial=null;
       try {
-        if (part.size===part.length) return;
+        if (part.size===part.length) return {yielded:false};
+        if (pool) await pool.waitThrottle(localSignal);
         const start=part.start+part.size, end=part.start+part.length-1;
         response ||= await fetch(a.url,{signal:localSignal,headers:{Range:`bytes=${start}-${end}`}});
         const offset=validateResponse(response,start,end,part.single);
@@ -382,9 +423,19 @@ export async function download(job, fetch = request, options = {}) {
           }
         } finally {await file.close();}
         if (part.size!==part.length) throw downloadError('下载连接中断，已保存当前进度','SHORT_READ',true);
-        return;
+        return {yielded:false};
       } catch (e) {
         response?.destroy();pauseCheck(signal);pauseCheck(localSignal);
+        if (pool && !part.single && isThrottleError(e)) {
+          const delay = e.retryAfter || Math.min(10000, delayBase * 2 ** attempt);
+          const steppedDown = pool.onThrottle(delay);
+          if (pool.shouldYield()) return {yielded:true};
+          if (steppedDown && attempt + 1 < maximumAttempts) {
+            retries++;message='服务器繁忙，已自动调整下载并发…';report();
+            await waitRetry(delay,localSignal);
+            continue;
+          }
+        }
         // Network stream failures may have no explicit retryable field.
         const retryable=e.retryable !== false && (e.retryable || ['ECONNRESET','ETIMEDOUT','EPIPE','ECONNREFUSED','EAI_AGAIN','ENOTFOUND','ERR_STREAM_PREMATURE_CLOSE','UND_ERR_SOCKET'].includes(e.code) || /TLS|socket|network|fetch failed/i.test(e.message));
         if (!retryable || attempt+1>=maximumAttempts) throw e;
@@ -393,8 +444,28 @@ export async function download(job, fetch = request, options = {}) {
       }
     }
   }
+  const planFile = path.join(cache, 'plan.json');
+  async function readSavedSegments() {
+    try {
+      const info = await fsp.lstat(planFile);
+      if (!info.isFile() || info.isSymbolicLink()) return 0;
+      const saved = await readJSON(planFile);
+      if (saved && saved.bytes === a.bytes && Number.isSafeInteger(saved.segments)
+          && saved.segments >= 1 && saved.segments <= MAX_DOWNLOAD_SEGMENTS) {
+        return saved.segments;
+      }
+    } catch {}
+    return 0;
+  }
   async function makeParts(single) {
-    const count=single?1:Math.max(1,Math.min(3,job.connections || (a.bytes>=8*1024*1024?3:1)));
+    const desiredConcurrency = single ? 1 : selectDownloadConcurrency(a.bytes, job.connections);
+    activeConcurrency = desiredConcurrency;
+    let count = single ? 1 : selectSegmentCount(a.bytes, desiredConcurrency);
+    if (!single) {
+      const savedCount = await readSavedSegments();
+      if (savedCount > 0 && (!job.connections || savedCount === count)) count = savedCount;
+      else await writeJSON(planFile, {bytes: a.bytes, segments: count}).catch(()=>{});
+    }
     parts=[];
     for(let i=0;i<count;i++) {
       const start=Math.floor(a.bytes*i/count), end=Math.floor(a.bytes*(i+1)/count);
@@ -414,24 +485,101 @@ export async function download(job, fetch = request, options = {}) {
       }
       const ext=path.extname(a.name);archive=path.join(job.cache,path.basename(a.name,ext)+'-'+(number++)+ext);
     }
-    let single=await exists(path.join(cache,'full.part')) || (job.connections || (a.bytes>=8*1024*1024?3:1))===1;
+    const desired = selectDownloadConcurrency(a.bytes, job.connections);
+    let single=await exists(path.join(cache,'full.part')) || desired===1;
     await makeParts(single);report();timer=setInterval(()=>report(),400);
     const run = async () => {
       const group=new AbortController();
       const abort=()=>group.abort();signal?.addEventListener('abort',abort,{once:true});
       let failure;
       try {
-        // Validate the first response before starting the other two connections.
-        const first=parts.find(p=>p.size<p.length);
+        // Validate the first response before starting the other connections.
+        const pending=parts.filter(p=>p.size<p.length);
+        const first=pending.shift();
         let initial;
         if(first) {
           for(let attempt=0;;attempt++) {
             pauseCheck(signal);
-            try {initial=await fetch(a.url,{signal:group.signal,headers:{Range:`bytes=${first.start+first.size}-${first.start+first.length-1}`}});validateResponse(initial,first.start+first.size,first.start+first.length-1,single);break;}
-            catch(e) {initial?.destroy();if(e.code==='RANGE_UNSUPPORTED'||e.retryable===false||['RANGE','SIZE','RESPONSE'].includes(e.code)||attempt+1>=maximumAttempts)throw e;retries++;message='连接中断，正在自动重连…';report();await waitRetry(e.retryAfter || Math.min(10000,delayBase*2**attempt),signal);}
+            try {
+              initial=await fetch(a.url,{signal:group.signal,headers:{Range:`bytes=${first.start+first.size}-${first.start+first.length-1}`}});
+              validateResponse(initial,first.start+first.size,first.start+first.length-1,single);
+              if (!single && header(initial, 'accept-ranges').toLowerCase() === 'none') {
+                initial.destroy();
+                throw downloadError('服务器不支持分段续传', 'RANGE_UNSUPPORTED');
+              }
+              break;
+            }
+            catch(e) {
+              initial?.destroy();
+              if (isThrottleError(e) && activeConcurrency > 1) {
+                activeConcurrency = Math.max(1, Math.floor(activeConcurrency / 2));
+                message = '服务器繁忙，已自动调整下载并发…';
+              }
+              if(e.code==='RANGE_UNSUPPORTED'||e.retryable===false||['RANGE','SIZE','RESPONSE'].includes(e.code)||attempt+1>=maximumAttempts)throw e;
+              retries++;if (!isThrottleError(e)) message='连接中断，正在自动重连…';report();
+              await waitRetry(e.retryAfter || Math.min(10000,delayBase*2**attempt),signal);
+            }
           }
         }
-        await Promise.all(parts.map(async p=>{try{await transfer(p,group.signal,p===first?initial:null);}catch(e){failure ||= e;group.abort();throw e;}}).map(p=>p.catch(()=>{})));
+        if (!first) return;
+        const queue=[...pending];
+        const workerCount=single?1:Math.max(1,Math.min(activeConcurrency,1+queue.length));
+        let activeWorkers=workerCount, throttleUntil=0;
+        const pool={
+          onThrottle(delayMs) {
+            throttleUntil=Math.max(throttleUntil,Date.now()+delayMs);
+            if (activeConcurrency > 1) {
+              activeConcurrency=Math.max(1,Math.floor(activeConcurrency/2));
+              return true;
+            }
+            return false;
+          },
+          shouldYield() {
+            if (activeWorkers > activeConcurrency) {
+              activeWorkers--;
+              return true;
+            }
+            return false;
+          },
+          async waitThrottle(localSignal) {
+            const waitMs=throttleUntil-Date.now();
+            if (waitMs > 0) await waitRetry(waitMs, localSignal);
+          },
+        };
+        const worker = async (firstPart, firstResponse) => {
+          let yielded=false;
+          try {
+            let current=firstPart, response=firstResponse;
+            while (!failure && !group.signal.aborted) {
+              if (!current) {
+                if (activeWorkers > activeConcurrency) {
+                  activeWorkers--;
+                  yielded=true;
+                  return;
+                }
+                current=queue.shift();
+                if (!current) return;
+              }
+              const outcome=await transfer(current,group.signal,response,single?null:pool);
+              response=null;
+              if (outcome?.yielded) {
+                queue.unshift(current);
+                yielded=true;
+                return;
+              }
+              current=null;
+            }
+          } catch (e) {
+            failure ||= e;
+            group.abort();
+            throw e;
+          } finally {
+            if (!yielded) activeWorkers--;
+          }
+        };
+        const tasks=[worker(first,initial)];
+        for (let i=1;i<workerCount;i++) tasks.push(worker(null,null));
+        await Promise.all(tasks.map(p=>p.catch(()=>{})));
         if(failure)throw failure;
       } finally {signal?.removeEventListener('abort',abort);group.abort();}
     };
@@ -441,6 +589,7 @@ export async function download(job, fetch = request, options = {}) {
       if(e.code!=='RANGE_UNSUPPORTED')throw e;
       message='服务器不支持分段续传，正在使用单连接下载…';
       for(const p of parts)await fsp.rm(p.file,{force:true});
+      await fsp.rm(planFile,{force:true});
       single=true;await makeParts(true);report();await transfer(parts[0],signal);
     }
     clearInterval(timer);timer=null;pauseCheck(signal);received=a.bytes;report('verifying','正在校验 SHA-256…');
@@ -476,6 +625,8 @@ export async function download(job, fetch = request, options = {}) {
     e.downloadState={message,progress:progress(),received,total:a.bytes,speed:0,eta:-1,resumable:received>0,retries,code:e.code || 'NETWORK',...(network.route?{route:network.route}:{}),...(e.routes?{routes:e.routes}:{})};throw e;
   } finally {
     clearInterval(timer);
+    directHttpAgent?.destroy();
+    directHttpsAgent?.destroy();
     try {if((await readJSON(lockFile)).token===lockToken)await fsp.rm(lockFile);}catch{}
     if(complete)await fsp.rm(cache,{recursive:true,force:true});
   }
@@ -641,8 +792,9 @@ export async function prepare(job, jobFile) {
   await fsp.access(path.dirname(install),fs.constants.W_OK);
   await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true});
   const helperExe = path.join(helper,path.relative(install,executable));
-  await writeJSON(jobFile,{...job,installDir:install,executable,helperExe});
-  status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe});
+  const autoLaunch = job.autoLaunch !== false;
+  await writeJSON(jobFile,{...job,autoLaunch,installDir:install,executable,helperExe});
+  status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe,autoLaunch});
 }
 
 // Capture the Windows process handle before announcing readiness to the parent.
@@ -862,7 +1014,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
     try {await renameRetry(payload,installDir,renameOptions); activated = true;}
     catch (error) {await renameRetry(backup,installDir,renameOptions); moved = false; throw error;}
     await writeJSON(jobFile + '.result',{backup,stage,installDir,version:job.version});
-    outcome = {backup};
+    outcome = {backup, autoLaunch: job.autoLaunch !== false};
   } catch (error) {
     if (moved && !activated && !await exists(installDir)) {
       try {await renameRetry(backup,installDir,renameOptions);} catch (restore) {throw Error(`${error.message}；自动恢复失败，旧版本保存在 ${backup}：${restore.message}`);}

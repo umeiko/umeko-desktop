@@ -871,6 +871,7 @@ ApplicationWindow {
                 }
                 color: Theme.ink; font.pixelSize: Theme.font(11, visible)
                 readonly property real rightEdge: subagentIndicator.visible ? subagentIndicator.x - 16
+                                                : headerUpdateReady.visible ? headerUpdateReady.x - 16
                                                 : windowControls.visible ? windowControls.x - 16
                                                 : header.width - 16
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
@@ -891,10 +892,41 @@ ApplicationWindow {
             WindowControlButton { objectName: "maximizeWindowButton"; operation: "maximize"; width: 46; height: parent.height; maximized: window.visibility === Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
             WindowControlButton { objectName: "closeToTrayButton"; operation: "close"; width: 46; height: parent.height; hint: I18n.t("收起到托盘"); onClicked: window.close() }
         }
-        SubagentIndicator {
-            id: subagentIndicator
+        ActionButton {
+            id: headerUpdateReady
+            objectName: "headerUpdateReadyButton"
+            visible: backend.appAbout.download.state === "ready" && !backend.appAbout.notificationDismissed
             anchors.right: windowControls.visible ? windowControls.left : parent.right
             anchors.rightMargin: windowControls.visible ? 10 : 14
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: Theme.control(26)
+            implicitWidth: headerUpdateRow.implicitWidth + 18
+            enabled: !backend.appAbout.busy
+            hint: I18n.t("新版本已就绪，重启即可更新") + (backend.appAbout.release.version ? " (" + backend.appAbout.release.version + ")" : "")
+            background: Rectangle {
+                radius: height / 2
+                color: headerUpdateReady.down ? Qt.alpha(Theme.accent, 0.24) : headerUpdateReady.interactionHovered ? Qt.alpha(Theme.accent, 0.18) : Theme.accentBg
+                border.width: 1
+                border.color: Qt.alpha(Theme.accent, 0.45)
+            }
+            contentItem: Item {
+                Row {
+                    id: headerUpdateRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Glyph { name: "refresh"; color: Theme.accent; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("重启更新"); color: Theme.accent; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                }
+            }
+            onClicked: {
+                if (backend.appAbout.busy || backend.appAbout.download.state !== "ready") return
+                if (!backend.appAbout.restartToUpdate()) appUpdateBadge.openInstallConfirmation()
+            }
+        }
+        SubagentIndicator {
+            id: subagentIndicator
+            anchors.right: headerUpdateReady.visible ? headerUpdateReady.left : (windowControls.visible ? windowControls.left : parent.right)
+            anchors.rightMargin: headerUpdateReady.visible ? 8 : (windowControls.visible ? 10 : 14)
             anchors.verticalCenter: parent.verticalCenter
             visible: window.page === "chat" && backend.subagents.activeCount > 0
         }
@@ -1866,7 +1898,7 @@ ApplicationWindow {
                     Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; anchors.verticalCenter: parent.verticalCenter }
                     Text { font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
                 } }
-                AppUpdateBadge { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
+                AppUpdateBadge { id: appUpdateBadge; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
             ConversationSearch {
