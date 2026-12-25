@@ -3,6 +3,7 @@
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from html import escape
 import json
 import os
@@ -16,7 +17,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtNetwork import QLocalServer
 from umeko_provider_sdk import request_scope
@@ -34,70 +35,39 @@ FPS = 25
 
 
 class VideoSession(QLocalServer):
-    """One local Skill command at a time, only during the requesting video turn."""
+    """A client observes a job. Losing a client must never cancel the job."""
 
-    command = Signal(str)
-
-    def __init__(self, parent, session, request, cancelled):
+    def __init__(self, parent, session, dispatch):
         super().__init__(parent)
-        self._active = None
-        self._cancelled = cancelled
+        self._dispatch = dispatch
         self.setSocketOptions(QLocalServer.UserAccessOption)
         self.newConnection.connect(self._accept)
-        if not self.listen(f'umeko-video-{session}-{request}'):
+        if not self.listen(f'umeko-video-{session}'):
             self.deleteLater()
             raise OSError(self.errorString())
 
     def _accept(self):
         client = self.nextPendingConnection()
-        client.setReadBufferSize(32)
+        client.setReadBufferSize(4096)
         client.disconnected.connect(client.deleteLater)
-        timer = QTimer(client)
-        timer.setSingleShot(True)
-        timer.timeout.connect(client.abort)
-        timer.start(5000)
-
-        def disconnected():
-            if self._active is client:
-                self._active = None
-                self._cancelled.set()
+        QTimer.singleShot(5000, client, client.abort)
 
         def read():
             if not client.canReadLine():
                 return
-            timer.stop()
             client.readyRead.disconnect(read)
-            line = bytes(client.readLine())
-            if self._active or line not in (b'prepare\n', b'render\n') or not self.isListening():
-                self._send(client, {'status': 'failed', 'message': 'Busy or invalid video command'})
-                return
-            self._active = client
-            self.command.emit(line.strip().decode('ascii'))
+            try:
+                data = json.loads(bytes(client.readLine()))
+                if not self.isListening() or not isinstance(data, dict):
+                    raise ValueError('Invalid video command')
+                result = self._dispatch(data)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                result = {'status': 'failed', 'message': str(error)[:400]}
+            # Do not close a Windows named pipe until the client has received the line.
+            client.write((json.dumps(result, ensure_ascii=False) + '\n').encode())
 
-        client.disconnected.connect(disconnected)
         client.readyRead.connect(read)
         read()
-
-    @staticmethod
-    def _send(client, data):
-        client.write((json.dumps(data, ensure_ascii=False) + '\n').encode())
-        if 'status' in data:
-            # Let Node consume the final line before closing a Windows pipe.
-            QTimer.singleShot(5000, client, client.abort)
-
-    def progress(self, phase):
-        if self._active:
-            self._send(self._active, {'phase': phase})
-
-    def finish(self, result):
-        client, self._active = self._active, None
-        if client:
-            self._send(client, result)
-
-    def stop(self):
-        self.close()
-        self.finish({'status': 'cancelled'})
-        self.deleteLater()
 
 
 def local_video_tools(managed=None):
@@ -395,8 +365,36 @@ def _render_project(stage, package, tools, duration, cancelled):
             raise ValueError(f'HyperFrames returned a missing or incomplete {kind} track')
 
 
+def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache, voice):
+    # Keep only one validated PCM block per segment. A changed voice, language or
+    # caption invalidates just the relevant entries before a resumed render.
+    if voice:
+        digest = sha256(json.dumps([voice, caption, SAMPLE_RATE]).encode()).digest()
+        target = cache / f'{index}.pcm'
+        if (target.resolve() == target and target.is_file()
+                and 32 < target.stat().st_size <= 32 + 45 * SAMPLE_RATE * 2):
+            block = target.read_bytes()
+            if block[:32] == digest and len(block) % 2 == 0:
+                return block[32:]
+    media = synthesize(caption)
+    if not isinstance(media, bytes) or not 0 < len(media) <= 16 * 1024**2:
+        raise ValueError('The Umeko voice returned invalid audio')
+    (stage / 'clip.audio').write_bytes(media)
+    pcm = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file',
+                '-i', 'clip.audio', '-t', '46', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
+                '-f', 's16le', '-'], stage, cancelled, 45)
+    if not 0 < len(pcm) <= 45 * SAMPLE_RATE * 2 or len(pcm) % 2:
+        raise ValueError(f'Segment {index}: narration is empty or longer than 45 seconds')
+    if voice:
+        with TemporaryDirectory(dir=cache) as tmp:
+            clip = Path(tmp) / 'segment'
+            clip.write_bytes(digest + pcm)
+            os.replace(clip, target)
+    return pcm
+
+
 def render_video(script, destination, workspace, synthesize, cancelled, *, max_seconds, language,
-                 prepare, template, progress):
+                 prepare, template, progress, voice_key=None):
     if (not script.is_relative_to(workspace) or destination.parent != workspace / 'output'
             or destination.resolve() != destination or destination.exists()):
         raise ValueError('Invalid briefing video output')
@@ -410,6 +408,11 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
     cache = Path(package['cacheDir'])
     cache.mkdir(parents=True, exist_ok=True)
     progress('speech')
+    speech_cache = script.parent / '.narration'
+    if voice_key:
+        if speech_cache.resolve() != speech_cache:
+            raise ValueError('Invalid narration cache')
+        speech_cache.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=cache, prefix='briefing-') as draft:
         stage = Path(draft)
         (stage / 'assets').mkdir()
@@ -421,15 +424,8 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
             for index, row in enumerate(rows, 1):
                 if cancelled.is_set():
                     raise InterruptedError('Briefing video cancelled')
-                media = synthesize(row.caption)
-                if not isinstance(media, bytes) or not 0 < len(media) <= 16 * 1024**2:
-                    raise ValueError('The Umeko voice returned invalid audio')
-                (stage / 'clip.audio').write_bytes(media)
-                pcm = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file',
-                            '-i', 'clip.audio', '-t', '46', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
-                            '-f', 's16le', '-'], stage, cancelled, 45)
-                if not 0 < len(pcm) <= 45 * SAMPLE_RATE * 2 or len(pcm) % 2:
-                    raise ValueError(f'Segment {index}: narration is empty or longer than 45 seconds')
+                pcm = _narration_block(stage, tools, synthesize, row.caption, index, cancelled,
+                                       speech_cache, (voice_key, language) if voice_key else None)
                 # Round each scene to a video frame and pad its audio by the same amount.
                 frames = (len(pcm) // 2 + samples_per_frame - 1) // samples_per_frame
                 length = frames * samples_per_frame
@@ -458,5 +454,11 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
             if cancelled.is_set():
                 raise InterruptedError('Briefing video cancelled')
             os.replace(temp, destination)
+    if voice_key and speech_cache.resolve() == speech_cache:
+        for index in range(1, MAX_SEGMENTS + 1):
+            with suppress(OSError):
+                (speech_cache / f'{index}.pcm').unlink(missing_ok=True)
+        with suppress(OSError):
+            speech_cache.rmdir()
     return {'path': str(destination), 'durationSeconds': duration, 'segments': len(scenes),
             'verifiedTracks': ['video', 'audio'], **coverage, **mix}

@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QCoreApplication, QProcess, QProcessEnvironment
 from PySide6.QtTest import QTest
 
+from app.briefing_tasks import VideoTask
 from app.briefing_video import (SAMPLE_RATE, _captions, _mix_music, _render_project, _write_project,
                                 local_video_tools, read_script, render_video)
 from app.controller import Controller
@@ -64,7 +65,8 @@ class CoworkBriefingTests(unittest.TestCase):
         preferences = dict(backend.store.data['multimodal']['speech'])
 
         def render(script, destination, workspace, synthesize, cancelled, *,
-                   max_seconds, language, prepare, template, progress):
+                   max_seconds, language, prepare, template, progress, voice_key):
+            self.assertEqual(voice_key, choice['key'])
             self.assertEqual(language, 'ja')
             self.assertEqual(template, TEMPLATE)
             package, tools = prepare()
@@ -76,6 +78,7 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertEqual(destination.suffix, '.mp4')
             self.assertEqual(max_seconds, 60)
             self.assertEqual(synthesize('本日のニュースです。'), b'audio')
+            destination.write_bytes(b'video')
             return {'path': str(destination), 'verifiedTracks': ['audio', 'video']}
 
         paths = dict(launcher='managed-launcher', skill='skill', cliSkill='cli', registrySkill='registry')
@@ -167,6 +170,17 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertTrue(study.renderingBriefingVideo)
             prepare.assert_not_called()
             name, work = video_jobs()[-1]
+            # A command timeout kills the observer. The worker and task survive a turn boundary.
+            corrected.kill()
+            corrected.waitForFinished(3000)
+            QTest.qWait(50)
+            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            self.assertTrue(study.renderingBriefingVideo)
+            self.assertFalse(study._video_runs['briefing']['cancelled'].is_set())
+            self.assertEqual(result(command('status'))['status'], 'rendering')
+            corrected = command('resume')
+            QTest.qWait(250)
+            self.assertEqual(len(video_jobs()), 3)
             destination = work()
             prepare.assert_called_once()
             self.assertEqual(prepare.call_args.args, ('hyperframes',))
@@ -179,8 +193,7 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertEqual(outcome['path'], destination['path'])
             self.assertEqual(result(command()), outcome)
             self.assertEqual(len(video_jobs()), 3)
-            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
-            self.assertIsNone(result(command(), 1))
+            self.assertEqual(result(command('status')), outcome)
             self.assertEqual(refresh.call_count, 2)
         self.assertEqual(backend.store.data['multimodal']['speech'], preferences)
 
@@ -227,30 +240,70 @@ class CoworkBriefingTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[1].args[0][0], paths['ffprobe'])
         self.assertEqual(os.environ.get('PATH'), existing)
 
-    def test_video_requires_agent_render_call_and_respects_cancellation(self):
+    def test_chat_video_creation_resume_after_restart_and_explicit_cancellation(self):
         study = self.cowork.study
         record = self.backend._view
         record.cowork = 'briefing'
+        record.workspace = str(self.root)
         self.cowork.profiles['briefing'] = self.cowork._instance('briefing', 'briefing', ('早报', 'Briefing'), str(self.root))
-        with patch.object(study, '_start_briefing_video') as start, patch.object(study, '_refresh_after_turn'):
-            turn = {'record': record, 'kind': 'video_briefing', 'video': {'cancelled': Event()}}
-            study._document_turns['briefing'] = turn
-            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
-            start.assert_not_called()
-            self.assertFalse(study._document_turns)
-            turn.update(rendering=True, channel=Mock())
-            study._document_turns['briefing'] = turn
-            self.cowork._open_role = 'briefing'
+        self.cowork._open_role = 'briefing'
+        voice = {'key': 'test-local', 'id': 'female', 'capability': 'speech'}
+
+        def command(action, **fields):
+            return study._video_command(record, {'action': action, **fields})
+
+        with patch('app.cowork_study.hyperframes_supported', return_value=True), \
+             patch('app.cowork_study.narrators', return_value=[voice]), patch.object(self.backend, '_job') as job:
+            created = command('create', language='zh', length='detailed')
+            self.assertEqual(created['maxSeconds'], 240)
+            key = created['requestId']
+            self.assertEqual(command('status')['requestId'], key)
+            script = Path(created['script'])
+            script.write_text('{"segments":[]}')
+            self.assertFalse(job.called)
+            self.assertEqual(command('render', id=key)['status'], 'rendering')
+            self.assertEqual(command('render', id=key)['status'], 'rendering')
+            self.assertEqual(job.call_count, 1)
+            study._video_runs.clear()  # lost active worker on desktop restart
+            self.assertEqual(command('status')['status'], 'interrupted')
+            self.assertEqual(command('resume', id=key)['status'], 'rendering')
+            self.assertEqual(job.call_count, 2)
             study.cancelBriefingVideo()
-            self.assertTrue(turn['video']['cancelled'].is_set())
-            study._video_command('briefing', 'render')
-            turn['channel'].finish.assert_called_once_with({'status': 'cancelled'})
-            start.assert_not_called()
-            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
-            study._on_agent_event(record, {'type': 'exit'})
-            turn['channel'].stop.assert_called_once()
-            study._on_briefing_video('briefing-video:briefing', {'ok': False, 'value': 'Interrupted'})
-            self.assertFalse(study._document_turns)
+            self.assertTrue(study._video_runs['briefing']['cancelled'].is_set())
+            self.assertEqual(command('status')['status'], 'stopping')
+            study._on_briefing_video(job.call_args.args[0], {'ok': False, 'value': 'Interrupted'})
+            self.assertFalse(study.renderingBriefingVideo)
+            self.assertEqual(command('status', id=key)['status'], 'cancelled')
+            self.assertEqual(job.call_count, 2)
+            self.assertEqual(command('resume', id=key)['status'], 'rendering')
+            self.assertFalse(study._video_runs['briefing']['cancelled'].is_set())
+            self.assertEqual(command('cancel', id=key)['status'], 'stopping')
+            self.assertEqual(command('render', id=key)['status'], 'stopping')
+            self.assertEqual(job.call_count, 3)
+            study._on_briefing_video(job.call_args.args[0], {'ok': False, 'value': 'Interrupted'})
+            self.assertEqual(command('render', id=key)['status'], 'rendering')
+            self.assertEqual(command('resume', id=key)['status'], 'rendering')
+            self.assertEqual(job.call_count, 4)
+            self.assertEqual(script.read_text(), '{"segments":[]}')
+
+    def test_adopt_legacy_script_and_reject_foreign_or_redirected_metadata(self):
+        request = 'b' * 32
+        directory = self.root / '.requests' / request
+        directory.mkdir(parents=True)
+        (directory / 'video-script.json').write_text('{}')
+        task = VideoTask.create(self.root, 'owner', 'voice', 'zh', 'standard', request=request, adopt=True)
+        self.assertEqual(task.script.read_text(), '{}')
+        self.assertEqual(VideoTask.load(self.root, 'owner', None).id, request)
+        with self.assertRaises(ValueError):
+            VideoTask.load(self.root, 'other', request)
+        with self.assertRaises(ValueError):
+            VideoTask.load(self.root, 'owner', '../other')
+        with self.assertRaises(ValueError):
+            VideoTask.create(self.root, 'owner', 'voice', 'zh', 'standard', request=request, adopt=True)
+        manifest = directory / 'video-task.json'
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'output': '../escaped.mp4'}))
+        with self.assertRaises(ValueError):
+            VideoTask.load(self.root, 'owner', request)
 
     def test_video_duration_error_identifies_segment_then_accepts_revised_script(self):
         (self.root / 'output').mkdir()
@@ -283,10 +336,11 @@ class CoworkBriefingTests(unittest.TestCase):
         (self.root / 'vendor').mkdir()
         (self.root / 'vendor/gsap.min.js').write_bytes(b'gsap')
         phases = []
+        speech = Mock(return_value=b'audio')
         with patch('app.briefing_video._run', side_effect=run), patch('app.briefing_video.node_executable', return_value='node'), \
              patch('app.briefing_video.node_environment', return_value={}):
             def render():
-                return render_video(script, destination, self.root, lambda _caption: b'audio', Event(),
+                return render_video(script, destination, self.root, speech, Event(), voice_key='narrator',
                                     max_seconds=60, language='en', template=TEMPLATE, progress=phases.append,
                                     prepare=lambda: ({'launcher': str(launcher), 'cacheDir': str(self.root / 'cache')}, TOOLS))
             with self.assertRaisesRegex(ValueError, 'Segment 2.*70.0s.*60s'):
@@ -299,7 +353,27 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertEqual(result['verifiedTracks'], ['video', 'audio'])
             self.assertEqual(phases, ['prepare', 'speech', 'render'])
             self.assertEqual(destination.read_bytes(), b'test video')
+            self.assertEqual(speech.call_count, 2, 'Retry should reuse the unchanged first segment')
+            self.assertFalse((self.root / '.narration').exists())
             self.assertEqual(list((self.root / 'cache').glob('briefing-*')), [])
+
+    def test_interrupted_narration_reuses_only_matching_voice_and_caption(self):
+        from app.briefing_video import _narration_block
+        cache = self.root / '.narration'
+        cache.mkdir()
+        speech = Mock(return_value=b'audio')
+        def block(index, text, voice='A'):
+            return _narration_block(self.root, TOOLS, speech, text, index, Event(), cache, (voice, 'zh'))
+
+        with patch('app.briefing_video._run', return_value=b'pcm!'):
+            block(1, 'one')
+            block(2, 'two')
+            speech.reset_mock()
+            self.assertEqual(block(1, 'one'), b'pcm!')
+            block(2, 'updated')
+            speech.assert_called_once_with('updated')
+            block(1, 'one', 'B')
+            self.assertEqual(speech.call_count, 2)
 
     def test_video_rejects_a_silent_export(self):
         package = {'launcher': 'launcher', 'cacheDir': str(self.root)}

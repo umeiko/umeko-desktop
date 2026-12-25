@@ -346,10 +346,10 @@ function runCommandSession(request) {
     return undefined;
   }
   const owner = sessionId === session?.sessionManager.getSessionId() ? currentRun : undefined;
-  // A video script belongs to this turn. Detaching it on the usual short yield
-  // can end the conversation (and its local render session) before verification.
+  // Normally follow a video command through verification. An explicit shell timeout
+  // can still end this observer; the desktop worker remains available via status/resume.
   const briefingVideo = env.UMEKO_BRIEFING_SESSION &&
-    /[/\\]morning-briefing[/\\]scripts[/\\]video\.mjs['"]?\s+(?:prepare|render)\s+[a-f0-9]{32}\s*$/i.test(request.command);
+    /[/\\]morning-briefing[/\\]scripts[/\\]video\.mjs['"]?\s+(?:prepare|render|resume)\s+['"]?[a-f0-9]{32}['"]?\s*$/i.test(request.command);
   return backgroundJobs.foreground({ ...request, workspace: config?.workspace || config?.defaultCwd,
     sessionId, owner, waitForExit: !request.toolCallId || briefingVideo });
 }

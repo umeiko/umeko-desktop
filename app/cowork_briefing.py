@@ -598,7 +598,9 @@ def briefing_task_prompt(
             'Choose whether music suits this edition. Follow the Skill for sourcing and optional top-level '
             'music metadata. Respect local-only requests and any user preferences.\n'
             f"5. Run `node '{script}' render {request}` in the same session. Wait for HyperFrames and track "
-            "verification. Correct script errors in place and repeat the render command. Stop on cancellation.\n"
+            "verification. Omit a shell timeout. Correct script errors in place and retry. On timeout or disconnect, "
+            f"run `node '{script}' status {request}` then `node '{script}' resume {request}` for an unfinished job. "
+            "Reuse the edition ID for retries, including after cancellation. No extra click is needed.\n"
             f'6. Only report success on verified completion at `{output_path}`. Link the MP4 and include a short summary '
             'and source links. If blocked, report the failed stage, reason and what is needed to proceed.\n'
         )

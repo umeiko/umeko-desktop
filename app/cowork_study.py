@@ -19,10 +19,11 @@ from uuid import uuid4
 from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
+from .briefing_tasks import VideoTask
 from .briefing_video import VideoSession, encoder_versions, local_video_tools, narrators, render_video
 from .document_preview import DocumentPreview, document_kind
 from .cowork_briefing import (
-    BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, BRIEFING_VIDEO_LENGTHS, add_briefing_source, briefing_output_name,
+    BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, add_briefing_source, briefing_output_name,
     briefing_task_prompt, build_scheduled_wake_message, ensure_sources_file,
     get_briefing_schedule, list_briefing_sources, remove_briefing_source,
     save_briefing_schedule, schedule_spec_payload, toggle_briefing_source,
@@ -150,6 +151,7 @@ class CoworkStudy(QObject):
     changed = Signal()
     imageRequest = Signal(object)
     briefingPhaseChanged = Signal(str, str)
+    videoSessionRequested = Signal(str, object)
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -159,6 +161,9 @@ class CoworkStudy(QObject):
         self._pending = {}
         self._document_turns = {}
         self._video_salt = secrets.token_bytes(32)
+        self._video_sessions = {}
+        self._video_runs = {}
+        self.videoSessionRequested.connect(self._open_video_session)
         self._schedule_requests = {}
         self._schedule_bootstrapping = set()
         self._schedule_signal_connected = False
@@ -207,26 +212,26 @@ class CoworkStudy(QObject):
 
     @Property(bool, notify=changed)
     def renderingBriefingVideo(self):
-        return bool(self._document_turns.get(self.instanceId, {}).get('rendering'))
+        return self.instanceId in self._video_runs
 
     @Property(str, notify=changed)
     def briefingVideoPhase(self):
-        return self._document_turns.get(self.instanceId, {}).get('phase', '')
+        return self._video_runs.get(self.instanceId, {}).get('phase', '')
 
     @Slot(str, str)
     def _set_briefing_phase(self, identifier, phase):
-        turn = self._document_turns.get(identifier)
-        if turn and turn.get('rendering') and not turn.get('ended') and phase != turn.get('phase'):
-            turn['phase'] = phase
+        run = self._video_runs.get(identifier)
+        if run and phase != run.get('phase'):
+            run['phase'] = phase
             if not phase.startswith('ffmpeg:') or phase.endswith('0'):
-                turn['channel'].progress(phase)
-            self.changed.emit()
+                self.changed.emit()
 
     @Slot()
     def cancelBriefingVideo(self):
-        turn = self._document_turns.get(self.instanceId, {})
-        if turn.get('rendering'):
-            turn['video']['cancelled'].set()
+        run = self._video_runs.get(self.instanceId)
+        if run:
+            run['cancelled'].set()
+            self.changed.emit()
 
     @Property('QVariantMap', notify=changed)
     def workspaceRole(self):
@@ -542,8 +547,33 @@ class CoworkStudy(QObject):
             return self._scopes[key]
 
     def briefing_session(self, record):
-        # Keep the shell namespace stable across turns without exposing desktop credentials.
-        return hashlib.blake2s(record.key.encode(), key=self._video_salt, digest_size=12).hexdigest()
+        # The private pipe belongs to the main briefing shell, independent of any turn.
+        scope = json.dumps([record.cowork, record.key, str(record.workspace)]).encode()
+        token = hashlib.blake2s(scope, key=self._video_salt, digest_size=12).hexdigest()
+        self.videoSessionRequested.emit(token, record)
+        return token
+
+    @Slot(str, object)
+    def _open_video_session(self, token, record):
+        if self.b._closing:
+            return
+        if token in self._video_sessions:
+            return
+        try:
+            channel = VideoSession(self, token, lambda command: self._video_command(record, command))
+        except OSError as error:
+            self._notify(f'无法启动视频服务：{error}', f'Cannot start video service: {error}')
+            return
+        self._video_sessions[token] = (record, channel)
+
+    def remove_video_session(self, identifier, record=None):
+        for token, (owner, channel) in list(self._video_sessions.items()):
+            if owner.cowork == identifier and (record is None or owner is record):
+                channel.close()
+                channel.deleteLater()
+                del self._video_sessions[token]
+        if record is None and identifier in self._video_runs:
+            self._video_runs[identifier]['cancelled'].set()
 
     def _hyperframes(self, paths=None):
         if paths is None:
@@ -802,6 +832,8 @@ class CoworkStudy(QObject):
 
     @Property(str, notify=changed)
     def generating(self):
+        if self.renderingBriefingVideo:
+            return 'video_briefing'
         job = self._pending.get(self.instanceId) or self._document_turns.get(self.instanceId)
         return job['kind'] if job else ''
 
@@ -1091,8 +1123,8 @@ class CoworkStudy(QObject):
     @Slot(str, 'QVariantMap', result=bool)
     def generate(self, kind, options):
         identifier, record = self.instanceId, self.b._view
-        if (not identifier or identifier in self._pending or identifier in self._document_turns or record.busy
-                or self.importing or self.refreshing or record.history_only):
+        if (not identifier or identifier in self._pending or identifier in self._document_turns
+                or identifier in self._video_runs or record.busy or self.importing or self.refreshing or record.history_only):
             return False
         if getattr(record, 'cowork_builder', ''):
             self._notify('请先关闭搭建模式再执行动作', 'Turn off builder mode to run an action')
@@ -1180,7 +1212,7 @@ class CoworkStudy(QObject):
             if not local_video_tools()['browser']:
                 self._notify('HyperFrames 需要 Chrome 或 Edge', 'HyperFrames requires Chrome or Edge')
                 return False
-            video = {'voice': voice, 'cancelled': Event()}
+            video = voice
         try:
             settings = valid_briefing_options(kind, options)
             source_ids = options.get('sourceIds', [])
@@ -1210,9 +1242,8 @@ class CoworkStudy(QObject):
             if video:
                 if settings['language'] == 'auto':
                     settings['language'] = self.b.language
-                _, max_seconds = BRIEFING_VIDEO_LENGTHS[settings['length']]
-                video.update(script=request_dir / 'video-script.json', path=output_path, workspace=workspace,
-                             language=settings['language'], max_seconds=max_seconds)
+                video = VideoTask.create(workspace, record.cowork, video['key'], settings['language'],
+                                         settings['length'], request=request_dir.name, output=output_path.name)
         except (OSError, TypeError, ValueError, RuntimeError):
             self._notify('请检查早报设置与信息源配置', 'Check the briefing settings and sources')
             return False
@@ -1225,7 +1256,7 @@ class CoworkStudy(QObject):
             references=[str(path) for path in files],
             skill_path=skill,
             ui_language=self.b.store.data['ui'].get('language', 'zh'),
-            video_script=video['script'] if video else None,
+            video_script=video.script if video else None,
         )
         request_file = request_dir / self._text('早报制作要求.md', 'Briefing requirements.md')
         try:
@@ -1247,17 +1278,9 @@ class CoworkStudy(QObject):
             prompt += self._text(
                 '\n请先读 morning-briefing Skill，在当前会话按附件运行视频脚本，跟进渲染、修正错误，校验成功后再交付。',
                 '\nRead the morning-briefing Skill. Run its video commands in this session, fix errors and deliver the verified MP4.')
-            try:
-                channel = VideoSession(self, self.briefing_session(record), request_dir.name, video['cancelled'])
-            except OSError as error:
-                self._notify(f'无法启动视频任务：{error}', f'Cannot start video request: {error}')
-                return False
-            channel.command.connect(lambda command: self._video_command(identifier, command))
-            turn['channel'] = channel
+            self.briefing_session(record)
         self._document_turns[identifier] = turn
         if not self.b._send(prompt, use_composer=False):
-            if video:
-                channel.stop()
             self._document_turns.pop(identifier, None)
             return False
         self.changed.emit()
@@ -1488,21 +1511,17 @@ class CoworkStudy(QObject):
             return
         if event_type not in ('done', 'exit'):
             return
+        run = self._video_runs.get(identifier)
+        if run and run.get('observer') is record:
+            if record.cancelled:
+                run['cancelled'].set()
+            run.pop('observer')
+        if event_type == 'exit':
+            self.remove_video_session(identifier, record)
         document_turn = self._document_turns.get(identifier)
         if document_turn and document_turn['record'] is record:
-            if document_turn.get('ended'):
-                return
-            if document_turn.get('channel'):
-                document_turn['channel'].stop()
-            if document_turn.get('rendering'):
-                document_turn['video']['cancelled'].set()
-                document_turn['ended'] = True
-                return
-            if (document_turn.get('video') and document_turn.get('outcome', {}).get('status') in (None, 'ready')
-                    and not document_turn['video']['cancelled'].is_set() and event_type == 'done'
-                    and not record.cancelled and not record.failed and identifier == self.instanceId):
-                self._notify('智能体未运行渲染脚本，本次没有生成视频',
-                             'The agent did not run the render script. No video was generated.')
+            # An agent turn can finish while a detached render is still running.
+            # A timeout is distinct from the user explicitly stopping this operation.
             del self._document_turns[identifier]
             self._refresh_after_turn(record)
             self.changed.emit()
@@ -1568,46 +1587,99 @@ class CoworkStudy(QObject):
         if job and job.get('finishing'):
             self._finish_generation(identifier, job, result['value'] if result['ok'] else None, report_failure=True)
 
-    def _video_command(self, identifier, command):
-        turn = self._document_turns[identifier]
-        channel = turn['channel']
-        if self.b._closing or turn['record'].cancelled or turn['video']['cancelled'].is_set():
-            channel.finish({'status': 'cancelled'})
-        elif turn.get('outcome', {}).get('status') == 'completed':
-            channel.finish(turn['outcome'])
-        else:
-            turn['preparing'] = command == 'prepare'
-            try:
-                self._start_briefing_video(identifier, turn)
-            except (OSError, RuntimeError, ValueError) as error:
-                self._on_briefing_video('briefing-video:' + identifier, {'ok': False, 'value': str(error)})
+    def _video_command(self, record, command):
+        identifier = record.cowork
+        if (self.b._closing or getattr(record, 'cowork_builder', '')
+                or self.cowork.profiles.get(identifier, {}).get('typeId') != 'briefing'
+                or not self.b.desktopPlugins.skills_enabled(record)
+                or BRIEFING_SKILL not in self.cowork.selected_skills(record)):
+            raise ValueError('Use the main Morning Briefing session with the morning-briefing Skill enabled')
+        action = command.get('action')
+        request = command.get('id')
+        if action not in ('create', 'prepare', 'render', 'status', 'resume', 'cancel'):
+            raise ValueError('Unknown video command')
+        if action not in ('create', 'status') and not request:
+            raise ValueError('Specify the video request ID')
+        workspace = self._workspace(identifier, record.workspace)
+        run = self._video_runs.get(identifier)
+        if run and (request is None or request == run['task'].id) and action != 'create':
+            task = run['task']
+            if task.workspace != workspace:
+                raise ValueError('Video request belongs to another workspace')
+            if action == 'cancel':
+                run['cancelled'].set()
+            if run['cancelled'].is_set():
+                return {**task.describe(), 'status': 'stopping'}
+            if action in ('prepare', 'render') and (action == 'prepare') != run['preparing']:
+                raise ValueError('Another video operation is running. Check status before continuing.')
+            if action in ('prepare', 'render', 'resume'):
+                run['observer'] = record
+            return {**task.describe(), 'phase': run['phase']}
+        if run and action not in ('status', 'cancel'):
+            raise ValueError(f"Another video is running. Check status for {run['task'].id}")
+        if action == 'create':
+            if not hyperframes_supported():
+                raise ValueError('HyperFrames video briefings require Windows x64')
+            voices = narrators(self.b.store.data)
+            choice = command.get('voice')
+            voice = next((v for v in voices if choice is None or choice in (v['key'], v['id'])), None)
+            if not voice:
+                raise ValueError('Choose a deployed local narrator. Available IDs: ' + ', '.join(v['id'] for v in voices))
+            folder(workspace, 'output')
+            task = VideoTask.create(workspace, identifier, voice['key'], command.get('language', self.b.language),
+                                    command.get('length', 'standard'), request=request, adopt=request is not None)
+            return task.describe()
 
-    def _start_briefing_video(self, identifier, turn):
-        turn['rendering'] = True
-        turn.pop('phase', None)
-        self._set_briefing_phase(identifier, 'prepare' if turn['preparing'] else 'validate')
-        video = turn['video']
+        task = VideoTask.load(workspace, identifier, request)
+        state = task.result['status']
+        if action == 'status' or state == 'completed':
+            return task.describe()
+        if action == 'cancel':
+            task.result = {'status': 'cancelled'}
+            task.save()
+            return task.describe()
+        if not hyperframes_supported():
+            raise ValueError('HyperFrames video briefings require Windows x64')
+        if action == 'resume':
+            action = 'prepare' if (task.result.get('operation') == 'preparing' or not task.script.exists()) else 'render'
+        voice = next((v for v in narrators(self.b.store.data) if v['key'] == task.voice), None)
+        if not voice:
+            raise ValueError('The selected local narrator is no longer available')
+        task.result = {'status': 'preparing' if action == 'prepare' else 'rendering'}
+        task.save()
+        run = {'record': record, 'observer': record, 'task': task, 'voice': voice,
+               'cancelled': Event(), 'preparing': action == 'prepare'}
+        self._video_runs[identifier] = run
+        try:
+            self._start_briefing_video(identifier, run)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._on_briefing_video('briefing-video:' + identifier, {'ok': False, 'value': str(error)})
+        return {**task.describe(), 'phase': run.get('phase')}
+
+    def _start_briefing_video(self, identifier, run):
+        self._set_briefing_phase(identifier, 'prepare' if run['preparing'] else 'validate')
+        task, cancelled = run['task'], run['cancelled']
 
         def progress(phase):
             self.briefingPhaseChanged.emit(identifier, phase)
 
         def prepare():
-            return self._ensure_video_runtime(video['cancelled'], progress)
+            return self._ensure_video_runtime(cancelled, progress)
 
-        if turn['preparing']:
+        if run['preparing']:
             def deploy():
                 package, tools = prepare()
                 progress('verify')
-                versions = encoder_versions(tools, video['cancelled'])
+                versions = encoder_versions(tools, cancelled)
                 return {'versions': {**versions, 'hyperframes': package['version']}}
 
             self.b._job('briefing-video:' + identifier, deploy)
             return
 
-        voice = video['voice']
+        voice = run['voice']
         parameters = {'voice': voice['id'], 'format': 'wav'}
         if voice['capability'] == 'speech-qwen3':
-            parameters['language'] = QWEN_LANGUAGES[video['language']]
+            parameters['language'] = QWEN_LANGUAGES[task.language]
 
         def synthesize(text):
             if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
@@ -1616,8 +1688,8 @@ class CoworkStudy(QObject):
             return items[0]['data'] if isinstance(items, list) and len(items) == 1 else None
 
         self.b._job('briefing-video:' + identifier, lambda: render_video(
-            video['script'], video['path'], video['workspace'], synthesize, video['cancelled'],
-            max_seconds=video['max_seconds'], language=video['language'],
+            task.script, task.destination, task.workspace, synthesize, cancelled,
+            max_seconds=task.max_seconds, language=task.language, voice_key=task.voice,
             prepare=prepare,
             template=self.b.root / 'cowork-skills' / BRIEFING_SKILL / 'assets/video.html',
             progress=progress))
@@ -1627,24 +1699,23 @@ class CoworkStudy(QObject):
         if self.b._closing or not name.startswith(prefix):
             return
         identifier = name.removeprefix(prefix)
-        turn = self._document_turns.get(identifier)
-        if not turn or not turn.get('rendering'):
+        run = self._video_runs.pop(identifier, None)
+        if not run:
             return
-        turn['rendering'] = False
-        if turn.get('ended'):
-            del self._document_turns[identifier]
-            self.changed.emit()
-            return
+        task = run['task']
         if result['ok']:
-            status = 'ready' if turn['preparing'] else 'completed'
-            turn['outcome'] = {'status': status, **result['value']}
-        elif turn['video']['cancelled'].is_set():
-            turn['outcome'] = {'status': 'cancelled'}
+            task.result = {'status': 'ready' if run['preparing'] else 'completed', **result['value']}
+        elif run['cancelled'].is_set():
+            task.result = {'status': 'cancelled'}
         else:
-            turn['outcome'] = {'status': 'failed', 'phase': turn['phase'], 'message': str(result['value'])}
-        turn['channel'].finish(turn['outcome'])
-        if result['ok'] and not turn['preparing']:
-            self._refresh_after_turn(turn['record'])
+            task.result = {'status': 'failed', 'operation': task.result['status'],
+                           'phase': run['phase'], 'message': str(result['value'])}
+        try:
+            task.save()
+        except (OSError, ValueError, RuntimeError) as error:
+            self._notify(f'无法保存视频任务状态：{error}', f'Cannot save video status: {error}')
+        if result['ok'] and not run['preparing']:
+            self._refresh_after_turn(run['record'])
         self.changed.emit()
 
     def _finish_generation(self, identifier, job, result=None, report_failure=False):
@@ -1757,11 +1828,13 @@ class CoworkStudy(QObject):
 
     def close(self):
         self._pending.clear()
-        for turn in self._document_turns.values():
-            if turn.get('video'):
-                turn['video']['cancelled'].set()
-                if not turn.get('ended'):
-                    turn['channel'].stop()
+        for run in self._video_runs.values():
+            run['cancelled'].set()
+        self._video_runs.clear()
+        for _, channel in self._video_sessions.values():
+            channel.close()
+            channel.deleteLater()
+        self._video_sessions.clear()
         self._document_turns.clear()
         self._imports.clear()
         self._refreshes.clear()

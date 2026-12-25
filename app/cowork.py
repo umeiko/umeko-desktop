@@ -1089,6 +1089,7 @@ class Cowork(QObject):
             self.profiles[identifier] = previous
             raise
         if getattr(self, '_study', None):
+            self._study.remove_video_session(identifier)
             self._study.cleanup_briefing_schedule(previous)
         self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
         if self.activeRole == identifier:
@@ -1181,6 +1182,7 @@ class Cowork(QObject):
         study = getattr(self, '_study', None)
         for identifier, role in removed.items():
             if study:
+                study.remove_video_session(identifier)
                 study.cleanup_briefing_schedule(role)
             self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
         if self.activeRole in removed:
@@ -2354,6 +2356,11 @@ class Cowork(QObject):
                 'For a Video briefing studio request, write only the requested narration script with local images where available. '
                 'Umeko handles local narration, captions and HyperFrames rendering. ', '')
             guidance += '\n\n' + BRIEFING_NETWORK_CHECK
+            guidance += (
+                '\nFor video requests read morning-briefing SKILL.md and use scripts/video.mjs in the main shell. '
+                'You can create a video task directly in chat. On a timeout, lost connection, or continuation '
+                'check status first, then follow or resume the existing edition. No studio click is required. '
+                'A cancelled edition keeps its ID and can be resumed with the same command.')
         if row['id'] == 'ocr' and row['prompt'] != QUICK_OCR_PROMPT:
             guidance += '\n\n' + QUICK_OCR_PROMPT
         if row.get('imagePathsOnly'):

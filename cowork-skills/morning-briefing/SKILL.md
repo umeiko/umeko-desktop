@@ -13,17 +13,21 @@ description: 聚合 AI 前沿、Umeko 近期更新与用户自定义信息源，
 
 ## 视频早报
 
-从「视频早报」按钮启动时，沿用本技能的信息源和核实流程。按制作要求中指定的语言（中文、英文或日文）与篇幅写入 JSON 播报脚本，标题简短，字幕每段一句，优先使用来源中的相关配图。下文的报刊排版、双语规则和 HTML 交付流程仅适用于图文早报。
+用户从侧栏或对话要求制作视频早报时，沿用本技能的信息源和核实流程。按制作要求中指定的语言（中文、英文或日文）与篇幅写入 JSON 播报脚本，标题简短，字幕每段一句，优先使用来源中的相关配图。下文的报刊排版、双语规则和 HTML 交付流程仅适用于图文早报。
 
-仅由发起任务的主会话执行视频步骤。使用现有的 PowerShell 或 Bash，按附件「早报制作要求」中的完整命令运行本 Skill 的 `scripts/video.mjs`。使用本期任务 ID，路径以附件为准。保持前台执行，给下载和渲染留足时间，逐行查看进度和最后一行 JSON 结果。
+使用每日早报主会话的 PowerShell 或 Bash 运行本 Skill 的 `scripts/video.mjs`。下文的 `ID` 是本期视频的 32 位任务 ID，与命令的后台作业号不同。不要给长视频的下载和渲染命令设置短超时。
 
-如果命令返回正在运行的任务 ID，使用 `background_job` 的 `wait` 和 `read` 等待并读取该次运行的最终结果。不要把进度消息当成成功，也不要提前结束会话。
+- 从侧栏启动时，附件已经指定 ID、脚本和成片路径，直接使用它们。
+- 对话中新做一期时，运行 `node "<Skill目录>/scripts/video.mjs" create --language zh --length standard`。语言可选 zh、en、ja，篇幅 brief、standard、detailed 分别为 30–60、60–120、120–240 秒。默认复用本机播音员，也可以用 `--voice 音色ID`。记下返回的 `requestId`、`script` 和 `output`。
+- **继续已有任务或刚才命令超时、断线时**，先运行 `node "<Skill目录>/scripts/video.mjs" status ID`。不知道 ID 时省略它可查本工作区最近一期，核对稿件后继续。不要重新建任务、重复采集或要求用户再点制作按钮。0.9.15 旧任务若只有 `.requests/ID/video-script.json`，用 `create --from ID` 搭配原来的语言、篇幅和本地音色接回原稿。
+- `preparing`、`rendering` 表示仍在后台处理。运行 `node "<Skill目录>/scripts/video.mjs" resume ID` 接回并等待。已有后台命令可用 `background_job` 的 wait/read 跟进。需要短命令时可加 `--no-wait` 并间隔查询 status。持续跟进到有明确结果。
+- `interrupted` 时用 resume 续做。遇到 `failed` 先检查 phase 和 message，修正后重试，避免无变化地反复执行。`created` 从准备步骤开始，`ready` 表示组件就绪，已有原稿就直接渲染。`completed` 时核对和交付成片，无需再渲染。用户明确要求取消时用 `cancel ID`。`stopping` 表示上一次执行正在退出，稍后用 `status ID` 确认。`cancelled` 表示本次执行已停止，任务和原稿保留，需要继续时直接运行 `resume ID` 或 `render ID`。
 
 1. **准备组件**。先运行 `node "<Skill目录>/scripts/video.mjs" prepare <本期任务ID>`。脚本复用本机已有组件，通过本地能力管理部署缺少的 FFmpeg、ffprobe 和 HyperFrames，校验后返回 `ready` 和版本号。临时网络故障可重试。无需用户手动安装、改 PATH 或重启。
 2. **制作播报稿**。一段只讲一件事，中文标题建议 6–14 字，口播约 20–40 字。写入指定的 `video-script.json`。每段保留 `headline`、`caption` 和原文链接 `url`，即使没找到图片也要保留原文链接。用 `focus` 摘出一个有依据的短语或数字（含单位），供画面强调，避免重复标题。核实原文时顺便记录相关图片地址 `imageUrl`，优先选报道中的实物、现场、产品截图或图表。委派研究员时也请他们返回这些链接。
 3. **逐段配图**。在线稿件先按附件运行 `fetch_briefing.py enrich-images`，让脚本按图片或原文链接下载素材并回填相对路径。检查 `missingSegments` 和 `repeatedSegments` 中的段号，从原文或已核实的相关来源补一次图。也可以用 curl 下载到工作区的 `briefing_media/`，把 1–3 个本地相对路径写入该段 `images` 数组，长段会按顺序切换。仅使用本地资料时不联网。不要凑图、虚构图片路径或用同一张网站标志反复填充。缺图时继续制作，渲染器会用标题和重点生成动态画面。
 4. **配乐与渲染**。按下方的选曲建议决定是否添加背景音乐。截图或图表需要完整展示时，为该段加上 `"fit":"contain"`。运行 `node "<Skill目录>/scripts/video.mjs" render <本期任务ID>`，等待配音、混音、字幕同步、HyperFrames 渲染和音视频轨道校验。检查返回的 `illustratedSegments`、`uniqueImages` 和 `missingSegments`，以实际入片的图片数量为准。不要另开后台进程或重复启动。
-5. **修正或交付**。遇到 `failed`，阅读阶段和原因，按提示修正原文件中的对应段落、句长或时长，再运行同一条 render 命令。收到 `cancelled` 立即停止。持续失败时说明具体原因。只有收到 `completed` 后才交付返回的 MP4 路径、摘要和来源链接。
+5. **修正或交付**。遇到 `failed`，阅读阶段和原因，按提示修正原文件中的对应段落、句长或时长，再运行同一条 render 命令。持续失败时说明具体原因。只有收到 `completed` 后才交付返回的 MP4 路径、摘要和来源链接。
 
 ### 怎样给本期选一首配乐
 
@@ -88,7 +92,7 @@ python3 "<skill_dir>/scripts/fetch_briefing.py" --config sources.json list-sourc
 
 ### 2. 主智能体先尝试联网，再并行委派采集
 
-每次出刊都重新检查，包括图文、专题、视频和定时唤醒。只管理订阅、修改定时任务或处理本地材料时无需联网。
+每次新出刊都重新检查，包括图文、专题、视频和定时唤醒。仅接回渲染或沿用已核实稿件时无需重新采集。只管理订阅、修改定时任务或处理本地材料时无需联网。
 
 1. 主智能体亲自尝试已启用的工具。先用 `web_search` 搜索本期主题，核对相关性和时间范围。空结果时可换一个具体查询，避免反复重试。
 2. 用 `web_fetch` 试读原文。搜索失败也要尝试读取 `sources.json` 中已知的站点、RSS 或官方发布页。遇到网络异常，用可用的 `web_tools_config` 对失败地址做一次简短诊断。只有实际修改配置才需要重新测试。
