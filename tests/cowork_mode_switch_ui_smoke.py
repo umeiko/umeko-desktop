@@ -1,4 +1,4 @@
-"""Exercise both mode destinations and the experimental badge at the real sidebar minimum."""
+"""Exercise both mode destinations and their labels at the real sidebar minimum."""
 import os
 from pathlib import Path
 import sys
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QObject, QPoint, Qt
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -43,7 +43,8 @@ def run(output):
             raise AssertionError(f"Missing UI item: {name}")
 
         button = item("openCoworkButton")
-        badge = item("coworkSidebarExperimentalBadge")
+        assert window.findChild(QObject, "coworkSidebarExperimentalBadge") is None
+        assert window.findChild(QObject, "coworkHeaderExperimentalBadge") is None
         label = item("coworkSidebarModeLabel")
         glyph = item("coworkModeIcon")
         sidebar = item("sidebar")
@@ -97,22 +98,16 @@ def run(output):
             hovered.save(str(output / f"hover-{role}.png"))
             QTest.mouseMove(window, QPoint(10, 120))
 
-        def incoming(text, mark, wrapped):
-            wait(lambda: label.property("text") == text and badge.isVisible(), text)
-            assert button.property("text") == text and button.property("hint").endswith(mark)
-            assert badge.property("text") == mark
+        def incoming(text):
+            wait(lambda: label.property("text") == text and label.isVisible(), text)
+            assert button.property("text") == text and button.property("hint") == text
             assert not label.property("truncated")
             outer = button.mapRectToScene(button.boundingRect())
             words = label.mapRectToScene(label.boundingRect())
-            experiment = badge.mapRectToScene(badge.boundingRect())
-            assert outer.contains(words) and outer.contains(experiment), (outer, words, experiment)
-            assert not words.intersects(experiment), (words, experiment)
+            assert outer.contains(words), (outer, words)
+            assert words.left() > glyph.mapRectToScene(glyph.boundingRect()).right()
             assert button.mapRectToScene(button.boundingRect()).bottom() < settings.mapRectToScene(settings.boundingRect()).top()
-            if wrapped:
-                assert experiment.top() >= words.bottom(), (words, experiment)
-            elif wrapped is False:
-                assert experiment.left() > words.right() and experiment.top() < words.bottom(), (words, experiment)
-            print(f"entry {text}, sidebar={sidebar.width():.2f}, label={words}, badge={experiment}", flush=True)
+            print(f"entry {text}, sidebar={sidebar.width():.2f}, label={words}", flush=True)
 
         try:
             backend.setLanguage("zh")
@@ -120,12 +115,12 @@ def run(output):
             assert button.isVisible(), "Cowork enabled by default"
             encoding = backend._view
             width(300)
-            incoming("协同办公", "实验版", wrapped=False)
+            incoming("协同办公")
             assert glyph.property("source").fileName() == "cowork-mode.svg"
             capture("238-zh-enter-cowork.png")
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "enter")
-            assert not badge.isVisible() and button.property("hint") == "返回 Umeko"
+            assert button.property("hint") == "返回 Umeko"
             assert glyph.property("source").fileName() == "umeko-mode.svg"
             assert item("newChatButton").property("text") == "工作台"
             assert item("newChatButton").property("glyph") == "cowork-workspace"
@@ -165,34 +160,34 @@ def run(output):
             assert_workspace_layout(False)
             assert item("newChatButton").property("glyph") == "plus"
             width(200)
-            incoming("协同办公", "实验版", wrapped=False)
+            incoming("协同办公")
             assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
-            capture("238-zh-narrow-experimental.png")
+            capture("238-zh-narrow-cowork.png")
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "narrow enter")
             assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
             assert_workspace_layout(True)
             backend.cowork.showOverview()
             assert not backend.cowork.activeRole
-            assert not badge.isVisible()
+            assert button.property("hint") == label.property("text")
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "narrow return")
             backend.setLanguage("en")
-            incoming("Cowork", "Experimental", wrapped=None)
+            incoming("Cowork")
             assert label.property("lineCount") == 1
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")
             assert item("newChatButton").property("text") == "Workspace"
             check_cards()
             assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
-            assert not badge.isVisible()
+            assert button.property("hint") == label.property("text")
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "English return")
             assert backend.saveDesktopSettings('{"coworkEnabled":false}')
             wait(lambda: not button.isVisible(), "disabled again")
             assert settings.isVisible()
             assert not [warning for warning in warnings if "Binding loop" in warning], warnings
-            print("PASS: same Qt button, zh/en, default enabled, 300/200px, badge containment and session restore.")
+            print("PASS: same Qt button, zh/en, default enabled, 300/200px, label containment and session restore.")
         finally:
             backend.close()
             window.close()

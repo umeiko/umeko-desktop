@@ -810,15 +810,6 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                id: coworkHeaderBadge
-                objectName: "coworkHeaderExperimentalBadge"
-                visible: window.page === "chat" && backend.cowork.active
-                anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
-                height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
-                Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
-            }
-            Rectangle {
                 id: externalPiHeaderBadge
                 objectName: "externalPiHeaderBadge"
                 visible: window.page === "chat" && !backend.cowork.active && backend.activeExternalPi
@@ -874,7 +865,6 @@ ApplicationWindow {
                                                 : windowControls.visible ? windowControls.x - 16
                                                 : header.width - 16
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
-                                                  + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
                 width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
@@ -1813,11 +1803,11 @@ ApplicationWindow {
             ActionButton {
                 id: coworkButton; objectName: "openCoworkButton"
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
-                width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
+                width: settingsButton.width; height: Math.max(Theme.control(40), modeLabel.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
                 text: backend.cowork.active ? I18n.t("返回 Umeko") : I18n.t("协同办公")
                 Accessible.name: text
-                hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
+                hint: text
                 onClicked: window.openCowork()
                 background: Rectangle {
                     radius: 8
@@ -1834,27 +1824,13 @@ ApplicationWindow {
                         sourceSize: Qt.size(width, height)
                         fillMode: Image.PreserveAspectFit
                     }
-                    TextMetrics { id: modeLabelMetrics; font: modeLabel.font; text: modeLabel.text }
-                    Flow {
-                        id: modeContent
+                    Text {
+                        id: modeLabel; objectName: "coworkSidebarModeLabel"
                         anchors.left: modeGlyph.right; anchors.leftMargin: 8
                         anchors.right: parent.right; anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
-                        Item {
-                            width: Math.min(modeContent.width, Math.ceil(modeLabelMetrics.advanceWidth) + 4)
-                            height: Math.max(modeLabel.implicitHeight, coworkBadge.visible ? coworkBadge.implicitHeight : 0)
-                            Text {
-                                id: modeLabel; objectName: "coworkSidebarModeLabel"
-                                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
-                            }
-                        }
-                        ExperimentalBadge {
-                            id: coworkBadge; objectName: "coworkSidebarExperimentalBadge"
-                            visible: !backend.cowork.active
-                        }
+                        text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
                     }
                 }
             }
