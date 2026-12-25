@@ -119,7 +119,7 @@ Item {
             id: modelList; objectName: "modelOptionsList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
             model: root.externalPiMode
                 ? backend.activeExternalPiModels
-                : backend.config.providers.filter(p =>
+                : (backend.modelPickerProviders || backend.config.providers).filter(p =>
                     !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
                     .map(p => ({id: p.id, name: p.name, models: p.models.filter(m => m.hidden !== true)}))
                     .filter(p => p.models.length > 0)

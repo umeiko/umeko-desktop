@@ -78,7 +78,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertNotIn("setSessionEnabled", menu)
         pane = (ROOT / "app/qml/DatabasePane.qml").read_text(encoding="utf-8")
         self.assertIn("databasePaneSessionSwitch", pane)
-        self.assertIn("!backend.config.agent.safeMode", pane)
+        self.assertIn("!UiSettings.agent.safeMode", pane)
 
     def test_database_mode_is_wired_into_web_pane(self):
         pane = (ROOT / "app/qml/WebPane.qml").read_text(encoding="utf-8")

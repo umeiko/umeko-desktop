@@ -1,3 +1,4 @@
 singleton Theme 1.0 Theme.qml
 singleton Character 1.0 Character.qml
 singleton I18n 1.0 I18n.qml
+singleton UiSettings 1.0 UiSettings.qml

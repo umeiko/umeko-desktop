@@ -6,7 +6,7 @@ Column {
     id: root
     spacing: 18
     property string serverSignature: ""
-    readonly property string currentAddress: backend.config.server.lan ? (backend.proxyAddresses.find(ip => ip !== "127.0.0.1") || "") : "127.0.0.1"
+    readonly property string currentAddress: UiSettings.server.lan ? (backend.proxyAddresses.find(ip => ip !== "127.0.0.1") || "") : "127.0.0.1"
     property string editKeyId: ""
     property string revokeKeyId: ""
     property string revokeKeyName: ""
@@ -24,7 +24,7 @@ Column {
         return Qt.formatDateTime(new Date(value), "yyyy-MM-dd")
     }
     function reloadServer() {
-        const s = backend.config.server, signature = JSON.stringify(s)
+        const s = UiSettings.server, signature = JSON.stringify(s)
         if (signature === serverSignature) return
         serverSignature = signature
         port.text = s.port.toString()
@@ -55,7 +55,7 @@ Column {
                     Rectangle { width: 6; height: 6; radius: 3; color: backend.serverRunning ? Theme.accent : Theme.muted; anchors.verticalCenter: parent.verticalCenter }
                     Text { font.family: Theme.fontFamily; text: backend.serverRunning ? I18n.t("服务正在运行") : I18n.t("服务尚未启动"); color: Theme.accent; font.pixelSize: Theme.font(11, visible) }
                 }
-                Text { font.family: Theme.fontFamily; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; text: backend.config.server.lan ? I18n.t("本机及局域网") : I18n.t("仅本机可访问"); color: Theme.accent; font.pixelSize: Theme.font(10, visible) }
+                Text { font.family: Theme.fontFamily; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; text: UiSettings.server.lan ? I18n.t("本机及局域网") : I18n.t("仅本机可访问"); color: Theme.accent; font.pixelSize: Theme.font(10, visible) }
             }
             RowLayout { Layout.fillWidth: true; spacing: 20
                 ColumnLayout { spacing: 8
@@ -111,7 +111,7 @@ Column {
                 ActionButton { text: I18n.t("刷新地址"); quiet: true; glyph: "refresh"; onClicked: backend.refreshProxyAddresses() }
             }
             Repeater {
-                model: [{label:"OpenAI Base URL", suffix:"/v1", enabled:backend.config.server.openai}, {label:"Anthropic Base URL", suffix:"", enabled:backend.config.server.anthropic}]
+                model: [{label:"OpenAI Base URL", suffix:"/v1", enabled:UiSettings.server.openai}, {label:"Anthropic Base URL", suffix:"", enabled:UiSettings.server.anthropic}]
                 GridLayout {
                     id: addressRow
                     required property var modelData
@@ -119,7 +119,7 @@ Column {
                     objectName: modelData.suffix ? "proxyOpenaiAddressRow" : "proxyAnthropicAddressRow"
                     readonly property bool stacked: width < addressLabelMetrics.advanceWidth + 12 + 220 * Theme.fontScale + copyAddress.implicitWidth + 8
                     columns: stacked ? 1 : 2; columnSpacing: 12; rowSpacing: 8
-                    readonly property string url: root.currentAddress ? "http://" + root.currentAddress + ":" + backend.config.server.port + modelData.suffix : ""
+                    readonly property string url: root.currentAddress ? "http://" + root.currentAddress + ":" + UiSettings.server.port + modelData.suffix : ""
                     Text { font.family: Theme.fontFamily; objectName: modelData.suffix ? "proxyOpenaiAddressLabel" : "proxyAnthropicAddressLabel"; text: modelData.label; color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.minimumWidth: implicitWidth; Layout.preferredWidth: Math.ceil(addressLabelMetrics.advanceWidth); Layout.fillWidth: addressRow.stacked }
                     RowLayout {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 8
@@ -128,7 +128,7 @@ Column {
                     }
                 }
             }
-            Text { font.family: Theme.fontFamily; visible: backend.config.server.lan && backend.proxyAddresses.length === 1; text: I18n.t("未找到其他 IPv4 网卡地址，请检查本机网络。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+            Text { font.family: Theme.fontFamily; visible: UiSettings.server.lan && backend.proxyAddresses.length === 1; text: I18n.t("未找到其他 IPv4 网卡地址，请检查本机网络。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
         }
     }
     SectionCard {
