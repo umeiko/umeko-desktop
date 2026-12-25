@@ -889,7 +889,7 @@ class TranscriptRepository:
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
-    def _project(self, db, file, cwd, start, cancelled, workspace):
+    def _project(self, db, file, cwd, start, cancelled, workspace=None):
         # Indexed rows bypass ConversationState's live projection.
         if workspace is not None:
             from .im_timeline import display_rows
