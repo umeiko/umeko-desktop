@@ -19,12 +19,13 @@ from collections import deque
 from pathlib import Path
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
-from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, node_executable, npm_command, project_runtime, verify_runtime
+from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
+from .startup_scheduler import StartupScheduler, record_startup_phase
 from .npm_config import npm_environment
 from .storage import Store
 from .platform_support import conversation_workspace
@@ -119,6 +120,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     modelSelectionChanged = Signal()
     compactionModelChanged = Signal()
     externalPiChanged = Signal()
+    startupPhase1ReadyChanged = Signal()
+    startupPhase2ReadyChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -505,10 +508,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._remote_network_settings_changed()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
+    _startupKernelVerifyFinished = Signal(object)
 
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
+        self._startup_scheduler = StartupScheduler(self)
+        self._startup_scheduler.phase1ReadyChanged.connect(self.startupPhase1ReadyChanged)
+        self._startup_scheduler.phase2ReadyChanged.connect(self.startupPhase2ReadyChanged)
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
         self._imported_fonts = []
@@ -581,7 +588,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'],
                                    command_log_profile=self.store.directory)
         if self._owns_profile_lock:
-            QTimer.singleShot(0, self._pool, self._pool.start_command_host)
+            self._startup_scheduler.schedule(1, 'command_host', self._pool.start_command_host)
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
@@ -682,11 +689,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         }
         self._external_pi_check_serial = 0
         if self.store.data.get("desktop", {}).get("externalPiEnabled"):
-            QTimer.singleShot(300, self.refreshExternalPi)
+            self._startup_scheduler.schedule(2, 'external_pi_refresh', self.refreshExternalPi)
         self._view.approval = {}
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
+        self._kernel_verify_lock = threading.Lock()
+        self._kernel_verify_started = False
+        self._kernel_verify_thread = None
+        self._kernel_verify_event = threading.Event()
+        self._kernel_verify_event.set()
+        self._pending_kernel_candidate = None
+        self._pending_pi_starts = []
+        self._bundled_skills_thread = None
+        self._startupKernelVerifyFinished.connect(
+            self._finish_startup_kernel_verification, Qt.QueuedConnection
+        )
         active = self.store.directory / "kernels/active.json"
         if active.exists():
             try:
@@ -695,10 +713,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 name = saved.get("directory", "coding-" + version)
                 kernels = self.store.directory / "kernels"
                 candidate = kernels / name
-                if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version) or not re.fullmatch(r"(?:coding|factory)-[\w.-]+", name) or candidate.resolve().parent != kernels.resolve():
+                if (not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version)
+                        or not re.fullmatch(r"(?:coding|factory)-[\w.-]+", name)
+                        or candidate.resolve().parent != kernels.resolve()
+                        or not (candidate / "manifest.json").is_file()):
                     raise ValueError("内核路径无效")
-                verify_runtime(candidate, self.root / "runtime/bridge.mjs")
-                self._release = candidate
+                if is_runtime_verified(candidate, self.root / "runtime/bridge.mjs"):
+                    self._release = candidate
+                    record_startup_phase("kernel_verify_done", status="cached")
+                else:
+                    self._pending_kernel_candidate = candidate
+                    self._kernel_verify_event.clear()
+                    self._kernel_status = "正在后台验证 Pi 内核…"
+                    self._startup_scheduler.schedule(1, 'kernel_verify', self._begin_startup_kernel_verification)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                 self._kernel_status = "已使用内置内核，可在此恢复配置"
         self.jobDone.connect(self._on_job_done)
@@ -735,6 +762,157 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             flag in sys.argv for flag in ('--smoke', '--remote-environments-smoke', '--remote-workdir-smoke', '--install-update')
         ):
             self._auto_resume_timer.start(50)
+        self._startup_scheduler.arm_fallback()
+
+    @Property(bool, notify=startupPhase1ReadyChanged)
+    def startupPhase1Ready(self):
+        return self._startup_scheduler.phase1Ready
+
+    @Property(bool, notify=startupPhase2ReadyChanged)
+    def startupPhase2Ready(self):
+        return self._startup_scheduler.phase2Ready
+
+    @Slot()
+    def notifyFirstFrameRendered(self):
+        self._startup_scheduler.notify_first_frame(source='frame_swapped')
+
+    @Slot()
+    def ensureSettingsDependenciesReady(self):
+        """Wake deferred warmups immediately when the user opens Settings early."""
+        self._startup_scheduler.run_now('local_capabilities_refresh')
+        self._startup_scheduler.run_now('windows_sandbox_status')
+
+    def _schedule_bundled_skills(self, source: Path):
+        def run_install():
+            if self._closing:
+                return
+            agent_dir = Path(
+                self.store.data['agent'].get('agentDir')
+                or os.environ.get('PI_CODING_AGENT_DIR')
+                or Path.home() / '.pi/agent'
+            )
+            def work():
+                from . import bundled_skills
+                try:
+                    try:
+                        bundled_skills.install_bundled(source, agent_dir, cancelled=lambda: self._closing)
+                    except TypeError:
+                        # Tests may monkeypatch install_bundled with a 2-arg stub.
+                        bundled_skills.install_bundled(source, agent_dir)
+                except (OSError, ValueError) as error:
+                    print('Bundled Skills could not be installed:', error, file=sys.stderr)
+            thread = threading.Thread(target=work, name='umeko-bundled-skills', daemon=True)
+            self._bundled_skills_thread = thread
+            thread.start()
+        self._startup_scheduler.schedule(1, 'bundled_skills', run_install)
+
+    def _begin_startup_kernel_verification(self):
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is None:
+            return
+        with lock:
+            candidate = getattr(self, "_pending_kernel_candidate", None)
+            if candidate is None or getattr(self, "_kernel_verify_started", False) or getattr(self, "_closing", False):
+                return
+            self._kernel_verify_started = True
+        import time as _time
+        started = _time.monotonic()
+        record_startup_phase("kernel_verify_start")
+
+        def verify():
+            outcome = {"ok": False, "value": None}
+            try:
+                if getattr(self, "_closing", False):
+                    return
+                verify_runtime(candidate, self.root / "runtime/bridge.mjs", skip_if_verified=True)
+                with lock:
+                    if not getattr(self, "_closing", False) and getattr(self, "_pending_kernel_candidate", None) == candidate:
+                        self._release = candidate
+                record_startup_phase(
+                    "kernel_verify_done",
+                    duration_ms=(_time.monotonic() - started) * 1000.0,
+                    status="ok",
+                )
+                outcome = {"ok": True, "value": str(candidate)}
+            except Exception as error:
+                record_startup_phase(
+                    "kernel_verify_done",
+                    duration_ms=(_time.monotonic() - started) * 1000.0,
+                    status="fallback",
+                )
+                outcome = {"ok": False, "value": str(error)}
+            finally:
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+            if not getattr(self, "_closing", False):
+                try:
+                    self._startupKernelVerifyFinished.emit(outcome)
+                except RuntimeError:
+                    pass
+
+        thread = threading.Thread(target=verify, name="umeko-kernel-verify", daemon=True)
+        self._kernel_verify_thread = thread
+        thread.start()
+
+    def _wait_for_startup_kernel_verification(self):
+        """Block a background worker thread until startup kernel verification settles."""
+        event = getattr(self, "_kernel_verify_event", None)
+        if getattr(self, "_pending_kernel_candidate", None) is None or event is None or event.is_set():
+            return
+        if threading.current_thread() is threading.main_thread():
+            self._begin_startup_kernel_verification()
+            return
+        self._begin_startup_kernel_verification()
+        while not getattr(self, "_closing", False) and not event.wait(0.05):
+            pass
+
+    @Slot(object)
+    def _finish_startup_kernel_verification(self, result):
+        if getattr(self, "_closing", False):
+            return
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is not None:
+            with lock:
+                candidate = getattr(self, "_pending_kernel_candidate", None)
+                self._pending_kernel_candidate = None
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+                if result.get("ok") and result.get("value"):
+                    self._release = Path(result["value"])
+                    self._kernel_status = "就绪"
+                elif candidate is not None:
+                    self._kernel_status = "已使用内置内核，可在此恢复配置"
+        pending_list = getattr(self, "_pending_pi_starts", None)
+        pending = list(pending_list) if pending_list else []
+        if pending_list is not None:
+            pending_list.clear()
+        self.changed.emit()
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
+        for record, payload, plugin_policy in pending:
+            if (self._closing or record.cancelled or record.process is not None
+                    or record.phase != "loading"
+                    or record.id in pending_ids or record.id in deleted_ids):
+                continue
+            record.tool_status = "正在加载 Pi"
+            try:
+                self._start_pi(record, payload, plugin_policy)
+            except (RuntimeError, OSError) as error:
+                record.phase, record.failed = "idle", True
+                self._finish_turn(record, failed=True)
+                record.prompt_started = None
+                self.toast.emit(str(error))
+                if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
+                    record.messages[-1].update(text=str(error), error=True)
+                self.chatChanged.emit()
+        warmup = getattr(self, "_pi_warmup", None)
+        view = getattr(self, "_view", None)
+        if (warmup is not None and view is not None and not self._closing
+                and view.file and not view.process and not view.busy and not pending):
+            warmup.start()
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -2099,6 +2277,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._management_jobs.add(session_id)
         self.chatChanged.emit()
         def execute():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                raise RuntimeError("应用正在退出")
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--session-action"],
                 input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=30, creationflags=CREATE_NO_WINDOW)
@@ -3115,6 +3296,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         global_raw = raw if scope == "global" else self.readMcp("global")
         project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace and not self._remote_project_config_service().remote_for(record) else '{"mcpServers":{}}'
         def save():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                raise RuntimeError("应用正在退出")
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--check-mcp"],
                 input=json.dumps({"global": global_raw, "project": project_raw}), capture_output=True,
@@ -4364,6 +4548,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not directory.is_dir():
             return
         def load():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                return []
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
                 capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
@@ -4604,6 +4791,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def checkKernel(self):
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            self._begin_startup_kernel_verification()
+            return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
             return self.toast.emit("请等待当前任务结束")
         self._kernel_busy, self._kernel_status = True, "正在检查 Pi 内核版本…"
@@ -4622,6 +4812,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def updateKernel(self):
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            self._begin_startup_kernel_verification()
+            return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
             return self.toast.emit("请等待当前任务结束")
         if not self._latest:
@@ -5018,6 +5211,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except OSError:
                 pass
         self._closing = True
+        scheduler = getattr(self, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.close()
+        pending_pi = getattr(self, '_pending_pi_starts', None)
+        if pending_pi is not None:
+            pending_pi.clear()
+        verify_event = getattr(self, '_kernel_verify_event', None)
+        if verify_event is not None:
+            verify_event.set()
+        bundled_thread = getattr(self, '_bundled_skills_thread', None)
+        if bundled_thread is not None and bundled_thread.is_alive():
+            bundled_thread.join(timeout=5.0)
+        from .update import stop_update_cleanup
+        stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
         self._voice_cloning.close()
         self._voice_input.close()

@@ -16,6 +16,7 @@ Row {
         readonly property bool downloading: root.downloading
         readonly property bool ready: root.ready
         visible: about.release.state === "available" || ready || downloading
+        onVisibleChanged: root.forceLayout()
         implicitWidth: root.showReadyLabel ? readyRow.implicitWidth + 14 : Theme.control(26)
         width: implicitWidth
         height: Theme.control(26)

@@ -274,7 +274,16 @@ class LocalCapabilities(QObject):
             self.b.jobDone.connect(_trace_job_done, Qt.ConnectionType.DirectConnection)
         self.b.jobDone.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self._legacyScanDone.connect(self._finish_legacy_scan, Qt.ConnectionType.QueuedConnection)
-        QTimer.singleShot(0, self.refresh)
+        scheduler = getattr(backend, '_startup_scheduler', None)
+        if scheduler is not None:
+            store_data = getattr(getattr(backend, 'store', None), 'data', {}) or {}
+            early_needed = bool(
+                store_data.get('remoteEnvironments')
+                or (store_data.get('database') or {}).get('defaultEnabled')
+            )
+            scheduler.schedule(1 if early_needed else 2, 'local_capabilities_refresh', self.refresh)
+        else:
+            QTimer.singleShot(0, self.refresh)
 
     @Property(str, notify=changed)
     def root(self):
@@ -653,6 +662,9 @@ class LocalCapabilities(QObject):
         """Only the primary desktop instance starts background downloads."""
         if self._startup_enabled:
             return
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.run_now('local_capabilities_refresh')
         self._startup_enabled = True
         self._quote_updates.schedule()
         self._startup_speech = [key for key in STARTUP_SPEECH if key not in self._disabled_startup]
@@ -762,7 +774,19 @@ class LocalCapabilities(QObject):
             self.refresh()
 
     @Slot()
+    def ensureRefreshed(self):
+        """Trigger the deferred startup scan immediately when opened on demand."""
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None and scheduler.run_now('local_capabilities_refresh'):
+            return
+        if not self._rows and not self._pending and not self.b._closing:
+            self.refresh()
+
+    @Slot()
     def refresh(self):
+        scheduler = getattr(self.b, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.cancel('local_capabilities_refresh')
         if not self._pending and not self.b._closing:
             self._start('', lambda root: None, operation='refresh')
 
@@ -1296,7 +1320,7 @@ class LocalCapabilities(QObject):
         if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
-        if self._download_active:
+        if self._download_active and operation in DOWNLOAD_OPERATIONS:
             if result['ok'] and value.get('state') == 'paused':
                 self._download_paused.add(self._download_active)
                 self._error = ''

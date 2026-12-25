@@ -65,9 +65,31 @@ ApplicationWindow {
     onMathStyleChanged: mathRenderer.setStyle(mathStyle[0], mathStyle[1], mathStyle[2], mathStyle[3])
     property string page: "chat"
     readonly property var settingsPage: settingsLoader.item
+    property bool settingsVisited: false
     property bool settingsPreload: false
-    Timer { id: settingsPreloadTimer; interval: 800; onTriggered: window.settingsPreload = true }
-    onFrameSwapped: if (!settingsPreload && !settingsPreloadTimer.running) settingsPreloadTimer.start()
+    function deferSettingsPreload() {
+        if (backend.startupPhase2Ready && !settingsPreload && !sidebarWidthMotion.moving && !webPane.moving)
+            settingsPreloadIdleTimer.restart()
+    }
+    Timer {
+        id: settingsPreloadIdleTimer
+        interval: 1200
+        running: backend.startupPhase2Ready && !window.settingsPreload && !sidebarWidthMotion.moving && !webPane.moving
+        onTriggered: window.settingsPreload = true
+    }
+    Connections {
+        target: backend
+        enabled: !window.settingsPreload
+        function onAppearanceChanged() { window.deferSettingsPreload() }
+        function onLayoutChanged() { window.deferSettingsPreload() }
+    }
+    property bool firstFrameNotified: false
+    onFrameSwapped: {
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            backend.notifyFirstFrameRendered()
+        }
+    }
     property bool searchVisible: false
     property bool searchFocusPending: false
     property int searchHighlightRow: -1
@@ -131,28 +153,36 @@ ApplicationWindow {
         sourceComponent:Component { DesktopPetWindow { pet:backend.desktopPlugins.pet; hostResizing:window.paneResizing } }
     }
     Loader {
-        id:petReminderWindowLoader;objectName:"desktopPetReminderWindowLoader"
-        active:false
-        sourceComponent:Component { DesktopPetReminderWindow { pet:backend.desktopPlugins.pet } }
+        id: petReminderWindowLoader; objectName: "desktopPetReminderWindowLoader"
+        function openReminders() {
+            if (item) item.present()
+            else setSource(Qt.resolvedUrl("DesktopPetReminderWindow.qml"), { pet: backend.desktopPlugins.pet })
+        }
     }
     Loader {
-        id:petSoulWindowLoader;objectName:"desktopPetSoulWindowLoader"
-        active:false
-        sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
+        id: petSoulWindowLoader; objectName: "desktopPetSoulWindowLoader"
+        function openSoul() {
+            if (item) item.present()
+            else setSource(Qt.resolvedUrl("DesktopPetSoulWindow.qml"), { pet: backend.desktopPlugins.pet })
+        }
     }
-    SkinCatalogDialog { id: skinCatalogDialog }
+    Loader {
+        id: skinCatalogDialogLoader
+        function openScope(scope) {
+            if (!item) source = Qt.resolvedUrl("SkinCatalogDialog.qml")
+            if (item) item.openScope(scope)
+        }
+    }
     Connections {
         target:backend.desktopPlugins.pet
         function onSkinCatalogRequested(scope) {
-            skinCatalogDialog.openScope(scope)
+            skinCatalogDialogLoader.openScope(scope)
         }
         function onRemindersRequested() {
-            if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
-            else petReminderWindowLoader.active=true
+            petReminderWindowLoader.openReminders()
         }
         function onPersonaManagerRequested() {
-            if(petSoulWindowLoader.item)petSoulWindowLoader.item.present()
-            else petSoulWindowLoader.active=true
+            petSoulWindowLoader.openSoul()
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
         function onAssistantSettingsRequested() {
@@ -375,8 +405,15 @@ ApplicationWindow {
         settingsTab = tab === 2 ? 1 : tab
         page = "settings"
     }
-    function openVoiceInputSettings() { settings(13); Qt.callLater(settingsPage.openTranscriptionSettings) }
-    function openSpeechSettings() { settings(13); Qt.callLater(settingsPage.openSpeechSettings) }
+    function runSettingsAction(action) {
+        if (settingsPage) {
+            Qt.callLater(() => { if (settingsPage) action(settingsPage) })
+        } else {
+            settingsLoader.pendingAction = action
+        }
+    }
+    function openVoiceInputSettings() { settings(13); runSettingsAction(page => page.openTranscriptionSettings()) }
+    function openSpeechSettings() { settings(13); runSettingsAction(page => page.openSpeechSettings()) }
     function openDatabaseChat() {
         // groupPageOpen is derived from page.
         window.page = "chat"
@@ -390,6 +427,7 @@ ApplicationWindow {
     function openDatabaseSettings() { settings(15) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
+        backend.localCapabilities.ensureRefreshed()
         capabilitiesDialog.packageId = packageId
         if (capabilitiesDialog.item) {
             capabilitiesDialog.item.packageId = packageId
@@ -400,7 +438,7 @@ ApplicationWindow {
         id: capabilitiesDialog
         property string packageId: ""
         active: false
-        sourceComponent: LocalCapabilitiesDialog {}
+        source: active ? Qt.resolvedUrl("LocalCapabilitiesDialog.qml") : ""
         onLoaded: window.openLocalCapabilities(packageId)
     }
     function finishProviderWelcome(focusChat) {
@@ -420,15 +458,15 @@ ApplicationWindow {
     function editCoworkType(id, folder, createInstance) {
         coworkEditorLoader.pendingFolder = folder || ""
         coworkEditorLoader.createInstanceAfterSave = !!createInstance
-        coworkEditorLoader.active = true
+        coworkEditorLoader.ensureLoaded()
         coworkEditorLoader.item.begin(id)
     }
     function createCoworker(source, folder) {
-        coworkSessionLoader.active = true
+        coworkSessionLoader.ensureLoaded()
         coworkSessionLoader.item.beginInstance(source || "", folder || "", "", "create")
     }
     function manageCoworker(id, action) {
-        coworkSessionLoader.active = true
+        coworkSessionLoader.ensureLoaded()
         coworkSessionLoader.item.beginInstance("", "", id, action)
     }
     readonly property bool coworkFeatureView: backend.cowork.sidebarView !== "time"
@@ -574,6 +612,10 @@ ApplicationWindow {
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
     onPageChanged: {
         if (videoViewer.visible) videoViewer.close()
+        if (page === "settings") {
+            settingsVisited = true
+            backend.ensureSettingsDependenciesReady()
+        }
         if (page !== "chat") {
             cancelSidebarSelection()
             webPane.dismiss()
@@ -711,38 +753,46 @@ ApplicationWindow {
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {
         id: coworkSessionLoader
-        active: false
-        sourceComponent: CoworkSessionDialog {
-            parent: Overlay.overlay
-            service: backend.cowork
-            onNewTypeRequested: folder => window.editCoworkType("", folder, true)
-            onConfigured: {
-                window.page = "chat"
-                Qt.callLater(composer.focusInput)
-            }
-            onClosed: Qt.callLater(() => { if (coworkSessionLoader.item && !coworkSessionLoader.item.visible) coworkSessionLoader.active = false })
+        function ensureLoaded() {
+            if (!item) setSource(Qt.resolvedUrl("CoworkSessionDialog.qml"), { parent: Overlay.overlay, service: backend.cowork })
         }
+        function unloadIfClosed() {
+            if (item && !item.visible) setSource("")
+        }
+    }
+    Connections {
+        target: coworkSessionLoader.item
+        function onNewTypeRequested(folder) { window.editCoworkType("", folder, true) }
+        function onConfigured() {
+            window.page = "chat"
+            Qt.callLater(composer.focusInput)
+        }
+        function onClosed() { Qt.callLater(coworkSessionLoader.unloadIfClosed) }
     }
     Loader {
         id: coworkEditorLoader
         property string pendingFolder: ""
         property bool createInstanceAfterSave: false
-        active: false
-        sourceComponent: CoworkEditor {
-            parent: Overlay.overlay
-            service: backend.cowork
-            onSaved: (identifier, created) => {
-                if (created && coworkEditorLoader.createInstanceAfterSave) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
-            }
-            onClosed: Qt.callLater(() => { if (coworkEditorLoader.item && !coworkEditorLoader.item.visible) coworkEditorLoader.active = false })
+        function ensureLoaded() {
+            if (!item) setSource(Qt.resolvedUrl("CoworkEditor.qml"), { parent: Overlay.overlay, service: backend.cowork })
         }
+        function unloadIfClosed() {
+            if (item && !item.visible) setSource("")
+        }
+    }
+    Connections {
+        target: coworkEditorLoader.item
+        function onSaved(identifier, created) {
+            if (created && coworkEditorLoader.createInstanceAfterSave) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
+        }
+        function onClosed() { Qt.callLater(coworkEditorLoader.unloadIfClosed) }
     }
     Connections {
         target: backend.cowork
         function onCreateRequested(template, folder) { window.createCoworker(template, folder) }
         function onTaskRequested(identifier) {
             window.cancelSidebarSelection()
-            coworkSessionLoader.active = true
+            coworkSessionLoader.ensureLoaded()
             coworkSessionLoader.item.begin(identifier)
         }
     }
@@ -1047,8 +1097,8 @@ ApplicationWindow {
             window.page = "chat"; webPane.showPlugin()
         }
         function onInputRequested() { window.focusChatInput() }
-        function onImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
-        function onGitImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginGitImport()) }
+        function onImportRequested() { window.settingsTab=7;window.page="settings";window.runSettingsAction(page=>page.openPluginImport()) }
+        function onGitImportRequested() { window.settingsTab=7;window.page="settings";window.runSettingsAction(page=>page.openPluginGitImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
     Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }
@@ -2133,7 +2183,7 @@ ApplicationWindow {
             readonly property bool showing: window.page === "chat" && window.coworkEmpty
             readonly property bool wanted: showing || (coworkButton.hovered && !backend.cowork.active)
             property bool retained: false
-            active: backend.desktopSettings.coworkEnabled && (wanted || retained)
+            readonly property bool shouldLoad: backend.desktopSettings.coworkEnabled && (wanted || retained)
             asynchronous: !showing
             visible: showing
             onWantedChanged: if (wanted) retained = true
@@ -2142,21 +2192,27 @@ ApplicationWindow {
                 running: coworkHomeLoader.retained && !coworkHomeLoader.wanted
                 onTriggered: coworkHomeLoader.retained = false
             }
-            sourceComponent: CoworkOverview {
-                service: backend.cowork
-                onCreateRequested: typeId => window.createCoworker(typeId, "")
-                onEditTypeRequested: typeId => window.editCoworkType(typeId, "")
-                onOpenInstanceRequested: instanceId => {
-                    backend.cowork.openRole(instanceId)
-                    Qt.callLater(window.focusWorkArea)
-                }
-                onNewSessionRequested: instanceId => backend.cowork.requestTask(instanceId)
-                onCloneInstanceRequested: instanceId => window.manageCoworker(instanceId, "clone")
-                onDeleteInstanceRequested: (instanceId, name) => sidebarMenus.confirmDeleteInstance(instanceId, name)
-                onRenameInstanceRequested: (instanceId, name) => sidebarMenus.renameInstance(instanceId, name)
-                onChangeFolderRequested: instanceId => window.manageCoworker(instanceId, "folder")
+            function syncSource() {
+                if (shouldLoad) setSource(Qt.resolvedUrl("CoworkOverview.qml"), { service: backend.cowork })
+                else setSource("")
             }
+            onShouldLoadChanged: syncSource()
+            Component.onCompleted: syncSource()
             onLoaded: if (showing) Qt.callLater(window.focusWorkArea)
+        }
+        Connections {
+            target: coworkHomeLoader.item
+            function onCreateRequested(typeId) { window.createCoworker(typeId, "") }
+            function onEditTypeRequested(typeId) { window.editCoworkType(typeId, "") }
+            function onOpenInstanceRequested(instanceId) {
+                backend.cowork.openRole(instanceId)
+                Qt.callLater(window.focusWorkArea)
+            }
+            function onNewSessionRequested(instanceId) { backend.cowork.requestTask(instanceId) }
+            function onCloneInstanceRequested(instanceId) { window.manageCoworker(instanceId, "clone") }
+            function onDeleteInstanceRequested(instanceId, name) { sidebarMenus.confirmDeleteInstance(instanceId, name) }
+            function onRenameInstanceRequested(instanceId, name) { sidebarMenus.renameInstance(instanceId, name) }
+            function onChangeFolderRequested(instanceId) { window.manageCoworker(instanceId, "folder") }
         }
 
         Item {
@@ -2539,13 +2595,19 @@ ApplicationWindow {
             }
             visible: window.groupPageOpen
             active: visited
-            sourceComponent: SessionGroupPage {
-                active: window.groupPageOpen
-                onOpenAgent: id => window.selectSidebar({
+            source: active ? Qt.resolvedUrl("SessionGroupPage.qml") : ""
+            onLoaded: {
+                item.active = Qt.binding(() => window.groupPageOpen)
+            }
+        }
+        Connections {
+            target: workspaceGroupLoader.item
+            function onOpenAgent(id) {
+                window.selectSidebar({
                     kind: "session", id, title: backend.sessionGroup.memberRows.find(row => row.id === id)?.name || ""
                 })
-                onPreviewDocument: item => webPane.showDocument(item, "")
             }
+            function onPreviewDocument(item) { webPane.showDocument(item, "") }
         }
 
         WebPane {
@@ -2622,29 +2684,39 @@ ApplicationWindow {
             }
         }
 
-        // Settings are built after the first frame, in idle frame time. Opening
-        // them before that finishes completes the remaining work at once.
+        // Settings are compiled and built only after the first frame settles
+        // (Phase 2), avoiding synchronous compilation of SettingsPage and its
+        // tabs on cold post-update launch. Opening Settings earlier loads at once.
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
+            property var pendingAction: null
             anchors.top: parent.top; anchors.bottom: parent.bottom
+            visible: window.page === "settings"
             Component.onCompleted: width = mainArea.width
             Binding on width {
                 value: mainArea.width
                 when: window.page === "settings"
                 restoreMode: Binding.RestoreNone
             }
-            active: window.settingsPreload || window.page === "settings"
+            active: window.settingsPreload || window.settingsVisited || window.page === "settings"
             asynchronous: window.page !== "settings"
-            sourceComponent: Component {
-                SettingsPage {
-                    objectName: "settingsPage"
-                    visible: window.page === "settings"
-                    tab: window.settingsTab
-                    onTabSelected: value => window.settingsTab = value
-                    onBack: window.page = "chat"
+            source: active ? Qt.resolvedUrl("SettingsPage.qml") : ""
+            onLoaded: {
+                item.objectName = "settingsPage"
+                item.visible = Qt.binding(() => window.page === "settings")
+                item.tab = Qt.binding(() => window.settingsTab)
+                if (pendingAction) {
+                    const action = pendingAction
+                    pendingAction = null
+                    Qt.callLater(() => { if (settingsLoader.item) action(settingsLoader.item) })
                 }
             }
+        }
+        Connections {
+            target: settingsLoader.item
+            function onTabSelected(value) { window.settingsTab = value }
+            function onBack() { window.page = "chat" }
         }
     }
 
@@ -2696,11 +2768,13 @@ ApplicationWindow {
             y: welcomeOverlay.projectGuide ? header.height + 18
                : welcomeOverlay.guiding ? Math.max(header.height + 12, header.height + composer.y - height - 14)
                : (parent.height - height) / 2 - 12
-            sourceComponent: ProviderWelcome {
-                onFinished: focusChat => window.finishProviderWelcome(focusChat)
-                onProjectGuideStarted: window.sidebarCollapsed = false
-                onChatGuideStarted: Qt.callLater(composer.focusInput)
-            }
+            source: active ? Qt.resolvedUrl("ProviderWelcome.qml") : ""
+        }
+        Connections {
+            target: providerWelcome.item
+            function onFinished(focusChat) { window.finishProviderWelcome(focusChat) }
+            function onProjectGuideStarted() { window.sidebarCollapsed = false }
+            function onChatGuideStarted() { Qt.callLater(composer.focusInput) }
         }
     }
 

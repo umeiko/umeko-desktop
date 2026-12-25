@@ -211,7 +211,7 @@ class AppAbout(QObject):
         super().__init__(controller)
         self.controller = controller
         self._preview = None
-        self._info = project_info(controller.root)
+        self._info = None
         self._busy, self._release, self._checked_at = False, {}, ""
         self._download = {}
         self._download_running = False
@@ -258,7 +258,7 @@ class AppAbout(QObject):
 
     @Property(str, notify=nativeDiagnosticsChanged)
     def nativeDebugReport(self):
-        return native_diagnostics.debug_report(self._info, self.controller.root, probe=True)
+        return native_diagnostics.debug_report(self.info, self.controller.root, probe=True)
 
     @Slot()
     def refreshNativeDiagnostics(self):
@@ -271,7 +271,10 @@ class AppAbout(QObject):
         self.controller.toast.emit("已复制原生模块调试信息")
 
     @Property("QVariantMap", constant=True)
-    def info(self): return self._info
+    def info(self):
+        if self._info is None:
+            self._info = project_info(self.controller.root)
+        return self._info
 
     @Property(QObject, constant=True)
     def preview(self):
@@ -743,7 +746,7 @@ class AppAbout(QObject):
 
     @Slot()
     def copyInfo(self):
-        info = self._info
+        info = self.info
         lines = [
             info["name"] + " v" + info["version"], "作者：" + info["author"], info["projectUrl"],
             "构建平台：" + info["buildPlatform"], "构建类型：" + info["buildType"],

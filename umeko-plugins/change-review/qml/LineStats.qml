@@ -13,6 +13,7 @@ Row {
     ReviewLabel { text: "+" + stats.added; pixels: 11; color: stats.green; font.weight: Font.Medium }
     ReviewLabel { text: "−" + stats.removed; pixels: 11; color: stats.red; font.weight: Font.Medium }
     Row {
+        id: barRow
         visible: stats.showBar && stats.added + stats.removed > 0
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
@@ -23,7 +24,7 @@ Row {
             Rectangle {
                 required property int index
                 width: Umeko.Theme.icon(5); height: Umeko.Theme.icon(9); radius: 1.5
-                color: index < parent.positive ? stats.green : stats.red
+                color: index < barRow.positive ? stats.green : stats.red
                 opacity: 0.68
             }
         }

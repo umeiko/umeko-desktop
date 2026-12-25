@@ -5,6 +5,7 @@ import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import tls from 'node:tls';
 import {once} from 'node:events';
 import {createHash, randomUUID} from 'node:crypto';
@@ -1080,7 +1081,21 @@ if (import.meta.main) {
     else if (mode === 'prepare') await prepare(job,jobFile);
     else if (mode === 'install') await install(job,jobFile,{onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined});
     else if (mode === 'cleanup') await cleanup(job,jobFile);
-    else if (mode === 'cleanup-startup') await cleanupStartup(job);
+    else if (mode === 'cleanup-startup') {
+      try {os.setPriority(os.constants.priority.PRIORITY_LOW);} catch {}
+      const controller=new AbortController();
+      const abort=()=>controller.abort();
+      process.on('SIGTERM',abort);process.on('SIGINT',abort);
+      const input=chunk=>{if(chunk.toString().includes('abort'))abort();};
+      process.stdin.on('data',input);
+      if (typeof process.stdin.unref === 'function') process.stdin.unref();
+      try {await cleanupStartup(job,{signal:controller.signal});}
+      finally {
+        process.off('SIGTERM',abort);process.off('SIGINT',abort);
+        process.stdin.removeListener('data',input);
+        process.stdin.pause();
+      }
+    }
     else throw Error('未知更新操作');
     }
   } catch (error) {const detail=error.downloadState || {};status(error.code==='PAUSED'?'paused':'error',detail.message || error.message,detail.progress ?? -1,detail);process.exitCode=error.code==='PAUSED'?0:1;}

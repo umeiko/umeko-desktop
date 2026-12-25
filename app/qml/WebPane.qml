@@ -246,10 +246,12 @@ Rectangle {
         id: studySurface
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
         active: pane.opened && pane.mode === "study"
-        sourceComponent: StudyBuddyPane {
-            browserAllowed: pane.live
-            onAttachFileRequested: path => pane.studyAttachFile(path)
-        }
+        source: active ? "StudyBuddyPane.qml" : ""
+        onLoaded: item.browserAllowed = Qt.binding(function() { return pane.live })
+    }
+    Connections {
+        target: studySurface.item
+        function onAttachFileRequested(path) { pane.studyAttachFile(path) }
     }
     Loader {
         id: agentSurface; objectName: "subagentSurfaceLoader"

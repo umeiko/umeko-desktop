@@ -28,6 +28,7 @@ Popup {
     signal projectSessionRequested(var row)
 
     property string activeTab: "local"
+    onActiveTabChanged: if (activeTab === "remote" && backend.localCapabilities) backend.localCapabilities.ensureRefreshed()
     property bool allowRemote: false
     onAllowRemoteChanged: if (!allowRemote) {
         activeTab = "local"

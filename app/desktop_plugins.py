@@ -103,7 +103,12 @@ class DesktopPlugins(QObject):
         self._git_progress_lock=threading.Lock()
         self._git_progress_pending={}
         self._git_progress_queued=set()
-        self._cleanup_git_staging()
+        scheduler = getattr(backend, '_startup_scheduler', None)
+        self._defer_subprocess_autostart = scheduler is not None
+        if scheduler is not None:
+            scheduler.schedule(2, 'desktop_plugins_git_cleanup', self._cleanup_git_staging)
+        else:
+            self._cleanup_git_staging()
         # A tiny import may complete before begin_import returns its token.
         # Deliver after call_for has registered that token's pending request.
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
@@ -118,6 +123,16 @@ class DesktopPlugins(QObject):
             if enabled_watch and identifier in self.entries and not self.is_builtin(identifier):
                 self._hot_watcher.watch(identifier, self.path(identifier), self.entries[identifier])
         self.synchronize()
+        if scheduler is not None:
+            scheduler.schedule(1, 'desktop_plugin_workers', self._start_deferred_workers)
+
+    def _start_deferred_workers(self):
+        if self.closed:
+            return
+        self._defer_subprocess_autostart = False
+        for identifier, e in self.entries.items():
+            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+                self.start(identifier)
 
     def is_builtin(self, identifier):
         return identifier in getattr(self, '_builtin_ids', ()) or bool(self.entries.get(identifier, {}).get('builtin'))
@@ -1044,7 +1059,10 @@ class DesktopPlugins(QObject):
             self.changed.emit()
         for identifier in list(self.workers):self.send(identifier,{'id':uuid.uuid4().hex,'operation':'session','arguments':{'session':self.worker_session(identifier,value)}})
         for identifier,e in self.entries.items():
-            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):self.start(identifier)
+            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+                if self._defer_subprocess_autostart and not (identifier in ('desktop-pet', 'global-agents') and e.get('builtin')):
+                    continue
+                self.start(identifier)
     @Slot(str,bool)
     def setEnabled(self,identifier,value):
         if identifier not in self.entries:return
@@ -1222,7 +1240,10 @@ class DesktopPlugins(QObject):
                 if self._page==identifier:self._error='插件启动超时'
                 else:self._status=self.entries[identifier]['name']+'：插件启动超时'
                 self.stop(identifier);self.pageChanged.emit()
-        QTimer.singleShot(20000,self,timeout)
+        timeout_timer = QTimer(p)
+        timeout_timer.setSingleShot(True)
+        timeout_timer.timeout.connect(timeout)
+        timeout_timer.start(20000)
     def frame(self,request):return (json.dumps(request,ensure_ascii=True)+'\n').encode()
     def send(self,identifier,request):
         w=self.workers.get(identifier)
@@ -1653,9 +1674,29 @@ class DesktopPlugins(QObject):
         root = self._git_staging_root
         if _is_link_or_junction(root):
             return
+        active_tokens = set(self._git_jobs) | set(self._git_previews)
+        active_paths = set()
+        for job in self._git_jobs.values():
+            if job.get('root'):
+                active_paths.add(Path(job['root']).resolve())
+        for preview in self._git_previews.values():
+            for key in ('root', 'staging'):
+                if preview.get(key):
+                    active_paths.add(Path(preview[key]).resolve())
         try:
             root.mkdir(parents=True, exist_ok=True)
             for child in root.iterdir():
+                if child.name in active_tokens:
+                    continue
+                try:
+                    resolved = child.resolve()
+                except OSError:
+                    resolved = None
+                if resolved is not None and any(
+                    resolved == active or resolved in active.parents or active in resolved.parents
+                    for active in active_paths
+                ):
+                    continue
                 if child.is_dir() and not child.is_symlink():
                     cleanup_git_tree(child)
                 elif child.exists():

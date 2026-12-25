@@ -101,6 +101,15 @@ class SessionPreview(QObject):
         self.prefetch_timer.setSingleShot(True)
         self.prefetch_timer.timeout.connect(self._start_bg)
         self.completed.connect(self._completed)
+        scheduler = getattr(controller, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.schedule(2, 'transcript_worker_warmup', self._warmup_transcript_worker)
+        else:
+            self._warmup_transcript_worker()
+
+    def _warmup_transcript_worker(self):
+        if self.controller._closing:
+            return
         from .transcript_worker import shared_worker
         worker = shared_worker()
         if worker is not None:

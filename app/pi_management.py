@@ -84,6 +84,7 @@ class PiManagement(QObject):
         self._extension_details = {}
         self._global_target = None
         self._extensions_context = None
+        self._job_release_pending = False
         backups = controller.store.directory / "pi-backups"
         if backups.is_dir():
             saved = sorted(p for p in backups.iterdir() if p.is_dir() and (p / "restore.json").is_file())
@@ -106,9 +107,9 @@ class PiManagement(QObject):
     @Slot(str)
     def loadExtensionDetails(self, extension_id):
         if self._busy: return
-        context = self._context()
+        _, cwd, agent_dir, agent = self._context()
         self._extension_details = {"id":extension_id, "busy":True}
-        self._start("details", "正在读取扩展说明…", lambda: resource_command(*context,action="details",id=extension_id),
+        self._start("details", "正在读取扩展说明…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="details", id=extension_id),
                     catalog=('extension-details', {'extensionId': extension_id}))
 
     @Slot(str, str)
@@ -121,8 +122,8 @@ class PiManagement(QObject):
         record = self.controller._view
         if mode == "global":
             self._global_target = (record, row["path"])
-            context = self._context()
-            self._start("enable-global", "正在保存扩展配置…", lambda: resource_command(*context,action="enable-global",id=extension_id))
+            _, cwd, agent_dir, agent = self._context()
+            self._start("enable-global", "正在保存扩展配置…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="enable-global", id=extension_id))
             return
         record.extension_modes[row["path"]] = mode
         self._save_modes(record)
@@ -293,9 +294,9 @@ class PiManagement(QObject):
     @Slot(str)
     def checkExtensionUpdate(self, extension_id):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
+        _, cwd, agent_dir, agent = self._context()
         self._extension_update = {"id": extension_id, "status": "checking", "message": "正在检查扩展更新…"}
-        self._start("extension-check", "正在检查扩展更新…", lambda: resource_command(*context, action="check-update", id=extension_id))
+        self._start("extension-check", "正在检查扩展更新…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="check-update", id=extension_id))
 
     @Slot(str, result=bool)
     def saveNpmConfig(self, raw):
@@ -333,6 +334,7 @@ class PiManagement(QObject):
     def _start(self, name, status, work, catalog=None):
         if self._busy or self.controller.kernelBusy: return
         self._job_context = self._resource_key()
+        self._job_release_pending = getattr(self.controller, '_pending_kernel_candidate', None) is not None
         self._busy, self._status = True, status
         self.changed.emit()
         if catalog:
@@ -340,7 +342,12 @@ class PiManagement(QObject):
             if self.controller._pool.query_catalog(self.controller._view, kind,
                     lambda result: self._finished('pi-admin:' + name, result), **arguments):
                 return
-        self.controller._job("pi-admin:" + name, work)
+        def guarded():
+            wait_kernel = getattr(self.controller, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            return work()
+        self.controller._job("pi-admin:" + name, guarded)
 
     def _resource_key(self):
         c = self.controller
@@ -348,8 +355,8 @@ class PiManagement(QObject):
 
     def _scan(self, apply=False):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
-        self._start("reload" if apply else "scan", "正在读取 Pi 扩展…", lambda: resource_command(*context, action="scan"),
+        _, cwd, agent_dir, agent = self._context()
+        self._start("reload" if apply else "scan", "正在读取 Pi 扩展…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="scan"),
                     catalog=('extensions', {}) if not apply else None)
 
     @Slot()
@@ -363,8 +370,8 @@ class PiManagement(QObject):
     @Slot(str, bool)
     def setExtensionEnabled(self, extension_id, enabled):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
-        self._start("toggle", "正在保存扩展配置…", lambda: resource_command(*context, action="toggle", id=extension_id, enabled=enabled))
+        _, cwd, agent_dir, agent = self._context()
+        self._start("toggle", "正在保存扩展配置…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="toggle", id=extension_id, enabled=enabled))
 
     @Slot(str)
     def uninstallPackage(self, extension_id):
@@ -374,15 +381,15 @@ class PiManagement(QObject):
         row = next((item for item in self._extensions if item.get('id') == extension_id), None)
         if not row or row.get('source') in ('', 'builtin', 'local', None):
             raise ValueError('Only a registered third-party package can be removed')
-        context = self._context()
-        release, cwd, agent_dir, agent = context
+        _, cwd, agent_dir, agent = self._context()
         if agent.get('safeMode'): raise ValueError('Leave recovery mode before removing a package')
         source, local = row['source'], row.get('scope') == 'project'
         if not Path(source).is_absolute() and not re.match(r'^(npm:|git:|https?:|ssh:|git@)', source):
             source = os.path.abspath((cwd / '.pi' if local else agent_dir) / source)
         def uninstall():
+            release = self.controller._release
             remove_package(release, cwd, agent_dir, source, local, npm_config=agent)
-            return resource_command(*context, action='scan')
+            return resource_command(release, cwd, agent_dir, agent, action='scan')
         self._start('remove', '正在卸载 Pi 扩展包…', uninstall)
 
     @Slot()
@@ -419,16 +426,17 @@ class PiManagement(QObject):
             self._install_state, self._install_message = "failed", str(exc)
             self.changed.emit()
             return
-        release, cwd, agent_dir, agent = context
+        _, cwd, agent_dir, agent = context
         target = "项目 " + str(cwd) if local else "全局 " + str(agent_dir)
         self._install_cancel=threading.Event()
         cancel=self._install_cancel
         def install():
+            release = self.controller._release
             install_package(release, cwd, agent_dir, source, local, npm_config=agent,
                 progress=self.installProgress.emit,cancelled=cancel.is_set)
             # Installation has succeeded even if a separate damaged config prevents scanning.
             try:
-                rows = resource_command(*context, action="scan")
+                rows = resource_command(release, cwd, agent_dir, agent, action="scan")
                 warning = ""
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 rows, warning = [], "\n列表读取失败：" + str(exc)[:250]
@@ -562,7 +570,8 @@ class PiManagement(QObject):
         def run_local(staged):
             from .windows_job import run_managed
             flag = {'mcp-check': '--mcp-check-add', 'mcp-add': '--mcp-commit-add', 'mcp-remove': '--mcp-remove'}[action]
-            command = [node_executable(), str(context['release'] / 'bridge.mjs'), flag]
+            active_release = self.controller._release
+            command = [node_executable(), str(active_release / 'bridge.mjs'), flag]
             if cancelled:
                 command.append('--mcp-cancel-stdin')
             options = dict(text=True, encoding='utf-8', env=npm_environment(context['agent']), creationflags=CREATE_NO_WINDOW)
@@ -722,9 +731,10 @@ class PiManagement(QObject):
     @Slot()
     def openTerminal(self):
         if self._busy or self.controller.kernelBusy: return
-        release, cwd, agent_dir, agent = self._context()
+        _, cwd, agent_dir, agent = self._context()
         directory, root = self.controller.store.directory, self.controller.root
         def prepare():
+            release = self.controller._release
             try:
                 resource_command(release, cwd, agent_dir, agent, action="scan")
             except RuntimeError:
@@ -758,6 +768,9 @@ class PiManagement(QObject):
     @Slot()
     def restoreFactory(self):
         c = self.controller
+        if getattr(c, '_pending_kernel_candidate', None) is not None:
+            c._begin_startup_kernel_verification()
+            return c.toast.emit("请等待当前任务结束")
         if self._busy or c.kernelBusy: return
         if any(record.busy for record in c._pool.records.values()):
             return c.toast.emit("请等待所有任务结束后恢复 Pi 内核")
@@ -814,6 +827,11 @@ class PiManagement(QObject):
     def _apply_finished(self, name, result):
         action, c = name.split(":", 1)[1], self.controller
         self._busy = False
+        release_pending, self._job_release_pending = self._job_release_pending, False
+        if release_pending and self._job_context is not None:
+            current_key = self._resource_key()
+            if self._job_context[0] == current_key[0] and self._job_context[2] == current_key[2]:
+                self._job_context = current_key
         if action == "details":
             self._extension_details = ({**result["value"], "busy":False} if result["ok"] else {**self._extension_details,"busy":False,"error":str(result["value"])}) if self._job_context == self._resource_key() else {}
             self._status = self._extension_details.get("error", "")
