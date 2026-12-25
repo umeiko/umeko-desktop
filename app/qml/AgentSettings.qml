@@ -60,7 +60,7 @@ Column {
                         objectName: "toolPermission_" + modelData.mode
                         text: modelData.label
                         font.family:Theme.fontFamily;font.pixelSize:Theme.font(12,true)
-                        checked: backend.config.agent.toolPermissionMode === modelData.mode
+                        checked: UiSettings.agent.toolPermissionMode === modelData.mode
                         Accessible.role: Accessible.RadioButton
                         Accessible.checked: checked
                         onClicked: backend.setToolPermissionMode(modelData.mode)
@@ -70,7 +70,7 @@ Column {
             }
             Text { font.family: Theme.fontFamily;
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: backend.config.agent.toolPermissionMode === "ask"
+                text: UiSettings.agent.toolPermissionMode === "ask"
                     ? I18n.t("每次执行命令、编辑或写入文件前询问；读取和搜索直接执行。切换立即保存并生效。")
                     : I18n.t("工具自动执行，仅七类高风险操作需要确认。切换立即保存并生效。")
                 color: Theme.muted; font.pixelSize: Theme.font(11, visible)
@@ -78,7 +78,7 @@ Column {
             Switch {
                 objectName: "automaticWorktreesSwitch"
                 text: I18n.t("为智能体自动创建 Git 工作树")
-                checked: backend.config.agent.automaticWorktrees === true
+                checked: UiSettings.agent.automaticWorktrees === true
                 onToggled: backend.setAutomaticWorktrees(checked)
             }
             RowLayout {
@@ -195,7 +195,7 @@ Column {
                 Text { font.family: Theme.fontFamily; text: I18n.t("自动压缩上下文"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 HelpButton { help: I18n.t("由 Pi 原生设置决定压缩时机和上下文保留。也可点击输入框底部的上下文用量圆环手动压缩，使用当前配置的供应商。") }
                 Item { Layout.fillWidth: true }
-                Toggle { id: compaction; objectName: "piAutoCompaction"; checked: backend.config.agent.autoCompaction }
+                Toggle { id: compaction; objectName: "piAutoCompaction"; checked: UiSettings.agent.autoCompaction }
             }
         }
     }
@@ -209,11 +209,11 @@ Column {
                 HelpButton { help: I18n.t("设置附加到 Pi 原生系统提示词，不替换其编码能力和工具说明。回答上限为每次模型请求的最大 token 数。保存后重新加载生效。") }
                 Item { Layout.fillWidth: true }
                 Text { font.family: Theme.fontFamily; text: I18n.t("回答上限"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: tokens; Layout.preferredWidth: 100; text: backend.config.agent.maxTokens; validator: IntValidator { bottom:256; top:32768 } }
+                InputField { id: tokens; Layout.preferredWidth: 100; text: UiSettings.agent.maxTokens; validator: IntValidator { bottom:256; top:32768 } }
             }
             InlineScrollView {
                 objectName: "agentInstructionsScroll"; Layout.fillWidth: true; Layout.preferredHeight: 120; clip: true
-                TextArea { font.family: Theme.fontFamily; id: instructions; objectName: "agentInstructions"; text: backend.config.agent.instructions; placeholderText: I18n.t("自定义指令"); color: Theme.ink; placeholderTextColor: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: TextArea.Wrap; padding: 13; selectByMouse: true
+                TextArea { font.family: Theme.fontFamily; id: instructions; objectName: "agentInstructions"; text: UiSettings.agent.instructions; placeholderText: I18n.t("自定义指令"); color: Theme.ink; placeholderTextColor: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: TextArea.Wrap; padding: 13; selectByMouse: true
                     background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
                 }
             }
@@ -234,7 +234,7 @@ Column {
                 ActionButton { text: I18n.t("打开目录"); glyph: "folder"; onClicked: backend.openPiFolder("") }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Pi 配置目录"); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-            InputField { id: agentDir; objectName: "piAgentDir"; Layout.fillWidth: true; text: backend.config.agent.agentDir; placeholderText: I18n.t("默认 ~/.pi/agent") }
+            InputField { id: agentDir; objectName: "piAgentDir"; Layout.fillWidth: true; text: UiSettings.agent.agentDir; placeholderText: I18n.t("默认 ~/.pi/agent") }
             Repeater {
                 model: [{kind:"skills",label:"Skills",items:root.resources.skills || []}]
                 ColumnLayout {
@@ -259,9 +259,9 @@ Column {
                 }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("额外 Skills 路径"); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-            InputField { id: skillPaths; Layout.fillWidth: true; text: backend.config.agent.skillPaths.join(";"); placeholderText: I18n.t("多个路径用分号分隔") }
+            InputField { id: skillPaths; Layout.fillWidth: true; text: UiSettings.agent.skillPaths.join(";"); placeholderText: I18n.t("多个路径用分号分隔") }
             Text { font.family: Theme.fontFamily; text: I18n.t("额外扩展路径"); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-            InputField { id: extensionPaths; Layout.fillWidth: true; text: backend.config.agent.extensionPaths.join(";"); placeholderText: I18n.t("多个路径用分号分隔") }
+            InputField { id: extensionPaths; Layout.fillWidth: true; text: UiSettings.agent.extensionPaths.join(";"); placeholderText: I18n.t("多个路径用分号分隔") }
             Repeater {
                 model: root.resources.diagnostics || []
                 Text { font.family: Theme.fontFamily; required property var modelData; Layout.fillWidth: true; text: modelData.message || ""; color: Theme.danger; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }

@@ -8,7 +8,7 @@ SectionCard {
     id: root
     objectName: "pluginSessionModels"
     readonly property var profiles: backend.pluginSessionProfiles
-    readonly property var choices: backend.pluginSessionModels
+    readonly property var choices: visible ? backend.pluginSessionModels : []
     readonly property real nameColumnWidth: Theme.control(160)
     readonly property real effortColumnWidth: Theme.control(144)
     visible: profiles.length > 0

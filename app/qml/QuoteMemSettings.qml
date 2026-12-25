@@ -14,6 +14,7 @@ Column {
     readonly property var status: memory.state
     readonly property var saved: memory.settings
     readonly property var assets: backend.localCapabilities
+    readonly property var update: assets.quoteMemUpdate
     readonly property bool supported: ["windows-x64", "macos-arm64"].includes(assets.platform)
     readonly property bool missing: !status.service || (useHaidass && !status.embedding)
     readonly property var requiredAssets: assets.rows.filter(row => row.capability === "quotemem"
@@ -68,6 +69,14 @@ Column {
             text: !root.assets.platform ? I18n.t("正在检查…") : parent.installed ? I18n.t("已安装") : I18n.t("未安装")
             color: parent.installed ? Theme.accent : Theme.muted
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+        }
+        ActionButton {
+            objectName: "quoteMemCheckUpdate-" + parent.capability
+            visible: parent.capability === "quotemem" && root.supported
+            enabled: !root.assets.busy
+            text: I18n.t(root.update.checking ? "检查中…" : "检查更新")
+            glyph: "refresh"
+            onClicked: root.assets.checkQuoteMemUpdate()
         }
         ActionButton {
             objectName: "manage-" + parent.capability
@@ -392,15 +401,75 @@ Column {
                 }
             }
             DownloadRow {
-                title: "QuoteMem 0.6.2"
+                title: "QuoteMem" + (root.update.version ? " " + root.update.version : "")
                 capability: "quotemem"
                 installed: root.status.service
+            }
+            RowLayout {
+                visible: root.supported
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Title { text: I18n.t("自动更新 QuoteMem") }
+                    Caption {
+                        text: root.update.enabled
+                              ? I18n.t("启动后及每隔 24 小时检查官方发布。自动安装同系列稳定补丁，空闲时切换。")
+                              : I18n.t("仅在点击时检查更新")
+                    }
+                }
+                Toggle {
+                    objectName: "quoteMemAutoUpdate"
+                    Accessible.name: I18n.t("自动更新 QuoteMem")
+                    enabled: !root.update.updating
+                    checked: root.update.enabled
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.update.enabled)
+                        root.assets.setQuoteMemAutoUpdate(value)
+                    }
+                }
+            }
+            RowLayout {
+                visible: root.supported && !!(root.update.latest || root.update.available || root.update.error
+                                             || root.update.updating || root.status.updatePending)
+                Layout.fillWidth: true
+                Caption {
+                    objectName: "quoteMemUpdateStatus"
+                    color: root.update.error ? Theme.danger : Theme.muted
+                    text: {
+                        if (root.update.updating) return I18n.t("正在下载并校验 QuoteMem…")
+                        if (root.status.updatePending) return I18n.t("新版已安装，当前任务结束后自动切换。")
+                        if (root.update.error) return I18n.t(root.update.error)
+                        if (root.update.manual) return I18n.t("新版本 %1 可能需要迁移记忆库，请先查看发布说明。").arg(root.update.available)
+                        if (root.update.available) return I18n.t("可更新至 %1").arg(root.update.available)
+                        if (root.update.latest) return I18n.t("官方最新稳定版 %1").arg(root.update.latest)
+                        return ""
+                    }
+                }
+                ActionButton {
+                    visible: root.update.manual
+                    text: I18n.t("发布说明")
+                    onClicked: backend.openConversationUrl("https://github.com/QuoteMem/QuoteMem/releases/tag/v" + root.update.available)
+                }
+                ActionButton {
+                    objectName: "quoteMemInstallUpdate"
+                    visible: !!root.update.available && !root.update.updating
+                    enabled: !root.assets.busy
+                    text: I18n.t("下载更新")
+                    onClicked: root.assets.perform("update", "quotemem-service", "")
+                }
             }
             DownloadRow {
                 visible: root.useHaidass
                 title: "Haidass · Qwen3-Embedding-0.6B INT8"
                 capability: "quotemem-embedding"
                 installed: root.status.embedding
+            }
+            Caption {
+                visible: root.update.cleanupDeferred && root.status.service
+                text: I18n.t("部分旧版文件暂时无法清理。服务下次就绪后会重试，已修改的文件会保留。")
             }
             Caption {
                 visible: root.failed && !root.downloading && root.missing

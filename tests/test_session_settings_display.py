@@ -256,6 +256,51 @@ ApplicationWindow {
         self.assert_display(new_project, 'auto')
         self.assertEqual(self.window.property('searchContext'), global_context)
 
+    def test_project_drafts_switch_without_refreshing_the_provider_catalog(self):
+        c = self.controller
+        paths = [self.directory / name for name in ('alpha', 'beta', 'new')]
+        for path in paths:
+            path.mkdir()
+        first, second = [c._ensure_project(str(path)) for path in paths[:2]]
+        self.assertTrue(c.openProject(first['id']))
+        draft = c._view
+        changed, workspace = QSignalSpy(c.changed), QSignalSpy(c.workspaceChanged)
+        with patch.object(c, '_public_provider_settings', wraps=c._public_provider_settings) as project:
+            self.assertTrue(c.openProject(second['id']))
+            self.assertEqual(c.workspaceName, 'beta')
+            self.assertTrue(c.setWorkspace(str(paths[0])))
+            self.assertIs(c._view, draft)
+            self.assertEqual(c.workspacePath, str(paths[0]))
+            self.assertTrue(c.openProject(second['id'], True))
+            self.application.processEvents()
+            self.assertEqual(changed.count(), 0)
+            self.assertEqual(workspace.count(), 3)
+            project.assert_not_called()
+        self.assertTrue(c.setWorkspace(str(paths[2])))
+        self.assertEqual(changed.count(), 1)
+        self.assertEqual(c.workspaceName, 'new')
+
+    def test_lightweight_settings_and_picker_leave_probe_details_in_the_editor(self):
+        c = self.controller
+        provider = c.store.data['providers'][0]
+        model = provider['models'][0]
+        model['reasoningDetection'] = {'state': 'known', 'evidence': ['large fixture']}
+        provider['models'].append(dict(model, alias='hidden-fixture', hidden=True))
+        self.assertNotIn('providers', c.interfaceSettings)
+        self.assertNotIn('keys', c.interfaceSettings['server'])
+        self.assertEqual(c.modelPickerProviders[0]['models'],
+                         [{'alias': model['alias'], 'upstream': model['upstream']}])
+        self.assertNotIn('key', c.modelPickerProviders[0])
+        self.assertEqual(c.modelReasoningSettings(provider['id'], model['alias'])['reasoningDetection']['evidence'],
+                         ['large fixture'])
+        self.assertEqual(c.pluginSessionModels[0]['reasoningLevels'], model['reasoningLevels'])
+        self.assertNotIn('hidden-fixture', [row['model'] for row in c.pluginSessionModels])
+        refreshed = QSignalSpy(c.reasoningDetectionChanged)
+        c._publish_stream()
+        self.assertEqual(refreshed.count(), 0)
+        c.chatChanged.emit()
+        self.assertGreater(refreshed.count(), 0)
+
     def test_model_switch_between_existing_projects_refreshes_global_settings(self):
         c = self.controller
         first = self.session('model-first', 'project-alpha')

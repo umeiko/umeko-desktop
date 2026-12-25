@@ -86,7 +86,7 @@ for(const mode of ['auto','ask'])test(`${mode}: one approval shows video provide
   assert.equal(summary.provider,'Actual video provider');assert.equal(summary.model,'actual-video-model');
   assert.deepEqual(summary.paths,[join(f.cwd,'plum.mp4')]);
   assert.equal(await readFile(summary.paths[0],'utf8'),'fixture mp4 bytes');
-  assert.equal(chatboxItems('video_gen',output)[0].kind,'file');
+  assert.equal(chatboxItems('video_gen',output)[0].kind,'video');
   assert.equal(JSON.stringify(output).includes(video.data),false,'no media bytes in model-visible content/details');
 });
 
@@ -113,7 +113,7 @@ test('MP4 collision saves a new file and nested/history delivery contains only l
   const f=await fixture(t);await writeFile(join(f.cwd,'movie.mp4'),'existing user file');
   const output=await f.run({prompt:'A tree',output_filename:'movie.mp4'},{id:'parent/nested-video'});
   const items=chatboxItems('video_gen',output);
-  assert.equal(items[0].path,join(f.cwd,'movie-2.mp4'));assert.equal(items[0].kind,'file');
+  assert.equal(items[0].path,join(f.cwd,'movie-2.mp4'));assert.equal(items[0].kind,'video');
   assert.equal(await readFile(join(f.cwd,'movie.mp4'),'utf8'),'existing user file');
   assert.equal(await readFile(items[0].path,'utf8'),'fixture mp4 bytes');
   const restored=JSON.parse(JSON.stringify(output));

@@ -238,7 +238,7 @@ Item {
                     visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
-                    readonly property string fullText: (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
+                    readonly property string fullText: (UiSettings.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
@@ -256,8 +256,8 @@ Item {
                             y = requestedPosition.y
                             Qt.callLater(fitToWindow)
                         }
-                        ContextAction { text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
-                        ContextAction { text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
+                        ContextAction { text: I18n.t("自动"); glyph: UiSettings.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
+                        ContextAction { text: I18n.t("询问"); glyph: UiSettings.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
                         MenuSeparator { visible: backend.dangerousAllowed; height: visible ? implicitHeight : 0 }
                         ContextAction {
                             objectName: "revokeDangerousApproval"

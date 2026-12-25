@@ -69,8 +69,8 @@ def download(manager, root, plan, online, report):
     report({key: {'state': 'queued', 'total': item['bytes'], 'bytes': 0} for key, item in plan.items()})
     for key, item in plan.items():
         row = manager.prepare(key, root, publish=False, report=report, pins=selected)['assets'][0]
-        if item['providerId']:
-            # A cached ZIP may have changed since its original download.
+        if item['providerId'] or key == 'quotemem-service':
+            # Recheck cached packages before activating them, including the service runtime.
             row = manager._request(root, 'verify', updates=selected, id=key)
         if row['version'] != item['version'] or row['state'] != 'installed':
             raise ValueError('本地能力版本已变化，请重新检查更新')

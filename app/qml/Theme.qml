@@ -4,7 +4,7 @@ import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property bool lineIcons: backend.iconStyle === "line"
-    readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
+    readonly property string fontFamily: UiSettings.fontFamily || Qt.application.font.family
     readonly property string monoFont: {
         const available = Qt.fontFamilies()
         for (const name of ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"]) {
@@ -22,7 +22,7 @@ QtObject {
     function icon(size) { return Math.max(1, Math.round(size * fontScale)) }
     function control(size) { return Math.round(size * Math.max(1, fontScale)) }
     readonly property var style: backend.themeStyle
-    readonly property string base: style.base || backend.config.theme
+    readonly property string base: style.base || UiSettings.theme
     readonly property bool dark: base === "dark"
     readonly property bool yanami: base === "yanami"
     readonly property string defaultWallpaper: base === "lemon-yellow" ? String(Qt.resolvedUrl("wallpapers/lemon-yellow.png")) : ""

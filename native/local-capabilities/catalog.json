@@ -4,7 +4,7 @@
     {
       "id": "quotemem-service",
       "capability": "quotemem",
-      "version": "0.6.2",
+      "version": "0.6.5",
       "kind": "engines",
       "names": [
         "QuoteMem 本地服务",
@@ -12,9 +12,9 @@
       ],
       "variants": {
         "windows-x64": {
-          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-windows-x64.zip",
-          "sha256": "06bf644e060e9a1d4f6aace4fd922b046db9030088341df8bf91cb4d5a6609c0",
-          "bytes": 128112537,
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-windows-x64.zip",
+          "sha256": "f8d7e5ef8520bc6c430c02da66d51a39cec6b3ad6839366c9e61db8d9cb4d5f0",
+          "bytes": 128233083,
           "format": "zip",
           "paths": {
             "engine": "python/python.exe",
@@ -26,9 +26,9 @@
           ]
         },
         "macos-arm64": {
-          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-macos-arm64.dmg",
-          "sha256": "9cd28d105d5f61731cf18cf29dd7041d92e1016d05c58d6683427bcf08647cf6",
-          "bytes": 165269848,
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-macos-arm64.dmg",
+          "sha256": "2274238bb093f258f7c3e12869e2ac7f57953394a36af90c7fab17d06ed7f71e",
+          "bytes": 166708831,
           "format": "quotemem-dmg",
           "paths": {
             "engine": "python/bin/python3",
@@ -1726,6 +1726,45 @@
           "paths": {
             "package": "haidass-qwen3-tts-macos-arm64.zip"
           }
+        }
+      }
+    },
+    {
+      "id": "quotemem-service",
+      "capability": "quotemem",
+      "version": "0.6.2",
+      "kind": "engines",
+      "names": [
+        "QuoteMem 本地服务",
+        "QuoteMem service"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-windows-x64.zip",
+          "sha256": "06bf644e060e9a1d4f6aace4fd922b046db9030088341df8bf91cb4d5a6609c0",
+          "bytes": 128112537,
+          "format": "zip",
+          "paths": {
+            "engine": "python/python.exe",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "prefix": "QuoteMem",
+          "executable": [
+            "engine"
+          ]
+        },
+        "macos-arm64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-macos-arm64.dmg",
+          "sha256": "9cd28d105d5f61731cf18cf29dd7041d92e1016d05c58d6683427bcf08647cf6",
+          "bytes": 165269848,
+          "format": "quotemem-dmg",
+          "paths": {
+            "engine": "python/bin/python3",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "executable": [
+            "engine"
+          ]
         }
       }
     }

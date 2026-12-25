@@ -183,15 +183,19 @@ class SessionTests(unittest.TestCase):
         second = c._view
         self.wait_for(lambda: self.started['B'].is_set(), timeout=20000)
         second_start = second.prompt_started
-        first.prompt_started = time.monotonic() - 181
-        self.gates['A'].set()
-        self.wait_for(lambda: not first.busy)
-        self.assertEqual(events, [(first.id, first.title, True, True)])
-        self.assertIsNone(first.prompt_started)
-        self.assertEqual(second.prompt_started, second_start)
-        second.prompt_started = time.monotonic() - 179
-        self.gates['B'].set()
-        self.wait_for(lambda: not second.busy)
+        # Only freeze the controller's elapsed time. The real Pi round trip
+        # after releasing a gate can take longer than the one-second margin.
+        with patch("app.controller_runtime.time", wraps=time) as clock:
+            now = clock.monotonic.return_value = time.monotonic()
+            first.prompt_started = now - 181
+            self.gates['A'].set()
+            self.wait_for(lambda: not first.busy)
+            self.assertEqual(events, [(first.id, first.title, True, True)])
+            self.assertIsNone(first.prompt_started)
+            self.assertEqual(second.prompt_started, second_start)
+            second.prompt_started = now - 179
+            self.gates['B'].set()
+            self.wait_for(lambda: not second.busy)
         self.assertEqual(events[-1], (second.id, second.title, True, False))
         self.assertIsNone(second.prompt_started)
         c._handle_pi_event(first, {'type': 'done'})

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from . import local_capability_updates as updates
+from .quotemem_updates import CHECK_FAILED, SERVICE, QuoteMemUpdates
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
@@ -202,7 +203,7 @@ def _library_settings(profile):
         disabled = settings.get('disabledStartup', [])
         return (local_path(selected) if selected else profile.resolve() / 'local-capabilities',
                 {key for key in (disabled if isinstance(disabled, list) else ())
-                 if isinstance(key, str) and (key in STARTUP_SPEECH or key.startswith(REMOTE_ENGINE_PREFIX))})
+                 if isinstance(key, str) and (key == SERVICE or key in STARTUP_SPEECH or key.startswith(REMOTE_ENGINE_PREFIX))})
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.resolve() / 'local-capabilities', set()
 
@@ -246,6 +247,7 @@ class LocalCapabilities(QObject):
         self._finish_data = lambda: None
         self._startup_timer = QTimer(self, singleShot=True)
         self._startup_timer.timeout.connect(self._advance_startup_assets)
+        self._quote_updates = QuoteMemUpdates(self)
         self._download_active = ''
         self._download_queue = {}
         self._queued_removals = {}
@@ -381,6 +383,8 @@ class LocalCapabilities(QObject):
         row = self._rows.get(identifier, {})
         if version is not None and version != row.get('version'):
             return row.get('previousPaths', {}).get(version, {})
+        if identifier == SERVICE and version is None and row.get('state') not in READY:
+            return row.get('previousPaths', {}).get(self._quote_updates.installed, {})
         return row.get('paths', {}) if row.get('state') in READY else {}
 
     def remote_engine_paths(self):
@@ -414,15 +418,48 @@ class LocalCapabilities(QObject):
     def updatesChecked(self):
         return self._checked
 
+    @Property('QVariantMap', notify=changed)
+    def quoteMemUpdate(self):
+        return self._quote_updates.state()
+
+    @Slot(bool)
+    def setQuoteMemAutoUpdate(self, enabled):
+        try:
+            self._set_startup_asset(SERVICE, enabled)
+            self._quote_updates.schedule()
+        except OSError as exc:
+            self.b.toast.emit(str(exc))
+        self.changed.emit()
+
+    @Slot()
+    def checkQuoteMemUpdate(self):
+        self._quote_updates.check()
+
+    def quote_mem_ready(self, paths, stop):
+        self._quote_updates.service_ready(paths, stop)
+
     @Slot()
     def checkUpdates(self):
         if self.busy or self.b._closing:
             return
         self._checked = False
+        include_memory = bool(self._quote_updates.installed)
 
         def check(root):
-            proxy = system_proxy('https://raw.githubusercontent.com/')
-            return self._request(root, 'check-updates', systemProxy=proxy, timeout=32)
+            try:
+                proxy = system_proxy('https://raw.githubusercontent.com/')
+                result = self._request(root, 'check-updates', systemProxy=proxy, timeout=32)
+            except (OSError, RuntimeError, ValueError) as exc:
+                if not include_memory:
+                    raise
+                result = {'message': str(exc)}
+            if include_memory:
+                try:
+                    result['quoteRelease'] = self._quote_updates.fetch(root)
+                except (OSError, RuntimeError, ValueError):
+                    result['quoteError'] = CHECK_FAILED
+                    result['message'] = result.get('message') or CHECK_FAILED
+            return result
 
         self._start('', check, operation='checkUpdates')
 
@@ -617,6 +654,7 @@ class LocalCapabilities(QObject):
         if self._startup_enabled:
             return
         self._startup_enabled = True
+        self._quote_updates.schedule()
         self._startup_speech = [key for key in STARTUP_SPEECH if key not in self._disabled_startup]
         if self.b.store.data.get('desktop', {}).get('remoteWorkspaceEnabled', True):
             self._remote_attempted = set()
@@ -728,14 +766,15 @@ class LocalCapabilities(QObject):
         if not self._pending and not self.b._closing:
             self._start('', lambda root: None, operation='refresh')
 
-    def enqueue(self, operation, identifier, path=''):
+    def enqueue(self, operation, identifier, path='', *, automatic=False):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         if operation == 'update':
             # A row action targets one asset, but still needs its owning account
             # for activity checks, pausing, and activation of the verified ZIP.
             capability = self._rows.get(identifier, {}).get('capability', identifier)
-            plan = self.availableUpdates.get(capability, {})
+            plan = (self._quote_updates.plan() if capability == 'quotemem'
+                    else self.availableUpdates.get(capability, {}))
             if identifier != capability:
                 plan = {identifier: plan[identifier]} if identifier in plan else {}
             if not plan:
@@ -747,7 +786,7 @@ class LocalCapabilities(QObject):
             for key in (capability, *plan):
                 self._download_failed.pop(key, None)
             return self._start(identifier, lambda root, report: updates.download(
-                self, root, plan, self._online, report), operation=operation,
+                self, root, plan, self._online, report), operation=operation, automatic=automatic,
                 pause=(account,) if account else ())
         if operation in ('installProvider', 'uninstallProvider', 'deploy'):
             weight = self._rows.get(identifier, {}) if operation == 'deploy' else {}
@@ -867,7 +906,7 @@ class LocalCapabilities(QObject):
             self._startup_speech.remove(capability)
 
     def _set_startup_asset(self, capability, enabled):
-        if capability not in STARTUP_SPEECH and not capability.startswith(REMOTE_ENGINE_PREFIX):
+        if capability != SERVICE and capability not in STARTUP_SPEECH and not capability.startswith(REMOTE_ENGINE_PREFIX):
             return
         if enabled == (capability not in self._disabled_startup):
             return
@@ -1112,6 +1151,10 @@ class LocalCapabilities(QObject):
                 if 'updates' in value:
                     self._online = value.pop('updates')
                     self._checked = True
+                if release := value.pop('quoteRelease', None):
+                    self._quote_updates.receive(release)
+                if error := value.pop('quoteError', ''):
+                    self._quote_updates.error = error
                 if plan := value.pop('updated', None):
                     self._activate_update(snapshot, plan, value.pop('pins'))
                 self._apply_catalog(snapshot, value.get('selectedRoot'))
@@ -1242,6 +1285,7 @@ class LocalCapabilities(QObject):
     def _finish_operation(self, name, result):
         self._resume_accounts()
         active = self.activeAsset
+        operation = self.activeOperation
         automatic = self._pending_automatic
         self._pending = None
         self._pending_automatic = False
@@ -1261,10 +1305,15 @@ class LocalCapabilities(QObject):
             self._download_active = ''
             self._download_progress.clear()
             self.downloadsChanged.emit()
-        elif automatic:
+        elif automatic and active:
             if self._error:
                 self._download_failed[active] = self._error
             self.downloadsChanged.emit()
+        self._quote_updates.finished(operation, active, automatic, self._error)
+        if operation == 'cleanupQuoteMem':
+            self._quote_updates.cleanup_finished(value, self._error)
+        if automatic and operation in ('checkQuoteMem', 'cleanupQuoteMem'):
+            self._error = ''
         if active and self._error and not automatic:
             self.b.toast.emit(self._error)
         self.changed.emit()
