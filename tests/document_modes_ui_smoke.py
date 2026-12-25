@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-modes-ui-') as temporary
     html=base/'index.html'
     html.write_text('<!doctype html><meta charset="utf-8"><title>Loading</title><link rel="stylesheet" href="style.css"><h1>静态 HTML 预览</h1><p>同一份产物，可以查看源码，也可以直接验收网页。</p><script>window.onload=()=>{document.title=getComputedStyle(document.querySelector("h1")).color==="rgb(12, 34, 56)"?"Static HTML Ready":"CSS failed"}</script>')
     html2=base/'other.html'; html2.write_text('<h1>Another HTML file</h1>')
+    large=base/'report.HTM'
+    large.write_bytes(b'<!doctype html><title>Loading</title><!--' + b'x' * (5 << 20)
+                      + b'--><script>document.title="Reached the end"</script>')
     markdown=base/'Readme.md';markdown.write_text('# 产物预览\n\n**Markdown 渲染与源码**\n\n- 独立记忆 Markdown 的选择\n- 独立记忆 HTML 的选择\n')
     markdown2=base/'Other.md';markdown2.write_text('# Other Markdown\n')
     app,engine,backend=create_application();window=engine.rootObjects()[0]
@@ -82,6 +85,23 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-modes-ui-') as temporary
         assert backend.documentPreview.state['mode']=='rendered'
         assert backend.store.data['ui']['documentPreviewModes']['html']=='source'
         assert window.grabWindow().save(str(output/'document-markdown-modes.png'))
+        submit(large,'code')
+        wait(lambda:first_block() is not None and first_block().property('syntaxColors').property('status')=='highlighted',
+             'Large HTML source did not highlight')
+        click('documentMode_rendered')
+        def at_end():
+            browser=find('htmlPreviewBrowser').property('item')
+            return browser and browser.property('title')=='Reached the end'
+        wait(at_end,'Large HTML was truncated in WebView')
+        assert not find('documentTruncatedNotice').isVisible()
+        assert not find('pagedDocumentLoader').property('active')
+        submit(html,'code')
+        submit(large,'code')
+        wait(at_end,'Large HTML failed to reopen')
+        click('documentMode_source')
+        wait(lambda:first_block() is not None and first_block().property('text').startswith('<!doctype html>'),
+             'Large HTML did not return to source')
+        print('LARGE_HTML_OK',flush=True)
         assert not warnings, '\n'.join(warnings)
         print('DOCUMENT_MODES_UI_OK: real HTML, relative CSS/JS, Markdown source/render, unloading browser, global per-type preference and saved settings reload')
     finally:

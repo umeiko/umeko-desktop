@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app.document_preview import DocumentPreview, read_preview
-from app.static_preview import HTML_LIMIT, StaticPreview
+from app.static_preview import ASSET_LIMIT, StaticPreview
 
 
 class StaticPreviewTests(unittest.TestCase):
@@ -20,8 +20,8 @@ class StaticPreviewTests(unittest.TestCase):
             (root / "style.css").write_text('h1{color:green}')
             (root / ".env").write_text('not-public')
             (directory / "outside.txt").write_text('outside')
-            with (root / "large.html").open('wb') as stream:
-                stream.truncate(HTML_LIMIT + 1)
+            with (root / "large.js").open('wb') as stream:
+                stream.truncate(ASSET_LIMIT + 1)
             preview = StaticPreview()
             try:
                 url = preview.open(root / "index.html")
@@ -31,7 +31,7 @@ class StaticPreviewTests(unittest.TestCase):
                 prefix = url.rsplit('/', 1)[0]
                 with urllib.request.urlopen(prefix + '/style.css') as response:
                     self.assertIn(b'green', response.read())
-                for path, status in [('/.env', 404), ('/%2e%2e/outside.txt', 404), ('/large.html', 413), ('/missing.js', 404)]:
+                for path, status in [('/.env', 404), ('/%2e%2e/outside.txt', 404), ('/large.js', 413), ('/missing.js', 404)]:
                     with self.assertRaises(urllib.error.HTTPError) as error:
                         urllib.request.urlopen(prefix + path)
                     self.assertEqual(error.exception.code, status)
@@ -110,18 +110,35 @@ class StaticPreviewTests(unittest.TestCase):
                 other.close()
             reader.close()
 
-    def test_large_html_falls_back_without_overwriting_preference(self):
+    def test_html_streams_past_asset_limit_and_missing_webview_keeps_preference(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'large.html'
             with path.open('wb') as stream:
-                stream.write(b'<div>Large</div>' * 20000)
-                stream.truncate(HTML_LIMIT + 1)
+                stream.write(b'<!doctype html><title>Report</title><!--')
+                stream.seek(ASSET_LIMIT + 1)
+                stream.write(b'--><p>END</p>')
+            from app.cowork_study import CoworkStudy
+            self.assertEqual(CoworkStudy._verified_output(path.resolve(), 'report'), {'title': 'Report'})
             reader = DocumentPreview()
-            reader._state = read_preview(str(path))
+            self.addCleanup(reader.close)
+            reader._state = read_preview(str(path), defer_html=True)
+            self.assertNotIn('text', reader.state)
             with patch('app.webview.configuration', return_value={'available': True}):
                 reader.setMode('html', 'rendered')
+                self.assertEqual(reader.state['mode'], 'rendered')
+                self.assertTrue(reader.state['renderable'])
+                with urllib.request.urlopen(reader.state['previewUrl']) as response:
+                    self.assertEqual(response.headers.get_content_type(), 'text/html')
+                    self.assertEqual(int(response.headers['Content-Length']), path.stat().st_size)
+                    end = b''
+                    for piece in iter(lambda: response.read(65536), b''):
+                        end = (end + piece)[-10:]
+                    self.assertEqual(end, b'<p>END</p>')
+            path.write_text('<html>offline</html>')
+            reader._state = read_preview(str(path))
+            with patch('app.webview.configuration', return_value={'available': False}):
+                reader.refreshWebPolicy()
                 self.assertEqual(reader.state['mode'], 'source')
                 self.assertEqual(reader._modes['html'], 'rendered')
                 self.assertFalse(reader.state['renderable'])
-                self.assertIsNone(reader._static)
-            reader.close()
+                self.assertIn('网页预览组件', reader.state['renderNote'])

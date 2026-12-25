@@ -262,6 +262,12 @@ Column {
                                     id: codeColors
                                     objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)
                                     document: codeText.textDocument; language: part.modelData.language || ""; dark: Theme.dark
+                                    visiblePosition: {
+                                        if (codeText.lineCount <= 1000 || !root.selectionController?.view) return 0
+                                        const view = root.selectionController.view
+                                        void view.contentY
+                                        return codeText.positionAt(0, Math.max(0, codeText.mapFromItem(view, 0, 0).y))
+                                    }
                                     enabled: codeText.visible && (!root.selectionController || root.selectionController.sessionActive)
                                     renderGeneration: root.selectionController ? root.selectionController.renderGeneration : 0
                                 }
