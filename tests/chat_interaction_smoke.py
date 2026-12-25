@@ -153,7 +153,11 @@ def scenario():
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(toggle, 15, 10))
     yield 80
     file = find("toolPath_two")
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(file, 15, 8))
+    # Left click now opens the file preview. Copy path lives in the menu.
+    QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, point(file, 15, 8))
+    yield 140
+    path_action = find("copyChatbox_tool_two")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(path_action, 15, 8))
     assert app.clipboard().text() == str(workspace / "second.py")
     window.grabWindow().save(str(out / "34-tool-group-expanded.png"))
     backend.setTheme("light")
@@ -171,7 +175,7 @@ def scenario():
     yield 150
     assert view.property("count") == 2
     batch = find("toggleTools_1_10000")
-    assert batch.parentItem().parentItem().property("summary") == "运行了 2 条命令（1 失败）"
+    assert batch.parentItem().parentItem().property("summary").split(" · ")[0] == "运行了 2 条命令（1 失败）"
     thinking = find("toggleThinking_1_20000")
     assert not thinking.parentItem().parentItem().property("expanded")
     window.grabWindow().save(str(out / "35-process-collapsed.png"))
@@ -223,8 +227,12 @@ def scenario():
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(thinking, 40, 10))
     yield 40
     assert find("thinkingText_1_20000").isVisible()
-    backend.viewChanged.emit()
-    yield 40
+    # Retained views preserve their own fold state on a viewChanged signal.
+    # Activate a distinct session to exercise isolation.
+    other = backend._new_view(str(workspace))
+    other.messages = list(backend._view.messages)
+    backend._activate(other)
+    yield 350
     assert not find("thinkingText_1_20000").isVisible(), "a different conversation inherited expanded reasoning"
     indicator = find("contextUsageIndicator")
     assert not indicator.property("known")
@@ -258,7 +266,8 @@ def scenario():
     assert not indicator.property("known"), "edited model mapping retained another model's usage"
     backend.selectModel(backend._view.provider, backend._view.model)
     backend.newSession()
-    yield 50
+    yield 200
+    view, selection = find("conversation"), find("chatSelection")
     assert not indicator.property("known"), "new conversation inherited context usage"
     from PySide6.QtCore import QObject
     from app.syntax_highlight import tokenize as real_tokenize, Tokens, MAX_CHARS
@@ -283,7 +292,8 @@ def scenario():
     assert mascot.width() == 56 and mascot.height() == 56 and not mascot.property("smooth")
     assert not find("replyEndMascot_0").isVisible(), "user message inherited the closing mascot"
     reply_bubble = find("messageBubble_1")
-    assert mascot.x() == reply_bubble.x() and 34 <= mascot.y() - reply_bubble.y() - reply_bubble.height() <= 42
+    mascot_pos, bubble_pos = mascot.mapToScene(QPointF()), reply_bubble.mapToScene(QPointF())
+    assert mascot_pos.x() == bubble_pos.x() and 34 <= mascot_pos.y() - bubble_pos.y() - reply_bubble.height() <= 42, (mascot_pos, bubble_pos, reply_bubble.height())
     backend._view.phase = "running"
     backend.chatChanged.emit()
     yield 40
@@ -325,7 +335,7 @@ def scenario():
         assert lexed.call_count == 1, ("code stream was not debounced", lexed.call_count)
         assert syntax.property("status") == "highlighted" and document.toPlainText() == "value = 5"
         big_code = "x = 1; " * (MAX_CHARS // 7 + 1)
-        backend._view.messages[1]["text"] = "超大代码保持纯文本：\n\n```python\n" + big_code + "\n```"
+        backend._view.messages[1]["text"] = "超长行限制着色范围：\n\n```python\n" + big_code + "\n```"
         backend.chatChanged.emit(); backend.transcriptChanged.emit()
         yield 400
         from app.transcript_index import FRAGMENT_CHARS
@@ -341,7 +351,7 @@ def scenario():
                 break
             stack.extend(item.childItems())
         assert large_syntax is not None
-        assert large_syntax.property("status") == "plain"
+        assert large_syntax.property("status") == "highlighted"
         assert len(large_syntax.property("document").textDocument().toPlainText()) <= FRAGMENT_CHARS
         backend.copyDisplayMessage(2)
         assert app.clipboard().text() == backend._view.messages[1]['text'], "large-code copy lost fragment boundaries"

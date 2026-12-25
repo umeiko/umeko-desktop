@@ -350,10 +350,22 @@ class TrimTests(CacheTestCase):
 class SharedLimitTests(CacheTestCase):
     def test_preview_limit_by_kind(self):
         self.assertEqual(preview_limit('server.log'), READ_LIMIT)
-        self.assertEqual(preview_limit('main.py'), READ_LIMIT)
+        self.assertEqual(preview_limit('main.py'), MAX_PREVIEW_BYTES)
         self.assertEqual(preview_limit('README.md'), MAX_PREVIEW_BYTES)
         self.assertEqual(preview_limit('index.html'), MAX_PREVIEW_BYTES)
         self.assertEqual(preview_limit('photo.png'), MAX_PREVIEW_BYTES)
+
+    def test_html_preview_streams_the_whole_remote_document(self):
+        from app import remote_previews
+        path = '/srv/report.HTM'
+        content = b'<!doctype html><!--' + b'x' * MAX_PREVIEW_BYTES + b'--><p>END</p>'
+        server = _Server({path: content})
+        result = self.executor(server).preview_server_file(LINUX, path)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['truncated'])
+        self.assertEqual(Path(result['localPath']).read_bytes(), content)
+        self.assertFalse(remote_previews.lookup(result['localPath'])['truncated'])
+        self.assertTrue(any(c.get('offset', 0) > 0 for c in server.calls))
 
     def test_timeout_grows_with_size(self):
         self.assertEqual(transfer_timeout(0), 70.0)

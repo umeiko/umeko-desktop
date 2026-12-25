@@ -33,7 +33,6 @@ from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES
                                document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
 from .platform_support import shared_app_directory
-from .static_preview import HTML_LIMIT
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
 from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
@@ -1462,7 +1461,8 @@ class CoworkStudy(QObject):
         if (kind in HTML_KINDS and suffix != '.html' or kind == 'note' and suffix not in ('.md', '.html')
                 or kind not in HTML_KINDS | {'note'}):
             raise ValueError('Artifact file extension does not match its format')
-        if not 0 < path.stat().st_size <= HTML_LIMIT:
+        size = path.stat().st_size
+        if not size or (suffix == '.md' and size > 4 * 1024 * 1024):
             raise ValueError('Invalid document size')
         with path.open(encoding='utf-8-sig') as stream:
             prefix = stream.read(16384)

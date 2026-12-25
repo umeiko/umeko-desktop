@@ -6,10 +6,18 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from app.document_preview import READ_LIMIT, DocumentPreview, read_preview, document_kind, _decode_preview_text
 from app.document_blocks import source_blocks, parse_markdown
+
+
+def pump(ms):
+    # QTest.qWait can starve the background reader of the GIL on Windows.
+    # Run the actual event loop, as the desktop application does.
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
 
 
 class DocumentPreviewTests(unittest.TestCase):
@@ -122,13 +130,71 @@ class DocumentPreviewTests(unittest.TestCase):
                 stream.truncate(512 * 1024 * 1024)
             result = read_preview(str(path))
             self.assertTrue(result['truncated'])
-            self.assertLessEqual(len(result['text']), 48002)
-            self.assertLessEqual(len(result['text'].splitlines()[0]), 2002)
-            self.assertFalse(result['highlight'])
+            self.assertTrue(result['highlight'])
+            self.assertTrue(result['chunked'])
+            self.assertEqual(''.join(row['text'] for row in result['_source']), 'x' * 270000)
+            self.assertLessEqual(max(len(row['text']) for row in result['_source']), 2000)
             path.write_text('line\n' * 2000)
             result = read_preview(str(path), 'text')
             self.assertTrue(result['truncated'])
             self.assertLess(len(result['text'].splitlines()), 1001)
+
+    def test_large_source_is_lossless_bounded_and_highlightable(self):
+        from app.syntax_highlight import eligible
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'project.py'
+            text = ('def compute():\n    return "𠮷"\n' * 11000
+                    + 'a' * 2000 + '\n' + 'x' * 35000 + '\nprint(42)\n')
+            path.write_bytes(text.encode())
+            result = read_preview(str(path))
+            self.assertTrue(result['highlight'])
+            self.assertFalse(result['truncated'])
+            self.assertEqual(result['lineCount'], text.count('\n') + 1)
+            rows = result['_source']
+            self.assertEqual(''.join(row['text'] for row in rows), text)
+            self.assertTrue(all(eligible(row['text'], row['language']) for row in rows))
+            with patch('app.document_preview.CODE_LIMIT', READ_LIMIT):
+                result = read_preview(str(path))
+            self.assertTrue(result['truncated'])
+            self.assertTrue(result['highlight'])
+            self.assertNotIn('\ufffd', result['text'])
+
+    def test_large_html_opens_without_source_then_switches_and_falls_back(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        reader = DocumentPreview()
+        self.addCleanup(reader.close)
+        def loaded():
+            for _ in range(300):
+                app.processEvents()
+                if not reader.state.get('busy'):
+                    break
+                time.sleep(.005)
+            self.assertFalse(reader.state.get('busy'))
+            self.assertNotIn('error', reader.state)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.htm'
+            text = '<!doctype html><!--' + 'x' * (5 << 20) + '--><p>END</p>'
+            path.write_bytes(text.encode())
+            with patch('app.webview.configuration', return_value={'available': True}):
+                reader.load(str(path), 'file')
+                loaded()
+                self.assertTrue(reader.state['previewUrl'])
+                self.assertFalse(reader.state['truncated'])
+                self.assertEqual(reader.blocks.rowCount(), 0)
+                reader.setMode('html', 'source')
+                loaded()
+                self.assertTrue(reader.state['highlight'])
+                self.assertEqual(''.join(r['text'] for r in reader.blocks.rows), text)
+                reader.setMode('html', 'rendered')
+                self.assertTrue(reader.state['previewUrl'])
+                self.assertEqual(reader.blocks.rowCount(), 0)
+            with patch('app.webview.configuration', return_value={'available': False}):
+                reader.load(str(path), 'file')
+                loaded()
+                self.assertEqual(reader.state['mode'], 'source')
+                self.assertEqual(''.join(r['text'] for r in reader.blocks.rows), text)
+                self.assertEqual(reader._modes['html'], 'rendered')
+            reader.cancel()
 
     def test_utf16_empty_binary_missing_and_complex_markdown(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -190,7 +256,7 @@ class DocumentPreviewTests(unittest.TestCase):
         reader = DocumentPreview()
         def shown(expected):
             for _ in range(300):
-                QTest.qWait(10)
+                pump(10)
                 if not reader.state.get('busy') and reader._text == expected:
                     return True
             return False
@@ -237,7 +303,7 @@ class DocumentPreviewTests(unittest.TestCase):
             while time.monotonic() < end:
                 count += 1
                 path.write_text(f'持续写入 {count}\n', encoding='utf-8')
-                QTest.qWait(300)
+                pump(300)
             during = list(refreshes)
             # A read can land between the truncate and the write; the last write still shows.
             self.assertTrue(shown(f'持续写入 {count}\n'), reader._text)
@@ -264,13 +330,6 @@ class DocumentPreviewTests(unittest.TestCase):
                     return {'path': path, 'busy': False}
                 time.sleep(0.02)
             return original(path, kind, cancelled)
-        from PySide6.QtCore import QEventLoop, QTimer
-        def pump(ms):
-            # QTest.qWait keeps the GIL, which starves the reading thread; an event
-            # loop releases it, as the application's own loop does.
-            loop = QEventLoop()
-            QTimer.singleShot(ms, loop.quit)
-            loop.exec()
         original(__file__, 'markdown')  # import the parser before timing anything
         reader = DocumentPreview()
         with tempfile.TemporaryDirectory() as directory, patch.object(module, 'read_preview', slow):
@@ -308,12 +367,7 @@ class DocumentPreviewTests(unittest.TestCase):
         # A reload scheduled before a refresh was shown must not show the next version
         # less than a second after it.
         import app.document_preview as module
-        from PySide6.QtCore import QEventLoop, QTimer
         app = QCoreApplication.instance() or QCoreApplication([])
-        def pump(ms):
-            loop = QEventLoop()
-            QTimer.singleShot(ms, loop.quit)
-            loop.exec()
         import threading
         original = module.read_preview
         has_read = threading.Event()

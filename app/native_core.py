@@ -7,8 +7,9 @@ disabled, fails to load, or trips a runtime error.
 """
 from __future__ import annotations
 
+from array import array
 import ctypes
-from functools import lru_cache
+from functools import lru_cache, wraps
 import json
 import os
 from pathlib import Path
@@ -157,8 +158,20 @@ def _library():
             ctypes.c_size_t, ctypes.POINTER(_HighlightView),
         ]
         lib.umeko_core_highlight.restype = ctypes.c_bool
+        if hasattr(lib, 'umeko_core_highlight_window'):
+            lib.umeko_core_highlight_window.argtypes = [
+                *lib.umeko_core_highlight.argtypes[:-1], ctypes.c_uint32, ctypes.POINTER(_HighlightView),
+            ]
+            lib.umeko_core_highlight_window.restype = ctypes.c_bool
         lib.umeko_core_highlight_free.argtypes = [ctypes.c_void_p]
         lib.umeko_core_highlight_free.restype = None
+        # Older packaged libraries still provide the lexer but not paging.
+        if hasattr(lib, 'umeko_core_source_pages'):
+            lib.umeko_core_source_pages.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+            ]
+            lib.umeko_core_source_pages.restype = ctypes.c_size_t
 
         lib.umeko_core_scan_links.argtypes = [
             ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_LinkView),
@@ -230,7 +243,49 @@ def reset_cache() -> None:
     native_diagnostics.reset('umeko-core')
 
 
-def highlight(text: str, language: str, max_spans: int):
+def _optional_text_operation(operation):
+    """Fail over in this request, before a worker can cache a blank result."""
+    @wraps(operation)
+    def guarded(text, *args, **kwargs):
+        if _RUNTIME_DISABLED:
+            return None
+        try:
+            return operation(text, *args, **kwargs)
+        except Exception as exc:
+            _trip_runtime_fallback(operation.__name__, f'{type(exc).__name__}: {exc}', f'text_len={len(text)}')
+            return None
+    return guarded
+
+
+@_optional_text_operation
+def source_pages(text: str, page_chars: int, page_lines: int, line_chars: int):
+    """Return validated exclusive character offsets, or None for Python paging."""
+    lib = _library()
+    if not text or lib is None or not hasattr(lib, 'umeko_core_source_pages'):
+        return None
+    src = _encode_utf8(text)
+    if src is None:
+        return None
+    # Even when a short page ends just before an oversized line, two
+    # adjacent pages cover at least one full page of single-character lines.
+    capacity = min(len(text), 2 * (len(text) // min(page_lines, line_chars) + 1))
+    buffer = (ctypes.c_uint32 * capacity)()
+    count = lib.umeko_core_source_pages(src, len(src), page_chars, page_lines, line_chars, buffer, capacity)
+    if not 0 < count <= capacity or buffer[count - 1] != len(text):
+        raise ValueError('Incomplete source page index')
+    ends = array('I')
+    previous = 0
+    for i in range(count):
+        end = buffer[i]
+        if not previous < end <= previous + page_chars:
+            raise ValueError('Invalid source page offset')
+        ends.append(end)
+        previous = end
+    return ends
+
+
+@_optional_text_operation
+def highlight(text: str, language: str, max_spans: int, skip_lines: int = 0):
     """Return `(lines_dict, span_count, utf8_len)` or `None` if unavailable/unsupported."""
     lib = _library()
     if lib is None:
@@ -241,37 +296,44 @@ def highlight(text: str, language: str, max_spans: int):
     lang = language.encode('ascii', 'ignore')
     view = _HighlightView()
     try:
-        ok = lib.umeko_core_highlight(src, len(src), lang, len(lang), max_spans, ctypes.byref(view))
-    except (OSError, ValueError, TypeError, ctypes.ArgumentError) as exc:
-        _trip_runtime_fallback('highlight', f'{type(exc).__name__}: {exc}', f'lang={language}, text_len={len(text)}')
-        return None
-    if not ok:
-        if language in _KNOWN_LANGUAGES:
-            _trip_runtime_fallback('highlight', 'Rust FFI call returned false', f'lang={language}, text_len={len(text)}')
-        return None
-    try:
-        if view.overflow or view.count == 0:
+        args = (src, len(src), lang, len(lang), max_spans)
+        if skip_lines and hasattr(lib, 'umeko_core_highlight_window'):
+            ok = lib.umeko_core_highlight_window(*args, skip_lines, ctypes.byref(view))
+        else:
+            ok = lib.umeko_core_highlight(*args, ctypes.byref(view))
+        if not ok:
+            if language in _KNOWN_LANGUAGES:
+                raise RuntimeError(f'Rust FFI call returned false (lang={language})')
+            return None
+        if view.overflow:
+            return None  # Retry this block in Python without disabling other blocks.
+        if view.count == 0:
             return {}, 0, len(src)
+        if not view.spans or view.count > max_spans:
+            raise ValueError('Invalid highlight span buffer')
         raw = ctypes.string_at(view.spans, view.count * _HIGHLIGHT_SPAN_STRUCT.size)
         groups = HIGHLIGHT_GROUPS
+        source = text.split('\n')[skip_lines:]
+        widths = [len(row) if row.isascii() else len(row.encode('utf-16-le')) // 2 for row in source]
         lines: dict[int, list[tuple[int, int, str]]] = {}
+        count = 0
         for line, start, length, group_id in _HIGHLIGHT_SPAN_STRUCT.iter_unpack(raw):
+            if line < skip_lines:  # Older libraries return the context too.
+                continue
+            line -= skip_lines
+            count += 1
+            if not length or start + length > widths[line]:
+                raise ValueError('Invalid highlight span range')
             bucket = lines.get(line)
             item = (start, length, groups[group_id])
             if bucket is None:
                 lines[line] = [item]
             else:
                 bucket.append(item)
-        return lines, view.count, len(src)
-    except (OSError, ValueError, IndexError, struct.error) as exc:
-        _trip_runtime_fallback('highlight', f'{type(exc).__name__}: {exc}', f'lang={language}, text_len={len(text)}')
-        return None
+        return lines, count, len(src)
     finally:
         if view.handle:
-            try:
-                lib.umeko_core_highlight_free(view.handle)
-            except OSError:
-                pass
+            lib.umeko_core_highlight_free(view.handle)
 
 
 def fenced_ranges(text: str):

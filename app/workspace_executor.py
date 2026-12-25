@@ -43,16 +43,13 @@ def _safe_file_name(name: str) -> str:
 def preview_limit(name: str) -> int:
     """Bytes to fetch for previewing the server file ``name``.
 
-    The document pane reads plain text, logs and code (except HTML/SVG, which
-    it may render) only up to ``document_preview.READ_LIMIT`` of a local file,
-    so fetching more only makes the user wait. Markdown, HTML, PDF, sheets and
-    images are shown from the whole file, up to :data:`MAX_PREVIEW_BYTES`
-    (VS Code uses 10 MB as its remote large-file limit).
+    Plain text and logs use the short preview. Paged source, Markdown,
+    PDF, sheets and images can use the full remote preview budget.
+    The desktop fetches HTML separately as a complete, chunked download.
     """
     from .document_preview import READ_LIMIT, document_kind
     kind = document_kind(str(name or ''), '')
-    suffix = Path(str(name or '')).suffix.lower()
-    if kind == 'text' or (kind == 'code' and suffix not in ('.html', '.htm', '.svg')):
+    if kind == 'text':
         return READ_LIMIT
     return MAX_PREVIEW_BYTES
 
@@ -188,6 +185,14 @@ class WorkspaceExecutor:
             return {'ok': False, 'error': str(error)}
         env_name, platform = remote['environment'], remote.get('platform', 'linux')
         if max_bytes is None:
+            if Path(target).suffix.lower() in ('.html', '.htm'):
+                # Don't execute a truncated document. The full-file path
+                # checks transfer size and writes each chunk directly to disk.
+                result = self.download_server_file(remote, target)
+                if result.get('ok'):
+                    remote_previews.remember(result['localPath'], remote, target, display=result['display'],
+                                             truncated=False, size=result['size'])
+                return result
             max_bytes = preview_limit(remote_paths.base_name(target))
         max_bytes = max(1, min(int(max_bytes), MAX_PREVIEW_BYTES))
         res = self._service().call('workspaceOp', {
