@@ -529,14 +529,13 @@ export async function download(job, fetch = request, options = {}) {
         if (!first) return;
         const queue=[...pending];
         const workerCount=single?1:Math.max(1,Math.min(activeConcurrency,1+queue.length));
-        let activeWorkers=workerCount, throttleUntil=0, stepCooldownUntil=0;
+        let activeWorkers=workerCount, throttleUntil=0;
         const pool={
           onThrottle(delayMs) {
             const now=Date.now();
             throttleUntil=Math.max(throttleUntil,now+delayMs);
-            if (activeConcurrency > 1 && now >= stepCooldownUntil) {
+            if (activeConcurrency > 1 && activeWorkers <= activeConcurrency) {
               activeConcurrency=Math.max(1,Math.floor(activeConcurrency/2));
-              stepCooldownUntil=now+Math.max(delayMs,25);
               return true;
             }
             return false;
