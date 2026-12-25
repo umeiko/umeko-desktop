@@ -247,23 +247,6 @@ Window {
             }
             Rectangle {
                 radius: 999
-                color: Theme.accentBg
-                border.color: Theme.accent
-                implicitWidth: expTag.implicitWidth + 14
-                implicitHeight: 20
-                anchors.verticalCenter: parent.verticalCenter
-                Text {
-                    id: expTag
-                    anchors.centerIn: parent
-                    text: I18n.t("实验性")
-                    color: Theme.accent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(10, true)
-                    font.weight: Font.DemiBold
-                }
-            }
-            Rectangle {
-                radius: 999
                 color: root.snap.degraded ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.14) : Theme.surface
                 border.color: Theme.line
                 implicitWidth: engineLbl.implicitWidth + 14
@@ -298,7 +281,7 @@ Window {
         anchors.margins: 16 * Theme.fontScale
         spacing: 12
 
-        // Master Experimental Injection Card
+        // Persona settings
         Rectangle {
             Layout.fillWidth: true
             radius: 12
@@ -317,7 +300,7 @@ Window {
                         Layout.fillWidth: true
                         spacing: 3
                         Text {
-                            text: I18n.t("为小宠物注入人格")
+                            text: I18n.t("为桌面伴侣注入人格")
                             color: Theme.ink
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(14, visible)
@@ -336,7 +319,7 @@ Window {
                         id: masterSwitch
                         objectName: "petSoulEnabledSwitch"
                         checked: !!root.snap.enabled
-                        onToggled: root.mutate({ enabled: checked }, checked ? I18n.t("已开启小宠物人格注入") : I18n.t("已关闭人格注入（恢复基础人物设定）"), false)
+                        onToggled: root.mutate({ enabled: checked }, checked ? I18n.t("已开启桌面伴侣人格注入") : I18n.t("已关闭人格注入（恢复基础人物设定）"), false)
                     }
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }

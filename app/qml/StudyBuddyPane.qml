@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import QtMultimedia
 
 FocusScope {
     id: root
@@ -116,11 +115,13 @@ FocusScope {
     function openArtifact(key) {
         const opened = study.openArtifact(key)
         if (!opened.id) return
+        if (opened.videoUrl) return root.Window.window.previewVideo(opened)
         current = opened
         route = opened.kind === "quiz" ? "quiz" : "app"
     }
     function openSource(row) {
         const opened = study.openSource(row.id)
+        if (opened.videoUrl) return root.Window.window.previewVideo(opened)
         if (opened.id) { current = opened; route = "source" }
     }
     onWorkspacePathChanged: {
@@ -1269,10 +1270,20 @@ FocusScope {
                                     }
                                     contentItem: RowLayout {
                                         spacing: 9
+                                        // Files discovered on disk have kind "file", even for a rendered video.
+                                        FileArtwork {
+                                            objectName: "studyArtifactIcon_" + artifact.modelData.id
+                                            active: !artifact.format
+                                            visible: active
+                                            fileName: artifact.modelData.name
+                                            kind: artifact.modelData.kind
+                                            Layout.preferredWidth: Theme.icon(24); Layout.preferredHeight: Theme.icon(24)
+                                        }
                                         Glyph {
-                                            name: artifact.format ? artifact.format.icon : "file"
-                                            color: artifact.format ? "transparent" : Theme.muted
-                                            Layout.preferredWidth: Theme.icon(18); Layout.preferredHeight: width
+                                            visible: !!artifact.format
+                                            name: artifact.format?.icon || ""
+                                            color: "transparent"
+                                            Layout.preferredWidth: Theme.icon(24); Layout.preferredHeight: Theme.icon(24)
                                         }
                                         ColumnLayout {
                                             Layout.fillWidth: true; spacing: 2
@@ -1364,7 +1375,7 @@ FocusScope {
             Loader {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 sourceComponent: root.current.kind === "quiz" ? quizPage : root.current.imageUrl ? imagePage
-                                 : root.current.videoUrl ? videoPage : documentPage
+                                 : documentPage
             }
         }
     }
@@ -1382,40 +1393,6 @@ FocusScope {
             source: root.current.imageUrl || ""
             sourceSize: Qt.size(1280, 1280)
             asynchronous: true; fillMode: Image.PreserveAspectFit
-        }
-    }
-    Component {
-        id: videoPage
-        ColumnLayout {
-            spacing: 8
-            MediaPlayer {
-                id: player
-                source: root.current.videoUrl || ""
-                videoOutput: video
-                audioOutput: AudioOutput {}
-            }
-            Rectangle {
-                Layout.fillWidth: true; Layout.fillHeight: true
-                color: "#171b22"
-                VideoOutput { id: video; anchors.fill: parent }
-            }
-            RowLayout {
-                Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12
-                ActionButton {
-                    quiet: true
-                    text: player.playbackState === MediaPlayer.PlayingState ? root.tr("暂停", "Pause") : root.tr("播放", "Play")
-                    onClicked: player.playbackState === MediaPlayer.PlayingState ? player.pause() : player.play()
-                }
-                Slider {
-                    Layout.fillWidth: true; to: player.duration || 1; value: player.position
-                    enabled: player.seekable
-                    onMoved: player.position = value
-                }
-            }
-            Text {
-                Layout.fillWidth: true; Layout.leftMargin: 14
-                visible: !!player.errorString; text: player.errorString; wrapMode: Text.Wrap; color: Theme.muted
-            }
         }
     }
     Component {

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -71,6 +72,23 @@ try:
     console = find('quoteMemServiceAction')
     assert console.isVisible() and not console.isEnabled()
     assert console.property('text') == '打开 QuoteMem 管理页'
+    manager = backend.localCapabilities
+    if manager.platform in ('windows-x64', 'macos-arm64'):
+        auto = find('quoteMemAutoUpdate')
+        assert auto.property('checked')
+        for enabled in (False, True):
+            click('quoteMemAutoUpdate')
+            assert auto.property('checked') is enabled and manager.quoteMemUpdate['enabled'] is enabled
+        with patch.object(manager._quote_updates, 'fetch', return_value={'latest':'0.6.5','updates':{}}), \
+                patch.object(manager, 'prepare') as download:
+            click('quoteMemCheckUpdate-quotemem')
+            for _ in range(120):
+                if not manager.busy:
+                    break
+                QTest.qWait(50)
+            assert find('quoteMemUpdateStatus').property('text') == '官方最新稳定版 0.6.5'
+            download.assert_not_called()
+        assert not backend.quoteMem.settings['enabled']
     assert find('chat-source').property('currentIndex') == -1
     assert find('chat-source').property('displayText') == '选择供应商'
     assert not find('chat-modelId').isEnabled()

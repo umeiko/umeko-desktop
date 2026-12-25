@@ -65,7 +65,8 @@ class CoworkBriefingTests(unittest.TestCase):
         preferences = dict(backend.store.data['multimodal']['speech'])
 
         def render(script, destination, workspace, synthesize, cancelled, *,
-                   max_seconds, language, prepare, template, progress, voice_key):
+                   max_seconds, language, prepare, template, progress, voice_key, broadcast):
+            self.assertIsNone(broadcast)
             self.assertEqual(voice_key, choice['key'])
             self.assertEqual(language, 'ja')
             self.assertEqual(template, TEMPLATE)
@@ -99,6 +100,8 @@ class CoworkBriefingTests(unittest.TestCase):
             request = next(self.root.rglob('早报制作要求.md')).read_text(encoding='utf-8')
             self.assertLess(request.index(BRIEFING_NETWORK_CHECK), request.index('`subagent`'))
             self.assertIn('video-script.json', request)
+            self.assertIn('"spoken"', request)
+            self.assertNotIn('Each caption is read verbatim', request)
             self.assertIn('.mp4', request)
             self.assertIn('language `ja`', request)
             self.assertIn('30–60 seconds', request)
@@ -441,7 +444,8 @@ class CoworkBriefingTests(unittest.TestCase):
         self.assertTrue(image.save(str(self.root / 'private.png')))
         script = self.root / 'video-script.json'
         script.write_text(json.dumps({'segments': [
-            {'headline': '<script>invalid()</script>', 'caption': 'Cats & dogs', 'image': 'briefing_media/news.png',
+            {'headline': '<script>invalid()</script>', 'caption': 'Cats & dogs', 'spoken': 'Voice only',
+             'image': 'briefing_media/news.png',
              'focus': '<script>focus()</script>', 'url': 'https://www.example.org/secret?token=no'},
             {'headline': 'Next', 'caption': 'Another sentence', 'images': ['briefing_media/../private.png',
              'https://example.org/external.jpg']},
@@ -460,6 +464,7 @@ class CoworkBriefingTests(unittest.TestCase):
         self.assertNotIn('external.jpg', page)
         self.assertIn('clip graphic', page)
         self.assertIn('Cats &amp; dogs', page)
+        self.assertNotIn('Voice only', page)
         self.assertIn('data-start="1.04" data-duration="2.00"', page)
         self.assertIn('src="assets/1.png"', page)
         self.assertNotIn('assets/2.png', page)

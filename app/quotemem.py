@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from .provider_plugins import ProtectedSecrets
@@ -26,6 +26,8 @@ class QuoteMem(QObject):
         self.root = backend.store.directory / 'quotemem'
         self.vault = ProtectedSecrets(self.root / 'credentials.enc')
         self._thread = self._stop = self._target = None
+        self._switch_timer = QTimer(self, singleShot=True)
+        self._switch_timer.timeout.connect(self.refresh)
         self._client = {}
         self._status = 'off'
         self._injections = {}
@@ -89,7 +91,7 @@ class QuoteMem(QObject):
     def state(self):
         paths = self._paths()
         return dict(phase=self._status, error=self._error, service=bool(paths[SERVICE]), defaultEmbedding=self._default,
-                    embedding=bool(paths[ENGINE] and paths[WEIGHTS]))
+                    embedding=bool(paths[ENGINE] and paths[WEIGHTS]), updatePending=self._switch_timer.isActive())
 
     def client(self, record):
         # Only direct, local, built-in Pi desktop prompts are eligible.
@@ -191,7 +193,8 @@ class QuoteMem(QObject):
         client = self._client
         if not client:
             return
-        python = self._paths()[SERVICE].get('engine')
+        # A verified update may be waiting for the old service's last user.
+        python = self._target[1][SERVICE]['engine']
         # The bundled CLI verifies the listener before minting a one-time code.
         # Do not put the service token in URLs, process arguments or logs.
         def issue():
@@ -221,6 +224,9 @@ class QuoteMem(QObject):
 
     @Slot()
     def refresh(self):
+        self._switch_timer.stop()
+        if getattr(self.b, '_closing', False):
+            return
         self._default = default_embedding(self.b.store.data)
         config = dict(self._settings)
         paths = self._paths()
@@ -238,6 +244,16 @@ class QuoteMem(QObject):
         if self._target == target:
             self.changed.emit()
             return
+        # A versioned service install does not replace files of the running process.
+        # Keep its URL, token and hooks alive for existing turns. Explicit config
+        # changes (including disabling memory) still take effect immediately.
+        if (self._target and paths[SERVICE] and self.occupies(SERVICE)
+                and self._target == (config, {**paths, SERVICE: self._target[1][SERVICE]}, unavailable)):
+            pool = self.b._pool
+            if any(pool.protected(record) for record in pool.records.values()):
+                self._switch_timer.start(3000)
+                self.changed.emit()
+                return
         self._client = {}
         self.clear_injections()
         if self._stop:
@@ -293,14 +309,18 @@ class QuoteMem(QObject):
                 self._target = None
                 self.refresh()
                 return
+            # Cancel any pending cleanup or retry if a ready service exited.
+            stop.set()
             self._status = 'failed'
             self._error = result
         elif not stop.is_set():
             self._status = 'ready'
             self._client = result
+            self.b.localCapabilities.quote_mem_ready(self._target[1][SERVICE], stop)
         self.changed.emit()
 
     def close(self):
+        self._switch_timer.stop()
         self._client = {}
         if self._stop:
             self._stop.set()

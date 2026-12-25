@@ -56,7 +56,7 @@ class PetAssistantTests(unittest.TestCase):
         namesake = 'a' * 32
         self.bus.agents[namesake] = {'name': record.title}
         self.bus.records[namesake] = SessionState(global_agent=namesake, title=record.title)
-        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'send_to_user', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'send_to_user', 'soul_note', 'reminder'])
         self.assertEqual(self.bus.automatic_tools(namesake), ['umeko_desktop', 'super_agent', 'reminder'])
         self.pet.configure({'visible': False})
         self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'reminder'])
@@ -95,7 +95,9 @@ class PetAssistantTests(unittest.TestCase):
         visible = self.host._view
         self.assertEqual(self.pet.sendTask('  检查当前任务  ', record.global_agent),
                          {'ok': True, 'status': 'accepted'})
-        self.host._command_pi.assert_called_once_with('prompt', record, text='(input from pet)\n检查当前任务')
+        overlay = self.host._command_pi.call_args.kwargs['petSoulPrompt']
+        self.assertIn('SOUL.md', overlay)
+        self.host._command_pi.assert_called_once_with('prompt', record, text='(input from pet)\n检查当前任务', petSoulPrompt=overlay)
         self.assertEqual(record.messages[0], {'role':'user', 'text':'(input from pet)\n检查当前任务'})
         self.assertIs(self.host._view, visible)
         self.assertEqual(self.bus.selected_conversation, 'another-agent')
@@ -191,6 +193,7 @@ class PetAssistantTests(unittest.TestCase):
         self.assertEqual(notices, [False, False])
 
     def test_persona_changes_invalidate_old_tool_binding_and_keep_user_preferences(self):
+        self.pet.configure({'soulEnabled': False})  # Use the basic, per-skin persona.
         record = self.bind(); old = self.helper.binding
         self.assertIn('八奈见', self.helper.prompt(record))
         self.pet.handle('setPersona', {'id':'yanami','persona':'沉静，用一句话报告。'})
