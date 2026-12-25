@@ -271,7 +271,12 @@ class GlobalAgents(QObject):
                 path=url.toLocalFile()
             payload['source']=path
         from .global_agent_skills_worker import execute
-        def run():return execute(payload)
+        def run():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            payload['context']['release'] = str(self.b._release)
+            return execute(payload)
         while len(self.skill_jobs)>=16:self.skill_jobs.pop(next(iter(self.skill_jobs)))
         identifier=uuid.uuid4().hex;self.skill_jobs[identifier]={'status':'running'}
         self.b._job('global-agent-skills:'+identifier,run)

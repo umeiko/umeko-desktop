@@ -11,6 +11,7 @@ Row {
         readonly property bool downloading: (about.download.state === "downloading" || about.download.state === "verifying")
         readonly property bool ready: about.download.state === "ready"
         visible: about.release.state === "available"
+        onVisibleChanged: root.forceLayout()
         width: Theme.control(26); height: Theme.control(26)
         quiet: true; enabled: !downloading && !about.busy
         hint: downloading ? I18n.t(about.download.message) : ready ? I18n.t("更新包已校验，点击安装") : I18n.t("发现新版本，点击下载") + " " + (about.release.version || "")

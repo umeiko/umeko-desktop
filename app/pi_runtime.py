@@ -16,7 +16,7 @@ PACKAGE = "@earendil-works/pi-coding-agent"
 PINNED_VERSION = "1.5.2"
 RELEASE_NAME = "coding-" + PINNED_VERSION
 VERIFICATION_STAMP = ".umeko-verified.json"
-VERIFICATION_STAMP_VERSION = 1
+VERIFICATION_STAMP_VERSION = 2
 _PATCHED_RUNTIME_TARGETS = (
     "manifest.json",
     "bridge.mjs",
@@ -633,12 +633,34 @@ def _bridge_source_entries(runtime_dir: Path):
     return entries
 
 
+def _release_copied_entries(release_dir: Path):
+    entries = []
+    try:
+        top = sorted(release_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return entries
+    for entry in top:
+        if entry.name == VERIFICATION_STAMP:
+            continue
+        if entry.suffix in (".mjs", ".json") and entry.is_file():
+            sig = _stat_signature(entry)
+            if sig is not None:
+                entries.append([entry.name, sig[0], sig[1]])
+    for rel in ("node_modules/parse5/package.json", "node_modules/parse5/node_modules/entities/package.json"):
+        sig = _stat_signature(release_dir / rel)
+        entries.append([rel, sig[0] if sig else -1, sig[1] if sig else -1])
+    return entries
+
+
 def runtime_verification_fingerprint(release: Path, bridge_source: Path) -> str | None:
     """Compute a fast stat-based fingerprint of the kernel and bridge sources."""
     release_fs = filesystem_path(release)
     bridge_fs = filesystem_path(bridge_source)
     manifest_sig = _stat_signature(release_fs / "manifest.json")
     if manifest_sig is None:
+        return None
+    module_sig = _stat_signature(Path(__file__))
+    if module_sig is None:
         return None
     try:
         node_path = Path(node_executable())
@@ -654,11 +676,13 @@ def runtime_verification_fingerprint(release: Path, bridge_source: Path) -> str 
     payload = {
         "stampVersion": VERIFICATION_STAMP_VERSION,
         "appVersion": APP_VERSION,
+        "runtimeModule": module_sig,
         "package": PACKAGE,
         "projection": 2,
         "manifest": manifest_sig,
         "node": [str(node_path), node_sig[0], node_sig[1]],
         "bridgeSources": _bridge_source_entries(bridge_fs.parent),
+        "releaseFiles": _release_copied_entries(release_fs),
         "targets": targets,
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -715,6 +739,10 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
         return
     node_release = ordinary_path(release)
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
+    try:
+        (release / VERIFICATION_STAMP).unlink(missing_ok=True)
+    except OSError:
+        pass
     manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("package") != PACKAGE or manifest.get("projection") != 2:
         raise RuntimeError("旧 Agent Core 内核不能用于完整 Pi Coding Agent")

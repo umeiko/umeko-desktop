@@ -1626,11 +1626,15 @@ class Cowork(QObject):
         self.resourcesChanged.emit()
 
         def work():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_release = getattr(self.b, '_release', release)
             variables = set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', text))
             environment = {**self.b._mcp_environment(extra=(path,), ordinary=False),
                            **{name: os.environ[name] for name in variables if name in os.environ}}
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(release / 'bridge.mjs'), '--cowork-mcp-tools'],
+            result = run_managed([node_executable(), str(current_release / 'bridge.mjs'), '--cowork-mcp-tools'],
                 input=json.dumps({'text': text, 'scopeDir': str(directory), 'cwd': str(cwd),
                                   'agentDir': str(agent_dir), 'env': environment}),
                 capture_output=True, text=True, encoding='utf-8', timeout=20,

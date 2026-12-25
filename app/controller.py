@@ -19,7 +19,7 @@ from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
 from .gateway import Gateway, LocalServer, validate_base_url
@@ -505,6 +505,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._remote_network_settings_changed()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
+    _startupKernelVerifyFinished = Signal(object)
 
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
@@ -683,11 +684,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._windows_sandbox = WindowsSandbox(self)
         self._kernel_verify_lock = threading.Lock()
         self._kernel_verify_started = False
+        self._kernel_verify_thread = None
         self._kernel_verify_event = threading.Event()
         self._kernel_verify_event.set()
         self._pending_kernel_candidate = None
         self._pending_pi_starts = []
         self._bundled_skills_thread = None
+        self._startupKernelVerifyFinished.connect(
+            self._finish_startup_kernel_verification, Qt.QueuedConnection
+        )
         active = self.store.directory / "kernels/active.json"
         if active.exists():
             try:
@@ -776,9 +781,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._startup_scheduler.schedule(1, 'bundled_skills', run_install)
 
     def _begin_startup_kernel_verification(self):
-        with self._kernel_verify_lock:
-            candidate = self._pending_kernel_candidate
-            if candidate is None or self._kernel_verify_started or self._closing:
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is None:
+            return
+        with lock:
+            candidate = getattr(self, "_pending_kernel_candidate", None)
+            if candidate is None or getattr(self, "_kernel_verify_started", False) or getattr(self, "_closing", False):
                 return
             self._kernel_verify_started = True
         import time as _time
@@ -786,58 +794,82 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record_startup_phase("kernel_verify_start")
 
         def verify():
-            if self._closing:
-                self._kernel_verify_event.set()
-                return None
+            outcome = {"ok": False, "value": None}
             try:
+                if getattr(self, "_closing", False):
+                    return
                 verify_runtime(candidate, self.root / "runtime/bridge.mjs", skip_if_verified=True)
-            except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                with lock:
+                    if not getattr(self, "_closing", False) and getattr(self, "_pending_kernel_candidate", None) == candidate:
+                        self._release = candidate
+                record_startup_phase(
+                    "kernel_verify_done",
+                    duration_ms=(_time.monotonic() - started) * 1000.0,
+                    status="ok",
+                )
+                outcome = {"ok": True, "value": str(candidate)}
+            except Exception as error:
                 record_startup_phase(
                     "kernel_verify_done",
                     duration_ms=(_time.monotonic() - started) * 1000.0,
                     status="fallback",
                 )
-                self._kernel_verify_event.set()
-                raise error
-            with self._kernel_verify_lock:
-                if not self._closing and self._pending_kernel_candidate == candidate:
-                    self._release = candidate
-            record_startup_phase(
-                "kernel_verify_done",
-                duration_ms=(_time.monotonic() - started) * 1000.0,
-                status="ok",
-            )
-            self._kernel_verify_event.set()
-            return str(candidate)
+                outcome = {"ok": False, "value": str(error)}
+            finally:
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+            if not getattr(self, "_closing", False):
+                try:
+                    self._startupKernelVerifyFinished.emit(outcome)
+                except RuntimeError:
+                    pass
 
-        self._job("startup-kernel-verify", verify)
+        thread = threading.Thread(target=verify, name="umeko-kernel-verify", daemon=True)
+        self._kernel_verify_thread = thread
+        thread.start()
 
     def _wait_for_startup_kernel_verification(self):
         """Block a background worker thread until startup kernel verification settles."""
-        if self._pending_kernel_candidate is None or self._kernel_verify_event.is_set():
+        event = getattr(self, "_kernel_verify_event", None)
+        if getattr(self, "_pending_kernel_candidate", None) is None or event is None or event.is_set():
             return
         if threading.current_thread() is threading.main_thread():
             self._begin_startup_kernel_verification()
             return
         self._begin_startup_kernel_verification()
-        while not self._closing and not self._kernel_verify_event.wait(0.05):
+        while not getattr(self, "_closing", False) and not event.wait(0.05):
             pass
 
+    @Slot(object)
     def _finish_startup_kernel_verification(self, result):
-        with self._kernel_verify_lock:
-            candidate = self._pending_kernel_candidate
-            self._pending_kernel_candidate = None
-            self._kernel_verify_event.set()
-            if result.get("ok") and result.get("value"):
-                self._release = Path(result["value"])
-                self._kernel_status = "就绪"
-            elif candidate is not None:
-                self._kernel_status = "已使用内置内核，可在此恢复配置"
-        pending = list(self._pending_pi_starts)
-        self._pending_pi_starts.clear()
+        if getattr(self, "_closing", False):
+            return
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is not None:
+            with lock:
+                candidate = getattr(self, "_pending_kernel_candidate", None)
+                self._pending_kernel_candidate = None
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+                if result.get("ok") and result.get("value"):
+                    self._release = Path(result["value"])
+                    self._kernel_status = "就绪"
+                elif candidate is not None:
+                    self._kernel_status = "已使用内置内核，可在此恢复配置"
+        pending_list = getattr(self, "_pending_pi_starts", None)
+        pending = list(pending_list) if pending_list else []
+        if pending_list is not None:
+            pending_list.clear()
         self.changed.emit()
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
         for record, payload, plugin_policy in pending:
-            if self._closing or record.cancelled or record.process is not None or record.phase != "loading":
+            if (self._closing or record.cancelled or record.process is not None
+                    or record.phase != "loading"
+                    or record.id in pending_ids or record.id in deleted_ids):
                 continue
             record.tool_status = "正在加载 Pi"
             try:
@@ -850,6 +882,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                     record.messages[-1].update(text=str(error), error=True)
                 self.chatChanged.emit()
+        warmup = getattr(self, "_pi_warmup", None)
+        view = getattr(self, "_view", None)
+        if (warmup is not None and view is not None and not self._closing
+                and view.file and not view.process and not view.busy and not pending):
+            warmup.start()
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -4374,9 +4411,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             else:
                 self.toast.emit(str(result["value"]))
             self.chatChanged.emit()
-        elif name == "startup-kernel-verify":
-            self._finish_startup_kernel_verification(result)
-            return
         elif name == "index":
             if result["ok"]:
                 native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
@@ -4406,7 +4440,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def checkKernel(self):
-        if self._pending_kernel_candidate is not None:
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
             self._begin_startup_kernel_verification()
             return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
@@ -4427,7 +4461,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def updateKernel(self):
-        if self._pending_kernel_candidate is not None:
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
             self._begin_startup_kernel_verification()
             return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
@@ -4477,14 +4511,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
-        self._startup_scheduler.close()
-        self._pending_pi_starts.clear()
-        self._kernel_verify_event.set()
+        scheduler = getattr(self, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.close()
+        pending_pi = getattr(self, '_pending_pi_starts', None)
+        if pending_pi is not None:
+            pending_pi.clear()
+        verify_event = getattr(self, '_kernel_verify_event', None)
+        if verify_event is not None:
+            verify_event.set()
         bundled_thread = getattr(self, '_bundled_skills_thread', None)
         if bundled_thread is not None and bundled_thread.is_alive():
             bundled_thread.join(timeout=5.0)
         from .update import stop_update_cleanup
-        stop_update_cleanup()
+        stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
         self._voice_cloning.close()
         self._voice_input.close()

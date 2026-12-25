@@ -11,6 +11,10 @@ class WidgetChannel(QObject):
         super().__init__(manager)
         self.m=manager;self.b=manager.b;self.calls=OrderedDict();self.management={}
         self.states=OrderedDict();self.current={'token':'','key':'','snapshot':{},'messages':[],'sequence':0};self.rates={}
+        self._flush_timer=QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(0)
+        self._flush_timer.timeout.connect(self.flush)
         manager.response.connect(self.response);manager.managed.connect(self.managed)
         manager.sessionChanged.connect(self.bind)
         pool=getattr(self.b,'_pool',None)
@@ -75,7 +79,7 @@ class WidgetChannel(QObject):
     def bind(self):
         if self.m.closed:return
         self.current=self.remember(self.b._view)
-        QTimer.singleShot(0,self,self.flush)
+        self._flush_timer.start()
 
     def save(self,state=None):
         state=state or self.current
@@ -322,7 +326,7 @@ class WidgetChannel(QObject):
         if event.get('type')=='widget_delivery':
             row=next((row for row in state['messages'] if row['id']==event.get('id')),None)
             if row and (state is self.current or self.m.application(row['widgetId'])):self.receipt(row,event.get('status','failed'),event.get('error',''),state)
-        elif event.get('type') in ('ready','done'):QTimer.singleShot(0,self,self.flush)
+        elif event.get('type') in ('ready','done'):self._flush_timer.start()
         elif event.get('type')=='exit':
             for row in state['messages']:
                 if row['delivery'] in ('sending','queued'):self.receipt(row,'failed','Agent 进程已退出',state)

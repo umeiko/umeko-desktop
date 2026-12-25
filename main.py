@@ -210,7 +210,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
             _update.start_update_cleanup(root, controller.store.directory)
         scheduler.schedule(3, 'update_cleanup', run_deferred_update_cleanup)
     scheduler.schedule(1, 'native_session_index', controller.loadNativeIndex)
-    scheduler.arm_fallback()
+    scheduler.arm_fallback(reset=True)
     record_startup_phase("application_created", duration_ms=(time.monotonic() - stage_t0) * 1000.0)
     return app, engine, controller
 

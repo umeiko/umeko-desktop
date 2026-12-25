@@ -44,20 +44,15 @@ def default_update_cleanup_delay_ms():
     return env_delay_ms(('UMEKO_UPDATE_CLEANUP_DELAY_MS',), DEFAULT_PHASE3_DELAY_MS)
 
 
-def stop_update_cleanup(app=None, *, wait_ms=1500):
-    """Cancel pending deferred cleanup timers and politely abort active workers."""
+def stop_update_cleanup(app=None, *, wait_ms=1500, scheduler=None):
+    """Cancel pending deferred cleanup scheduling and politely abort active workers."""
+    if scheduler is not None:
+        cancel = getattr(scheduler, 'cancel', None)
+        if callable(cancel):
+            cancel('update_cleanup')
     app = app if app is not None else QGuiApplication.instance()
     if app is None:
         return
-    timers = getattr(app, '_update_cleanup_timers', None)
-    if timers:
-        for timer in list(timers):
-            try:
-                timer.stop()
-                timer.deleteLater()
-            except RuntimeError:
-                pass
-        timers.clear()
     workers = getattr(app, '_update_cleanup_workers', None)
     if not workers:
         return
@@ -71,38 +66,16 @@ def stop_update_cleanup(app=None, *, wait_ms=1500):
             except RuntimeError:
                 pass
             if not process.waitForFinished(max(50, int(wait_ms))):
-                process.terminate()
-                if not process.waitForFinished(400):
+                if sys.platform == 'win32':
                     process.kill()
                     process.waitForFinished(400)
+                else:
+                    process.terminate()
+                    if not process.waitForFinished(400):
+                        process.kill()
+                        process.waitForFinished(400)
         except RuntimeError:
             pass
-
-
-def schedule_update_cleanup(root, profile, *, delay_ms=None, parent=None):
-    """Schedule post-update cleanup after an idle delay; returns the QTimer."""
-    if not getattr(sys, 'frozen', False):
-        return None
-    app = QGuiApplication.instance()
-    if app is None:
-        return None
-    delay = default_update_cleanup_delay_ms() if delay_ms is None else max(0, int(delay_ms))
-    timer = QTimer(parent if parent is not None else app)
-    timer.setSingleShot(True)
-    timers = getattr(app, '_update_cleanup_timers', None)
-    if timers is None:
-        app._update_cleanup_timers = timers = []
-    timers.append(timer)
-
-    def fire():
-        if timer in timers:
-            timers.remove(timer)
-        timer.deleteLater()
-        start_update_cleanup(root, profile)
-
-    timer.timeout.connect(fire)
-    timer.start(delay)
-    return timer
 
 
 def start_update_cleanup(root, profile, *, low_priority=True):
@@ -220,7 +193,7 @@ class AppUpdater(QObject):
 
     def install(self, release, download):
         if self.process or self.handoff_active(): return
-        stop_update_cleanup()
+        stop_update_cleanup(scheduler=getattr(self.controller, '_startup_scheduler', None))
         self.job = {}
         if not getattr(sys, 'frozen', False):
             self.publish(state='error', message='仅打包版支持安装更新；源码版本请使用 Git 更新。', busy=False)
@@ -299,7 +272,7 @@ class AppUpdater(QObject):
         self.publish(state='available', message='下载已取消，可以重新下载。', busy=False)
 
     def launch_installer(self):
-        stop_update_cleanup()
+        stop_update_cleanup(scheduler=getattr(self.controller, '_startup_scheduler', None))
         try:
             job = json.loads(self.job_file.read_text(encoding='utf-8'))
             p = QProcess(self)

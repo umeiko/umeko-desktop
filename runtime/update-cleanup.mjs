@@ -13,7 +13,20 @@ const retention = 7 * 24 * 60 * 60 * 1000;
 // the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
 const removeRetries = {maxRetries:10, retryDelay:300};
 const busyCodes = new Set(['EBUSY','EMFILE','ENFILE','ENOTEMPTY','EPERM']);
-const sleep = milliseconds => new Promise(resolve=>setTimeout(resolve,milliseconds));
+const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(abortError()); return; }
+  let settled = false;
+  const finish = (fn, value) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    fn(value);
+  };
+  const onAbort = () => finish(reject, abortError());
+  const timer = setTimeout(() => finish(resolve), milliseconds);
+  signal?.addEventListener('abort', onAbort, {once: true});
+});
 // Total wait budget for busy files during one startup cleanup. The cleanup ends
 // when the app exits (via the Windows job object), and the installer waits up
 // to about 25 s for a running cleanup, so this bounds how long it can hold the lock.
@@ -45,7 +58,7 @@ async function retryBusy(operation, {wait=sleep, budget, signal}={}) {
       const delay=(attempt+1)*removeRetries.retryDelay;
       if(!busyCodes.has(error.code) || attempt>=removeRetries.maxRetries || budget && budget.left<delay)throw error;
       if(budget)budget.left-=delay;
-      await wait(delay);
+      await wait(delay, signal);
       checkAborted(signal);
     }
   }
@@ -66,9 +79,9 @@ async function unlinkEntry(target, {isDirectory=false, isLink=false, wait=sleep,
         await fs.rmdir(target);
         return;
       }
-      if(['EPERM','EACCES'].includes(error.code)) {
+      if(!isLink && ['EPERM','EACCES'].includes(error.code)) {
         await fs.chmod(target, isDirectory ? 0o777 : 0o666).catch(()=>{});
-        if(isDirectory && !isLink) await fs.rmdir(target);
+        if(isDirectory) await fs.rmdir(target);
         else await fs.unlink(target);
         return;
       }
@@ -102,11 +115,38 @@ export async function removeTreePaced(file, options={}) {
     if(opsInBatch >= batchSize) {
       opsInBatch = 0;
       onBatch?.();
-      if(yieldMs > 0) await wait(yieldMs);
+      if(yieldMs > 0) await wait(yieldMs, signal);
       checkAborted(signal);
     }
   }
-  const stack = [{dir: file, expanded: false}];
+  function markFailed(frame) {
+    for(let current = frame; current; current = current.parent) {
+      current.hasFailedChild = true;
+    }
+  }
+  async function unlinkChild(frame, childPath, {isLink=false}={}) {
+    try {
+      await unlinkEntry(childPath, {isDirectory:false, isLink, wait, budget, signal});
+    } catch(error) {
+      if(error.code==='ABORT_ERR') throw error;
+      if(process.platform !== 'win32' && ['EACCES','EPERM'].includes(error.code) && !frame.parentChmodDone) {
+        frame.parentChmodDone = true;
+        await fs.chmod(frame.dir, 0o777).catch(()=>{});
+        try {
+          await unlinkEntry(childPath, {isDirectory:false, isLink, wait, budget, signal});
+          return;
+        } catch(retryError) {
+          if(retryError.code==='ABORT_ERR') throw retryError;
+          firstError ||= retryError;
+          markFailed(frame);
+          return;
+        }
+      }
+      firstError ||= error;
+      markFailed(frame);
+    }
+  }
+  const stack = [{dir: file, expanded: false, hasFailedChild: false, parentChmodDone: false, parent: null}];
   let firstError = null;
   while(stack.length) {
     checkAborted(signal);
@@ -121,11 +161,19 @@ export async function removeTreePaced(file, options={}) {
         if(error.code==='ENOENT')continue;
         if(['EPERM','EACCES'].includes(error.code)) {
           await fs.chmod(frame.dir, 0o777).catch(()=>{});
+          frame.parentChmodDone = true;
           try {children = await fs.readdir(frame.dir, {withFileTypes: true});}
-          catch(retryError) {if(retryError.code!=='ENOENT') firstError ||= retryError; continue;}
-          stack.push({dir: frame.dir, expanded: true});
+          catch(retryError) {
+            if(retryError.code!=='ENOENT') {
+              firstError ||= retryError;
+              markFailed(frame.parent);
+            }
+            continue;
+          }
+          stack.push(frame);
         } else {
           firstError ||= error;
+          markFailed(frame.parent);
           continue;
         }
       }
@@ -134,8 +182,7 @@ export async function removeTreePaced(file, options={}) {
         checkAborted(signal);
         const childPath = path.join(frame.dir, entry.name);
         if(entry.isSymbolicLink()) {
-          try {await unlinkEntry(childPath, {isDirectory:false, isLink:true, wait, budget, signal});}
-          catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+          await unlinkChild(frame, childPath, {isLink:true});
           await pace();
           continue;
         }
@@ -144,10 +191,9 @@ export async function removeTreePaced(file, options={}) {
           if(process.platform==='win32') {
             let childStat;
             try {childStat = await fs.lstat(childPath);}
-            catch(error) {if(error.code==='ENOENT')continue; firstError ||= error; continue;}
+            catch(error) {if(error.code==='ENOENT')continue; firstError ||= error; markFailed(frame); continue;}
             if(childStat.isSymbolicLink()) {
-              try {await unlinkEntry(childPath, {isDirectory:false, isLink:true, wait, budget, signal});}
-              catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+              await unlinkChild(frame, childPath, {isLink:true});
               await pace();
               continue;
             }
@@ -155,18 +201,38 @@ export async function removeTreePaced(file, options={}) {
           subdirs.push(childPath);
           continue;
         }
-        try {await unlinkEntry(childPath, {isDirectory:false, isLink:false, wait, budget, signal});}
-        catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+        await unlinkChild(frame, childPath, {isLink:false});
         await pace();
       }
       for(let i = subdirs.length - 1; i >= 0; i--) {
-        stack.push({dir: subdirs[i], expanded: false});
+        stack.push({dir: subdirs[i], expanded: false, hasFailedChild: false, parentChmodDone: false, parent: frame});
       }
       continue;
     }
     stack.pop();
-    try {await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});}
-    catch(error) {if(error.code==='ABORT_ERR')throw error; firstError ||= error;}
+    if(frame.hasFailedChild) {
+      // A descendant could not be removed; skip rmdir so we don't burn ENOTEMPTY retries.
+      continue;
+    }
+    try {
+      await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});
+    } catch(error) {
+      if(error.code==='ABORT_ERR') throw error;
+      if(process.platform !== 'win32' && frame.parent && ['EACCES','EPERM'].includes(error.code) && !frame.parent.parentChmodDone) {
+        frame.parent.parentChmodDone = true;
+        await fs.chmod(frame.parent.dir, 0o777).catch(()=>{});
+        try {
+          await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});
+        } catch(retryError) {
+          if(retryError.code==='ABORT_ERR') throw retryError;
+          firstError ||= retryError;
+          markFailed(frame.parent);
+        }
+      } else {
+        firstError ||= error;
+        markFailed(frame.parent);
+      }
+    }
     await pace();
   }
   if(firstError) throw firstError;

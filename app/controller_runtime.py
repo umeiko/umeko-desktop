@@ -354,7 +354,9 @@ class PiControllerMixin:
 
     def _warm_active_pi(self):
         record = self._view
-        if (self._closing or self._kernel_busy or record.process or not record.file
+        if (self._closing or self._kernel_busy
+                or getattr(self, '_pending_kernel_candidate', None) is not None
+                or record.process or not record.file
                 or self._pool.protected(record) or record.global_agent
                 or record.id in self._session_files.pending
                 or record.id in self._session_files.deleted):
@@ -424,14 +426,21 @@ class PiControllerMixin:
                              spool_events=ext_bridge.with_name("desktop-output.mjs").is_file())
             return
         if getattr(self, "_pending_kernel_candidate", None) is not None:
+            if payload.get("type") == "warm":
+                record.prewarming, record.speculative = False, False
+                return
             self._begin_startup_kernel_verification()
             record.phase = "loading"
             record.tool_status = "正在验证 Pi 内核…"
-            self._pending_pi_starts = [
-                item for item in self._pending_pi_starts if item[0] is not record
-            ]
-            self._pending_pi_starts.append((record, payload, plugin_policy))
+            pending = getattr(self, "_pending_pi_starts", None)
+            if pending is None:
+                self._pending_pi_starts = pending = []
+            pending[:] = [item for item in pending if item[0] is not record]
+            pending.append((record, payload, plugin_policy))
             return
+        ensure_lc = getattr(getattr(self, 'localCapabilities', None), 'ensureRefreshed', None)
+        if callable(ensure_lc):
+            ensure_lc()
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")

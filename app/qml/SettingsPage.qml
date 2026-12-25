@@ -800,11 +800,15 @@ Item {
                     width: parent.width
                     active: root.tab === 10
                     visible: root.tab === 10
-                    source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                    function syncSource() {
+                        if (active && !item && String(source) === "")
+                            setSource(Qt.resolvedUrl("DesktopSettings.qml"), { section: "general" })
+                    }
+                    onActiveChanged: syncSource()
+                    Component.onCompleted: syncSource()
                     onLoaded: {
                         active = true
                         item.width = Qt.binding(() => generalTabLoader.width)
-                        item.section = "general"
                     }
                 }
                 Connections {
@@ -843,11 +847,15 @@ Item {
                     width: parent.width
                     active: root.tab === 11
                     visible: root.tab === 11
-                    source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                    function syncSource() {
+                        if (active && !item && String(source) === "")
+                            setSource(Qt.resolvedUrl("DesktopSettings.qml"), { section: "environment" })
+                    }
+                    onActiveChanged: syncSource()
+                    Component.onCompleted: syncSource()
                     onLoaded: {
                         active = true
                         item.width = Qt.binding(() => environmentTabLoader.width)
-                        item.section = "environment"
                     }
                 }
                 Connections {
@@ -862,11 +870,15 @@ Item {
                     width: parent.width
                     active: root.tab === 3
                     visible: root.tab === 3
-                    source: active ? Qt.resolvedUrl("AgentPage.qml") : ""
+                    function syncSource() {
+                        if (active && !item && String(source) === "")
+                            setSource(Qt.resolvedUrl("AgentPage.qml"), { section: "tools" })
+                    }
+                    onActiveChanged: syncSource()
+                    Component.onCompleted: syncSource()
                     onLoaded: {
                         active = true
                         item.width = Qt.binding(() => toolsAgentLoader.width)
-                        item.section = "tools"
                         item.availableHeight = Qt.binding(() => settingsScroll.availableHeight)
                     }
                 }
@@ -885,11 +897,15 @@ Item {
                         objectName: "kernelAgentTabLoader"
                         width: parent.width
                         active: root.tab === 4
-                        source: active ? Qt.resolvedUrl("AgentPage.qml") : ""
+                        function syncSource() {
+                            if (active && !item && String(source) === "")
+                                setSource(Qt.resolvedUrl("AgentPage.qml"), { section: "kernel" })
+                        }
+                        onActiveChanged: syncSource()
+                        Component.onCompleted: syncSource()
                         onLoaded: {
                             active = true
                             item.width = Qt.binding(() => kernelAgentLoader.width)
-                            item.section = "kernel"
                             item.availableHeight = Qt.binding(() => settingsScroll.availableHeight)
                         }
                     }
@@ -902,11 +918,15 @@ Item {
                         objectName: "advancedDesktopTabLoader"
                         width: parent.width
                         active: root.tab === 4
-                        source: active ? Qt.resolvedUrl("DesktopSettings.qml") : ""
+                        function syncSource() {
+                            if (active && !item && String(source) === "")
+                                setSource(Qt.resolvedUrl("DesktopSettings.qml"), { section: "advanced" })
+                        }
+                        onActiveChanged: syncSource()
+                        Component.onCompleted: syncSource()
                         onLoaded: {
                             active = true
                             item.width = Qt.binding(() => advancedDesktopTabLoader.width)
-                            item.section = "advanced"
                         }
                     }
                     Connections {

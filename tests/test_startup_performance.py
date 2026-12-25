@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication, QStandardPaths
+from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths
 from PySide6.QtTest import QTest
 
 from app import pi_runtime
@@ -23,7 +23,7 @@ from app.bundled_skills import install_bundled
 from app.controller import Controller
 from app.pi_runtime import PACKAGE, RELEASE_NAME, is_runtime_verified, verify_runtime
 from app.startup_scheduler import StartupScheduler, record_startup_phase, set_process_start
-from app.update import schedule_update_cleanup, start_update_cleanup, stop_update_cleanup
+from app.update import AppUpdater, start_update_cleanup, stop_update_cleanup
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -89,6 +89,25 @@ class StartupSchedulerTests(unittest.TestCase):
         scheduler.close()
         QTest.qWait(200)
         self.assertEqual(fired, [])
+
+    def test_arm_fallback_reset_restarts_timer_after_slow_qml_load(self):
+        scheduler = StartupScheduler(
+            phase1_delay_ms=20,
+            phase2_delay_ms=40,
+            phase3_delay_ms=60,
+            fallback_delay_ms=80,
+        )
+        try:
+            scheduler.arm_fallback(80)
+            time.sleep(0.06)
+            # Simulate QML load finishing right before fallback would expire: reset=True restarts cleanly.
+            scheduler.arm_fallback(120, reset=True)
+            QTest.qWait(50)
+            self.assertFalse(scheduler.firstFrameReady, 'Reset fallback must not fire prematurely')
+            scheduler.notify_first_frame(source='frame_swapped')
+            self.assertTrue(scheduler.firstFrameReady)
+        finally:
+            scheduler.close()
 
     def test_structured_startup_diagnostics_emitted_only_when_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -274,6 +293,135 @@ class AsyncKernelVerificationTests(unittest.TestCase):
             # Upgrading bridge.mjs invalidates the stamp immediately!
             bridge.write_text('export const v = 2; // upgraded\n', encoding='utf-8')
             self.assertFalse(is_runtime_verified(candidate, bridge))
+
+            # Modifying a copied runtime file inside release also invalidates the stamp!
+            pi_runtime._write_verification_stamp(candidate, bridge)
+            self.assertTrue(is_runtime_verified(candidate, bridge))
+            (candidate / 'helper.mjs').write_text('export const h = 1;\n', encoding='utf-8')
+            self.assertFalse(is_runtime_verified(candidate, bridge))
+
+            # Failed re-verification must unlink any pre-existing stamp so no stale stamp survives.
+            pi_runtime._write_verification_stamp(candidate, bridge)
+            self.assertTrue((candidate / pi_runtime.VERIFICATION_STAMP).is_file())
+            with patch.object(pi_runtime, 'patch_retry_diagnostics', side_effect=RuntimeError('boom')):
+                with self.assertRaises(RuntimeError):
+                    verify_runtime(candidate, bridge, skip_if_verified=False)
+            self.assertFalse((candidate / pi_runtime.VERIFICATION_STAMP).is_file())
+
+    def test_speculative_warm_pi_does_not_wedge_session_during_pending_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / 'profile'
+            candidate = self._create_candidate_kernel(data_dir)
+            verify_gate = threading.Event()
+            job_started_names = []
+
+            def gated_verify(rel, bridge_src, *, skip_if_verified=False):
+                verify_gate.wait(5.0)
+
+            with patch.dict(os.environ, {
+                'UMEKO_DATA_DIR': str(data_dir),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }), patch('app.controller.verify_runtime', side_effect=gated_verify):
+                controller = Controller(ROOT)
+                try:
+                    controller.jobStarted.connect(job_started_names.append)
+                    record = controller._view
+                    record.file = str(data_dir / 'session.jsonl')
+                    record.id = 'session-warm-test'
+                    record.phase = 'idle'
+                    with patch.object(controller._pool, 'start') as pool_start:
+                        # 1) _warm_active_pi() must bail out while verification is pending.
+                        controller._warm_active_pi()
+                        self.assertEqual(record.phase, 'idle')
+                        self.assertFalse(record.busy)
+                        self.assertFalse(record.prewarming)
+                        self.assertEqual(controller._pending_pi_starts, [])
+                        pool_start.assert_not_called()
+
+                        # 2) Direct _start_pi(record, {'type': 'warm'}) must also never wedge phase='loading'.
+                        record.prewarming, record.speculative = True, True
+                        controller._start_pi(record, {'type': 'warm'})
+                        self.assertEqual(record.phase, 'idle')
+                        self.assertFalse(record.busy)
+                        self.assertFalse(record.prewarming)
+                        self.assertEqual(controller._pending_pi_starts, [])
+
+                        # 3) Deleted/pending session queued for start must be skipped on verification finish.
+                        controller._start_pi(record, {'type': 'prompt', 'text': 'hi'})
+                        self.assertEqual(record.phase, 'loading')
+                        controller._session_files.pending.add(record.id)
+                        verify_gate.set()
+                        self.assertTrue(_wait_until(lambda: controller._pending_kernel_candidate is None, timeout_ms=2000))
+                        pool_start.assert_not_called()
+                        # I1: kernel verification must NOT emit jobStarted into UmekoControl!
+                        self.assertNotIn('startup-kernel-verify', job_started_names)
+                finally:
+                    verify_gate.set()
+                    controller.close()
+
+    def test_kernel_verification_unexpected_exception_still_unblocks_waiters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / 'profile'
+            self._create_candidate_kernel(data_dir)
+            with patch.dict(os.environ, {
+                'UMEKO_DATA_DIR': str(data_dir),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }), patch('app.controller.verify_runtime', side_effect=ZeroDivisionError('unexpected')):
+                controller = Controller(ROOT)
+                try:
+                    done = threading.Event()
+                    def waiter():
+                        controller._wait_for_startup_kernel_verification()
+                        done.set()
+                    t = threading.Thread(target=waiter, daemon=True)
+                    t.start()
+                    self.assertTrue(done.wait(3.0), 'waiter stalled on unexpected exception')
+                    self.assertTrue(_wait_until(lambda: controller._pending_kernel_candidate is None, timeout_ms=2000))
+                    self.assertEqual(controller._release, ROOT / 'runtime/releases' / RELEASE_NAME)
+                finally:
+                    controller.close()
+
+    def test_slash_commands_early_load_runs_single_pass_with_verified_kernel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / 'profile'
+            candidate = self._create_candidate_kernel(data_dir)
+            verify_started = threading.Event()
+            verify_gate = threading.Event()
+            skill_calls = []
+
+            def gated_verify(rel, bridge_src, *, skip_if_verified=False):
+                verify_started.set()
+                verify_gate.wait(5.0)
+
+            def fake_skill_command(release, cwd, agent_dir, agent, **options):
+                skill_calls.append(release)
+                return {'skills': [{
+                    'id': 'demo-skill', 'name': 'demo-skill', 'path': str(data_dir / 'demo/SKILL.md'),
+                    'description': 'Demo skill', 'descriptions': {}, 'scope': 'global', 'attached': True,
+                }]}
+
+            with patch.dict(os.environ, {
+                'UMEKO_DATA_DIR': str(data_dir),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }), patch('app.controller.verify_runtime', side_effect=gated_verify), \
+                    patch('app.slash_commands.skill_command', side_effect=fake_skill_command):
+                controller = Controller(ROOT)
+                try:
+                    controller.slashCommands.refresh()
+                    self.assertTrue(verify_started.wait(2.0))
+                    verify_gate.set()
+                    self.assertTrue(
+                        _wait_until(lambda: any(e.get('id') == 'demo-skill' for e in controller.slashCommands.entries), timeout_ms=3000),
+                        'SlashCommands did not populate skills after async verification',
+                    )
+                    QTest.qWait(80)
+                    self.assertEqual(skill_calls, [candidate], 'SlashCommands must not discard and re-run skill_command')
+                finally:
+                    verify_gate.set()
+                    controller.close()
 
 
 class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
@@ -519,30 +667,54 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                     patch('app.update.QStandardPaths.writableLocation', side_effect=locations.__getitem__), \
                     patch('app.update.node_executable', return_value=shutil.which('node')), \
                     patch('app.windows_job.set_process_priority', side_effect=record_priority):
-                # 1) Verify cancellation prevents deferred timer from firing.
-                cancelled_timer = schedule_update_cleanup(install, profile, delay_ms=150)
-                self.assertIsNotNone(cancelled_timer)
-                stop_update_cleanup(APP)
-                QTest.qWait(220)
-                self.assertTrue(backup.exists(), 'Cancelled cleanup timer must not remove backup')
+                # 1) Verify AppUpdater.install() cancels StartupScheduler's Phase 3 'update_cleanup' task!
+                cancel_scheduler = StartupScheduler(phase1_delay_ms=10, phase2_delay_ms=20, phase3_delay_ms=80)
+                try:
+                    cancel_scheduler.schedule(3, 'update_cleanup', lambda: start_update_cleanup(install, profile))
+                    class FakeController(QObject):
+                        def __init__(self):
+                            super().__init__()
+                            self._startup_scheduler = cancel_scheduler
+                            self.store = type('S', (), {'directory': profile, 'data': {'update': {}}})()
+                            self.root = install
+                            self.language = 'zh'
 
-                # 2) Verify deferred launch removes the full nested read-only backup at low priority.
+                    fake_controller = FakeController()
+                    updater = AppUpdater(fake_controller)
+                    with patch.object(updater, 'run'):
+                        updater.install(
+                            {'version': '2.0.0'},
+                            {'path': str(downloads / 'pkg.zip'), 'sha256': '0' * 64, 'version': '2.0.0'},
+                        )
+                    self.assertFalse(cancel_scheduler.has_pending('update_cleanup'))
+                    cancel_scheduler.notify_first_frame(source='test')
+                    self.assertTrue(_wait_until(lambda: cancel_scheduler.phase3Ready, timeout_ms=1500))
+                    QTest.qWait(80)
+                    self.assertTrue(backup.exists(), 'Cancelled Phase 3 cleanup must not remove backup')
+                finally:
+                    cancel_scheduler.close()
+
+                # 2) Verify Phase 3 deferred launch removes the full nested read-only backup at low priority.
                 diag = base / 'diag.log'
-                with patch.dict(os.environ, {
-                    'UMEKO_DIAGNOSTICS': str(diag),
-                    'UMEKO_CLEANUP_BATCH_SIZE': '32',
-                    'UMEKO_CLEANUP_YIELD_MS': '0',
-                }):
-                    timer = schedule_update_cleanup(install, profile, delay_ms=40)
-                    self.assertIsNotNone(timer)
-                    self.assertTrue(backup.exists(), 'Deferred cleanup must not delete synchronously')
-                    self.assertTrue(
-                        _wait_until(
-                            lambda: not backup.exists() and not getattr(APP, '_update_cleanup_workers', []),
-                            timeout_ms=10000,
-                        ),
-                        'Deferred update cleanup did not remove nested backup cleanly',
-                    )
+                run_scheduler = StartupScheduler(phase1_delay_ms=10, phase2_delay_ms=20, phase3_delay_ms=40)
+                try:
+                    with patch.dict(os.environ, {
+                        'UMEKO_DIAGNOSTICS': str(diag),
+                        'UMEKO_CLEANUP_BATCH_SIZE': '32',
+                        'UMEKO_CLEANUP_YIELD_MS': '0',
+                    }):
+                        run_scheduler.schedule(3, 'update_cleanup', lambda: start_update_cleanup(install, profile))
+                        self.assertTrue(backup.exists(), 'Deferred cleanup must not delete synchronously')
+                        run_scheduler.notify_first_frame(source='test')
+                        self.assertTrue(
+                            _wait_until(
+                                lambda: not backup.exists() and not getattr(APP, '_update_cleanup_workers', []),
+                                timeout_ms=10000,
+                            ),
+                            'Deferred update cleanup did not remove nested backup cleanly',
+                        )
+                finally:
+                    run_scheduler.close()
                 self.assertTrue(priority_calls, 'Cleanup worker must lower its OS process priority')
                 self.assertTrue((profile / 'settings.json').is_file())
                 self.assertTrue((install / executable).is_file())
@@ -550,6 +722,133 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                 diag_text = diag.read_text(encoding='utf-8')
                 self.assertIn('STARTUP_PHASE name=update_cleanup_start', diag_text)
                 self.assertIn('STARTUP_PHASE name=update_cleanup_done', diag_text)
+
+    def test_run_managed_edge_cases(self):
+        from app.windows_job import run_managed
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+        # 1) stderr=subprocess.STDOUT merges stderr into stdout.
+        merged = run_managed(
+            [sys.executable, '-c', 'import sys; sys.stdout.write("OUT"); sys.stdout.flush(); sys.stderr.write("ERR")'],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
+            timeout=5, creationflags=flags,
+        )
+        self.assertEqual(merged.returncode, 0)
+        self.assertIn('OUT', merged.stdout)
+        self.assertIn('ERR', merged.stdout)
+        self.assertIsNone(merged.stderr)
+
+        # 2) stdin=subprocess.PIPE without input delivers immediate EOF without hanging.
+        eof_res = run_managed(
+            [sys.executable, '-c', 'import sys; sys.stdout.write(str(len(sys.stdin.read())))'],
+            stdin=subprocess.PIPE, capture_output=True, text=True, encoding='utf-8',
+            timeout=5, creationflags=flags,
+        )
+        self.assertEqual(eof_res.stdout, '0')
+
+        # 3) Binary mode (text=False) returns bytes.
+        bin_res = run_managed(
+            [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b"\\x00\\xff")'],
+            capture_output=True, timeout=5, creationflags=flags,
+        )
+        self.assertEqual(bin_res.stdout, b'\x00\xff')
+        self.assertEqual(bin_res.stderr, b'')
+
+        # 4) check=True raises CalledProcessError with captured output.
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            run_managed(
+                [sys.executable, '-c', 'import sys; sys.stderr.write("bad"); sys.exit(3)'],
+                capture_output=True, text=True, encoding='utf-8', check=True,
+                timeout=5, creationflags=flags,
+            )
+        self.assertEqual(ctx.exception.returncode, 3)
+        self.assertEqual(ctx.exception.stderr, 'bad')
+
+        # 5) Missing binary raises FileNotFoundError.
+        with self.assertRaises(FileNotFoundError):
+            run_managed(['umeko-nonexistent-binary-xyz-537'], capture_output=True, creationflags=flags)
+
+        # 6) TimeoutExpired with strict UTF-8 and invalid partial bytes still raises TimeoutExpired.
+        with self.assertRaises(subprocess.TimeoutExpired) as tctx:
+            run_managed(
+                [sys.executable, '-c', 'import sys, time; sys.stdout.buffer.write(b"ok\\xff\\xfe"); sys.stdout.buffer.flush(); time.sleep(10)'],
+                capture_output=True, text=True, encoding='utf-8', errors='strict',
+                timeout=0.4, creationflags=flags,
+            )
+        self.assertIn('ok', tctx.exception.output or '')
+
+    def test_settings_page_lazy_sections_set_section_before_component_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / 'profile'
+            script = (
+                "import os, sys, time\n"
+                "from unittest.mock import patch\n"
+                "os.environ['QT_QPA_PLATFORM'] = 'offscreen'\n"
+                "os.environ['QT_QUICK_BACKEND'] = 'software'\n"
+                "os.environ['UMEKO_PET_TEST_MUTE'] = '1'\n"
+                "import main\n"
+                "app, engine, controller = main.create_application([])\n"
+                "controller.store.data['desktop']['remoteWorkspaceEnabled'] = True\n"
+                "controller.store.data['desktop']['externalPiEnabled'] = True\n"
+                "controller.desktopSettingsChanged.emit()\n"
+                "win = engine.rootObjects()[0]\n"
+                "ssh_calls, ext_calls = [], []\n"
+                "def find(name):\n"
+                "    stack = [win.contentItem()]\n"
+                "    while stack:\n"
+                "        item = stack.pop()\n"
+                "        if item.objectName() == name: return item\n"
+                "        stack.extend(item.childItems())\n"
+                "with patch.object(controller, 'refreshSshConfigHosts', side_effect=lambda: ssh_calls.append(1)), \\\n"
+                "     patch.object(controller, 'refreshExternalPi', side_effect=lambda: ext_calls.append(1)):\n"
+                "    # Open Tab 10 (General) directly — DesktopSettings must be born with section='general', NOT 'all'!\n"
+                "    win.setProperty('settingsTab', 10)\n"
+                "    win.setProperty('page', 'settings')\n"
+                "    for _ in range(15):\n"
+                "        app.processEvents(); time.sleep(0.01)\n"
+                "    gen_loader = find('generalTabLoader')\n"
+                "    assert gen_loader is not None and gen_loader.property('item') is not None\n"
+                "    assert gen_loader.property('item').property('section') == 'general'\n"
+                "    assert ssh_calls == [], f'spurious refreshSshConfigHosts on General tab: {ssh_calls}'\n"
+                "    assert ext_calls == [], f'spurious refreshExternalPi on General tab: {ext_calls}'\n"
+                "    # Switch to Tab 4 (Kernel + Advanced) — still zero environment probes!\n"
+                "    win.setProperty('settingsTab', 4)\n"
+                "    for _ in range(15):\n"
+                "        app.processEvents(); time.sleep(0.01)\n"
+                "    adv_loader = find('advancedDesktopTabLoader')\n"
+                "    kern_loader = find('kernelAgentTabLoader')\n"
+                "    assert adv_loader.property('item').property('section') == 'advanced'\n"
+                "    assert kern_loader.property('item').property('section') == 'kernel'\n"
+                "    assert ssh_calls == [], f'spurious refreshSshConfigHosts on Advanced tab: {ssh_calls}'\n"
+                "    assert ext_calls == [], f'spurious refreshExternalPi on Advanced tab: {ext_calls}'\n"
+                "    # Switch to Tab 11 (Environment) — NOW environment probes MUST fire!\n"
+                "    win.setProperty('settingsTab', 11)\n"
+                "    for _ in range(15):\n"
+                "        app.processEvents(); time.sleep(0.01)\n"
+                "    env_loader = find('environmentTabLoader')\n"
+                "    assert env_loader.property('item').property('section') == 'environment'\n"
+                "    assert len(ssh_calls) >= 1, 'Environment tab did not call refreshSshConfigHosts'\n"
+                "    assert len(ext_calls) >= 1, 'Environment tab did not call refreshExternalPi'\n"
+                "controller.close()\n"
+                "app.processEvents()\n"
+            )
+            env = {
+                **os.environ,
+                'QT_QPA_PLATFORM': 'offscreen',
+                'QT_QUICK_BACKEND': 'software',
+                'UMEKO_PET_TEST_MUTE': '1',
+                'UMEKO_DATA_DIR': str(profile),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_PHASE2_DELAY_MS': '5000',
+                'UMEKO_STARTUP_PHASE3_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }
+            res = subprocess.run(
+                [sys.executable, '-c', script],
+                cwd=ROOT, env=env, capture_output=True, text=True, encoding='utf-8',
+                timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            self.assertEqual(res.returncode, 0, f'STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}')
 
 
 if __name__ == '__main__':

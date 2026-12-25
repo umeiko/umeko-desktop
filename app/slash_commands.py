@@ -52,6 +52,7 @@ class SlashCommands(QObject):
         # A list read only to prepare the menu ahead of time reports no error;
         # the menu reads again and reports when the user opens it.
         self._pending_quiet = False
+        self._pending_release_unset = False
         self._loaded_at = 0
         self._entries = None
         backend.viewChanged.connect(self.invalidate)
@@ -163,6 +164,7 @@ class SlashCommands(QObject):
                 options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
             return skill_command(current_release, cwd, agent_dir, agent, action='list', **options)
         self._pending, self._pending_quiet = key, quiet
+        self._pending_release_unset = getattr(self.b, '_pending_kernel_candidate', None) is not None
         self.loadingChanged.emit()
         self.b._job('slash-skills', load)
 
@@ -171,10 +173,15 @@ class SlashCommands(QObject):
             return
         key, self._pending = self._pending, None
         quiet, self._pending_quiet = self._pending_quiet, False
+        release_pending, self._pending_release_unset = self._pending_release_unset, False
         self.loadingChanged.emit()
         if self.b._closing:
             return
-        if key != self.key():
+        current_key = self.key()
+        if release_pending and key is not None and key != current_key:
+            if key[:2] == current_key[:2] and key[3:] == current_key[3:]:
+                key = current_key
+        if key != current_key:
             self._load(quiet=quiet)
             return
         if result.get('ok'):

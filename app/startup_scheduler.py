@@ -219,12 +219,12 @@ class StartupScheduler(QObject):
         )
         return True
 
-    def arm_fallback(self, delay_ms: int | None = None) -> None:
-        """Start a fallback timer in case the window is hidden/tray/offscreen."""
+    def arm_fallback(self, delay_ms: int | None = None, *, reset: bool = False) -> None:
+        """Start (or restart) a fallback timer in case the window is hidden/tray/offscreen."""
         if self._closed or self._first_frame_ready:
             return
         interval = self._fallback_delay_ms if delay_ms is None else max(0, int(delay_ms))
-        if not self._fallback_timer.isActive():
+        if reset or not self._fallback_timer.isActive():
             self._fallback_timer.start(interval)
 
     @Slot()

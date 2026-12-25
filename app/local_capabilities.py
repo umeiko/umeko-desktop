@@ -274,7 +274,12 @@ class LocalCapabilities(QObject):
         self._legacyScanDone.connect(self._finish_legacy_scan, Qt.ConnectionType.QueuedConnection)
         scheduler = getattr(backend, '_startup_scheduler', None)
         if scheduler is not None:
-            scheduler.schedule(2, 'local_capabilities_refresh', self.refresh)
+            store_data = getattr(getattr(backend, 'store', None), 'data', {}) or {}
+            early_needed = bool(
+                store_data.get('remoteEnvironments')
+                or (store_data.get('database') or {}).get('defaultEnabled')
+            )
+            scheduler.schedule(1 if early_needed else 2, 'local_capabilities_refresh', self.refresh)
         else:
             QTimer.singleShot(0, self.refresh)
 

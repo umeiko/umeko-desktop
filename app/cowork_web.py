@@ -391,8 +391,12 @@ class CoworkWeb(QObject):
         token = self.b.private_token
 
         def work():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_executable = getattr(self.b, '_release', executable.parent) / 'bridge.mjs'
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(executable), '--cowork-web-test'],
+            result = run_managed([node_executable(), str(current_executable), '--cowork-web-test'],
                 input=json.dumps(dict(url=url, gateway=address, token=token, scope=scope)),
                 capture_output=True, text=True, encoding='utf-8', env=node_environment(),
                 timeout=20, creationflags=CREATE_NO_WINDOW)

@@ -264,21 +264,30 @@ def run_managed(*popenargs, input=None, capture_output=False, timeout=None, chec
     capture_stdout = capture_output or kwargs.get("stdout") == subprocess.PIPE
     capture_stderr = capture_output or kwargs.get("stderr") == subprocess.PIPE
 
-    def _read_capture(tmp, *, fallback_errors=None):
+    def _read_capture(tmp, *, timeout_fallback=False):
         if tmp is None:
             return None
         tmp.seek(0)
         if not text_mode:
             return tmp.read()
-        wrapper = io.TextIOWrapper(
-            tmp,
-            encoding=encoding,
-            errors=errors if errors is not None else fallback_errors,
-        )
+        wrapper = io.TextIOWrapper(tmp, encoding=encoding, errors=errors)
         try:
             return wrapper.read()
-        finally:
+        except UnicodeDecodeError:
+            if not timeout_fallback:
+                raise
             wrapper.detach()
+            tmp.seek(0)
+            fallback = io.TextIOWrapper(tmp, encoding=encoding, errors="replace")
+            try:
+                return fallback.read()
+            finally:
+                fallback.detach()
+        finally:
+            try:
+                wrapper.detach()
+            except ValueError:
+                pass
 
     with contextlib.ExitStack() as stack:
         stdin_tmp = None
@@ -298,6 +307,9 @@ def run_managed(*popenargs, input=None, capture_output=False, timeout=None, chec
             stdin_tmp.flush()
             stdin_tmp.seek(0)
             kwargs["stdin"] = stdin_tmp
+        elif kwargs.get("stdin") == subprocess.PIPE:
+            stdin_tmp = stack.enter_context(tempfile.TemporaryFile())
+            kwargs["stdin"] = stdin_tmp
         if capture_stdout:
             stdout_tmp = stack.enter_context(tempfile.TemporaryFile())
             kwargs["stdout"] = stdout_tmp
@@ -312,8 +324,8 @@ def run_managed(*popenargs, input=None, capture_output=False, timeout=None, chec
             except subprocess.TimeoutExpired as exc:
                 process.kill()
                 process.wait()
-                exc.output = _read_capture(stdout_tmp, fallback_errors="replace")
-                exc.stderr = _read_capture(stderr_tmp, fallback_errors="replace")
+                exc.output = _read_capture(stdout_tmp, timeout_fallback=True)
+                exc.stderr = _read_capture(stderr_tmp, timeout_fallback=True)
                 raise
             except BaseException:
                 process.kill()

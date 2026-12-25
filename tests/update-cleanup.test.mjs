@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {constants as fsConstants} from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -116,6 +117,89 @@ test('removeTreePaced unlinks symlinks/junctions without deleting external targe
 
   assert.equal(await exists(target), false);
   assert.equal(await fs.readFile(sentinel, 'utf8'), 'do-not-delete');
+});
+
+test('removeTreePaced preserves symlink target mode, skips failed ancestor ENOTEMPTY retries, and aborts during backoff', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'umeko-paced-edge-'));
+  t.after(async () => {
+    // Restore permissions before cleanup in case a sub-test left a read-only dir.
+    const restore = async dir => {
+      await fs.chmod(dir, 0o777).catch(() => {});
+      for (const entry of await fs.readdir(dir, {withFileTypes: true}).catch(() => [])) {
+        if (entry.isDirectory() && !entry.isSymbolicLink()) await restore(path.join(dir, entry.name));
+      }
+    };
+    await restore(base);
+    await fs.rm(base, {recursive: true, force: true});
+  });
+
+  // 1) Symlink target mode preservation + read-only parent directory handling (POSIX).
+  if (process.platform !== 'win32') {
+    const target = path.join(base, 'ro-parent-tree');
+    const roDir = path.join(target, 'locked-dir');
+    const external = path.join(base, 'external.txt');
+    await fs.mkdir(roDir, {recursive: true});
+    await fs.writeFile(external, 'immutable');
+    await fs.chmod(external, 0o444);
+    await fs.symlink(external, path.join(roDir, 'link-to-external'));
+    await fs.writeFile(path.join(roDir, 'plain.txt'), 'remove');
+    await fs.chmod(roDir, 0o555);
+
+    await removeTreePaced(target, {batchSize: 8, yieldMs: 0});
+    assert.equal(await exists(target), false, 'read-only parent directory tree should be deleted');
+    const extStat = await fs.lstat(external);
+    assert.equal(extStat.mode & 0o777, 0o444, 'symlink target permissions must not be clobbered by chmod');
+  }
+
+  // 2) Failed child skips ancestor ENOTEMPTY retries (does not multiply retry budget by depth).
+  {
+    const deep = path.join(base, 'deep-busy');
+    const leafDir = path.join(deep, 'a', 'b', 'c', 'd');
+    await fs.mkdir(leafDir, {recursive: true});
+    const busyFile = path.join(leafDir, 'locked.bin');
+    await fs.writeFile(busyFile, 'busy');
+    let handle = null;
+    if (process.platform === 'win32') {
+      // Open without sharing (UV_FS_O_EXLOCK) so Windows blocks unlink with EBUSY/EPERM.
+      handle = await fs.open(busyFile, fsConstants.O_RDWR | 0x10000000);
+    }
+    const waitCalls = [];
+    try {
+      if (process.platform === 'win32') {
+        const budget = {left: 100000};
+        await assert.rejects(
+          () => removeTreePaced(deep, {
+            batchSize: 64,
+            yieldMs: 0,
+            budget,
+            wait: async ms => { waitCalls.push(ms); },
+          }),
+        );
+        // Only the single busy leaf may retry (<= 10 attempts); the 5 ancestor dirs must NOT burn retries!
+        assert.ok(waitCalls.length <= 10, `ancestors burned extra ENOTEMPTY retries: ${waitCalls.length} waits`);
+      }
+    } finally {
+      await handle?.close();
+    }
+  }
+
+  // 3) Abort during sleep/yield backoff exits immediately (<300ms, not full 5000ms yield).
+  {
+    const slow = path.join(base, 'slow-yield');
+    await fs.mkdir(slow, {recursive: true});
+    for (let i = 0; i < 6; i++) {
+      await fs.writeFile(path.join(slow, `f-${i}.txt`), 'x');
+    }
+    const controller = new AbortController();
+    const t0 = Date.now();
+    setTimeout(() => controller.abort(), 35);
+    await assert.rejects(
+      () => removeTreePaced(slow, {batchSize: 1, yieldMs: 5000, signal: controller.signal}),
+      err => err.code === 'ABORT_ERR',
+    );
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 1000, `abort during backoff took too long: ${elapsed}ms`);
+  }
 });
 
 test('cleanupStartup aborts cleanly mid-sweep, releases lock, and resumes on next start', async t => {
