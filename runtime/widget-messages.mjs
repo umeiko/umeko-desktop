@@ -1,3 +1,37 @@
+// The host owns the route. Never infer it from user text, even on replay.
+const legacyPetPrefix = '(input from pet)\n';
+export function desktopChatExtension(pi, getRun) {
+  pi.on('before_agent_start', event => {
+    if (getRun()?.fromPet) {
+      return {systemPrompt: event.systemPrompt + '\n本轮用户消息来自桌面聊天（桌宠输入框），优先通过 send_to_user 回复。'};
+    }
+  });
+  pi.on('message_end', ({message}) => {
+    if (message.role !== 'user') return;
+    const run = getRun();
+    const fromPet = run?.fromPet === true;
+    if (run) run.fromPet = false;
+    // Persist the source with the native user entry, including an explicit
+    // false for ordinary messages that happen to quote the old prefix.
+    return {message: {...message, fromPet}};
+  });
+  pi.on('context', ({messages}) => {
+    // Pi supplies a request-local copy. Leave existing session files intact.
+    for (const message of messages) {
+      if (message.role !== 'user') continue;
+      if (typeof message.fromPet === 'boolean') {
+        delete message.fromPet;
+        continue;
+      }
+      const block = Array.isArray(message.content) ? message.content.find(part => part.type === 'text') : null;
+      const text = block ? block.text : message.content;
+      if (typeof text !== 'string' || !text.startsWith(legacyPetPrefix)) continue;
+      if (block) block.text = text.slice(legacyPetPrefix.length);
+      else message.content = text.slice(legacyPetPrefix.length);
+    }
+  });
+}
+
 // Widget updates keep their native role in model context.
 export function scheduledWakeView(message) {
   const text = message?.details?.scheduledWakePrompt;

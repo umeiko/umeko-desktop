@@ -32,7 +32,8 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
   async function enqueue(queued,mode=queued.mode || "followUp") {
     const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (deferred.length || preparingPrompt() || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
+    // Desktop chat needs its own prompt boundary to route the reply.
+    if (deferred.length || preparingPrompt() || item.fromPet || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
         item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
       deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
@@ -93,6 +94,7 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
       } else if (["steer","promote-queue","steer-queued"].includes(input.type)) {
         if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
         const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
           databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
           model:input.model,reasoningEffort:input.reasoningEffort}
           : input.type==="promote-queue" ? items[0] : items.find(item=>item.id===input.id);
@@ -112,6 +114,7 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
         if (!isRunning() || (session.isIdle && !preparingPrompt())) throw new Error("当前任务已结束，请重新发送这条消息");
         await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
           databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
           model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");

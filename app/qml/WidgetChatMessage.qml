@@ -29,6 +29,10 @@ Column {
             font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold
         }
     }
+    MessageSourceLabel {
+        message: root.message
+        messageIndex: root.messageIndex
+    }
     Rectangle {
         readonly property string prose: root.message.text || ""
         width: root.user ? (prose.length>512 ? root.width*0.82 : Math.min(root.width*0.82,Math.max(64,userBody.implicitWidth+28))) : root.width-33
@@ -49,8 +53,6 @@ Column {
             UserMessageBody {
                 id: userBody
                 width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""
-                scheduledWake: !!root.message.scheduledWake
-                origin: root.message.origin || null
                 attachments: root.message.attachments || []; messageIndex: root.messageIndex
             }
             MessageBody {

@@ -14,7 +14,7 @@ from .agent_worktrees import (GitWorktrees, WorktreeConflict, WorktreeError,
                               paths_overlap, worktree_display)
 from .group_chat import GroupChat
 from .im_widget_channel import ImWidgetChannel
-from .im_timeline import PET_INPUT_PREFIX, WeixinTimeline, display_rows
+from .im_timeline import WeixinTimeline, display_rows
 
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
 NATIVE_TOOLS = ('read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls')
@@ -94,6 +94,8 @@ class GlobalAgents(QObject):
         for value in reversed(values[-64:]):
             if not isinstance(value,dict): continue
             row = {key:str(value.get(key,''))[:6000] for key in ('role','text','thinking','name')}
+            if row['role'] == 'user' and isinstance(value.get('fromPet'), bool):
+                row['fromPet'] = value['fromPet']
             if value.get('scheduledWake') is True:
                 row.update(scheduledWake=True, text=str(value.get('text', ''))[:8000])
             elif isinstance(value.get('origin'), dict):
@@ -829,18 +831,18 @@ class GlobalAgents(QObject):
             pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
             if pet_helper and identifier == self.pet_assistant_id and pet_helper.soul_enabled:
                 pet_helper.on_user_message(text)
-            if input_from_pet:
-                text = PET_INPUT_PREFIX + text
             if record.agent_task_id and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
             if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局智能体')
             if record.busy:
                 if not record.ready: raise ValueError('代理正在加载，请稍后发送')
                 mode = 'steer' if args.get('priority', True) else 'follow-up'
                 payload = {'type': mode, 'text': text}
+                if input_from_pet:
+                    payload['fromPet'] = True
                 if images:
                     payload['images'] = images
                 self.b._pool.write(record, payload); return {'status':'queued'}
-            self.start_direct_turn(record, text, images=images)
+            self.start_direct_turn(record, text, images=images, from_pet=input_from_pet)
             return {'status':'accepted'}
         if method=='stop':
             self.halt(identifier)
@@ -864,13 +866,17 @@ class GlobalAgents(QObject):
             # Transcript files remain recoverable on disk; deleted agents cannot be addressed.
             self.changed(); self.save(); return {'status':'deleted'}
         raise ValueError('未知全局智能体操作')
-    def start_direct_turn(self, record, text, *, im_turn='', im_images=None, images=None):
+    def start_direct_turn(self, record, text, *, im_turn='', im_images=None, images=None, from_pet=False):
         user = {'role': 'user', 'text': text}
+        if not im_turn:
+            user['fromPet'] = from_pet
         if im_turn:
             user['timestamp'] = int(time.time() * 1000)
         record.messages.extend([user, {'role': 'assistant', 'text': ''}])
         record.optimistic_user = True
         args = self.im_channel.turn_metadata(self.im_channel.active[record.key]) if im_turn else {}
+        if from_pet:
+            args['fromPet'] = True
         if images:
             args['images'] = images
         if im_images and args.get('directImPrompt'):

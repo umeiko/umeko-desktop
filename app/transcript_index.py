@@ -531,9 +531,8 @@ class Snapshot:
                 text = projected['text'] if projected else content_text(message.get('content', ''))
                 if message.get('role') == 'user':
                     if _display_context(Path(self.origin or self.source))[1] is not None:
-                        from .im_timeline import PET_INPUT_PREFIX
-                        if text.startswith(PET_INPUT_PREFIX) and self.row(row).get('fromPet'):
-                            text = text.removeprefix(PET_INPUT_PREFIX)
+                        from .im_timeline import pet_input_text
+                        text = pet_input_text(message, text)
                     text, attachments = split_attachments(text)
                     text = '\n'.join([text, *(item.get('name', '') for item in attachments)]).strip()
                 if text:

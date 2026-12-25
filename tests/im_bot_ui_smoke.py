@@ -120,6 +120,17 @@ def find(name):
     return window.findChild(QObject, name)
 
 
+def visible_source(prefix, text):
+    items = [window.contentItem()]
+    while items:
+        item = items.pop()
+        if (item.objectName().startswith(prefix) and item.isVisible()
+                and text in item.property('text')):
+            return True
+        items.extend(item.childItems())
+    return False
+
+
 def click(name):
     QTest.qWait(60)  # Settle layout changes after a tab switch or async state event.
     item = find(name)
@@ -297,6 +308,7 @@ globalThis.fetch = async (url, options) => {
     wait(lambda: len(calls) >= 2 and timeline.busy and '我查一下。' in str(rows()), 'live IM agent activity')
     assert agents.activity(agent)['busy']
     assert any(r.get('text') == '看看我的其他会话在干嘛' and r.get('imSource') == 'IM_weixin' for r in rows())
+    wait(lambda: visible_source('imWeixinSource_', '来自消息接入 微信'), 'Weixin source label')
     assert rows()[0]['text'] == 'Desktop turn 1' and 'imSource' not in rows()[0]
     assert 'Desktop turn 1' in str(calls[0]) and 'Desktop result' in str(calls[0])
     assert '【IMBot' not in str(rows())
@@ -366,16 +378,7 @@ globalThis.fetch = async (url, options) => {
     assert len(agents.requests) == 1
     assert (main.process.processId(), main.id, main.file, main.workspace) == identity
     wait(lambda: not backend._view.busy, 'ordinary session finished')
-    def task_bubble_visible():
-        items = [window.contentItem()]
-        while items:
-            item = items.pop()
-            if (item.objectName().startswith('messageOrigin_') and item.isVisible()
-                    and '工作助手' in item.property('text')):
-                return True
-            items.extend(item.childItems())
-        return False
-    wait(task_bubble_visible, 'visible task sender')
+    wait(lambda: visible_source('messageOrigin_', '工作助手'), 'visible task sender')
     QTest.qWait(280)
     window.grabWindow().save(str(out / 'delegation.png'))
     assert manager.openPage('file-tree')

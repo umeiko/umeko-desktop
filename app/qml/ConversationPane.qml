@@ -1250,16 +1250,10 @@ Item {
                             font.weight: Font.DemiBold
                         }
                     }
-                    Text {
-                        objectName: (modelData.fromPet ? "desktopChatSource_" : "imWeixinSource_") + messageRow.index
-                        visible: modelData.role === "user" && (!!modelData.fromPet || !!modelData.imSource) && !modelData.continuation
-                        width: parent.width
-                        horizontalAlignment: Text.AlignRight
-                        text: !visible ? "" : modelData.fromPet ? I18n.t("来自桌面聊天") : I18n.t("来自 %1：").arg(modelData.imSource)
-                        font.pixelSize: Theme.font(11, visible, chatSelection)
-                        font.weight: Font.Medium
-                        color: Theme.accent
-                        textFormat: Text.PlainText
+                    MessageSourceLabel {
+                        message: messageRow.modelData
+                        messageIndex: messageRow.index
+                        selectionController: chatSelection
                     }
                     Rectangle {
                         objectName: "messageBubble_" + messageRow.index
@@ -1311,8 +1305,6 @@ Item {
                                 visible: active
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
-                                    scheduledWake: !!modelData.scheduledWake
-                                    origin: modelData.origin || null
                                     onTogglingText: {
                                         // Reading the beginning of a long prompt takes priority over following the tail.
                                         conversation.resetScrollDemand()

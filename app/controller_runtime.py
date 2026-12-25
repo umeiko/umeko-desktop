@@ -1588,7 +1588,10 @@ class PiControllerMixin:
             if record.optimistic_user:
                 record.optimistic_user = False
             else:
-                record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
+                user = {"role": "user", "text": text, "error": False}
+                if record.global_agent and isinstance(event.get("fromPet"), bool):
+                    user["fromPet"] = event["fromPet"]
+                record.messages.extend([user, {"role": "assistant", "text": "", "error": False}])
                 transcript = True
             if event.get("timestamp"):
                 for message in reversed(record.messages):

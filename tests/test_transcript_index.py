@@ -81,6 +81,19 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertNotIn('fromPet', snapshot.row(2))
         self.assertEqual(self.file.read_bytes(), original)
 
+    def test_desktop_chat_source_metadata_survives_reopen_and_literal_quotes(self):
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        quote = '(input from pet)\n用户引用的原文'
+        self.write([self.message('a', None, 'user', '你好', fromPet=True),
+                    self.message('b', 'a', 'user', quote, fromPet=False),
+                    self.message('c', 'b', 'user', quote, fromPet=True)])
+        snapshot = self.repo.open(self.file)
+        for i, (body, source) in enumerate([('你好', True), (quote, False), (quote, True)]):
+            self.assertEqual(snapshot.row(i)['text'], body)
+            self.assertEqual(bool(snapshot.row(i).get('fromPet')), source)
+            self.assertEqual(snapshot.copy_text(i), body)
+
     def test_desktop_chat_source_on_first_open_of_long_history(self):
         self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
         self.file.parent.mkdir(parents=True)

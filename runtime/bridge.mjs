@@ -43,7 +43,7 @@ import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
-import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
+import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
@@ -972,7 +972,8 @@ async function bindSession(session) {
     }
     if (event.type === "message_start") {
       if (event.message.role === "user")
-        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp,
+          ...(config.globalCoordinator ? {fromPet: currentRun?.fromPet === true} : {}) });
       else if (event.message.role === "custom") {
         const row = widgetMessageView(event.message);
         if (row) emit({type:row.scheduledWake ? "scheduled_wake" : "widget_message", row});
@@ -1605,6 +1606,7 @@ async function init(input, testExtensions = []) {
             name:"widget-tools", builtin:true, replaceable:false, factory:pi => umekoControl.widgetToolsExtension(pi),
           }] : []),
           ...(input.globalCoordinator ? [
+            {name:"desktop-chat-source",hidden:true,replaceable:false,factory:pi => desktopChatExtension(pi, () => currentRun)},
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               isExternalIm: isExternalImTurn,
               petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
@@ -1851,6 +1853,7 @@ async function state() {
       }] };
     }
     const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
+    if (message.role === "user" && typeof message.fromPet === "boolean") row.fromPet = message.fromPet;
     if (row.error) row.errorMessage = message.errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
@@ -2048,7 +2051,8 @@ async function promptWithInterrupts(first) {
       const databaseContext = databaseTransports.has(runtime.session.sessionManager.getSessionId())
         ? databaseTurnContext(next) : null;
       if (databaseContext) await runtime.session.sendCustomMessage(databaseContext, { triggerTurn: false });
-      await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
+      currentRun.fromPet = Boolean(config.globalCoordinator && config.petAssistantBinding && next.fromPet === true);
+      await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash && !currentRun.fromPet });
       for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
         const reports = await piCommands.flush();
         if (!reports.length || closing || generation !== commandCancellation || inputQueue.hasInterrupts) break;
@@ -2060,6 +2064,7 @@ async function promptWithInterrupts(first) {
       }
       });
     } finally {
+      currentRun.fromPet = false;
       activeDatabaseOrdinaryFiles = new Set();
       activeDatabaseIndexedDocuments = new Set();
       activeDatabaseIndexedPaths = new Set();

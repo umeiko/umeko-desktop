@@ -370,6 +370,8 @@ def present(entries, cwd, active_compactions=()):
         ] if isinstance(content, list) else []
         if role in ("user", "assistant") and (text or thinking or calls):
             row = {"role": role, "text": text, "error": message.get("stopReason") != "aborted" and bool(error_text), "entryId": entry["id"], "timestamp": message.get("timestamp") or entry.get("timestamp")}
+            if role == "user" and isinstance(message.get("fromPet"), bool):
+                row["fromPet"] = message["fromPet"]
             if role == "assistant":
                 stop_reason = message.get("stopReason", "")
                 row["stopReason"] = stop_reason if isinstance(stop_reason, str) else ""

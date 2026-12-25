@@ -122,7 +122,11 @@ with tempfile.TemporaryDirectory(prefix='umeko-session-requests-') as folder:
             'arguments':{'id':source.id,'text':'self'}}, source)['ok']
         backend.openSession(target.id)
         wait(lambda: find('messageOrigin_2') and find('messageOrigin_2').isVisible(), 'session label')
-        assert source.title in find('messageOrigin_2').property('text')
+        label, bubble = find('messageOrigin_2'), find('messageBubble_2')
+        assert source.title in label.property('text')
+        # The source sits outside the bubble, aligned to its right edge.
+        edge = label.mapToItem(bubble, label.boundingRect().bottomRight())
+        assert abs(edge.x() - bubble.width()) < 1 and edge.y() < 0, edge
         for rows in (target.messages, preview(target.file)[0]):
             question = next(item for item in rows if item.get('origin'))
             assert question['origin']['id'] == source.id and question['origin']['kind'] == 'session', question
