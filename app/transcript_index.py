@@ -290,6 +290,31 @@ def connect(path, *, readonly=False, timeout_ms=None):
     return db
 
 
+_default_connect = connect
+
+
+def _open_connection(path, *, readonly=False, timeout_ms=None):
+    if readonly and not Path(path).is_file():
+        raise sqlite3.OperationalError(f'database file does not exist: {path}')
+    if connect is _default_connect:
+        return _default_connect(path, readonly=readonly, timeout_ms=timeout_ms)
+    try:
+        return connect(path, readonly=readonly, timeout_ms=timeout_ms)
+    except TypeError as exc:
+        if 'unexpected keyword argument' not in str(exc) and 'positional argument' not in str(exc):
+            raise
+    db = connect(path)
+    ms = (READONLY_BUSY_TIMEOUT_MS if readonly else WRITE_BUSY_TIMEOUT_MS) if timeout_ms is None else max(0, int(timeout_ms))
+    try:
+        db.execute(f'PRAGMA busy_timeout={ms}')
+        if readonly:
+            db.execute('PRAGMA query_only=ON')
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
 def _unlink_quiet(path):
     try:
         Path(path).unlink(missing_ok=True)
@@ -380,7 +405,7 @@ class Snapshot:
         cached = {row:self.cached(row) for row in range(page * PAGE_ROWS, min(self.count, (page + 1) * PAGE_ROWS))}
         if all(value is not None for value in cached.values()):
             return cached
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('Transcript index has been refreshed')
             result = {}
@@ -399,7 +424,7 @@ class Snapshot:
             if not 0 <= row < len(self.row_metadata): return {}
             role, hint, continuation = self.row_metadata[row]
             return {'role':role, 'hint':hint, 'continuation':continuation}
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             value = db.execute('SELECT role,hint,continuation FROM display WHERE seq=?', (row + self.row_offset,)).fetchone()
             return dict(value) if value else {}
 
@@ -411,7 +436,7 @@ class Snapshot:
     def composer_messages(self, limit, *, users_only=False):
         """Return recent text in chronological order without loading the display cache."""
         start, end = self.row_offset, self.row_offset + self.count
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             db.execute('BEGIN')
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('Transcript index has been refreshed')
@@ -445,13 +470,13 @@ class Snapshot:
         return max(0, position - self.question_offset) if position >= 0 else 0
 
     def contains(self, entry_id):
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             return bool(db.execute('SELECT 1 FROM native WHERE id=?', (entry_id,)).fetchone())
 
     def covered_ids(self, identifiers):
         identifiers = [value for value in identifiers if value]
         result = set()
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             for start in range(0, len(identifiers), 500):
                 values = identifiers[start:start + 500]
                 result.update(row[0] for row in db.execute('SELECT id FROM native WHERE id IN (' + ','.join('?' for _ in values) + ')', values))
@@ -461,7 +486,7 @@ class Snapshot:
         """A view onto the last completed interval and its live successor."""
         from dataclasses import replace
         boundaries, seen = [], set()
-        with connect(self.database, readonly=True) as db:
+        with _open_connection(self.database, readonly=True) as db:
             receipts = db.execute("""SELECT d.seq,d.body FROM display d JOIN native n ON n.pos=d.first_native
                 JOIN entries e ON e.id=n.id WHERE e.tool LIKE 'umeko-compaction:%' ORDER BY d.seq DESC""")
             for item in receipts:
@@ -487,7 +512,7 @@ class Snapshot:
                        focus_row=max(0, self.count-start-1))
 
     def copy_text(self, row):
-        with connect(self.database, readonly=True) as db, Path(self.source).open('rb') as source:
+        with _open_connection(self.database, readonly=True) as db, Path(self.source).open('rb') as source:
             db.execute('BEGIN')
             if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
                 raise StaleIndex('聊天内容已更新，请重新复制')
@@ -562,7 +587,7 @@ class TranscriptRepository:
             if value is not None:
                 self._questions.move_to_end(key)
                 return value
-        with connect(database, readonly=True) as db:
+        with _open_connection(database, readonly=True) as db:
             values = db.execute('SELECT row,title FROM questions ORDER BY seq').fetchall()
         value = ([row['row'] for row in values], [row['title'] for row in values])
         with self._lock:
@@ -594,7 +619,7 @@ class TranscriptRepository:
         try:
             stat = file.stat()
             signature = str(getattr(stat, 'st_ino', 0))
-            with connect(database, readonly=True, timeout_ms=50) as db:
+            with _open_connection(database, readonly=True, timeout_ms=50) as db:
                 # Hold one read transaction across meta + display so both come from the same WAL snapshot.
                 db.execute('BEGIN')
                 meta = dict(db.execute('SELECT key,value FROM meta'))
@@ -773,7 +798,7 @@ class TranscriptRepository:
             return False
         try:
             stat = file.stat()
-            with connect(database, readonly=True, timeout_ms=50) as db:
+            with _open_connection(database, readonly=True, timeout_ms=50) as db:
                 meta = dict(db.execute('SELECT key,value FROM meta'))
         except (OSError, sqlite3.Error):
             return False
@@ -932,7 +957,7 @@ class TranscriptRepository:
         if start < 0:
             return False
         def rows(snapshot, first):
-            with connect(snapshot.database, readonly=True, timeout_ms=250) as db:
+            with _open_connection(snapshot.database, readonly=True, timeout_ms=250) as db:
                 return [(row['body'], row['logical'], row['continuation'], row['last']) for row in db.execute(
                     'SELECT body,logical,continuation,last FROM display WHERE seq>=? ORDER BY seq', (first,))]
         try:
@@ -1097,7 +1122,7 @@ class TranscriptRepository:
         ro_meta = {}
         if database.is_file() and not ephemeral:
             try:
-                with connect(database, readonly=True, timeout_ms=50) as ro_db:
+                with _open_connection(database, readonly=True, timeout_ms=50) as ro_db:
                     ro_meta = dict(ro_db.execute('SELECT key,value FROM meta'))
             except sqlite3.Error:
                 ro_meta = {}
@@ -1141,7 +1166,7 @@ class TranscriptRepository:
 
         fg_now = foreground() if callable(foreground) else bool(foreground)
         write_timeout = FOREGROUND_LOCK_TIMEOUT_MS if fg_now else WRITE_BUSY_TIMEOUT_MS
-        db = connect(database, readonly=False, timeout_ms=write_timeout)
+        db = _open_connection(database, readonly=False, timeout_ms=write_timeout)
         try:
             if ephemeral:
                 db.execute('PRAGMA journal_mode=OFF')
@@ -1317,7 +1342,7 @@ class TranscriptRepository:
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
     def _snapshot(self, file, database, meta, parsed):
-        with connect(database, readonly=True) as db:
+        with _open_connection(database, readonly=True) as db:
             return self._snapshot_from_db(file, database, meta, parsed, db)
 
     def _project(self, db, file, cwd, start, cancelled, workspace=None):
