@@ -1124,9 +1124,29 @@ class DesktopPlugins(QObject):
         root = self._git_staging_root
         if _is_link_or_junction(root):
             return
+        active_tokens = set(self._git_jobs) | set(self._git_previews)
+        active_paths = set()
+        for job in self._git_jobs.values():
+            if job.get('root'):
+                active_paths.add(Path(job['root']).resolve())
+        for preview in self._git_previews.values():
+            for key in ('root', 'staging'):
+                if preview.get(key):
+                    active_paths.add(Path(preview[key]).resolve())
         try:
             root.mkdir(parents=True, exist_ok=True)
             for child in root.iterdir():
+                if child.name in active_tokens:
+                    continue
+                try:
+                    resolved = child.resolve()
+                except OSError:
+                    resolved = None
+                if resolved is not None and any(
+                    resolved == active or resolved in active.parents or active in resolved.parents
+                    for active in active_paths
+                ):
+                    continue
                 if child.is_dir() and not child.is_symlink():
                     cleanup_git_tree(child)
                 elif child.exists():

@@ -51,7 +51,23 @@ ApplicationWindow {
     property string page: "chat"
     readonly property var settingsPage: settingsLoader.item
     property bool settingsVisited: false
-    property bool settingsPreload: backend.startupPhase2Ready
+    property bool settingsPreload: false
+    function deferSettingsPreload() {
+        if (backend.startupPhase2Ready && !settingsPreload && !sidebarWidthMotion.moving && !webPane.moving)
+            settingsPreloadIdleTimer.restart()
+    }
+    Timer {
+        id: settingsPreloadIdleTimer
+        interval: 1200
+        running: backend.startupPhase2Ready && !window.settingsPreload && !sidebarWidthMotion.moving && !webPane.moving
+        onTriggered: window.settingsPreload = true
+    }
+    Connections {
+        target: backend
+        enabled: !window.settingsPreload
+        function onAppearanceChanged() { window.deferSettingsPreload() }
+        function onLayoutChanged() { window.deferSettingsPreload() }
+    }
     property bool firstFrameNotified: false
     onFrameSwapped: {
         if (!firstFrameNotified) {

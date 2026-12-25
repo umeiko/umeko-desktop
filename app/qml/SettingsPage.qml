@@ -35,10 +35,19 @@ Item {
             Qt.callLater(() => pluginsTabLoader.item.openImport())
         }
     }
+    function setMultimodalKind(kind) {
+        const value = kind || ""
+        if (multimodalSettingsLoader.item) {
+            multimodalSettingsLoader.item.kind = value
+            multimodalSettingsLoader.pendingKind = ""
+        } else {
+            multimodalSettingsLoader.pendingKind = value
+        }
+    }
     function openMultimodalCategory(kind) {
         if (tab !== 13) tabSelected(13)
         Qt.callLater(() => {
-            multimodalSettings.kind = kind || ""
+            root.setMultimodalKind(kind)
         })
     }
     function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
@@ -87,7 +96,7 @@ Item {
             if (entry.subpage === "modelGroup") {
                 openModelGroup(true)
             } else if (entry.subpage === "multimodal") {
-                multimodalSettings.kind = entry.kind || ""
+                root.setMultimodalKind(entry.kind)
             } else if (entry.subpage === "requestHeaders") {
                 requestHeadersOpen = true
             } else if (entry.subpage === "tools" && toolsAgentLoader.item) {
@@ -131,8 +140,8 @@ Item {
         flick.cancelFlick()
         flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY - delta))
     }
-    onTabChanged: { multimodalSettings.kind = ""; modelGroupOpen = false; requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
-    onVisibleChanged: if (!visible) { multimodalSettings.kind = ""; requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
+    onTabChanged: { root.setMultimodalKind(""); modelGroupOpen = false; requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
+    onVisibleChanged: if (!visible) { root.setMultimodalKind(""); requestHeadersOpen = false; activeInlineScroll = null; if (providerPopup) providerPopup.close() }
     TapHandler {
         onPressedChanged: if (pressed && root.activeInlineScroll) {
             const target = root.activeInlineScroll
@@ -146,7 +155,8 @@ Item {
     function editProvider(p) {
         editingCommon = !!(p && p.presetId)
         editId = p ? p.id : ""
-        providerEditor.load(p)
+        providerEditorLoader.ensureLoaded()
+        if (providerEditorLoader.item) providerEditorLoader.item.load(p)
         editingProvider = true
         providerPopup.open()
     }
@@ -667,15 +677,39 @@ Item {
                     function onBackRequested() { root.openModelGroup(false) }
                 }
 
-                MultimodalSettings {
-                    id: multimodalSettings
-                    visible: root.tab === 13
+                Loader {
+                    id: multimodalSettingsLoader
+                    property string pendingKind: ""
                     width: parent.width
-                    expanded: root.tab === 13
-                    onRouteChanged: settingsScroll.contentItem.contentY = 0
+                    active: root.tab === 13
+                    visible: root.tab === 13
+                    source: active ? Qt.resolvedUrl("MultimodalSettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => multimodalSettingsLoader.width)
+                        item.expanded = Qt.binding(() => root.tab === 13)
+                        if (pendingKind) {
+                            item.kind = pendingKind
+                            pendingKind = ""
+                        }
+                    }
+                }
+                Connections {
+                    target: multimodalSettingsLoader.item
+                    function onRouteChanged() { settingsScroll.contentItem.contentY = 0 }
                 }
 
-                ApiProxySettings { visible: root.tab === 1; width: parent.width }
+                Loader {
+                    id: apiProxyTabLoader
+                    width: parent.width
+                    active: root.tab === 1
+                    visible: root.tab === 1
+                    source: active ? Qt.resolvedUrl("ApiProxySettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => apiProxyTabLoader.width)
+                    }
+                }
 
                 Column {
                     id: mappingsSection; objectName: "proxyMappingsSection"
@@ -816,14 +850,17 @@ Item {
                     function onRequestHeadersRequested() { root.openRequestHeaders() }
                 }
 
-                Loader {
-                    id: databaseTabLoader
-                    objectName: "databaseTabLoader"
+                Item {
                     width: parent.width
-                    active: root.tab === 15
-                    visible: active
-                    source: active ? Qt.resolvedUrl("DatabaseSettings.qml") : ""
-                    onLoaded: item.width = Qt.binding(() => databaseTabLoader.width)
+                    height: databaseTabLoader.height
+                    visible: root.tab === 15
+                    Loader {
+                        id: databaseTabLoader
+                        objectName: "databaseTabLoader"
+                        active: root.tab === 15
+                        source: active ? Qt.resolvedUrl("DatabaseSettings.qml") : ""
+                        onLoaded: item.width = Qt.binding(() => databaseTabLoader.parent.width)
+                    }
                 }
 
                 Loader {
@@ -1001,12 +1038,32 @@ Item {
                     }
                 }
 
-                AppearanceSettings { visible: root.tab === 5; width: parent.width }
-                ShortcutsSettings {
-                    visible: root.tab === 12
+                Loader {
+                    id: appearanceTabLoader
                     width: parent.width
-                    onOpenAppearance: root.tabSelected(5)
-                    onOpenTranscription: root.openTranscriptionSettings()
+                    active: root.tab === 5
+                    visible: root.tab === 5
+                    source: active ? Qt.resolvedUrl("AppearanceSettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => appearanceTabLoader.width)
+                    }
+                }
+                Loader {
+                    id: shortcutsTabLoader
+                    width: parent.width
+                    active: root.tab === 12
+                    visible: root.tab === 12
+                    source: active ? Qt.resolvedUrl("ShortcutsSettings.qml") : ""
+                    onLoaded: {
+                        active = true
+                        item.width = Qt.binding(() => shortcutsTabLoader.width)
+                    }
+                }
+                Connections {
+                    target: shortcutsTabLoader.item
+                    function onOpenAppearance() { root.tabSelected(5) }
+                    function onOpenTranscription() { root.openTranscriptionSettings() }
                 }
                 AboutPage { visible: root.tab === 6; width: parent.width }
                 Item { visible: !root.widgetSettingsOpen; width: 1; height: 12 }
@@ -1018,12 +1075,12 @@ Item {
     Popup {
         id: providerPopup; objectName: "providerEditorPopup"; parent: Overlay.overlay
         width: Math.min(Theme.control(760), parent.width - 40)
-        height: Math.min(parent.height - 40, providerEditor.implicitHeight + providerHeader.implicitHeight
+        height: Math.min(parent.height - 40, (providerEditorLoader.item ? providerEditorLoader.item.implicitHeight : 0) + providerHeader.implicitHeight
                          + providerFooter.implicitHeight + padding * 2 + 2 * formLayout.spacing)
         anchors.centerIn: parent
         onOpened: {
             providerFormScroll.contentItem.contentY = 0
-            providerEditor.focusName()
+            if (providerEditorLoader.item) providerEditorLoader.item.focusName()
         }
         modal: true; focus: true; padding: 24
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1031,7 +1088,7 @@ Item {
         exit: Transition {}
         background: FormDialogBackground {}
         Overlay.modal: Rectangle { color: Theme.dark ? "#80040810" : "#46142038" }
-        onClosed: { root.editingProvider = false; providerEditor.clearKey() }
+        onClosed: { root.editingProvider = false; if (providerEditorLoader.item) providerEditorLoader.item.clearKey() }
         contentItem: ColumnLayout {
             id: formLayout
             spacing: 18
@@ -1046,7 +1103,7 @@ Item {
             ScrollView {
                 id: providerFormScroll; objectName: "providerFormScroll"
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
-                clip: true; contentWidth: availableWidth; contentHeight: providerEditor.implicitHeight
+                clip: true; contentWidth: availableWidth; contentHeight: providerEditorLoader.item ? providerEditorLoader.item.implicitHeight : 0
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
                 property bool revealNewModel: false
@@ -1058,17 +1115,24 @@ Item {
                         list.contentY = Math.max(0, list.contentHeight - list.height)
                     })
                 }
-                ApiProviderFields {
-                    id: providerEditor
+                Loader {
+                    id: providerEditorLoader
                     width: providerFormScroll.availableWidth
-                    onAddingModel: providerFormScroll.revealNewModel = true
+                    function ensureLoaded() {
+                        if (!item) setSource(Qt.resolvedUrl("ApiProviderFields.qml"))
+                    }
+                    onLoaded: item.width = Qt.binding(() => providerFormScroll.availableWidth)
+                }
+                Connections {
+                    target: providerEditorLoader.item
+                    function onAddingModel() { providerFormScroll.revealNewModel = true }
                 }
             }
             RowLayout {
                 id: providerFooter; Layout.fillWidth: true; spacing: 10
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "cancelProviderButton"; text: I18n.t("取消"); onClicked: providerPopup.close() }
-                ActionButton { objectName: "saveProviderButton"; enabled: !providerEditor.keyIssue; text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditor.save()) providerPopup.close() } }
+                ActionButton { objectName: "saveProviderButton"; enabled: !(providerEditorLoader.item && providerEditorLoader.item.keyIssue); text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditorLoader.item && providerEditorLoader.item.save()) providerPopup.close() } }
             }
         }
     }

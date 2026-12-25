@@ -1266,6 +1266,7 @@ class LocalCapabilities(QObject):
     def _finish_operation(self, name, result):
         self._resume_accounts()
         active = self.activeAsset
+        operation = self._pending[2] if self._pending else ''
         automatic = self._pending_automatic
         self._pending = None
         self._pending_automatic = False
@@ -1276,7 +1277,7 @@ class LocalCapabilities(QObject):
         if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
-        if self._download_active:
+        if self._download_active and operation in DOWNLOAD_OPERATIONS:
             if result['ok'] and value.get('state') == 'paused':
                 self._download_paused.add(self._download_active)
                 self._error = ''

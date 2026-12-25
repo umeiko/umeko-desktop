@@ -204,7 +204,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     scheduler = controller._startup_scheduler
     if '--remote-environments-smoke' not in sys.argv and '--remote-workdir-smoke' not in sys.argv:
         from app.login_session import start_login_proxy
-        scheduler.schedule(1, 'login_proxy', lambda: start_login_proxy(controller, sys.argv))
+        QTimer.singleShot(0, lambda: start_login_proxy(controller, sys.argv))
         def run_deferred_update_cleanup():
             import app.update as _update
             _update.start_update_cleanup(root, controller.store.directory)

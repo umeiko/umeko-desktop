@@ -137,7 +137,7 @@ class StartupSchedulerTests(unittest.TestCase):
 
 class AsyncKernelVerificationTests(unittest.TestCase):
     def _create_candidate_kernel(self, data_dir: Path, version: str = '9.9.9') -> Path:
-        kernels = data_dir / 'kernels'
+        kernels = data_dir.resolve() / 'kernels'
         candidate = kernels / f'coding-{version}'
         candidate.mkdir(parents=True, exist_ok=True)
         (candidate / 'manifest.json').write_text(
@@ -149,7 +149,7 @@ class AsyncKernelVerificationTests(unittest.TestCase):
             json.dumps({'version': version, 'directory': candidate.name}),
             encoding='utf-8',
         )
-        return candidate
+        return candidate.resolve()
 
     def test_controller_init_does_not_block_on_verify_runtime_and_verifies_async(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,8 +173,8 @@ class AsyncKernelVerificationTests(unittest.TestCase):
                 try:
                     # Must NOT have blocked Controller.__init__!
                     mock_verify.assert_not_called()
-                    self.assertEqual(controller._pending_kernel_candidate, candidate)
-                    self.assertEqual(controller._release, ROOT / 'runtime/releases' / RELEASE_NAME)
+                    self.assertEqual(controller._pending_kernel_candidate.resolve(), candidate)
+                    self.assertEqual(controller._release.resolve(), (ROOT / 'runtime/releases' / RELEASE_NAME).resolve())
 
                     # Wait for Phase 1 to trigger background verification off the main thread.
                     self.assertTrue(_wait_until(started.is_set, timeout_ms=2000))
@@ -183,7 +183,7 @@ class AsyncKernelVerificationTests(unittest.TestCase):
                     # Release verification and confirm candidate becomes active.
                     release_gate.set()
                     self.assertTrue(_wait_until(lambda: controller._pending_kernel_candidate is None, timeout_ms=2000))
-                    self.assertEqual(controller._release, candidate)
+                    self.assertEqual(controller._release.resolve(), candidate)
                     self.assertEqual(controller.kernelStatus, '就绪')
                 finally:
                     release_gate.set()
@@ -231,10 +231,10 @@ class AsyncKernelVerificationTests(unittest.TestCase):
 
                         verify_gate.set()
                         self.assertTrue(wait_done.wait(2.0))
-                        self.assertEqual(resolved_in_worker, [candidate])
+                        self.assertEqual([Path(p).resolve() for p in resolved_in_worker], [candidate])
                         self.assertTrue(_wait_until(lambda: pool_start.called, timeout_ms=2000))
-                        launched_bridge = pool_start.call_args.args[2]
-                        self.assertEqual(launched_bridge, candidate / 'bridge.mjs')
+                        launched_bridge = Path(pool_start.call_args.args[2]).resolve()
+                        self.assertEqual(launched_bridge, (candidate / 'bridge.mjs').resolve())
                 finally:
                     verify_gate.set()
                     controller.close()
@@ -284,7 +284,7 @@ class AsyncKernelVerificationTests(unittest.TestCase):
                     patch('app.controller.verify_runtime') as mock_verify:
                 controller = Controller(ROOT)
                 try:
-                    self.assertEqual(controller._release, candidate)
+                    self.assertEqual(controller._release.resolve(), candidate)
                     self.assertIsNone(controller._pending_kernel_candidate)
                     mock_verify.assert_not_called()
                 finally:
@@ -418,7 +418,7 @@ class AsyncKernelVerificationTests(unittest.TestCase):
                         'SlashCommands did not populate skills after async verification',
                     )
                     QTest.qWait(80)
-                    self.assertEqual(skill_calls, [candidate], 'SlashCommands must not discard and re-run skill_command')
+                    self.assertEqual([Path(p).resolve() for p in skill_calls], [candidate], 'SlashCommands must not discard and re-run skill_command')
                 finally:
                     verify_gate.set()
                     controller.close()
@@ -474,9 +474,9 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
 
     def test_pi_management_early_scan_waits_for_async_verification_and_uses_verified_kernel(self):
         with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp) / 'profile'
+            data_dir = Path(tmp).resolve() / 'profile'
             kernels = data_dir / 'kernels'
-            candidate = kernels / 'coding-9.9.9'
+            candidate = (kernels / 'coding-9.9.9').resolve()
             candidate.mkdir(parents=True, exist_ok=True)
             (candidate / 'manifest.json').write_text(
                 json.dumps({'package': PACKAGE, 'version': '9.9.9', 'projection': 2}),
@@ -514,7 +514,7 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                         _wait_until(lambda: bool(controller.piManagement.extensions), timeout_ms=3000),
                         'Early PiManagement.scan() must populate extensions once verification settles',
                     )
-                    self.assertEqual(scanned_releases, [candidate])
+                    self.assertEqual([Path(p).resolve() for p in scanned_releases], [candidate])
                     self.assertTrue(controller.piManagement.extensionsCurrent)
                 finally:
                     verify_gate.set()
@@ -775,7 +775,61 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
                 capture_output=True, text=True, encoding='utf-8', errors='strict',
                 timeout=0.4, creationflags=flags,
             )
-        self.assertIn('ok', tctx.exception.output or '')
+        raw_out = tctx.exception.output
+        text_out = raw_out.decode('utf-8', 'replace') if isinstance(raw_out, bytes) else (raw_out or '')
+        self.assertIn('ok', text_out)
+
+    def test_deferred_git_staging_cleanup_preserves_active_jobs_and_previews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp).resolve() / 'profile'
+            with patch.dict(os.environ, {
+                'UMEKO_DATA_DIR': str(data_dir),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_PHASE2_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }):
+                controller = Controller(ROOT)
+                try:
+                    manager = controller.desktopPlugins
+                    staging = manager._git_staging_root
+                    staging.mkdir(parents=True, exist_ok=True)
+                    stale = staging / 'stale-orphan'
+                    active_job = staging / 'tok-job'
+                    active_preview = staging / 'tok-preview'
+                    for folder in (stale, active_job, active_preview):
+                        folder.mkdir(parents=True, exist_ok=True)
+                        (folder / 'marker.txt').write_text('x', encoding='utf-8')
+                    manager._git_jobs['tok-job'] = {'cancel': threading.Event(), 'root': str(active_job)}
+                    manager._git_previews['tok-preview'] = {'root': str(active_preview), 'staging': str(active_preview)}
+
+                    manager._cleanup_git_staging()
+
+                    self.assertFalse(stale.exists(), 'Stale orphan git staging dir must be removed')
+                    self.assertTrue((active_job / 'marker.txt').is_file(), 'Active git job dir must be preserved')
+                    self.assertTrue((active_preview / 'marker.txt').is_file(), 'Active git preview dir must be preserved')
+                    manager._git_jobs.clear()
+                    manager._git_previews.clear()
+                finally:
+                    controller.close()
+
+    def test_local_capabilities_refresh_completion_does_not_clear_active_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp).resolve() / 'profile'
+            with patch.dict(os.environ, {
+                'UMEKO_DATA_DIR': str(data_dir),
+                'UMEKO_STARTUP_PHASE1_DELAY_MS': '5000',
+                'UMEKO_STARTUP_PHASE2_DELAY_MS': '5000',
+                'UMEKO_STARTUP_FALLBACK_DELAY_MS': '5000',
+            }):
+                controller = Controller(ROOT)
+                try:
+                    assets = controller.localCapabilities
+                    assets._download_active = 'remote-engine-linux-x64'
+                    assets._pending = ('local-capabilities:refresh', '', 'refresh')
+                    assets._finish_operation('local-capabilities:refresh', {'ok': True, 'value': {}})
+                    self.assertEqual(assets._download_active, 'remote-engine-linux-x64')
+                finally:
+                    controller.close()
 
     def test_settings_page_lazy_sections_set_section_before_component_completed(self):
         with tempfile.TemporaryDirectory() as tmp:
