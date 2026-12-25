@@ -19,7 +19,7 @@ class UmekoControlTests(unittest.TestCase):
         bus = SimpleNamespace(im_channel=ImWidgetChannel(None))
         control.b = SimpleNamespace(desktopPlugins=SimpleNamespace(global_agents=bus))
         caller = SimpleNamespace(im_channel='external')
-        for operation in ('help', 'models.list', 'batch', 'sessions.list', 'system.get', 'reminders.manage'):
+        for operation in ('help', 'models.list', 'batch', 'sessions.list', 'system.get', 'system.changelog', 'reminders.manage'):
             with self.subTest(operation=operation):
                 request = {'operation': operation}
                 self.assertIn('外部 IM', control._dispatch(request, caller)['error'])

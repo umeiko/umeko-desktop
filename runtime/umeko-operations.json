@@ -152,6 +152,7 @@
     "server.saveKey": {"target":"backend","method":"saveProxyKey","args":[["id","string",""],["name","string"],["key","string",""]]},
     "server.enableKey": {"target":"backend","method":"setProxyKeyEnabled","args":[["id","string"],["enabled","boolean"]]},
     "server.revokeKey": {"target":"backend","method":"revokeProxyKey","args":[["id","string"]]},
+    "system.changelog": {"read":true,"editions":["python"],"description":"查询当前 Umeko 版本号、Pi 内核版本、构建信息与本地更新日志，支持按版本号或条数检索，便于离线自查问题。","args":[["version","string",""],["limit","integer",5],["includeNotes","boolean",true],["maxChars","integer",12000]]},
     "updates.check": {"target":"about","method":"checkUpdates","async":true,"args":[]},
     "updates.download": {"target":"about","method":"downloadUpdate","async":true,"args":[]},
     "updates.cancel": {"target":"about","method":"cancelUpdate","args":[]},

@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .app_changelog import read_version_and_changelog
 from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
 from .session_requests import SessionRequests
@@ -495,6 +496,16 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if operation == 'system.changelog':
+            version, limit, include_notes, max_chars = values
+            return read_version_and_changelog(
+                b.root,
+                kernel_version=getattr(b, 'kernelVersion', ''),
+                version=version,
+                limit=limit,
+                include_notes=include_notes,
+                max_chars=max_chars,
+            )
         if spec.get('target') == 'cowork':
             from .cowork_builder import manage
             if not spec.get('async'):

@@ -434,6 +434,10 @@ def main():
     for document in (ROOT/'runtime/umeko-docs').glob('*.md'):
         if (runtime/'umeko-docs'/document.name).read_bytes() != document.read_bytes():
             raise RuntimeError('Packaged Umeko document differs: ' + document.name)
+    for note in (ROOT/'docs/releases').glob('*.md'):
+        packaged_note = resources / 'docs/releases' / note.name
+        if not packaged_note.is_file() or packaged_note.read_bytes() != note.read_bytes():
+            raise RuntimeError('Packaged release note differs: ' + note.name)
     subprocess.run([str(node), str(npm), "--version"], env=environment, check=True, capture_output=True, timeout=15)
     pi = subprocess.run([str(node), str(runtime / "bridge.mjs"), "--self-test"],
         env=environment, timeout=60, capture_output=True, text=True, encoding="utf-8", errors="replace")

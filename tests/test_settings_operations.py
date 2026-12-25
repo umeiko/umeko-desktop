@@ -405,6 +405,24 @@ class SettingsOperationTests(unittest.TestCase):
         self.write.assert_not_called()
         self.restart.assert_not_called()
 
+    def test_system_changelog_reads_local_version_and_notes_while_session_busy(self):
+        from app.project_info import VERSION
+        listed = self.execute('operations.list', {'prefix': 'system.'})
+        self.assertTrue(listed['ok'], listed)
+        self.assertIn('system.changelog', listed['reads'])
+        self.assertIn('system.changelog', listed['operations'])
+        caller = self.b._view
+        caller.busy = True
+        result = self.execute('system.changelog', {'version': 'v0.9.14', 'limit': 2}, caller=caller)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['umekoVersion'], VERSION)
+        self.assertTrue(result['current']['found'])
+        self.assertTrue(result['requested']['found'])
+        self.assertEqual(result['requested']['version'], '0.9.14')
+        self.assertEqual(len(result['releases']), 2)
+        self.write.assert_not_called()
+        self.restart.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
