@@ -12,7 +12,7 @@ COMPLETION_SOUND_PRESETS = ('beep', 'chime', 'bell', 'smile')
 COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 # What Enter does while a task runs: after the current tool round, now, or after the task.
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
-DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
+DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
@@ -37,6 +37,7 @@ def normalize(value):
     sound = value.get('taskCompletionSound')
     volume = value.get('soundVolume')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
+            'autoResumeInterruptedTasks': value.get('autoResumeInterruptedTasks') if type(value.get('autoResumeInterruptedTasks')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
@@ -71,6 +72,8 @@ def validate_patch(value):
         raise ValueError('Unknown Umeko Desktop setting')
     if 'autoOpenSubmissions' in value and type(value['autoOpenSubmissions']) is not bool:
         raise ValueError('autoOpenSubmissions must be boolean')
+    if 'autoResumeInterruptedTasks' in value and type(value['autoResumeInterruptedTasks']) is not bool:
+        raise ValueError('autoResumeInterruptedTasks must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',

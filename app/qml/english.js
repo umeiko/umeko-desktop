@@ -2585,6 +2585,7 @@ var strings = {
   "收起右侧": "Collapse right",
   "安装更新？": "Install update?",
   "将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，未完成任务需重新发起。": "All agents will stop and Umeko will close. History and settings are saved; unfinished tasks must be restarted.",
+  "将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，重新打开后将自动续接中断的任务。": "All agents will stop and Umeko will close. History and settings are saved, and interrupted tasks will automatically resume after reopening.",
   "停止并安装": "Stop and install",
   "安装新版本": "Install update",
   "取消下载": "Cancel download",
@@ -3634,5 +3635,10 @@ var strings = {
   "自动后台下载更新": "Download updates automatically",
   "发现新版本后在后台静默下载并校验，完成后提醒重启，不打断当前工作。": "Automatically download and verify new releases in the background, then notify you to restart without interrupting your work.",
   "更新后自动删除安装包": "Delete installer package after updating",
-  "安装完成后自动清理已下载的安装包，节省磁盘空间。": "Automatically remove downloaded installer packages after updating to save disk space."
+  "安装完成后自动清理已下载的安装包，节省磁盘空间。": "Automatically remove downloaded installer packages after updating to save disk space.",
+  "重新打开后自动续接中断的任务": "Automatically resume interrupted tasks on reopen",
+  "因应用关闭、崩溃或更新重启而中断的任务，重新打开 Umeko 后会自动打开原会话并续接执行；等待工具确认的任务仅打开原会话，不会自动批准。": "Tasks interrupted by closing, crashing, or updating Umeko will reopen their conversations and resume automatically. Tasks waiting for tool approval only reopen the conversation and are never auto-approved.",
+  "已自动续接上次中断的任务": "Automatically resumed interrupted task",
+  "上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。": "The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.",
+  "上次任务在等待工具确认时中断，请在侧栏打开原会话确认后继续。": "The previous task was interrupted while waiting for tool approval. Open that conversation from the sidebar to review and continue."
 }

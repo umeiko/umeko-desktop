@@ -306,6 +306,24 @@ Column {
     GroupHeading { text: I18n.t("启动与系统") }
     SectionCard {
         width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("重新打开后自动续接中断的任务"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("因应用关闭、崩溃或更新重启而中断的任务，重新打开 Umeko 后会自动打开原会话并续接执行；等待工具确认的任务仅打开原会话，不会自动批准。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopAutoResumeInterruptedTasks"
+                checked: backend.desktopSettings.autoResumeInterruptedTasks !== false
+                Accessible.name: I18n.t("重新打开后自动续接中断的任务")
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(function() { return backend.desktopSettings.autoResumeInterruptedTasks !== false })
+                    backend.saveDesktopSettings(JSON.stringify({autoResumeInterruptedTasks: value}))
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
         ColumnLayout {
             width: parent.width; spacing: 20
             Text { text: I18n.t("开机启动"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
