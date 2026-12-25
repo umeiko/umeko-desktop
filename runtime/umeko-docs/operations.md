@@ -92,7 +92,7 @@
 | `sessions.send`（仅 python） | `id: string`, `text: string` | 无 | 是 |
 | `sessions.status`（仅 python） | `id: string=""`, `requestId: string=""` | 无 | 否 |
 | `sessions.result`（仅 python） | `requestId: string`, `waitSeconds: integer=0` | 无 | 否 |
-| `sessions.rename` | `id: string`, `title: string` | session | 是 |
+| `sessions.rename` | `id: string`, `title: string` | 无 | 是 |
 | `sessions.archive` | `id: string`, `archived: boolean=true` | 无 | 否 |
 | `sessions.delete` | `id: string` | session | 否 |
 | `sessions.fork` | `id: string` | session | 是 |

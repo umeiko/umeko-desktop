@@ -16,7 +16,8 @@ DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHin
             'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
-            'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
+            'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24,
+            'composerSuggestions': True, 'autoTitleEnabled': True,
             'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
@@ -40,6 +41,7 @@ def normalize(value):
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
+            'autoTitleEnabled': value.get('autoTitleEnabled') is not False,
             'runningInputDelivery': value.get('runningInputDelivery') if value.get('runningInputDelivery') in RUNNING_INPUT_DELIVERY else 'afterTask',
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
@@ -74,7 +76,7 @@ def validate_patch(value):
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
-                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
+                'preferGitBash', 'composerSuggestions', 'autoTitleEnabled', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled', 'databaseDefaultEnabled',
                 'databaseGuideDismissed', 'databaseFirstSuccess'):
         if key in value and type(value[key]) is not bool:

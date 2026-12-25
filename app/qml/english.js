@@ -3615,5 +3615,10 @@ var strings = {
   "导入预览已过期，请重新选择文件生成预览。": "This import preview has expired. Select the file again to generate a new preview.",
   "部分字段在当前数据表中未找到，已保留记录但暂不生效。": "Some columns were not found in the current table; saved for reference but inactive.",
   "请等待当前回答完成后，再发送包含参考文档的消息。": "Wait for the current response to finish before sending a message with Database reference documents.",
-  "仅显示表或字段说明": "Column descriptions"
+  "仅显示表或字段说明": "Column descriptions",
+  "自动生成会话标题": "Auto-generate conversation titles",
+  "新会话发送有效消息后，使用当前模型自动总结简洁标题。独立于推荐后续提问，可在侧栏右键或双击顶部标题随时重命名。": "Automatically summarize a concise title after sending a valid message in a new conversation. Independent of follow-up suggestions; rename anytime via sidebar right-click or double-clicking the header title.",
+  "会话名称需为 1–120 个字符，且不能包含控制字符": "Conversation title must be 1–120 characters and cannot contain control characters",
+  "双击重命名会话（F2）": "Double-click to rename conversation (F2)",
+  "重命名会话（F2）": "Rename conversation (F2)"
 }

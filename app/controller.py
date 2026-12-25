@@ -1750,18 +1750,64 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.changed.emit()
             self.chatChanged.emit()
 
-    @Slot(str, str)
+    @staticmethod
+    def _clean_session_title(raw):
+        if not isinstance(raw, str):
+            return ""
+        collapsed = " ".join(raw.split())
+        if not collapsed or len(collapsed) > 120:
+            return ""
+        if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in collapsed):
+            return ""
+        return collapsed
+
+    @Slot(str, str, result=bool)
     def renameSession(self, session_id, title):
-        title = title.strip()
+        title = self._clean_session_title(title)
+        if not title:
+            self.toast.emit("会话名称需为 1–120 个字符，且不能包含控制字符")
+            return False
+        if session_id in self._session_files.pending:
+            self.toast.emit("会话数据正在删除，请稍后再试")
+            return False
+        session = next((s for s in self._sessions if s["id"] == session_id), None)
         record = self._pool.find(session_id)
-        if (record and record.busy) or not title or len(title) > 120:
-            return self.toast.emit("请等待任务结束，并填写 1–120 个字符的名称")
+        if (session and is_history_only(session)) or (record and getattr(record, "history_only", False)):
+            return False
+        if not session and not record:
+            return False
         if record:
             self._titles.cancel(record)
-        if record and record.process:
-            self._command_pi("rename", record=record, title=title)
-        else:
-            self._session_action("rename", session_id, title=title)
+        meta = self.store.data["sessionMeta"].setdefault(session_id, {})
+        meta["titleManual"] = True
+        meta.pop("titleFallback", None)
+        self.store.save()
+        if record and record.process and not record.external_pi:
+            record.title = title
+            record.pending_manual_title = title
+            if record.home_fallback or record.initial_title:
+                record.initial_title = title
+            self._index_record(record)
+            self._save_session()
+            self._write_pi({
+                "type": "rename",
+                "id": "" if record.id.startswith("pending-") else record.id,
+                "key": record.key,
+                "title": title,
+                "nonBlocking": True,
+            }, record)
+            self.chatChanged.emit()
+            return True
+        if record and record.busy:
+            record.title = title
+            if record.home_fallback or record.initial_title:
+                record.initial_title = title
+            self._index_record(record)
+            self._save_session()
+            self.chatChanged.emit()
+            return True
+        self._session_action("rename", session_id, title=title)
+        return True
 
     @Slot(str, str)
     def exportSession(self, session_id, url):
@@ -4215,6 +4261,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     meta = self.store.data["sessionMeta"].pop(old_id, {})
                     meta.pop("dangerousAllowed", None)
                     self.store.data["sessionMeta"][session["id"]] = meta
+                if value["action"] == "rename":
+                    meta = self.store.data["sessionMeta"].setdefault(session["id"], {})
+                    meta["titleManual"] = True
+                    meta.pop("titleFallback", None)
                 cached = self._pool.find(old_id)
                 if cached:
                     cached.id, cached.file, cached.title = session["id"], session.get("file", ""), session["title"]

@@ -1,0 +1,192 @@
+"""Offscreen QML UI smoke for Issue #540: independent autoTitleEnabled toggle and running-session rename UX."""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+temporary = tempfile.TemporaryDirectory(prefix='umeko-auto-title-rename-')
+base = Path(temporary.name)
+os.environ.update(
+    UMEKO_DATA_DIR=str(base / 'profile'),
+    PI_CODING_AGENT_DIR=str(base / 'agent'),
+    UMEKO_LANGUAGE='zh',
+    QT_QPA_PLATFORM='offscreen',
+    QT_QUICK_BACKEND='software',
+    UMEKO_PET_TEST_MUTE='1',
+)
+
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtTest import QTest
+from shiboken6 import delete
+
+from app.storage import Store
+from main import create_application
+
+app, engine, backend = create_application()
+window = engine.rootObjects()[0]
+window.resize(1200, 860)
+warnings = []
+engine.warnings.connect(lambda values: warnings.extend(v.toString() for v in values))
+
+
+def find(name):
+    pending = [window.contentItem()]
+    while pending:
+        item = pending.pop()
+        if item.objectName() == name:
+            return item
+        pending.extend(item.childItems())
+    return None
+
+
+def wait(predicate, label):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        QTest.qWait(20)
+        if predicate():
+            return
+    raise AssertionError(label + ('\n' + '\n'.join(warnings) if warnings else ''))
+
+
+def click(name):
+    wait(lambda: find(name) is not None and find(name).isVisible(), name + ' did not appear')
+    item = find(name)
+    scroll = find('settingsScroll')
+    if scroll and scroll.isVisible():
+        center = item.mapToItem(scroll, item.boundingRect().center()).y()
+        if not 0 <= center < scroll.height():
+            flick = scroll.property('contentItem')
+            flick.setProperty('contentY', max(0, min(
+                flick.property('contentHeight') - flick.height(),
+                flick.property('contentY') + center - scroll.height() / 2,
+            )))
+            QTest.qWait(80)
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
+    QTest.qWait(100)
+
+
+try:
+    QTest.qWait(250)
+
+    # 1. Verify autoTitleEnabled toggle in DesktopSettings.qml is independent of composerSuggestions.
+    window.setProperty('settingsTab', 10)
+    window.setProperty('page', 'settings')
+    wait(lambda: find('desktopAutoTitleEnabled') is not None and find('desktopAutoTitleEnabled').isVisible(),
+         'desktopAutoTitleEnabled toggle did not appear')
+    auto_toggle = find('desktopAutoTitleEnabled')
+    comp_toggle = find('desktopComposerSuggestions')
+    assert auto_toggle.property('checked') is True
+    assert comp_toggle.property('checked') is True
+    # Header rename affordance must be hidden on Settings page.
+    assert not find('headerRenameSessionButton').isVisible()
+
+    # Turn off composerSuggestions -> autoTitleEnabled must stay True!
+    click('desktopComposerSuggestions')
+    assert comp_toggle.property('checked') is False
+    assert auto_toggle.property('checked') is True
+    assert Store(backend.store.directory).data['desktop']['composerSuggestions'] is False
+    assert Store(backend.store.directory).data['desktop']['autoTitleEnabled'] is True
+
+    # Toggle autoTitleEnabled off and back on, verifying both zh and en labels & persistence.
+    click('desktopAutoTitleEnabled')
+    assert auto_toggle.property('checked') is False
+    assert Store(backend.store.directory).data['desktop']['autoTitleEnabled'] is False
+    backend.setLanguage('en')
+    QTest.qWait(100)
+    assert find('desktopAutoTitleEnabled').property('checked') is False
+    click('desktopAutoTitleEnabled')
+    assert find('desktopAutoTitleEnabled').property('checked') is True
+    assert Store(backend.store.directory).data['desktop']['autoTitleEnabled'] is True
+    backend.setLanguage('zh')
+    QTest.qWait(100)
+
+    # 2. Switch back to chat; on empty draft header rename must stay hidden.
+    window.setProperty('page', 'chat')
+    QTest.qWait(100)
+    assert backend.activeSession == ''
+    assert not find('headerRenameSessionButton').isVisible()
+
+    # 3. Create an active RUNNING session and test double-click header rename, button + Esc cancel, F2, and sidebar right-click!
+    workspace = base / 'workspace'
+    workspace.mkdir()
+    backend._ensure_project(workspace)
+    record = backend._new_view(str(workspace))
+    record.id = 'running-session-ui'
+    record.file = str(base / 'running-session-ui.jsonl')
+    record.title = 'Initial raw 28-char prefix'
+    record.phase = 'running'
+    record.process = Mock()
+    backend._index_record(record)
+    backend._activate(record)
+    wait(lambda: find('sidebarRow_running-session-ui') is not None, 'sidebar row did not appear')
+    assert find('headerRenameSessionButton').isVisible()
+    assert find('workspacePageTitle').property('text') == 'Initial raw 28-char prefix'
+
+    writes = []
+    with patch.object(backend, '_write_pi', side_effect=lambda p, r=None: writes.append(p)):
+        # 3a. Double-click header title while running -> opens renamePopup, saves via Enter!
+        title_area = find('headerTitleRenameArea')
+        assert title_area is not None and title_area.property('enabled') is True
+        title_center = title_area.mapToScene(title_area.boundingRect().center()).toPoint()
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, title_center)
+        popup = window.findChild(QObject, 'renamePopup')
+        wait(lambda: popup is not None and popup.property('visible') is True, 'header double-click did not open renamePopup')
+        rename_input = window.findChild(QObject, 'renameInput')
+        assert rename_input.property('text') == 'Initial raw 28-char prefix'
+        rename_input.setProperty('text', 'Header Double Click Title')
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: popup.property('visible') is False, 'Enter did not close renamePopup')
+        assert record.busy is True
+        assert find('workspacePageTitle').property('text') == 'Header Double Click Title'
+        assert backend.sessionTitle == 'Header Double Click Title'
+        assert Store(backend.store.directory).data['sessionMeta']['running-session-ui']['titleManual'] is True
+        assert writes[-1]['type'] == 'rename' and writes[-1]['title'] == 'Header Double Click Title'
+
+        # 3b. Click header rename button and cancel with Esc -> title unchanged!
+        click('headerRenameSessionButton')
+        wait(lambda: popup.property('visible') is True, 'header rename button did not open renamePopup')
+        rename_input.setProperty('text', 'Should Be Cancelled')
+        QTest.keyClick(window, Qt.Key_Escape)
+        wait(lambda: popup.property('visible') is False, 'Esc did not close renamePopup')
+        assert backend.sessionTitle == 'Header Double Click Title'
+
+        # 3c. Sidebar right-click menu on BUSY session -> contextRenameSession is enabled and works!
+        row_item = find('sidebarRow_running-session-ui')
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, row_item.mapToScene(row_item.boundingRect().center()).toPoint())
+        menu = window.findChild(QObject, 'sessionContextMenu')
+        wait(lambda: menu is not None and menu.property('visible') is True, 'sessionContextMenu did not open')
+        rename_action = window.findChild(QObject, 'contextRenameSession')
+        assert rename_action is not None and rename_action.property('enabled') is True
+        rename_action.triggered.emit()
+        wait(lambda: popup.property('visible') is True, 'sidebar rename action did not open renamePopup')
+        rename_input.setProperty('text', 'Sidebar Running Rename')
+        confirm_btn = window.findChild(QObject, 'confirmRenameButton')
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, confirm_btn.mapToScene(confirm_btn.boundingRect().center()).toPoint())
+        wait(lambda: popup.property('visible') is False, 'confirmRenameButton did not close renamePopup')
+        assert record.busy is True
+        assert find('workspacePageTitle').property('text') == 'Sidebar Running Rename'
+        assert writes[-1]['title'] == 'Sidebar Running Rename'
+
+        # 3d. Press F2 shortcut while running -> opens renamePopup and saves!
+        QTest.keyClick(window, Qt.Key_F2)
+        wait(lambda: popup.property('visible') is True, 'F2 shortcut did not open renamePopup')
+        rename_input.setProperty('text', 'Shortcut F2 Title')
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: popup.property('visible') is False, 'F2 rename save did not close renamePopup')
+        assert find('workspacePageTitle').property('text') == 'Shortcut F2 Title'
+        assert writes[-1]['title'] == 'Shortcut F2 Title'
+
+    assert not warnings, 'Unexpected QML warnings:\n' + '\n'.join(warnings)
+    print('AUTO_TITLE_RENAME_UI_OK: independent autoTitleEnabled toggle, header double-click/button/F2 and sidebar rename while running, zero warnings')
+finally:
+    if 'record' in locals():
+        record.process = None
+    backend.close()
+    delete(window)
+    delete(engine)
+    app.processEvents()
+    temporary.cleanup()

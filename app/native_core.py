@@ -16,6 +16,7 @@ from pathlib import Path
 import struct
 import sys
 import threading
+import unicodedata
 
 from . import native_diagnostics
 
@@ -435,16 +436,101 @@ def split_blocks(text: str, markdown: bool = True, compact: bool = False):
                 pass
 
 
+_TITLE_QUOTES = '"\'\u201c\u201d\u2018\u2019\u300c\u300d \t\r\n'
+_TITLE_FORBIDDEN = set('<>`{}[]。？?')
+_TITLE_REFUSAL_PREFIXES = (
+    'sorry',
+    'i cannot',
+    'i can\u2019t',
+    "i can't",
+    'i am unable',
+    'as an ai',
+    'sure',
+    'here is',
+    "here's",
+    'ignore ',
+    '抱歉',
+    '对不起',
+    '我无法',
+    '我不能',
+    '无法生成',
+    '好的',
+    '当然',
+    '以下是',
+    '忽略',
+)
+
+
+def _python_conversation_title(text: str, *, output: bool = False) -> str:
+    if not isinstance(text, str):
+        return ''
+    if not output:
+        trimmed = text.strip()
+        if trimmed.startswith('!'):
+            return ''
+        if trimmed.startswith('/'):
+            rest = trimmed[1:]
+            parts = rest.split()
+            name = parts[0] if parts else ''
+            if rest.startswith(name) and name and all(
+                ch.isascii() and (ch.isalnum() or ch in '_-') for ch in name
+            ):
+                return ''
+        return ' '.join(trimmed[:1000].split())
+
+    cleaned = text
+    while True:
+        lower = cleaned.lower()
+        start = lower.find('<think>')
+        if start < 0:
+            break
+        end = lower.find('</think>', start)
+        if end < 0:
+            return ''
+        cleaned = cleaned[:start] + cleaned[end + 8:]
+    value = cleaned.strip()
+    if not value or len(value.splitlines()) != 1:
+        return ''
+    value = value.strip(_TITLE_QUOTES)
+    colon_idx = min(
+        (idx for sep in (':', '：') if (idx := value.find(sep)) >= 0),
+        default=-1,
+    )
+    if colon_idx >= 0:
+        label = value[:colon_idx].strip()
+        if label.lower() == 'title' or label == '标题':
+            value = value[colon_idx + 1:].strip(_TITLE_QUOTES)
+    lower = value.lower()
+    if (
+        not any(ch.isalnum() for ch in value)
+        or any(unicodedata.category(ch) == 'Cc' for ch in value)
+        or value.startswith(('/', '!', '#', '-', '*'))
+        or any(ch in _TITLE_FORBIDDEN for ch in value)
+        or len(value.split()) > 7
+        or lower in ('none', 'null', 'yes', 'no', 'ok')
+        or any(lower.startswith(prefix) for prefix in _TITLE_REFUSAL_PREFIXES)
+    ):
+        return ''
+    return value.rstrip('.')[:100]
+
+
 def conversation_title(text, *, output=False):
+    if not isinstance(text, str):
+        return ''
     lib = _library()
     src = _encode_utf8(text)
-    if src is None or lib is None or not hasattr(lib, 'umeko_core_title'):
+    if src is None:
         return ''
+    if lib is None or not hasattr(lib, 'umeko_core_title'):
+        return _python_conversation_title(text, output=output)
     view = _BytesView()
     try:
         if lib.umeko_core_title(src, len(src), output, ctypes.byref(view)):
             return ctypes.string_at(view.data, view.len).decode('utf-8')
         return ''
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError, UnicodeDecodeError) as exc:
+        _trip_runtime_fallback('conversation_title', f'{type(exc).__name__}: {exc}', f'text_len={len(text)}')
+        return _python_conversation_title(text, output=output)
     finally:
         if view.handle:
             lib.umeko_core_bytes_free(view.handle)

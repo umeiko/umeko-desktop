@@ -337,6 +337,10 @@ class PreferencesMixin:
                 self.windowsSandbox.publish()
             if power_shell_changed:
                 self._restart_pi()
+        if old.get('autoTitleEnabled', True) and not value['autoTitleEnabled']:
+            titles = getattr(self, '_titles', None)
+            if titles is not None:
+                titles.cancel_all()
         if (pool := getattr(self, '_pool', None)):
             limit = self.desktopSettings['subagentConcurrency']
             if pool.subagent_admission.limit != limit:
