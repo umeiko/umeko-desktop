@@ -35,12 +35,12 @@ SYSTEM_SNAPSHOT = """\
 | `version`（参数，默认 `""`） | 可选，指定查询某个版本的更新日志，支持 `"0.9.14"` 或 `"v0.9.14"`。 |
 | `limit`（参数，默认 `5`，范围 `1–20`） | 最多返回最近多少个版本的更新日志（按语义版本号倒序）。 |
 | `includeNotes`（参数，默认 `true`） | 为 `false` 时仅返回版本列表和标题，不含正文。 |
-| `maxChars`（参数，默认 `12000`，范围 `500–32000`） | 限制返回的更新日志正文字符长度，超出时截断并标记 `truncated: true`。 |
-| `umekoVersion`、`kernelVersion`、`platform`、`packaged`、`build` | 当前 Umeko 版本、Pi 内核版本、运行平台、是否为打包版，以及本地 `build-info.json` 中的构建元数据（不可用时为空对象）。 |
+| `maxChars`（参数，默认 `12000`，范围 `500–32000`） | 限制 `requested`、`current` 与 `releases` 共享的总更新日志正文字符预算（按 `requested` → `current` → `releases` 顺序分配），超出时截断并标记 `truncated: true`。 |
+| `umekoVersion`、`kernelVersion`、`platform`、`packaged`、`build` | 当前 Umeko 版本、Pi 内核版本、运行平台、是否为打包版，以及本地 `build-info.json` 中的公开构建元数据（不可用时为空对象）。 |
 | `availableVersions` | 本地内置的全部版本号列表（按语义版本号从新到旧排列）。 |
 | `current` | 当前运行版本的更新日志对象，含 `found`、`version`、`title`、`notes`、`truncated`。 |
-| `requested` | 传入 `version` 时的定向查询结果；存在时含 `found: true` 与日志内容，不存在时返回 `found: false` 与 `error`。未传时为 `null`。 |
-| `releases` | 最近 `limit` 个版本的更新日志列表，每项含 `version`、`title`、`notes`、`truncated`，合计正文不超过 `maxChars`。 |
+| `requested` | 传入 `version` 时的定向查询结果；存在时含 `found: true` 与日志内容，不存在或格式无效时返回 `found: false` 与 `error`。未传时为 `null`。 |
+| `releases` | 最近 `limit` 个版本的更新日志列表，每项含 `version`、`title`、`notes`、`truncated`，与 `requested`、`current` 共享 `maxChars` 总字符预算。 |
 """
 
 

@@ -25,10 +25,12 @@ from app.app_changelog import (
     MAX_LIMIT,
     MAX_MAX_CHARS,
     MIN_MAX_CHARS,
+    _allowed_roots,
     load_local_releases,
     read_version_and_changelog,
     version_key,
 )
+from app.im_widget_channel import ImWidgetChannel
 from app.project_info import VERSION
 from app.umeko_control import UmekoControl
 
@@ -40,8 +42,15 @@ def _write_release(root: Path, filename: str, content: str) -> Path:
     return path
 
 
+def _total_notes_chars(payload: dict) -> int:
+    requested_notes = (payload.get("requested") or {}).get("notes", "")
+    current_notes = (payload.get("current") or {}).get("notes", "")
+    release_notes = sum(len(item["notes"]) for item in payload.get("releases", []))
+    return len(requested_notes) + len(current_notes) + release_notes
+
+
 class AppChangelogUnitTests(unittest.TestCase):
-    def test_semantic_version_ordering_and_non_release_filtering(self):
+    def test_semantic_version_and_prerelease_ordering_and_filtering(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name in (
@@ -49,7 +58,10 @@ class AppChangelogUnitTests(unittest.TestCase):
                 "v0.9.2.md",
                 "v0.9.9.md",
                 "v0.9.10.md",
+                "v0.9.15-beta.1.md",
                 "v0.9.15-rc.1.md",
+                "v0.9.15-rc.2.md",
+                "v0.9.15-rc.10.md",
                 "v0.9.15.md",
                 "v1.0.0.md",
                 "README.md",
@@ -62,11 +74,43 @@ class AppChangelogUnitTests(unittest.TestCase):
             entries = load_local_releases(root)
             self.assertEqual(
                 [item.version for item in entries],
-                ["1.0.0", "0.9.15", "0.9.15-rc.1", "0.9.10", "0.9.9", "0.9.2", "0.8.0"],
+                [
+                    "1.0.0",
+                    "0.9.15",
+                    "0.9.15-rc.10",
+                    "0.9.15-rc.2",
+                    "0.9.15-rc.1",
+                    "0.9.15-beta.1",
+                    "0.9.10",
+                    "0.9.9",
+                    "0.9.2",
+                    "0.8.0",
+                ],
             )
-            self.assertGreater(version_key("0.9.15"), version_key("0.9.10"))
+            self.assertGreater(version_key("0.9.15"), version_key("0.9.15-rc.10"))
+            self.assertGreater(version_key("0.9.15-rc.10"), version_key("0.9.15-rc.2"))
+            self.assertGreater(version_key("0.9.15-rc.2"), version_key("0.9.15-rc.1"))
+            self.assertGreater(version_key("0.9.15-rc.1"), version_key("0.9.15-beta.1"))
             self.assertGreater(version_key("0.9.10"), version_key("0.9.9"))
-            self.assertGreater(version_key("0.9.9"), version_key("0.9.2"))
+
+            for query, expected_ver in (("v0.9.15-rc.10", "0.9.15-rc.10"), ("0.9.15-rc.2", "0.9.15-rc.2")):
+                res = read_version_and_changelog(root, current_version="0.9.15", version=query, packaged=False)
+                self.assertTrue(res["requested"]["found"])
+                self.assertEqual(res["requested"]["version"], expected_ver)
+                self.assertIn(f"Entry for v{expected_ver}.md", res["requested"]["notes"])
+
+    def test_utf8_bom_release_notes_extract_h1_title_cleanly(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "docs" / "releases" / "v0.9.15.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\xef\xbb\xbf# Umeko 0.9.15 BOM\n\n- Works cleanly with BOM\n")
+
+            result = read_version_and_changelog(root, current_version="0.9.15", packaged=False)
+            self.assertEqual(result["current"]["title"], "Umeko 0.9.15 BOM")
+            self.assertNotIn("\ufeff", result["current"]["title"])
+            self.assertNotIn("\ufeff", result["current"]["notes"])
+            self.assertTrue(result["current"]["notes"].startswith("# Umeko 0.9.15 BOM"))
 
     def test_default_query_matches_real_repository_version_and_notes(self):
         result = read_version_and_changelog(ROOT, kernel_version="1.5.2", packaged=False)
@@ -85,16 +129,22 @@ class AppChangelogUnitTests(unittest.TestCase):
         self.assertLess(versions.index("0.9.10"), versions.index("0.9.9"))
         self.assertLess(versions.index("0.9.9"), versions.index("0.9.3"))
 
-        expected_notes = (ROOT / "docs" / "releases" / f"v{VERSION}.md").read_text(encoding="utf-8").strip()
+        expected_notes = (ROOT / "docs" / "releases" / f"v{VERSION}.md").read_text(encoding="utf-8-sig").strip()
+        expected_heading = next(
+            (line.lstrip("#").strip() for line in expected_notes.splitlines() if line.strip().startswith("#")),
+            f"Umeko {VERSION}",
+        )
         self.assertTrue(result["current"]["found"])
         self.assertEqual(result["current"]["version"], VERSION)
-        self.assertEqual(result["current"]["title"], f"Umeko {VERSION}")
+        self.assertEqual(result["current"]["title"], expected_heading)
+        self.assertIn(VERSION, result["current"]["title"])
         self.assertEqual(result["current"]["notes"], expected_notes)
         self.assertFalse(result["current"]["truncated"])
 
         self.assertEqual(len(result["releases"]), 5)
         self.assertEqual([r["version"] for r in result["releases"]], versions[:5])
         self.assertEqual(result["releases"][0]["notes"], expected_notes)
+        self.assertLessEqual(_total_notes_chars(result), 12000)
 
         prefixed = read_version_and_changelog(ROOT, current_version="v" + VERSION, packaged=False)
         self.assertEqual(prefixed["umekoVersion"], VERSION)
@@ -106,8 +156,8 @@ class AppChangelogUnitTests(unittest.TestCase):
         self.assertEqual(unreleased["current"]["version"], "9.9.9")
         self.assertEqual(unreleased["current"]["notes"], "")
 
-    def test_specific_version_query_with_and_without_v_prefix_and_missing_version(self):
-        expected_notes = (ROOT / "docs" / "releases" / "v0.9.14.md").read_text(encoding="utf-8").strip()
+    def test_specific_version_query_and_hostile_version_rejection(self):
+        expected_notes = (ROOT / "docs" / "releases" / "v0.9.14.md").read_text(encoding="utf-8-sig").strip()
         for query in ("0.9.14", "v0.9.14", " V0.9.14 "):
             with self.subTest(query=query):
                 result = read_version_and_changelog(ROOT, version=query, packaged=False)
@@ -115,20 +165,45 @@ class AppChangelogUnitTests(unittest.TestCase):
                 self.assertIsNotNone(req)
                 self.assertTrue(req["found"])
                 self.assertEqual(req["version"], "0.9.14")
-                self.assertEqual(req["title"], "Umeko 0.9.14")
+                self.assertIn("0.9.14", req["title"])
                 self.assertEqual(req["notes"], expected_notes)
                 self.assertFalse(req["truncated"])
 
-        for missing in ("99.99.99", "v99.99.99", "not-a-version"):
+        for missing in ("99.99.99", "v99.99.99"):
             with self.subTest(missing=missing):
                 result = read_version_and_changelog(ROOT, version=missing, packaged=False)
                 req = result["requested"]
                 self.assertIsNotNone(req)
                 self.assertFalse(req["found"])
-                self.assertTrue(req["error"])
+                self.assertEqual(req["version"], "99.99.99")
+                self.assertIn("99.99.99", req["error"])
                 self.assertEqual(req["notes"], "")
 
-    def test_limit_include_notes_and_max_chars_strictly_bound_utf8_output(self):
+        hostile_inputs = (
+            "../README.md",
+            "../../etc/passwd",
+            "C:\\Windows\\win.ini",
+            "v0.9.15\x00",
+            "v0.9.15\ninjected",
+            "\x07",
+            "not-a-version",
+            "9" * 200,
+        )
+        for hostile in hostile_inputs:
+            with self.subTest(hostile=hostile[:32]):
+                result = read_version_and_changelog(ROOT, version=hostile, packaged=False)
+                req = result["requested"]
+                self.assertIsNotNone(req)
+                self.assertFalse(req["found"])
+                self.assertEqual(req["version"], "")
+                self.assertEqual(req["notes"], "")
+                self.assertTrue(req["error"])
+                self.assertLessEqual(len(req["error"]), 100)
+                for forbidden in ("..", "passwd", "win.ini", "\x00", "\n", "\x07", "9" * 30):
+                    self.assertNotIn(forbidden, req["error"])
+                    self.assertNotIn(forbidden, req["version"])
+
+    def test_shared_max_chars_budget_limit_and_negative_bounds(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for minor in range(1, 26):
@@ -137,30 +212,56 @@ class AppChangelogUnitTests(unittest.TestCase):
                 )
                 _write_release(root, f"v0.{minor}.0.md", body)
 
-            clamped_low = read_version_and_changelog(root, current_version="0.25.0", limit=0, max_chars=100, packaged=False)
-            self.assertEqual(len(clamped_low["releases"]), 1)
-            self.assertTrue(clamped_low["current"]["truncated"])
-            self.assertLessEqual(len(clamped_low["current"]["notes"]), MIN_MAX_CHARS)
-            self.assertTrue(clamped_low["releases"][0]["truncated"])
-            self.assertLessEqual(len(clamped_low["releases"][0]["notes"]), MIN_MAX_CHARS)
-            clamped_low["current"]["notes"].encode("utf-8")
+            # Negative/zero limit & maxChars clamp cleanly and obey total shared budget <= MIN_MAX_CHARS.
+            for bad_limit, bad_max in ((0, 100), (-5, 0), (-1, -500)):
+                with self.subTest(limit=bad_limit, max_chars=bad_max):
+                    clamped = read_version_and_changelog(
+                        root,
+                        current_version="0.25.0",
+                        version="v0.24.0",
+                        limit=bad_limit,
+                        max_chars=bad_max,
+                        packaged=False,
+                    )
+                    self.assertEqual(len(clamped["releases"]), 1)
+                    self.assertLessEqual(_total_notes_chars(clamped), MIN_MAX_CHARS)
+                    self.assertTrue(clamped["requested"]["truncated"])
+                    self.assertEqual(clamped["current"]["notes"], "")
+                    self.assertTrue(clamped["current"]["truncated"])
+                    self.assertEqual(clamped["releases"][0]["notes"], "")
+                    self.assertTrue(clamped["releases"][0]["truncated"])
+                    clamped["requested"]["notes"].encode("utf-8")
 
-            bounded = read_version_and_changelog(
+            # Priority order requested -> current -> releases under shared 1800-char budget:
+            # requested (~1200 chars) fits, current truncates with remaining (~600 chars) and zeroes budget -> releases empty.
+            partial = read_version_and_changelog(
                 root,
                 current_version="0.25.0",
                 version="v0.24.0",
                 limit=5,
-                max_chars=500,
+                max_chars=1800,
                 packaged=False,
             )
-            self.assertEqual(len(bounded["releases"]), 5)
-            total_release_chars = sum(len(item["notes"]) for item in bounded["releases"])
-            self.assertLessEqual(total_release_chars, 500)
-            self.assertTrue(any(item["truncated"] for item in bounded["releases"]))
-            self.assertLessEqual(len(bounded["requested"]["notes"]), 500)
-            self.assertTrue(bounded["requested"]["truncated"])
-            for item in bounded["releases"]:
-                item["notes"].encode("utf-8")
+            self.assertLessEqual(_total_notes_chars(partial), 1800)
+            self.assertFalse(partial["requested"]["truncated"])
+            self.assertTrue(partial["current"]["truncated"])
+            self.assertTrue(partial["current"]["notes"])
+            self.assertTrue(all(item["notes"] == "" and item["truncated"] for item in partial["releases"]))
+            for text in (partial["requested"]["notes"], partial["current"]["notes"]):
+                text.encode("utf-8")
+
+            # Without version query, current -> releases share budget and truncating inside releases zeroes remaining.
+            no_query = read_version_and_changelog(
+                root,
+                current_version="0.25.0",
+                limit=5,
+                max_chars=2000,
+                packaged=False,
+            )
+            self.assertLessEqual(_total_notes_chars(no_query), 2000)
+            self.assertFalse(no_query["current"]["truncated"])
+            self.assertTrue(no_query["releases"][0]["truncated"])
+            self.assertTrue(all(item["notes"] == "" and item["truncated"] for item in no_query["releases"][1:]))
 
             clamped_high = read_version_and_changelog(
                 root,
@@ -170,10 +271,7 @@ class AppChangelogUnitTests(unittest.TestCase):
                 packaged=False,
             )
             self.assertEqual(len(clamped_high["releases"]), MAX_LIMIT)
-            self.assertLessEqual(
-                sum(len(item["notes"]) for item in clamped_high["releases"]),
-                MAX_MAX_CHARS,
-            )
+            self.assertLessEqual(_total_notes_chars(clamped_high), MAX_MAX_CHARS)
 
             titles_only = read_version_and_changelog(
                 root,
@@ -184,22 +282,33 @@ class AppChangelogUnitTests(unittest.TestCase):
                 packaged=False,
             )
             self.assertEqual(len(titles_only["availableVersions"]), 25)
-            self.assertEqual(titles_only["current"]["notes"], "")
+            self.assertEqual(_total_notes_chars(titles_only), 0)
             self.assertEqual(titles_only["current"]["title"], "Umeko 0.25.0")
             self.assertFalse(titles_only["current"]["truncated"])
-            self.assertEqual(titles_only["requested"]["notes"], "")
             self.assertEqual(titles_only["requested"]["title"], "Umeko 0.24.0")
             self.assertTrue(all(item["notes"] == "" and not item["truncated"] for item in titles_only["releases"]))
 
-    def test_offline_zero_network_and_source_vs_packaged_layouts(self):
+    def test_offline_build_metadata_allowlist_version_match_and_layouts(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             _write_release(root, f"v{VERSION}.md", f"# Umeko {VERSION}\n\n- Packaged note\n")
             dev_meta = {
                 "version": VERSION,
+                "system": "Windows",
+                "architecture": "AMD64",
                 "commit": "1234567890abcdef",
                 "builtAt": "2026-12-25T00:00:00+00:00",
+                "dirty": False,
                 "channel": "dev",
+                "apiKey": "must-not-leak",
+                "secretField": "hidden",
+                "node": {
+                    "version": "24.19.0",
+                    "name": "node-win-x64",
+                    "sha256": "abc123",
+                    "url": "https://nodejs.org/dist/v24.19.0/node.zip",
+                    "token": "secret-node-token",
+                },
             }
             (root / "build").mkdir(parents=True, exist_ok=True)
             (root / "build" / "build-info.json").write_text(json.dumps(dev_meta), encoding="utf-8")
@@ -208,7 +317,9 @@ class AppChangelogUnitTests(unittest.TestCase):
                 "version": VERSION,
                 "commit": "fedcba0987654321",
                 "builtAt": "2026-12-25T01:00:00+00:00",
+                "edition": "python",
                 "channel": "release",
+                "unexpected": {"nested": "nope"},
             }
             (root / "build-info.json").write_text(json.dumps(pkg_meta), encoding="utf-8")
 
@@ -225,13 +336,35 @@ class AppChangelogUnitTests(unittest.TestCase):
             self.assertFalse(dev_result["packaged"])
             self.assertEqual(dev_result["build"]["commit"], "1234567890abcdef")
             self.assertEqual(dev_result["build"]["channel"], "dev")
+            self.assertNotIn("apiKey", dev_result["build"])
+            self.assertNotIn("secretField", dev_result["build"])
+            self.assertEqual(
+                dev_result["build"]["node"],
+                {
+                    "version": "24.19.0",
+                    "name": "node-win-x64",
+                    "sha256": "abc123",
+                    "url": "https://nodejs.org/dist/v24.19.0/node.zip",
+                },
+            )
 
             self.assertTrue(pkg_result["packaged"])
             self.assertEqual(pkg_result["build"]["commit"], "fedcba0987654321")
-            self.assertEqual(pkg_result["build"]["channel"], "release")
+            self.assertEqual(pkg_result["build"]["edition"], "python")
+            self.assertNotIn("unexpected", pkg_result["build"])
             self.assertIn("Packaged note", pkg_result["current"]["notes"])
             self.assertTrue(auto_frozen_result["packaged"])
             self.assertEqual(auto_frozen_result["build"]["commit"], "fedcba0987654321")
+
+            # Missing version, non-string version, mismatched version, or malformed JSON -> empty dict.
+            for bad_meta in (
+                json.dumps({"commit": "abc", "channel": "release"}),
+                json.dumps({"version": 915, "commit": "abc"}),
+                json.dumps({**pkg_meta, "version": "0.0.1"}),
+                "{not-json",
+            ):
+                (root / "build-info.json").write_text(bad_meta, encoding="utf-8")
+                self.assertEqual(read_version_and_changelog(root, packaged=True)["build"], {})
 
             for kwargs in (
                 {"version": 123},
@@ -242,18 +375,88 @@ class AppChangelogUnitTests(unittest.TestCase):
                 with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                     read_version_and_changelog(root, **kwargs)
 
-            # Stale version or malformed build-info.json degrades cleanly to empty dict.
-            (root / "build-info.json").write_text(json.dumps({**pkg_meta, "version": "0.0.1"}), encoding="utf-8")
-            self.assertEqual(read_version_and_changelog(root, packaged=True)["build"], {})
-            (root / "build-info.json").write_text("{not-json", encoding="utf-8")
-            self.assertEqual(read_version_and_changelog(root, packaged=True)["build"], {})
-
         with tempfile.TemporaryDirectory() as empty_temp:
             empty_result = read_version_and_changelog(Path(empty_temp), packaged=True)
             self.assertEqual(empty_result["availableVersions"], [])
             self.assertEqual(empty_result["releases"], [])
             self.assertEqual(empty_result["build"], {})
             self.assertFalse(empty_result["current"]["found"])
+
+    def test_containment_blocks_resolved_escapes_and_allows_macos_bundle_roots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            frameworks = base / "Umeko.app" / "Contents" / "Frameworks"
+            resources = base / "Umeko.app" / "Contents" / "Resources"
+            frameworks.mkdir(parents=True)
+            resources.mkdir(parents=True)
+            self.assertEqual(_allowed_roots(frameworks), [frameworks.resolve(), resources.resolve()])
+
+            root = base / "app-root"
+            _write_release(root, f"v{VERSION}.md", f"# Umeko {VERSION}\n\n- Legitimate note\n")
+            _write_release(root, "v9.9.8.md", "# Escaped\n\n- Simulated symlink escape\n")
+            (root / "build-info.json").write_text(json.dumps({"version": VERSION, "commit": "real1234"}), encoding="utf-8")
+            outside_note = base / "outside-secret.md"
+            outside_note.write_text("# Secret\n\n- Must not escape\n", encoding="utf-8")
+            outside_build = base / "outside-build.json"
+            outside_build.write_text(json.dumps({"version": VERSION, "commit": "escaped"}), encoding="utf-8")
+
+            real_resolve = Path.resolve
+
+            def fake_resolve(path_obj, strict=False):
+                if path_obj.name == "v9.9.8.md":
+                    return outside_note.resolve()
+                if path_obj.name == "build-info.json" and path_obj.parent == root:
+                    return outside_build.resolve()
+                return real_resolve(path_obj, strict=strict)
+
+            with patch.object(Path, "resolve", fake_resolve):
+                mocked_result = read_version_and_changelog(root, packaged=True)
+            self.assertEqual(mocked_result["availableVersions"], [VERSION])
+            self.assertEqual(mocked_result["build"], {})
+
+    def test_os_symlink_escape_is_blocked_and_macos_bundle_symlink_is_allowed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            frameworks = base / "Umeko.app" / "Contents" / "Frameworks"
+            resources = base / "Umeko.app" / "Contents" / "Resources"
+            frameworks.mkdir(parents=True)
+            resources.mkdir(parents=True)
+
+            root = base / "app-root"
+            _write_release(root, f"v{VERSION}.md", f"# Umeko {VERSION}\n\n- Legitimate note\n")
+            outside_note = base / "outside-secret.md"
+            outside_note.write_text("# Secret\n\n- Must not escape\n", encoding="utf-8")
+            outside_build = base / "outside-build.json"
+            outside_build.write_text(json.dumps({"version": VERSION, "commit": "escaped"}), encoding="utf-8")
+
+            escape_note = root / "docs" / "releases" / "v9.9.9.md"
+            escape_build = root / "build-info.json"
+            try:
+                escape_note.symlink_to(outside_note)
+                escape_build.symlink_to(outside_build)
+            except OSError:
+                self.skipTest("Symlink creation unavailable")
+
+            result = read_version_and_changelog(root, packaged=True)
+            self.assertEqual(result["availableVersions"], [VERSION])
+            self.assertNotIn("9.9.9", result["availableVersions"])
+            self.assertEqual(result["build"], {})
+
+            # Verify macOS Frameworks -> Resources symlink stays allowed.
+            _write_release(resources, f"v{VERSION}.md", f"# Umeko {VERSION}\n\n- macOS bundle note\n")
+            (resources / "build-info.json").write_text(
+                json.dumps({"version": VERSION, "commit": "mac12345"}),
+                encoding="utf-8",
+            )
+            (frameworks / "docs" / "releases").mkdir(parents=True)
+            (frameworks / "docs" / "releases" / f"v{VERSION}.md").symlink_to(
+                resources / "docs" / "releases" / f"v{VERSION}.md"
+            )
+            (frameworks / "build-info.json").symlink_to(resources / "build-info.json")
+            mac_result = read_version_and_changelog(frameworks, packaged=True)
+            self.assertEqual(mac_result["availableVersions"], [VERSION])
+            self.assertIn("macOS bundle note", mac_result["current"]["notes"])
+            self.assertEqual(mac_result["build"]["commit"], "mac12345")
 
 
 class UmekoControlChangelogIntegrationTests(unittest.TestCase):
@@ -272,7 +475,10 @@ class UmekoControlChangelogIntegrationTests(unittest.TestCase):
         self.control.b = SimpleNamespace(
             root=ROOT,
             kernelVersion="1.5.2",
-            desktopPlugins=SimpleNamespace(global_agents=SimpleNamespace(im_channel=None)),
+            desktopPlugins=SimpleNamespace(
+                global_agents=SimpleNamespace(im_channel=ImWidgetChannel(None)),
+                pet=SimpleNamespace(assistant=SimpleNamespace(allows_timer=lambda *_: False)),
+            ),
         )
 
     def test_operations_list_exposes_system_changelog_as_read_only(self):
@@ -319,9 +525,27 @@ class UmekoControlChangelogIntegrationTests(unittest.TestCase):
                 failed = self.control.execute({"operation": "system.changelog", "arguments": bad_args})
                 self.assertFalse(failed["ok"], failed)
 
+    def test_restricted_callers_cannot_invoke_system_changelog_directly_or_via_batch(self):
+        direct_req = {"operation": "system.changelog", "arguments": {}}
+        batch_req = {"operation": "batch", "arguments": {"operations": [direct_req]}}
+
+        global_caller = SimpleNamespace(id="ga-1", global_agent="assistant", im_channel="")
+        for req in (direct_req, batch_req):
+            with self.subTest(caller="global_agent", operation=req["operation"]):
+                result = self.control.execute(req, caller=global_caller)
+                self.assertFalse(result["ok"], result)
+                self.assertIn("super_agent", result["error"])
+
+        im_caller = SimpleNamespace(id="im-1", global_agent="", im_channel="external")
+        for req in (direct_req, batch_req):
+            with self.subTest(caller="external_im", operation=req["operation"]):
+                result = self.control.execute(req, caller=im_caller)
+                self.assertFalse(result["ok"], result)
+                self.assertIn("外部 IM", result["error"])
+
 
 class ChangelogPackagingTests(unittest.TestCase):
-    def test_all_platform_packaging_specs_include_docs_releases(self):
+    def test_all_platform_packaging_specs_and_ci_rules_include_docs_releases(self):
         win_spec = (ROOT / "scripts" / "umeko-windows.spec").read_text(encoding="utf-8")
         self.assertIn("('docs/releases', 'docs/releases')", win_spec)
 
@@ -330,6 +554,11 @@ class ChangelogPackagingTests(unittest.TestCase):
 
         ci_smoke = (ROOT / "scripts" / "ci-smoke.py").read_text(encoding="utf-8")
         self.assertIn("docs/releases", ci_smoke)
+        self.assertIn("f'v{VERSION}.md'", ci_smoke)
+        self.assertIn("if not release_notes:", ci_smoke)
+
+        workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("'!docs/releases/**'"), 2)
 
     def test_bundled_docs_releases_contains_only_small_markdown_notes(self):
         releases_dir = ROOT / "docs" / "releases"
@@ -350,6 +579,7 @@ class ChangelogPackagingTests(unittest.TestCase):
             self.assertIn("system.changelog", content, name)
             if name == "operations.md":
                 self.assertIn("availableVersions", content, name)
+                self.assertIn("共享", content, name)
 
 
 if __name__ == "__main__":

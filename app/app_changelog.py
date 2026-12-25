@@ -15,7 +15,20 @@ MAX_LIMIT = 20
 DEFAULT_MAX_CHARS = 12000
 MIN_MAX_CHARS = 500
 MAX_MAX_CHARS = 32000
+MAX_VERSION_LEN = 64
 TRUNCATION_SUFFIX = "\n... (truncated)"
+
+_BUILD_PUBLIC_KEYS = (
+    "version",
+    "system",
+    "architecture",
+    "builtAt",
+    "commit",
+    "dirty",
+    "edition",
+    "channel",
+)
+_BUILD_NODE_KEYS = ("version", "name", "sha256", "url")
 
 _SEMVER_RE = re.compile(
     r"^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?"
@@ -36,7 +49,10 @@ class ReleaseEntry:
 
 def version_key(value: str):
     """Parse a semantic version tag into a sortable tuple, or None if invalid."""
-    match = _SEMVER_RE.fullmatch(str(value).strip())
+    text = str(value).strip()
+    if not text or len(text) > MAX_VERSION_LEN:
+        return None
+    match = _SEMVER_RE.fullmatch(text)
     if not match:
         return None
     major, minor, patch, pre = match.groups()
@@ -54,6 +70,17 @@ def normalize_version(value: str) -> str:
     if len(text) >= 2 and text[0] in ("v", "V") and text[1].isdigit():
         return text[1:]
     return text
+
+
+def _allowed_roots(base: Path) -> list[Path]:
+    """Return resolved containment roots, mirroring PyInstaller macOS Frameworks->Resources."""
+    resolved = base.resolve()
+    roots = [resolved]
+    if resolved.name == "Frameworks" and resolved.parent.name == "Contents":
+        resources = (resolved.parent / "Resources").resolve()
+        if resources not in roots:
+            roots.append(resources)
+    return roots
 
 
 def _extract_title(notes: str, version: str) -> str:
@@ -88,24 +115,32 @@ def _truncate_text(text: str, max_length: int) -> tuple[str, bool]:
 
 def load_local_releases(root: Path | str) -> list[ReleaseEntry]:
     """Load and semantically sort bundled docs/releases/v*.md notes (newest first)."""
-    releases_dir = Path(root) / "docs" / "releases"
+    base = Path(root)
+    releases_dir = base / "docs" / "releases"
     if not releases_dir.is_dir():
         return []
+    allowed_release_dirs = [allowed / "docs" / "releases" for allowed in _allowed_roots(base)]
     seen: dict[tuple, ReleaseEntry] = {}
     try:
         candidates = sorted(releases_dir.iterdir(), key=lambda p: p.name)
     except OSError:
         return []
     for path in candidates:
-        if not path.is_file() or path.suffix.lower() != ".md":
+        if path.suffix.lower() != ".md" or path.name[:1].lower() != "v":
             continue
-        if not path.name[:1].lower() == "v":
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        if not any(resolved.is_relative_to(allowed_dir) for allowed_dir in allowed_release_dirs):
             continue
         key = version_key(path.stem)
         if key is None or key in seen:
             continue
         try:
-            raw = path.read_text(encoding="utf-8", errors="replace")
+            raw = resolved.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
         notes = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -115,9 +150,26 @@ def load_local_releases(root: Path | str) -> list[ReleaseEntry]:
             key=key,
             title=_extract_title(notes, version),
             notes=notes,
-            path=path,
+            path=resolved,
         )
     return sorted(seen.values(), key=lambda item: item.key, reverse=True)
+
+
+def _filter_build_metadata(data: dict) -> dict:
+    filtered = {}
+    for key in _BUILD_PUBLIC_KEYS:
+        if key in data and isinstance(data[key], (str, bool, int, float)):
+            filtered[key] = data[key]
+    node = data.get("node")
+    if isinstance(node, dict):
+        filtered_node = {
+            key: node[key]
+            for key in _BUILD_NODE_KEYS
+            if key in node and isinstance(node[key], (str, bool, int, float))
+        }
+        if filtered_node:
+            filtered["node"] = filtered_node
+    return filtered
 
 
 def read_build_metadata(
@@ -126,24 +178,49 @@ def read_build_metadata(
     current_version: str = VERSION,
     packaged: bool | None = None,
 ) -> dict:
-    """Read local build-info.json metadata when present and matching current version."""
+    """Read allowlisted public build-info.json metadata matching current version."""
     base = Path(root)
+    allowed_roots = _allowed_roots(base)
     is_packaged = bool(getattr(sys, "frozen", False)) if packaged is None else bool(packaged)
-    candidates = [base / "build-info.json"] if is_packaged else [base / "build" / "build-info.json", base / "build-info.json"]
+    candidates = (
+        [base / "build-info.json"]
+        if is_packaged
+        else [base / "build" / "build-info.json", base / "build-info.json"]
+    )
     expected_version = normalize_version(current_version)
     for path in candidates:
-        if not path.is_file():
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        if not any(resolved.is_relative_to(allowed_root) for allowed_root in allowed_roots):
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(resolved.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict):
             continue
-        if "version" in data and normalize_version(str(data["version"])) != expected_version:
+        raw_version = data.get("version")
+        if not isinstance(raw_version, str) or normalize_version(raw_version) != expected_version:
             continue
-        return dict(data)
+        return _filter_build_metadata(data)
     return {}
+
+
+def _parse_version_query(raw: str) -> str | None:
+    """Validate and normalize a caller-supplied version query; return None if invalid."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None
+    stripped = raw.strip()
+    if not stripped or len(stripped) > MAX_VERSION_LEN:
+        return None
+    normalized = normalize_version(stripped)
+    if version_key(normalized) is None:
+        return None
+    return normalized
 
 
 def read_version_and_changelog(
@@ -183,44 +260,53 @@ def read_version_and_changelog(
         key = version_key(normalized)
         return by_key.get(key) if key is not None else None
 
-    def format_entry(entry: ReleaseEntry, budget: int) -> dict:
+    remaining = clamped_max_chars
+
+    def consume_entry(entry: ReleaseEntry) -> dict:
+        nonlocal remaining
         if not include_notes:
             return {"version": entry.version, "title": entry.title, "notes": "", "truncated": False}
-        notes, truncated = _truncate_text(entry.notes, budget)
+        notes, truncated = _truncate_text(entry.notes, remaining)
+        if truncated:
+            remaining = 0
+        else:
+            remaining = max(0, remaining - len(notes))
         return {"version": entry.version, "title": entry.title, "notes": notes, "truncated": truncated}
 
-    current_entry = find_entry(umeko_version)
-    if current_entry is not None:
-        current = {"found": True, **format_entry(current_entry, clamped_max_chars)}
-    else:
-        current = {"found": False, "version": umeko_version, "title": "", "notes": "", "truncated": False}
-
+    # Priority order for shared maxChars budget: requested -> current -> releases.
     requested = None
-    query = version.strip()
-    if query:
-        requested_version = normalize_version(query)
-        requested_entry = find_entry(query)
-        if requested_entry is not None:
-            requested = {"found": True, **format_entry(requested_entry, clamped_max_chars)}
-        else:
+    if version.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in version):
+        parsed_version = _parse_version_query(version)
+        if parsed_version is None:
             requested = {
                 "found": False,
-                "version": requested_version,
+                "version": "",
                 "title": "",
                 "notes": "",
                 "truncated": False,
-                "error": f"未找到版本 {requested_version} 的本地更新日志",
+                "error": "版本号格式无效，请使用类似 0.9.15 或 v0.9.15 的语义版本号",
             }
+        else:
+            requested_entry = find_entry(parsed_version)
+            if requested_entry is not None:
+                requested = {"found": True, **consume_entry(requested_entry)}
+            else:
+                requested = {
+                    "found": False,
+                    "version": parsed_version,
+                    "title": "",
+                    "notes": "",
+                    "truncated": False,
+                    "error": f"未找到版本 {parsed_version} 的本地更新日志",
+                }
 
-    releases = []
-    remaining = clamped_max_chars
-    for entry in entries[:clamped_limit]:
-        if not include_notes:
-            releases.append({"version": entry.version, "title": entry.title, "notes": "", "truncated": False})
-            continue
-        notes, truncated = _truncate_text(entry.notes, remaining)
-        remaining = max(0, remaining - len(notes))
-        releases.append({"version": entry.version, "title": entry.title, "notes": notes, "truncated": truncated})
+    current_entry = find_entry(umeko_version)
+    if current_entry is not None:
+        current = {"found": True, **consume_entry(current_entry)}
+    else:
+        current = {"found": False, "version": umeko_version, "title": "", "notes": "", "truncated": False}
+
+    releases = [consume_entry(entry) for entry in entries[:clamped_limit]]
 
     return {
         "umekoVersion": umeko_version,

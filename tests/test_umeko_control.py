@@ -21,7 +21,10 @@ class UmekoControlTests(unittest.TestCase):
         caller = SimpleNamespace(im_channel='external')
         for operation in ('help', 'models.list', 'batch', 'sessions.list', 'system.get', 'system.changelog', 'reminders.manage'):
             with self.subTest(operation=operation):
-                request = {'operation': operation}
+                request = (
+                    {'operation': 'batch', 'arguments': {'operations': [{'operation': 'system.changelog', 'arguments': {}}]}}
+                    if operation == 'batch' else {'operation': operation}
+                )
                 self.assertIn('外部 IM', control._dispatch(request, caller)['error'])
                 key = control._new_job(operation, 'running')
                 job = control.jobs[key]
