@@ -9,6 +9,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
@@ -411,6 +412,88 @@ class MemoryWorkspaceTests(unittest.TestCase):
 
 
 class MemoryGatewayTests(unittest.TestCase):
+    def memory_chat(self, **settings):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        model = dict(alias='reader', upstream='exact', reasoningLevels=['high'], **settings)
+        provider = dict(id='a', api='openai', name='Local', key='', models=[model],
+                        baseUrl='http://127.0.0.1:8000/v1', proxy={'mode': 'direct'})
+        group = dict(enabled=True, members=[dict(provider='a', model='reader', effort='high')])
+        data = dict(providers=[provider], selectedModelGroup=True, modelGroup=group)
+        gateway = Gateway(SimpleNamespace(data=data, directory=Path(tmp.name)), None,
+                          reasoning_rejected=Mock())
+        return MemoryGateway(gateway, ('a', 'reader'), None)
+
+    @staticmethod
+    def answer(payload=None):
+        response = io.BytesIO(json.dumps(payload or {
+            'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}).encode())
+        response.status, response.headers = 200, {'Content-Type': 'application/json'}
+        return response
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_uses_the_models_off_format_without_changing_chat(self, build):
+        send = build.return_value.open
+        send.side_effect = lambda *args, **kwargs: self.answer()
+        detection = dict(state='known', offVerified=True, offFormat='qwen')
+        options = {'response_format': {'type': 'json_object'}, 'stream': False}
+        for settings, expected in [
+            ({}, {}), (dict(reasoningFormat='openai'), {}), (dict(reasoningFormat='unknown'), {}),
+            (dict(reasoningFormat='deepseek'), {'thinking': {'type': 'disabled'}}),
+            (dict(reasoningFormatDetection=detection), {'enable_thinking': False}),
+            (dict(reasoningFormatDetection=detection, reasoningFormatAuto=False,
+                  reasoningFormat='openai-none'), {'reasoning_effort': 'none'}),
+        ]:
+            with self.subTest(settings=settings):
+                view = self.memory_chat(**settings)
+                self.assertEqual(view.complete(CHAT_ID, [], max_tokens=123, parameters=options).text, 'ok')
+                body = json.loads(send.call_args.args[0].data)
+                self.assertEqual(body, dict(model='exact', messages=[], max_tokens=123,
+                                            **options, **expected))
+        self.assertEqual(options, {'response_format': {'type': 'json_object'}, 'stream': False})
+        list(view.gateway.group_events([]))
+        self.assertEqual(json.loads(send.call_args.args[0].data)['reasoning_effort'], 'high')
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_retries_rejected_off_without_teaching_chat(self, build):
+        send = build.return_value.open
+        for status, format, field, value in [(400, 'openai-none', 'reasoning_effort', 'none'),
+                                             (422, 'qwen', 'enable_thinking', False),
+                                             (200, 'openai-none', 'reasoning_effort', 'none')]:
+            with self.subTest(status=status):
+                view = self.memory_chat(reasoningFormat=format)
+                error = {'error': {'param': field, 'message': f'invalid {field}'}}
+                send.reset_mock()
+                send.side_effect = [self.answer(error) if status == 200 else
+                                    HTTPError('', status, '', {}, io.BytesIO(json.dumps(error).encode())),
+                                    self.answer()]
+                self.assertEqual(view.complete(CHAT_ID, [], parameters={'temperature': 0}).text, 'ok')
+                first, second = [json.loads(call.args[0].data) for call in send.call_args_list]
+                self.assertEqual(first.pop(field), value)
+                self.assertEqual(first, second)
+                self.assertEqual(second['temperature'], 0)
+                view.gateway.reasoning_rejected.assert_not_called()
+                self.assertFalse(view.gateway.compatibility.rejections)
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_does_not_replay_auth_errors_or_an_open_stream(self, build):
+        send = build.return_value.open
+        view = self.memory_chat(reasoningFormat='openai-none')
+        error = b'{"error":{"message":"invalid reasoning_effort"}}'
+        send.side_effect = HTTPError('', 401, '', {}, io.BytesIO(error))
+        with self.assertRaises(ValueError):
+            view.complete(CHAT_ID, [])
+        self.assertEqual(send.call_count, 1)
+        stream = io.BytesIO(b'data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: ' + error + b'\n\n')
+        stream.status, stream.headers = 200, {'Content-Type': 'text/event-stream'}
+        send.side_effect = [stream]
+        events = view.events(CHAT_ID, [])
+        self.assertEqual(next(events)['choices'][0]['delta']['content'], 'first')
+        with self.assertRaises(ValueError):
+            list(events)
+        self.assertEqual(send.call_count, 2)
+        view.gateway.reasoning_rejected.assert_not_called()
+
     @patch('app.multimodal_understanding.openai_embeddings_request')
     def test_hub_binds_provider_even_with_colliding_aliases_and_validates_width(self, send):
         plugin = dict(id='first', api='plugin', generationCapabilities=['embedding'],
@@ -451,7 +534,8 @@ class MemoryGatewayTests(unittest.TestCase):
         view = MemoryGateway(gateway, ('a', 'reader'), None, selection)
         data['multimodal']['embedding'] = dict(providerId='other', model='v', dimensions='2048')
         view.events(CHAT_ID, [])
-        gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a', parameters=None)
+        gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a',
+                                               parameters=None, prefer_no_thinking=True)
         gateway.group_events.assert_not_called()
         gateway.embeddings.return_value = dict(data=[dict(embedding=[0.0] * 1024)])
         view.embeddings(dict(model=EMBED_ID, input=['sample']))
