@@ -11,6 +11,7 @@ import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
+import { ANALYZE_IMAGE } from "./auxiliary-vision.mjs";
 import { localGlobalContextFile, remoteProjectFor, remoteResourceLoaderOptions } from "./remote-project-resources.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
@@ -43,10 +44,12 @@ export class DefaultResourceLoader extends NativeResourceLoader {
         factory: createRecentImagesExtension({ getLimit: () => globalThis[Symbol.for("umeko:recent-images-policy")]?.getLimit(), resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false,
         factory: pi => globalThis[Symbol.for("umeko:auxiliary-vision")]?.contextExtension(pi) },
-      { name: "vision-routing", hidden: true, replaceable: false,
+      ...(!profile || coworkSubagentTools(profile).includes(ANALYZE_IMAGE) ? [{
+        name: "vision-routing", hidden: true, replaceable: false,
         factory: pi => globalThis[Symbol.for("umeko:auxiliary-vision")]?.promptExtension(pi, {
           isEnabled: () => globalThis[Symbol.for("umeko:vision-routing-enabled")]?.() !== false,
-        }) },
+        }),
+      }] : []),
       ...(factories.some(item => item.name === "umeko-control") ? [] : [{name:"umeko-control", builtin:true, replaceable:false,
         factory: pi => globalThis[Symbol.for("umeko:auxiliary-vision")]?.toolExtension(pi)}]),
       ...(factories.some(item => item.name === "background-jobs") ? [] :

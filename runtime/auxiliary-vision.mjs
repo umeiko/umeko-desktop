@@ -15,6 +15,8 @@ const sanitizeInline = value => String(value ?? '').replace(/[\r\n]+/g, ' ').tri
 const isQwenVisionCandidate = row => /qwen/i.test(String(row?.id || ''))
   || /qwen/i.test(String(row?.modelName || ''))
   || /qwen/i.test(String(row?.upstream || ''));
+const VISION_ROUTING_TOOLS = [ANALYZE_IMAGE, 'subagent', 'umeko_desktop'];
+const hasVisionRoutingTool = tools => Array.isArray(tools) && tools.some(name => VISION_ROUTING_TOOLS.includes(name));
 
 export function visionRoutingAllowed(config) {
   if (!config) return false;
@@ -22,12 +24,8 @@ export function visionRoutingAllowed(config) {
   if (config.globalCoordinator) return false;
   if (config.imChannel) return false;
   if (config.pluginSessionPolicy?.isolatedContext) return false;
-  if (config.pluginSessionPolicy) {
-    const allowed = config.pluginSessionPolicy.allowedTools;
-    if (!Array.isArray(allowed) || !allowed.some(name => [ANALYZE_IMAGE, 'subagent', 'umeko_desktop'].includes(name))) {
-      return false;
-    }
-  }
+  if (config.pluginSessionPolicy && !hasVisionRoutingTool(config.pluginSessionPolicy.allowedTools)) return false;
+  if (config.cowork && !config.cowork.fullTools && !hasVisionRoutingTool(config.cowork.allowedTools)) return false;
   return true;
 }
 
@@ -37,7 +35,7 @@ export function selectVisionModelHints(models, auxiliaryVision = {}, { activeMod
   const unique = new Map();
   for (const row of Array.isArray(models) ? models : []) {
     const id = sanitizeInline(row?.id);
-    if (!id || id === active || !row?.input?.includes('image')) continue;
+    if (!id || id === active || id.startsWith('@umeko/') || !Array.isArray(row?.input) || !row.input.includes('image')) continue;
     unique.set(id, { ...row, id });
   }
   const sorted = [...unique.values()].sort((a, b) => {
@@ -48,9 +46,10 @@ export function selectVisionModelHints(models, auxiliaryVision = {}, { activeMod
   });
   const visionModels = sorted.slice(0, maxCount).map(row => 'umeko/' + row.id);
   const aux = auxiliaryVision || {};
-  const auxiliaryEnabled = Boolean(aux.model && !aux.ocrFallback && aux.toolEnabled !== false);
-  const auxiliaryModel = auxiliaryEnabled ? sanitizeInline(aux.model) : '';
-  const auxiliaryLabel = auxiliaryEnabled ? sanitizeInline(aux.modelName || aux.model) : '';
+  const rawAuxModel = sanitizeInline(aux.model);
+  const auxiliaryEnabled = Boolean(rawAuxModel && !aux.ocrFallback && aux.toolEnabled !== false);
+  const auxiliaryModel = auxiliaryEnabled ? rawAuxModel : '';
+  const auxiliaryLabel = auxiliaryEnabled ? (sanitizeInline(aux.modelName) || rawAuxModel) : '';
   return {
     auxiliaryEnabled,
     auxiliaryModel,
@@ -69,6 +68,7 @@ export function buildNonVisionGuidance({ model, models, auxiliaryVision, activeT
   const hasAnalyzeImage = hints.auxiliaryEnabled && (!tools || tools.has(ANALYZE_IMAGE));
   const hasSubagent = !tools || tools.has('subagent');
   const hasUmekoDesktop = !tools || tools.has('umeko_desktop');
+  if (tools && !hasAnalyzeImage && !hasSubagent && !hasUmekoDesktop) return '';
   const header = activeId
     ? `Active model "${activeId}" does not support native image/vision input.`
     : 'The active model does not support native image/vision input.';

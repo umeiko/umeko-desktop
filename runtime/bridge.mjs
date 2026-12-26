@@ -1356,10 +1356,12 @@ async function restoreSubagentSession(child, context, customTools) {
       }] : []),
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
-      { name: "vision-routing", hidden: true, replaceable: false,
+      ...(!profile || coworkSubagentTools(profile).includes(ANALYZE_IMAGE) ? [{
+        name: "vision-routing", hidden: true, replaceable: false,
         factory: pi => auxiliaryVision.promptExtension(pi, {
           isEnabled: () => promptControllers.get(runtime?.session)?.isAppendSourceEnabled?.(VISION_ROUTING_SOURCE_ID) !== false,
-        }) },
+        }),
+      }] : []),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },

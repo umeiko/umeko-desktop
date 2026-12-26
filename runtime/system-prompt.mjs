@@ -99,8 +99,12 @@ class SystemPromptController {
     if (!this.enabled) return true;
     this.load();
     const key = `group:umeko/append:${id}`;
-    if (this.state.toggles[key] !== undefined) return Boolean(this.state.toggles[key]);
-    if (this.state.toggles['group:umeko'] !== undefined) return Boolean(this.state.toggles['group:umeko']);
+    const toggleEnabled = this.state.toggles[key] !== undefined
+      ? Boolean(this.state.toggles[key])
+      : this.state.toggles['group:umeko'] !== undefined
+        ? Boolean(this.state.toggles['group:umeko'])
+        : true;
+    if (!toggleEnabled) return false;
     if (this.state.edits[key] !== undefined && !String(this.state.edits[key].text ?? '').trim()) return false;
     return true;
   }
@@ -421,7 +425,11 @@ class SystemPromptController {
         const parts = names.map((name) => {
           if (record.beforeSections[name] === record.afterSections[name] && previous.has(name)) return previous.get(name);
           const leaf = this.leaf(parent, `segment:${record.key}/section:${name}`, `${record.name} · ${sectionNames[name] ?? name}`,
-            record.afterSections[name] ?? '', { path: record.path, contributionKind: 'extension-section' });
+            record.afterSections[name] ?? '', {
+              path: record.path,
+              contributionKind: 'extension-section',
+              ...(sectionNames[name] ? { labelKey: `section:${name}` } : {}),
+            });
           return { type: 'extension', previous: previous.get(name) ?? joinParts([]), leaf, mode: 'replace' };
         });
         representation = { ...joinParts(parts, '\n\n'), sectionNames: names };

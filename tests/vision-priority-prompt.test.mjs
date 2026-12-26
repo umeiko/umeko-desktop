@@ -15,6 +15,7 @@ import {
   VISION_ROUTING_SOURCE_ID,
   VISION_ROUTING_SOURCE_NAME,
   buildNonVisionGuidance,
+  createAuxiliaryVision,
   selectVisionModelHints,
   visionRoutingAllowed,
 } from '../runtime/auxiliary-vision.mjs';
@@ -113,6 +114,9 @@ test('selectVisionModelHints prioritizes Qwen vision models, excludes non-vision
     { id: 'vision-4', input: ['text', 'image'] },
     { id: 'vision-5', input: ['text', 'image'] },
     { id: 'gpt-4o', input: ['text', 'image'] },
+    { id: '@umeko/model group', input: ['text', 'image'] },
+    { id: 'malformed-string-input', input: 'image' },
+    { id: 'malformed-null-input', input: null },
   ];
 
   const hints = selectVisionModelHints(models, {
@@ -146,9 +150,19 @@ test('selectVisionModelHints prioritizes Qwen vision models, excludes non-vision
 
   const disabledAux = selectVisionModelHints(models, { model: 'qwen3-vl-plus', toolEnabled: false });
   assert.equal(disabledAux.auxiliaryEnabled, false);
+
+  const blankAux = selectVisionModelHints(models, { model: '   \n\t ', modelName: '  ', toolEnabled: true });
+  assert.equal(blankAux.auxiliaryEnabled, false);
+  assert.equal(blankAux.auxiliaryModel, '');
+  assert.equal(blankAux.auxiliaryLabel, '');
+
+  const blankLabelAux = selectVisionModelHints(models, { model: ' qwen3-vl-plus ', modelName: '   ', toolEnabled: true });
+  assert.equal(blankLabelAux.auxiliaryEnabled, true);
+  assert.equal(blankLabelAux.auxiliaryModel, 'qwen3-vl-plus');
+  assert.equal(blankLabelAux.auxiliaryLabel, 'qwen3-vl-plus');
 });
 
-test('buildNonVisionGuidance adapts to tool availability and suppresses OCR fallback sessions', () => {
+test('buildNonVisionGuidance adapts to tool availability, suppresses tool-less subagents, and skips OCR fallback', () => {
   const models = [
     { id: 'deepseek-chat', input: ['text'] },
     { id: 'gpt-4o', input: ['text', 'image'] },
@@ -174,6 +188,35 @@ test('buildNonVisionGuidance adapts to tool availability and suppresses OCR fall
   assert.match(subagentOnlyAux, /analyze_image/);
   assert.doesNotMatch(subagentOnlyAux, /via subagent/);
 
+  const toollessSubagent = buildNonVisionGuidance({
+    model: { id: 'deepseek-chat', input: ['text'] },
+    models,
+    auxiliaryVision: { model: 'qwen3-vl-plus', modelName: 'qwen3-vl-plus', toolEnabled: true },
+    activeTools: ['read', 'grep', 'find', 'ls'],
+  });
+  assert.equal(toollessSubagent, '');
+
+  const unconfiguredAuxOnly = buildNonVisionGuidance({
+    model: { id: 'deepseek-chat', input: ['text'] },
+    models,
+    auxiliaryVision: {},
+    activeTools: ['read', ANALYZE_IMAGE],
+  });
+  assert.equal(unconfiguredAuxOnly, '');
+
+  const host = createAuxiliaryVision({
+    getConfig: () => ({ models, auxiliaryVision: { model: 'qwen3-vl-plus', toolEnabled: true } }),
+  });
+  let handler;
+  host.promptExtension({
+    on: (name, callback) => { if (name === 'before_agent_start') handler = callback; },
+    getActiveTools: () => ['read', 'grep', 'find', 'ls'],
+  });
+  const promptEvent = { systemPromptOptions: { sections: {} }, systemPrompt: 'Base prompt' };
+  const result = handler(promptEvent, { model: { id: 'deepseek-chat', input: ['text'] } });
+  assert.equal(result, undefined);
+  assert.equal(promptEvent.systemPromptOptions.sections.vision_routing, undefined);
+
   const noVisionConfigured = buildNonVisionGuidance({
     model: { id: 'deepseek-chat', input: ['text'] },
     models: [{ id: 'deepseek-chat', input: ['text'] }],
@@ -191,9 +234,12 @@ test('buildNonVisionGuidance adapts to tool availability and suppresses OCR fall
   assert.equal(ocrSession, '');
 });
 
-test('visionRoutingAllowed excludes Quick OCR, global coordinator, IM channel, and isolated plugins', () => {
+test('visionRoutingAllowed excludes Quick OCR, restricted Cowork without vision tools, coordinator, IM, and isolated plugins', () => {
   assert.equal(visionRoutingAllowed({ models: [{ id: 'text' }] }), true);
+  assert.equal(visionRoutingAllowed({ cowork: { fullTools: true, allowedTools: ['read'] } }), true);
   assert.equal(visionRoutingAllowed({ cowork: { allowedTools: ['read', ANALYZE_IMAGE] } }), true);
+  assert.equal(visionRoutingAllowed({ cowork: { allowedTools: ['read'] } }), false);
+  assert.equal(visionRoutingAllowed({ cowork: { allowedTools: ['read', 'grep'], subagents: [] } }), false);
   assert.equal(visionRoutingAllowed({ auxiliaryVision: { ocrFallback: { allowed: true, targets: [] } } }), false);
   assert.equal(visionRoutingAllowed({ globalCoordinator: true }), false);
   assert.equal(visionRoutingAllowed({ imChannel: true }), false);
@@ -202,7 +248,7 @@ test('visionRoutingAllowed excludes Quick OCR, global coordinator, IM channel, a
   assert.equal(visionRoutingAllowed({ pluginSessionPolicy: { allowedTools: ['read', ANALYZE_IMAGE] } }), true);
 });
 
-test('SystemPromptController.isAppendSourceEnabled respects controller flag, leaf/group toggles, and blank edits', async t => {
+test('SystemPromptController.isAppendSourceEnabled respects toggle(false)->toggle(true)->blank edit and group toggles', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'umeko-vision-spc-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const controller = await createSystemPromptController({
@@ -210,23 +256,38 @@ test('SystemPromptController.isAppendSourceEnabled respects controller flag, lea
     agentDir: dir,
     stateDir: join(dir, 'state'),
     enabled: false,
+    appendSources: [{ id: VISION_ROUTING_SOURCE_ID, name: VISION_ROUTING_SOURCE_NAME, text: VISION_ROUTING_PROMPT }],
   });
+  controller.session = { _baseSystemPromptOptions: { cwd: dir, appendSystemPrompt: VISION_ROUTING_PROMPT } };
+  controller.loader = { getAppendSystemPrompt: () => [VISION_ROUTING_PROMPT], getAppendSystemPromptSources: () => [] };
+  const initial = controller.refresh();
+  const groupNode = initial.tree.find(node => node.labelKey === 'group:umeko');
+  const leafNode = flattenTree(initial.tree).find(node => node.labelKey === `umeko:${VISION_ROUTING_SOURCE_ID}`);
+  assert.ok(groupNode && leafNode);
+
   assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true);
-  controller.state.toggles[`group:umeko/append:${VISION_ROUTING_SOURCE_ID}`] = false;
-  controller.persist();
+  await controller.mutate({ action: 'toggle', id: leafNode.id, enabled: false });
   assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true, 'Disabled controller preserves default behavior');
+
   controller.setEnabled(true);
   assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), false);
-  delete controller.state.toggles[`group:umeko/append:${VISION_ROUTING_SOURCE_ID}`];
-  controller.state.toggles['group:umeko'] = false;
-  controller.persist();
+  await controller.mutate({ action: 'toggle', id: leafNode.id, enabled: true });
+  assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true);
+  await controller.mutate({ action: 'save', id: leafNode.id, text: '   \n' });
+  assert.equal(
+    controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID),
+    false,
+    'Explicit toggle(true) must not short-circuit blank-edit suppression',
+  );
+  await controller.mutate({ action: 'save', id: leafNode.id, text: 'Use Qwen-VL first.' });
+  assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true);
+  await controller.mutate({ action: 'toggle', id: groupNode.id, enabled: false });
   assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), false, 'Disabling parent Umeko group disables vision-routing');
-  delete controller.state.toggles['group:umeko'];
-  controller.state.edits[`group:umeko/append:${VISION_ROUTING_SOURCE_ID}`] = { originalText: VISION_ROUTING_PROMPT, text: '   \n' };
-  controller.persist();
-  assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), false, 'Blanking the edited prompt suppresses runtime vision-routing');
-  controller.state.edits[`group:umeko/append:${VISION_ROUTING_SOURCE_ID}`] = { originalText: VISION_ROUTING_PROMPT, text: 'Use Qwen-VL first.' };
-  controller.persist();
+  await controller.mutate({ action: 'toggle', id: groupNode.id, enabled: true });
+  assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true);
+  await controller.mutate({ action: 'save', id: leafNode.id, text: '\t  ' });
+  assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), false, 'Parent group toggle(true) must not bypass blank-edit suppression');
+  await controller.mutate({ action: 'restore', id: leafNode.id });
   assert.equal(controller.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID), true);
 });
 
@@ -267,6 +328,10 @@ test('real bridge exposes static section in SystemPromptController, injects Qwen
     assert.equal(visionLeaf.enabled, true);
 
     await command({ type: 'prompt', text: 'First turn on non-vision model', systemPromptEnabled: true });
+    const postRunInspect = await command({ type: 'system-prompt', requestId: 'inspect-post-run', promptOperation: 'inspect', systemPromptEnabled: true });
+    const dynamicVisionLeaf = flattenTree(postRunInspect.find(event => event.type === 'system_prompt').result.tree)
+      .find(node => node.contributionKind === 'extension-section' && node.labelKey === 'section:vision_routing');
+    assert.ok(dynamicVisionLeaf, 'Dynamic vision_routing section must carry labelKey section:vision_routing for UI i18n');
     const firstSystem = combinedSystemText(requests[0]);
     assert.ok(firstSystem.includes(VISION_ROUTING_PROMPT), 'Static vision-routing prompt must be present');
     assert.match(firstSystem, /<vision_routing>[\s\S]*Active model "deepseek-chat" does not support native image\/vision input/);
@@ -364,9 +429,11 @@ test('disabling vision-routing in SystemPromptController suppresses both static 
       model: 'deepseek-chat',
       auxiliaryVision: { providerId: 'p', model: 'qwen3-vl-plus', modelName: 'qwen3-vl-plus', toolEnabled: true },
     });
-    const visionLeaf = flattenTree(inspected.find(event => event.type === 'system_prompt').result.tree)
+    const inspectedTree = inspected.find(event => event.type === 'system_prompt').result.tree;
+    const umekoGroup = inspectedTree.find(node => node.labelKey === 'group:umeko');
+    const visionLeaf = flattenTree(inspectedTree)
       .find(node => node.labelKey === `umeko:${VISION_ROUTING_SOURCE_ID}`);
-    assert.ok(visionLeaf);
+    assert.ok(umekoGroup && visionLeaf);
 
     await command({
       type: 'system-prompt',
@@ -394,7 +461,79 @@ test('disabling vision-routing in SystemPromptController suppresses both static 
     const enabledSystem = combinedSystemText(requests[1]);
     assert.ok(enabledSystem.includes(VISION_ROUTING_PROMPT));
     assert.match(enabledSystem, /<vision_routing>[\s\S]*Active model "deepseek-chat" does not support native image\/vision input/);
+
+    // Explicit toggle(true) followed by blank edit must still suppress both static and dynamic sections.
+    await command({
+      type: 'system-prompt',
+      requestId: 'blank-vision',
+      promptOperation: 'save',
+      id: visionLeaf.id,
+      text: '   \n',
+      systemPromptEnabled: true,
+    });
+    await command({ type: 'prompt', text: 'Prompt after blanking vision-routing', systemPromptEnabled: true });
+    const blankedSystem = combinedSystemText(requests[2]);
+    assert.equal(blankedSystem.includes(VISION_ROUTING_PROMPT), false);
+    assert.equal(blankedSystem.includes('<vision_routing>'), false);
+
+    // Restore, then disable the parent Umeko Desktop group.
+    await command({
+      type: 'system-prompt',
+      requestId: 'restore-vision',
+      promptOperation: 'restore',
+      id: visionLeaf.id,
+      systemPromptEnabled: true,
+    });
+    await command({
+      type: 'system-prompt',
+      requestId: 'disable-umeko-group',
+      promptOperation: 'toggle',
+      id: umekoGroup.id,
+      enabled: false,
+      systemPromptEnabled: true,
+    });
+    await command({ type: 'prompt', text: 'Prompt while Umeko Desktop group is disabled', systemPromptEnabled: true });
+    const groupDisabledSystem = combinedSystemText(requests[3]);
+    assert.equal(groupDisabledSystem.includes(VISION_ROUTING_PROMPT), false);
+    assert.equal(groupDisabledSystem.includes('<vision_routing>'), false);
   });
+});
+
+test('restricted Cowork without vision tools, globalCoordinator, and imChannel do not receive vision-routing prompts', { timeout: 60000 }, async t => {
+  const models = [
+    { id: 'deepseek-chat', input: ['text'], contextWindow: 128000 },
+    { id: 'qwen3-vl-plus', input: ['text', 'image'], contextWindow: 128000 },
+  ];
+  const scenarios = [
+    { name: 'restricted Cowork without vision tools', extra: { cowork: { allowedTools: ['read'], skillPaths: [], subagents: [] } } },
+    { name: 'globalCoordinator', extra: { globalCoordinator: true } },
+    { name: 'imChannel', extra: { imChannel: true } },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async sub => {
+      await withBridge(sub, async ({ baseInput, command, requests }) => {
+        const inspected = await command({
+          ...baseInput,
+          ...scenario.extra,
+          type: 'system-prompt',
+          requestId: 'excluded-inspect',
+          promptOperation: 'inspect',
+          models,
+          model: 'deepseek-chat',
+          auxiliaryVision: { providerId: 'p', model: 'qwen3-vl-plus', modelName: 'qwen3-vl-plus', toolEnabled: true },
+        });
+        const visionLeaf = flattenTree(inspected.find(event => event.type === 'system_prompt').result.tree)
+          .find(node => node.labelKey === `umeko:${VISION_ROUTING_SOURCE_ID}`);
+        assert.equal(visionLeaf, undefined, `${scenario.name} must not expose vision-routing`);
+
+        await command({ type: 'prompt', text: `Run ${scenario.name}` });
+        const sys = combinedSystemText(requests[0]);
+        assert.equal(sys.includes(VISION_ROUTING_PROMPT), false);
+        assert.equal(sys.includes('<vision_routing>'), false);
+        assert.equal(sys.includes('does not support native image/vision input'), false);
+      });
+    });
+  }
 });
 
 test('Quick OCR (ocrFallback) session never receives static or dynamic vision-over-OCR prompt overrides', { timeout: 60000 }, async t => {
