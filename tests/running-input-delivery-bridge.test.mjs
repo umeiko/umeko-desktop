@@ -17,12 +17,27 @@ const release = join(root, "runtime/releases/coding-1.5.2");
 const MODEL = "demo-model";
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
-async function startBridge(t) {
+async function startBridge(t, { memory = false } = {}) {
   assert.deepEqual(readFileSync(join(release, "bridge.mjs")), readFileSync(join(root, "runtime/bridge.mjs")),
     "Run prepare_runtime.py before testing a changed bridge");
   const dir = mkdtempSync(join(tmpdir(), "umeko-running-input-")), agentDir = join(dir, "agent");
   mkdirSync(agentDir);
   const requests = [];
+  let quoteMem;
+  if (memory) {
+    const hooks = join(dir, "hooks.mjs");
+    writeFileSync(hooks, `import {appendFileSync} from "node:fs";
+      const log = row => appendFileSync(new URL("./turns.jsonl", import.meta.url), JSON.stringify(row)+"\\n");
+      export const makeLog = () => () => {};
+      export const resolveSettings = () => ({});
+      export const hookToolServer = () => null;
+      export class HookMemory {
+        async prompt({text,turn}) { log({prompt:text,turn}); return {kind:"forget",context:"receipt:"+text}; }
+        async reply({text,turn}) { log({reply:text,turn}); }
+        async end() {}
+      }`);
+    quoteMem = { hooks, data: dir, url: "http://127.0.0.1:8181", instance: "fixture" };
+  }
   const server = createServer(async (req, res) => {
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
@@ -75,7 +90,8 @@ async function startBridge(t) {
   };
   const started = name => wait(() => existsSync(join(dir, name + ".started")), name + " to start");
   const go = name => writeFileSync(join(dir, name + ".go"), "go");
-  const input = (type, text) => send({ type, text, images: [], model: MODEL, reasoningEffort: "off", messageId: text });
+  const input = (type, text) => send({ type, text, images: [], model: MODEL, reasoningEffort: "off", messageId: text,
+    ...(quoteMem ? { quoteMem: { ...quoteMem, text } } : {}) });
   const queued = () => events.findLast(event => event.type === "queue")?.items || [];
   t.after(async () => {
     for (const item of requests) if (!item.res.writableEnded) item.res.destroy();
@@ -84,10 +100,10 @@ async function startBridge(t) {
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
   });
-  send({ type: "prompt", text: "Run the fixture task", gateway: `http://127.0.0.1:${server.address().port}/`, token: "fixture",
+  send({ type: "prompt", text: "Run the fixture task", ...(quoteMem ? { quoteMem: { ...quoteMem, text: "Run the fixture task" } } : {}), gateway: `http://127.0.0.1:${server.address().port}/`, token: "fixture",
     workspace: dir, defaultCwd: dir, agentDir, sessionDir: join(dir, "sessions"),
     model: MODEL, models: [{ id: MODEL, contextWindow: 128000 }], agent: { safeMode: true }, reasoningEffort: "off" });
-  return { requests, events, send, wait, started, go, input, queued };
+  return { requests, events, send, wait, started, go, input, queued, dir };
 }
 
 // Index of the user message containing text, and of the last tool result.
@@ -196,4 +212,35 @@ test("send-now stops the text stream and goes next", { timeout: 90000 }, async t
   run.requests[1].text("Handled now.");
   await run.wait(() => run.events.some(event => event.type === "done" && event.action === "prompt"), "done");
   assert.deepEqual(run.events.filter(event => event.type === "error" || event.type === "queue_rejected"), []);
+});
+
+test("QuoteMem follows actual delivery, not submission or tool-call context rebuilds", { timeout: 60000 }, async t => {
+  const run = await startBridge(t, { memory: true });
+  await run.wait(() => run.requests.length === 1, "initial question");
+  run.input("follow-up", "discard");
+  run.input("follow-up", "2");
+  run.input("native-steer", "1");
+  await run.wait(() => run.queued().length === 3, "queued choices");
+  assert.ok(!JSON.stringify(run.queued()).includes("hooks.mjs"));
+  run.send({ type: "delete-queue", id: "discard" });
+  await run.wait(() => run.queued().length === 2, "deleted choice");
+  run.requests[0].text("first answer");
+  await run.wait(() => run.requests.length === 2, "steered choice");
+  run.requests[1].text("second answer");
+  await run.wait(() => run.requests.length === 3, "follow-up choice");
+  run.requests[2].text("third answer");
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "prompt"), "done");
+  const inputs = ["Run the fixture task", "1", "2"];
+  const receipts = run.events.filter(e => e.type === "quotemem_injected");
+  assert.deepEqual(receipts.map(e => e.context), inputs.map(text => "receipt:" + text));
+  assert.deepEqual(receipts.map(e => e.timestamp), run.events.filter(e => e.type === "user_start").map(e => e.timestamp));
+  for (const [i, req] of run.requests.entries()) {
+    const notes = req.body.messages.filter(m => JSON.stringify(m.content).includes("receipt:"));
+    assert.equal(notes.length, 1);
+    assert.ok(JSON.stringify(notes[0].content).includes("receipt:" + inputs[i]));
+  }
+  const rows = readFileSync(join(run.dir, "turns.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.map(r => r.prompt ?? r.reply), [inputs[0], "first answer", "1", "second answer", "2", "third answer"]);
+  assert.equal(new Set(rows.map(r => r.turn)).size, 3);
+  for (const i of [0, 2, 4]) assert.equal(rows[i].turn, rows[i + 1].turn);
 });

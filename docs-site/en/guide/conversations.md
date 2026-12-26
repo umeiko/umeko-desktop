@@ -41,8 +41,8 @@ Tasks finishing while hidden or minimized send a system notification; foreground
 
 ## Long-term memory (QuoteMem) {#quotemem}
 
-Open **Settings → Long-term memory (QuoteMem)**, choose extraction and embedding models, download the required components and enable memory. Regular local desktop chats share memories across projects for the same embedding configuration. Click the memory icon beside a message to inspect recalled text or a forget receipt. Automatic context stays out of the transcript.
+Open **Settings → Long-term memory (QuoteMem)**, choose extraction and embedding models, download the required components and enable memory. Regular local desktop chats share memories across projects for the same embedding configuration. Hover over a message you sent and click **Memory system** to see recalled memories or a forget receipt. Automatic context stays out of the transcript.
 
 Ask in chat, for example, “Please forget my previous address.” Answer any follow-up question in the same chat. A pending request may report its result on a later turn. Newer bundles show progress and choices. With an older bundle, select **View full context** for details. You can also check the memory console from Settings. Forgetting leaves the chat history intact.
 
-When the service bundle provides tools, the assistant can look up memories and their sources. Tool results appear in the conversation. Review the preview before confirming a tool request to forget.
+When the service bundle provides tools, the assistant can look up memories and their sources. Tool results appear in the conversation. QuoteMem determines what to forget from your request. Answer any clarification in the same chat. The desktop does not show a separate confirmation dialog.

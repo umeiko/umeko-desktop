@@ -606,7 +606,9 @@ function databaseTurnContext(next) {
   };
 }
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
-  preparingPrompt:()=>!!currentRun?.ocr,
+  preparingPrompt:()=>!!currentRun?.ocr || quoteMemory.preparing,
+  canQueueNative:item=>quoteMemory.canQueue(item.quoteMem),
+  onNativeDelivery:item=>quoteMemory.dequeued(item.quoteMem),
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:databaseQueueText(item),images:item.images || []}),
   // A text-only model can receive an image path without its bytes. Preserve
@@ -1979,7 +1981,6 @@ function clearOcrRequest() {
 }
 
 const quoteMemory = createQuoteMemory({
-  language: () => permissionPolicy.language,
   onInjection: detail => emit({ type: "quotemem_injected", ...detail }),
   warn: () => emit({ type: "notice", message: "长期记忆暂时不可用，本轮聊天继续。" }),
 });

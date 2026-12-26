@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createQuoteMemory } from "../runtime/quotemem.mjs";
 
 const client = { text: "question", data: "/store", hooks: "/adapter", url: "http://127.0.0.1:8181", instance: "first" };
-function setup(tools, language) {
+function setup(tools) {
   const callbacks = {}, prompts = [], replies = [], ended = [], injections = [];
   const mock = {
     prompt: async value => { prompts.push(value); return { context: "background", kind: "recall" }; },
@@ -11,7 +11,7 @@ function setup(tools, language) {
     end: async value => ended.push(value),
   };
   const memory = createQuoteMemory({
-    language, open: async () => ({ memory: mock, tools, forgetHeader: "receipt" }),
+    open: async () => ({ memory: mock, tools, forgetHeader: "receipt" }),
     onInjection: detail => injections.push(detail),
   });
   const session = {
@@ -105,48 +105,34 @@ test("a forget question, answer and delayed receipt stay with their turn", async
     [["forget", "which one?"], ["forget", "receipt and recall"]]);
 });
 
-test("tools follow the active session and destructive calls require the matching preview", async () => {
+test("QuoteMem handles forget semantics and tokens without a second desktop dialog", async () => {
   const calls = [];
   const mcp = {
-    async callTool(name) {
+    async callTool(name, args) {
       calls.push(name);
-      return { content: [{ type: "text", text: JSON.stringify({ token: "fixture", to_forget: [{ statement: "fact", bundled: true }], also_forgotten: ["related"], sentences_to_forget: ["a quote"] }) }] };
+      if (name.endsWith("_confirm") && args.token !== "fixture")
+        return { isError: true, content: [{ type: "text", text: "Unknown or expired token" }] };
+      return { content: [{ type: "text", text: JSON.stringify({ token: "fixture" }) }] };
     },
     async close() { calls.push("close"); },
   };
-  const tools = ["quotemem_search", "quotemem_forget_prepare", "quotemem_forget_confirm"].map(name =>
-    ({ name, description: name, inputSchema: { type: "object" }, annotations: { destructiveHint: name.endsWith("confirm") } }));
+  const tools = ["quotemem_search", "quotemem_forget_prepare", "quotemem_forget_confirm", "quotemem_other_delete"]
+    .map(name => ({ name, annotations: { destructiveHint: /confirm|delete/.test(name) } }));
   const { memory, session, registered, enabled } = setup(async () => ({ mcp, definitions: tools }));
-  let approved = false;
-  const ctx = { ...session, hasUI: true, ui: { confirm: async (title, text) => {
-    assert.equal(title, "Confirm forget");
-    assert.match(text, /Memories to forget .1./);
-    assert.match(text, /fact .*whole memory/);
-    assert.match(text, /related/);
-    assert.match(text, /a quote/);
-    assert.doesNotMatch(text, /to_forget/);
-    assert.doesNotMatch(text, /fixture/);
-    return approved;
-  } } };
-  const call = (name, context = ctx) => registered.get("quotemem_" + name)
-    .execute("call", { token: "fixture" }, undefined, undefined, context);
+  const ctx = { ...session, hasUI: true, ui: { confirm() { assert.fail("unexpected dialog"); } } };
+  const call = (name, args = {}, context = ctx) => registered.get("quotemem_" + name)
+    .execute("call", args, undefined, undefined, context);
   await memory.run(client, session, () => false, async () => {
-    assert.deepEqual(enabled(), ["read", ...tools.map(t => t.name)]);
-    await assert.rejects(call("search", { sessionManager: { getSessionId: () => "child" } }));
-    await call("search");
-    await assert.rejects(call("forget_confirm"));
-    await call("forget_prepare");
-    await assert.rejects(call("forget_confirm"));
+    assert.deepEqual(enabled(), ["read", ...tools.slice(0, 3).map(t => t.name)]);
+    await assert.rejects(call("search", {}, { sessionManager: { getSessionId: () => "child" } }));
+    await call("forget_prepare", { statement: "example" });
+    await assert.rejects(call("forget_confirm", { token: "stale" }), /expired token/);
+    await call("forget_confirm", { token: "fixture" });
   });
   assert.deepEqual(enabled(), ["read"]);
   await assert.rejects(call("search"));
-  approved = true;
-  await memory.run(client, session, () => false, async () => {
-    await assert.rejects(call("forget_confirm", { ...ctx, hasUI: false }));
-    await call("forget_confirm");
-  });
   await memory.run(null, session, () => false, async () => assert.deepEqual(enabled(), ["read"]));
-  assert.deepEqual(calls, ["quotemem_search", "quotemem_forget_prepare", "quotemem_forget_confirm", "close"]);
+  assert.deepEqual(calls, ["quotemem_forget_prepare", "quotemem_forget_confirm", "quotemem_forget_confirm", "close"]);
 });
 
 test("missing tools in a bundle leave the hooks working", async () => {
@@ -217,27 +203,31 @@ test("tool discovery failing between turns retries on the very next turn", async
   assert.equal(attempts, 2);
 });
 
-test("the confirmation lists each affected photo and its outcome in the UI language", async () => {
-  const photos = ["deleted", "review", "untagged"].map((fate, i) => ({
-    item_id: "photo-" + i, added_ms: 1735689600000, w: 512, h: 384, fate,
-    removed_tags: i === 2 ? ["tag-one"] : [],
-  }));
-  const mcp = { async callTool() {
-    return { content: [{ text: JSON.stringify({ token: "test-plan", photo_fates: photos }) }] };
-  } };
-  const definitions = ["quotemem_forget_prepare", "quotemem_forget_confirm"].map(name => ({ name }));
-  const { memory, session, registered } = setup(async () => ({ mcp, definitions }), () => "zh");
-  let preview;
-  const ctx = { ...session, hasUI: true, ui: { confirm: async (_, text) => { preview = text; return false; } } };
-  await memory.run(client, session, () => false, async () => {
-    const call = name => registered.get(name).execute("id", { token: "test-plan" }, undefined, undefined, ctx);
-    await call("quotemem_forget_prepare");
-    await assert.rejects(call("quotemem_forget_confirm"), /not confirmed/);
+test("a dropped MCP connection is replaced on the next turn without replaying calls", async () => {
+  const drops = [], calls = [];
+  const { memory, session, registered, enabled } = setup(async () => {
+    const id = drops.length;
+    const mcp = {
+      onClose(listener) { drops.push(listener); },
+      async callTool(name) {
+        calls.push([id, name]);
+        if (!id) {
+          drops[0]();
+          throw new Error("MCP client is closed");
+        }
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    };
+    return { mcp, definitions: [{ name: "quotemem_forget_confirm" }, { name: "quotemem_search" }] };
   });
-  assert.match(preview, /涉及的照片 \(3\)/);
-  assert.match(preview, /photo-0 .*512×384 .*永久删除整张照片/);
-  assert.match(preview, /photo-1 .*需要复核/);
-  assert.match(preview, /photo-2 .*移除标签/);
-  assert.match(preview, /tag-one/);
-  assert.doesNotMatch(preview, /test-plan|photo_fates|untagged/);
+  const call = name => registered.get(name).execute("call", {}, undefined, undefined, session);
+  await memory.run(client, session, () => false, async () => {
+    await assert.rejects(call("quotemem_forget_confirm"), /closed/);
+    assert.deepEqual(enabled(), ["read"]);
+  });
+  await memory.run(client, session, () => false, async () => {
+    drops[0](); // a late notification must not invalidate the replacement
+    await call("quotemem_search");
+  });
+  assert.deepEqual(calls, [[0, "quotemem_forget_confirm"], [1, "quotemem_search"]]);
 });
