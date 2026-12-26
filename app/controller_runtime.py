@@ -833,6 +833,8 @@ class PiControllerMixin:
             record.resume_inflight_queue.clear()
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.stop_requested_at = 0.0
+        if action != "prompt":
+            record.optimistic_composer_prompt = False
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
@@ -1131,6 +1133,7 @@ class PiControllerMixin:
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
+        record.optimistic_composer_prompt = bool(use_composer and not _auto_resume)
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
@@ -1604,6 +1607,7 @@ class PiControllerMixin:
                         break
             if record.optimistic_user:
                 record.optimistic_user = False
+                record.optimistic_composer_prompt = False
             else:
                 user = {"role": "user", "text": text, "error": False}
                 if record.global_agent and isinstance(event.get("fromPet"), bool):
@@ -1991,6 +1995,8 @@ class PiControllerMixin:
             record.prompt_started_at = 0
             record.stop_token = ''
             record.stop_requested_at = 0.0
+            record.optimistic_user = False
+            record.optimistic_composer_prompt = False
             record.preparing_tools = []
             if getattr(record, 'active_tool_ids', None):
                 record.active_tool_ids.clear()
@@ -2173,13 +2179,34 @@ class PiControllerMixin:
             except OSError:
                 log.warning("Failed to restore queued inputs while stopping session %s", record.id, exc_info=True)
 
+    def _rollback_unsent_optimistic_prompt(self, record):
+        if not (getattr(record, "optimistic_user", False) and not record.ready
+                and len(record.messages) >= 2
+                and record.messages[-1].get("role") == "assistant"
+                and not record.messages[-1].get("text")
+                and not record.messages[-1].get("thinking")
+                and not record.messages[-1].get("tools")
+                and record.messages[-2].get("role") == "user"):
+            record.optimistic_composer_prompt = False
+            return None
+        from_composer = bool(getattr(record, "optimistic_composer_prompt", False))
+        unsent_prompt = record.messages[-2].get("text", "") if from_composer else None
+        del record.messages[-2:]
+        record.optimistic_user = False
+        record.optimistic_composer_prompt = False
+        record.body_dirty = True
+        record.projection_dirty_from = len(record.messages)
+        if record is self._view:
+            self.transcriptChanged.emit()
+        return unsent_prompt
+
     def _force_stop(self, record, token):
         if self._closing or not token or getattr(record, 'stop_token', '') != token:
             return
         if getattr(record, 'stop_state', '') not in STOP_TERMINAL.values():
             self._pool.event.emit(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
         self._pool.retire(record)
-        self._pool.event.emit(record, {'type': 'exit'})
+        self._pool.event.emit(record, {'type': 'exit', 'stopped': True})
 
     def _stop(self, record=None):
         record = record or self._view
@@ -2204,23 +2231,9 @@ class PiControllerMixin:
         record._recovery_tool_running = False
         record._recovery_queued_cache = None
 
-        if waiting:
-            self._pending_pi_starts = [item for item in pending if item[0] is not record]
-            record.warm_command = None
-            prompt_started = record.prompt_started
-            record.stop_state = 'stopped'
-            record.stop_token = ''
-            record.stop_requested_at = 0.0
-            record.phase = "idle"
-            record.tool_status = ""
-            record.prompt_started = None
-            record.prompt_started_at = 0
-            self._cleanup_stop_queues_and_recovery(record)
-            self._finish_turn(record, failed=False, cancelled=True, started=prompt_started)
-            self.chatChanged.emit()
-            return
-
-        if record.phase == "loading":
+        if waiting or record.phase == "loading":
+            if waiting:
+                self._pending_pi_starts = [item for item in pending if item[0] is not record]
             record.warm_command = None
             record.stop_state = 'stopped'
             record.stop_token = ''
@@ -2228,21 +2241,7 @@ class PiControllerMixin:
             record.tool_status = '正在停止'
             record.network_retry = {}
             self.retryChanged.emit()
-            unsent_prompt = None
-            if (getattr(record, "optimistic_user", False) and not record.ready
-                    and len(record.messages) >= 2
-                    and record.messages[-1].get("role") == "assistant"
-                    and not record.messages[-1].get("text")
-                    and not record.messages[-1].get("thinking")
-                    and not record.messages[-1].get("tools")
-                    and record.messages[-2].get("role") == "user"):
-                unsent_prompt = record.messages[-2].get("text", "")
-                del record.messages[-2:]
-                record.optimistic_user = False
-                record.body_dirty = True
-                record.projection_dirty_from = len(record.messages)
-                if record is self._view:
-                    self.transcriptChanged.emit()
+            unsent_prompt = self._rollback_unsent_optimistic_prompt(record)
             self._cleanup_stop_queues_and_recovery(record, extra_restore=[unsent_prompt] if unsent_prompt else None)
             if not record.approval.get('subagent'):
                 record.approval = {}

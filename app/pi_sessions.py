@@ -146,6 +146,7 @@ class SessionState:
     async_compaction_notice: dict | None = None
     portrait: int = 0
     optimistic_user: bool = False
+    optimistic_composer_prompt: bool = False
     scroll_y: float = -1
     scroll_index: int = -1
     follow_tail: bool = True

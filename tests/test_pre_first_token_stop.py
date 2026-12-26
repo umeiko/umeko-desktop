@@ -75,7 +75,7 @@ class PreFirstTokenStopControllerTests(unittest.TestCase):
         self.env.stop()
         self.temp.cleanup()
 
-    def _setup_running_record(self, *, phase="running", ready=True, optimistic_user=False):
+    def _setup_running_record(self, *, phase="running", ready=True, optimistic_user=False, optimistic_composer_prompt=False):
         record = self.b._view
         record.id = "sess-" + uuid.uuid4().hex[:8]
         record.action = "prompt"
@@ -90,6 +90,7 @@ class PreFirstTokenStopControllerTests(unittest.TestCase):
         record.stop_requested_at = 0.0
         record.prompt_started = time.monotonic() - 3
         record.optimistic_user = optimistic_user
+        record.optimistic_composer_prompt = optimistic_composer_prompt
         record.messages = [
             {"role": "user", "text": "帮我分析这段代码", "error": False},
             {"role": "assistant", "text": "", "error": False},
@@ -125,7 +126,9 @@ class PreFirstTokenStopControllerTests(unittest.TestCase):
         self.assertFalse(record.busy)
 
     def test_stop_during_loading_cold_start_retires_restores_prompt_and_emits_exit(self):
-        record = self._setup_running_record(phase="loading", ready=False, optimistic_user=True)
+        record = self._setup_running_record(
+            phase="loading", ready=False, optimistic_user=True, optimistic_composer_prompt=True
+        )
         record.warm_command = {"type": "prompt", "text": "帮我分析这段代码"}
         fake_proc = SimpleNamespace(state=lambda: 2, kill=lambda: None, write=lambda data: len(data))
         record.process = fake_proc
@@ -150,6 +153,71 @@ class PreFirstTokenStopControllerTests(unittest.TestCase):
         self.assertEqual(record.messages, [])
         self.assertTrue(any(rec is record and evt.get("type") == "exit" and evt.get("stopped") is True for rec, evt in observed))
         self.assertEqual(self.b.store.data["sessionMeta"][record.id]["lastTurn"]["state"], "stopped")
+
+    def test_stop_during_loading_non_composer_prompt_never_dumps_into_draft(self):
+        record = self._setup_running_record(
+            phase="loading", ready=False, optimistic_user=True, optimistic_composer_prompt=False
+        )
+        record.draft = ""
+        record.messages[0]["text"] = "[internal auto-resume prompt]"
+        self.b._stop(record)
+        self.assertEqual(record.phase, "idle")
+        self.assertFalse(record.busy)
+        self.assertEqual(record.messages, [])
+        self.assertEqual(record.draft, "", "Non-composer/auto-resume prompt must never be dumped into composer draft")
+
+    def test_stop_while_waiting_in_pending_pi_starts_emits_bus_exit_and_restores_composer_prompt(self):
+        record = self._setup_running_record(
+            phase="loading", ready=False, optimistic_user=True, optimistic_composer_prompt=True
+        )
+        record.process = None
+        self.b._pending_pi_starts = [(record, {"type": "prompt", "text": "帮我分析这段代码"}, None)]
+        observed = []
+        self.b._pool.event.connect(lambda rec, evt: observed.append((rec, evt)))
+
+        with patch.object(self.b._pool, "retire") as retire:
+            self.b._stop(record)
+            retire.assert_not_called()
+
+        self.assertEqual(self.b._pending_pi_starts, [])
+        self.assertEqual(record.phase, "idle")
+        self.assertFalse(record.busy)
+        self.assertFalse(record.failed)
+        self.assertEqual(record.draft, "帮我分析这段代码")
+        self.assertEqual(record.messages, [])
+        self.assertTrue(any(rec is record and evt.get("type") == "exit" and evt.get("stopped") is True for rec, evt in observed))
+        self.assertEqual(self.b.store.data["sessionMeta"][record.id]["lastTurn"]["state"], "stopped")
+
+    def test_plugin_session_cancel_while_waiting_in_pending_pi_starts_finishes_run_cleanly(self):
+        from app.plugin_sessions import PluginSessions
+        host = self.b.desktopPlugins._host_services
+        if host._sessions is None:
+            host._sessions = PluginSessions(host)
+        service = host._sessions
+        record = self._setup_running_record(phase="loading", ready=False, optimistic_user=False)
+        record.process = None
+        self.b._pending_pi_starts = [(record, {"type": "prompt", "text": "plugin prompt"}, {"model": "fixture-model"})]
+        run_id = uuid.uuid4().hex
+        run = {
+            "runId": run_id,
+            "requestId": "req-wait-1",
+            "record": record,
+            "content": "plugin prompt",
+            "disposition": "started",
+            "status": "running",
+            "assistantMessages": [],
+            "waiters": [],
+            "error": "",
+        }
+        service.runs[run_id] = run
+        service.active[record.key] = run_id
+
+        service.cancel(record, run_id)
+
+        self.assertEqual(self.b._pending_pi_starts, [])
+        self.assertEqual(record.phase, "idle")
+        self.assertEqual(run["status"], "cancelled")
+        self.assertNotIn(record.key, service.active)
 
     def test_stop_survives_oserror_in_recovery_and_restore_queued_and_still_arms_watchdog(self):
         record = self._setup_running_record(phase="running")
@@ -219,6 +287,25 @@ class PreFirstTokenStopControllerTests(unittest.TestCase):
         self.assertFalse(record.busy)
         self.assertNotIn(record.key, requests_mgr.running)
         self.assertEqual(req.status, "cancelled")
+
+    def test_force_stop_preserves_stop_timed_out_without_crash_bubble_or_double_toast(self):
+        record = self._setup_running_record(phase="running")
+        toasts = []
+        self.b.toast.connect(toasts.append)
+
+        with patch.object(self.b._pool, "write"), \
+                patch.object(self.b._pool, "retire") as retire, \
+                patch("app.controller_runtime.QTimer.singleShot"):
+            self.b._stop(record)
+            self.b._force_stop(record, record.stop_token)
+
+        retire.assert_called_once_with(record)
+        self.assertEqual(record.phase, "idle")
+        self.assertFalse(record.failed, "Explicit/escalated force-stop must not mark turn as unexpected crash failure")
+        self.assertEqual(self.b.store.data["sessionMeta"][record.id]["lastTurn"]["state"], "stop_timed_out")
+        self.assertEqual(record.messages[-1]["text"], "", "Empty assistant bubble must not turn into red crash error text")
+        self.assertFalse(record.messages[-1]["error"])
+        self.assertEqual(toasts, ["未能确认剩余进程"], f"Expected single stop detail toast without crash toast, got {toasts}")
 
     def test_second_stop_click_respects_grace_window_then_escalates_to_force_stop(self):
         record = self._setup_running_record(phase="running")

@@ -30,6 +30,8 @@ let controlUrl = "";
 let controlToken = randomBytes(24).toString("hex");
 let initConfig = null;
 let initialized = false;
+let readyEmitted = false;
+let startPromise = null;
 let shuttingDown = false;
 let activeAction = "";
 let currentTurnId = 0;
@@ -37,6 +39,7 @@ let runSeq = 0;
 let activeRun = null;
 let activeUiRequestId = "";
 let stopInFlight = null;
+const STOP_DEADLINE_MS = 5500;
 let activeModel = null;
 let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
@@ -98,21 +101,22 @@ function clearPendingUiRequest() {
   emit({ type: "ui_request_cleared", id });
 }
 
-function finishActiveRun(actionFallback = "prompt", { emitStopDone = false } = {}) {
-  const run = activeRun;
-  if (run) {
-    if (run.completed) return;
-    if (emitStopDone && run.cancelled && !run.stopStateEmitted) {
-      run.stopStateEmitted = true;
+function finishActiveRun(targetRun, actionFallback = "prompt", { emitStopDone = false } = {}) {
+  if (targetRun) {
+    if (targetRun.completed || activeRun !== targetRun) return;
+    if (emitStopDone && targetRun.cancelled && !targetRun.stopStateEmitted) {
+      targetRun.stopStateEmitted = true;
       emit({ type: "stop_state", state: "done", remaining: [], unconfirmed: false });
     }
-    run.completed = true;
+    targetRun.completed = true;
     activeRun = null;
+    activeAction = "";
+    activeUiRequestId = "";
+    emit({ type: "done", action: targetRun.action || actionFallback });
+    return;
   }
-  const finished = run?.action || activeAction || actionFallback;
-  activeAction = "";
-  activeUiRequestId = "";
-  emit({ type: "done", action: finished });
+  if (!activeRun) return;
+  finishActiveRun(activeRun, actionFallback, { emitStopDone });
 }
 
 function extractText(content) {
@@ -355,7 +359,21 @@ function handleRpcEvent(evt) {
 
   switch (evt.type) {
     case "agent_start": {
-      if (activeRun) activeRun.agentStarted = true;
+      if (!activeRun) {
+        activeRun = {
+          seq: ++runSeq,
+          action: "prompt",
+          cancelled: false,
+          promptSent: true,
+          agentStarted: true,
+          completed: false,
+          stopStateEmitted: false,
+          adopted: true,
+        };
+        activeAction = "prompt";
+      } else {
+        activeRun.agentStarted = true;
+      }
       lastAssistantText = "";
       lastAssistantThinking = "";
       emit({ type: "agent_run" });
@@ -484,8 +502,10 @@ function handleRpcEvent(evt) {
     case "agent_end": {
       activeTools.clear();
       activeUiRequestId = "";
-      const wasCancelled = Boolean(activeRun?.cancelled);
-      const finish = () => finishActiveRun("prompt", { emitStopDone: wasCancelled });
+      const run = activeRun;
+      if (!run || run.completed) break;
+      const wasCancelled = Boolean(run.cancelled);
+      const finish = () => finishActiveRun(run, "prompt", { emitStopDone: wasCancelled });
       if (wasCancelled) {
         finish();
       } else {
@@ -541,6 +561,7 @@ async function spawnExternalPi(input, withExtension) {
     cwd,
     env: buildChildEnv(input),
     stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
     shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
   });
   child = proc;
@@ -578,7 +599,7 @@ async function spawnExternalPi(input, withExtension) {
   });
 
   const state = await Promise.race([sendRpc({ type: "get_state" }, 15000), earlyExit]);
-  return state;
+  return { state, proc };
 }
 
 function cleanSessionRenameTitle(raw) {
@@ -603,88 +624,142 @@ async function applyRename(target) {
   }
 }
 
-async function ensureStarted(input, run = null) {
-  if (initialized && child && !child.killed) return;
-  initConfig = input;
-  if (!controlServer) await startControlServer();
-  if (run?.cancelled) return;
-
-  let state;
-  try {
-    state = await spawnExternalPi(input, true);
-  } catch (firstError) {
-    if (run?.cancelled) return;
-    // Graceful fallback if the user's external CLI doesn't support `-e` or our extension API.
-    const failedProc = child;
+async function resetExternalChild(procToKill = child, timeoutMs = 2000) {
+  if (procToKill && child === procToKill) {
     child = null;
-    await killChildTree(failedProc, 3000);
+    initialized = false;
+    readyEmitted = false;
+  } else if (!procToKill) {
+    child = null;
+    initialized = false;
+    readyEmitted = false;
+  }
+  await killChildTree(procToKill, timeoutMs);
+}
+
+async function ensureStarted(input, run = null) {
+  while (startPromise) {
+    try { await startPromise; } catch {}
     if (run?.cancelled) return;
-    try {
-      state = await spawnExternalPi(input, false);
-      emit({
-        type: "notice",
-        message: "已以兼容模式连接外部 Pi（该版本不支持挂载 Umeko 扩展工具）",
-      });
-    } catch {
-      throw firstError;
-    }
   }
+  if (initialized && readyEmitted && child && child.exitCode === null && !child.killed) return;
+  initConfig = input;
 
-  initialized = true;
-  if (state?.model) activeModel = state.model;
-  if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
-  sessionInfo = {
-    id: state?.sessionId || input.sessionId || "",
-    file: state?.sessionFile || input.sessionFile || "",
-    workspace: input.workspace || input.defaultCwd || "",
-    title: state?.sessionName || input.initialSessionTitle || "",
-  };
-  if (run?.cancelled) return;
+  let myProc = null;
+  const doStart = (async () => {
+    if (!controlServer) await startControlServer();
+    if (run?.cancelled) return;
 
-  try {
-    const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
-    availableModels = normalizeModelList(modelsData);
-  } catch {
-    availableModels = activeModel ? normalizeModelList([activeModel]) : [];
-  }
-  if (run?.cancelled) return;
-
-  try {
-    const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
-    if (Array.isArray(levelsData) && levelsData.length) {
-      thinkingLevels = levelsData.map(String);
-    } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
-      thinkingLevels = levelsData.levels.map(String);
-    }
-  } catch {}
-  if (run?.cancelled) return;
-
-  if (input.externalProvider && input.externalModel) {
+    let state;
     try {
-      await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
+      ({ state, proc: myProc } = await spawnExternalPi(input, true));
+    } catch (firstError) {
+      const failedProc = myProc || child;
+      myProc = null;
+      await resetExternalChild(failedProc, 2000);
       if (run?.cancelled) return;
-      const updated = await sendRpc({ type: "get_state" }, 6000);
-      if (updated?.model) activeModel = updated.model;
-    } catch {}
-  }
-  if (run?.cancelled) return;
-  if (input.reasoningEffort && thinkingLevels.includes(input.reasoningEffort)) {
+      // Graceful fallback if the user's external CLI doesn't support `-e` or our extension API.
+      try {
+        ({ state, proc: myProc } = await spawnExternalPi(input, false));
+        if (!run?.cancelled) {
+          emit({
+            type: "notice",
+            message: "已以兼容模式连接外部 Pi（该版本不支持挂载 Umeko 扩展工具）",
+          });
+        }
+      } catch {
+        await resetExternalChild(myProc || child, 2000);
+        if (run?.cancelled) return;
+        throw firstError;
+      }
+    }
+
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+
+    initialized = true;
+    if (state?.model) activeModel = state.model;
+    if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
+    sessionInfo = {
+      id: state?.sessionId || input.sessionId || "",
+      file: state?.sessionFile || input.sessionFile || "",
+      workspace: input.workspace || input.defaultCwd || "",
+      title: state?.sessionName || input.initialSessionTitle || "",
+    };
+
     try {
-      await sendRpc({ type: "set_thinking_level", level: input.reasoningEffort }, 6000);
-      thinkingLevel = input.reasoningEffort;
+      const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
+      availableModels = normalizeModelList(modelsData);
+    } catch {
+      availableModels = activeModel ? normalizeModelList([activeModel]) : [];
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+
+    try {
+      const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
+      if (Array.isArray(levelsData) && levelsData.length) {
+        thinkingLevels = levelsData.map(String);
+      } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
+        thinkingLevels = levelsData.levels.map(String);
+      }
     } catch {}
-  }
-  if (run?.cancelled) return;
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
 
-  if (pendingRename) {
-    const target = pendingRename;
-    pendingRename = null;
-    await applyRename(target);
-  }
-  if (run?.cancelled) return;
+    if (input.externalProvider && input.externalModel) {
+      try {
+        await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
+        if (run?.cancelled || child !== myProc) {
+          await resetExternalChild(myProc, 2000);
+          return;
+        }
+        const updated = await sendRpc({ type: "get_state" }, 6000);
+        if (updated?.model) activeModel = updated.model;
+      } catch {}
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+    if (input.reasoningEffort && thinkingLevels.includes(input.reasoningEffort)) {
+      try {
+        await sendRpc({ type: "set_thinking_level", level: input.reasoningEffort }, 6000);
+        thinkingLevel = input.reasoningEffort;
+      } catch {}
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
 
-  emitExternalInfo();
-  emit({ type: "ready", session: sessionInfo });
+    if (pendingRename) {
+      const target = pendingRename;
+      pendingRename = null;
+      await applyRename(target);
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+
+    readyEmitted = true;
+    emitExternalInfo();
+    emit({ type: "ready", session: sessionInfo });
+  })();
+
+  startPromise = doStart;
+  try {
+    await doStart;
+  } finally {
+    if (startPromise === doStart) startPromise = null;
+  }
 }
 
 async function stopExternalRun() {
@@ -695,41 +770,79 @@ async function stopExternalRun() {
   clearPendingUiRequest();
   emit({ type: "stop_state", state: "cleaning" });
 
+  const deadline = Date.now() + STOP_DEADLINE_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+
   const work = (async () => {
+    // If cold startup (ensureStarted) is still in flight, tear down any half-started child
+    // and wait for startPromise within our single shared deadline so Turn 2 starts fresh.
+    if (startPromise && !readyEmitted) {
+      const stale = child;
+      child = null;
+      initialized = false;
+      readyEmitted = false;
+      const killBudget = Math.min(2000, Math.max(200, remainingMs()));
+      await killChildTree(stale, killBudget);
+      if (startPromise && remainingMs() > 0) {
+        await Promise.race([
+          startPromise.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, remainingMs())),
+        ]);
+      }
+      if (run && !run.completed) {
+        if (remainingMs() <= 0 && startPromise) {
+          if (!run.stopStateEmitted) {
+            run.stopStateEmitted = true;
+            emit({ type: "stop_state", state: "timed_out", remaining: [], unconfirmed: true });
+          }
+          finishActiveRun(run, run.action);
+        } else {
+          finishActiveRun(run, run.action, { emitStopDone: true });
+        }
+        return;
+      }
+    }
+
     const hasLiveChild = Boolean(child && child.exitCode === null && child.signalCode === null && !child.killed);
     const needRemoteAbort = Boolean(hasLiveChild && (!run || run.promptSent || run.agentStarted));
-    if (needRemoteAbort) {
-      try { await sendRpc({ type: "abort" }, 4000); } catch {}
+    if (needRemoteAbort && remainingMs() > 0) {
+      const abortBudget = Math.min(2500, Math.max(100, remainingMs() - 1500));
+      try { await sendRpc({ type: "abort" }, abortBudget); } catch {}
     }
     if (run && !run.completed) {
       if (!run.promptSent && !run.agentStarted) {
-        finishActiveRun(run.action, { emitStopDone: true });
+        finishActiveRun(run, run.action, { emitStopDone: true });
         return;
       }
-      const deadline = Date.now() + 4500;
-      while (!run.completed && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 50));
+      // Reserve 1500ms within STOP_DEADLINE_MS for forced process-tree cleanup if external Pi hangs.
+      const pollDeadline = deadline - 1500;
+      while (!run.completed && Date.now() < pollDeadline) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(10, pollDeadline - Date.now()))));
         if (run.completed) break;
         if (!run.agentStarted && hasLiveChild && child && child.exitCode === null && !child.killed) {
-          try {
-            const st = await sendRpc({ type: "get_state" }, 1000);
-            if (st && st.isStreaming === false) {
-              finishActiveRun(run.action, { emitStopDone: true });
-              return;
-            }
-          } catch {}
+          const stateBudget = Math.min(500, Math.max(50, pollDeadline - Date.now()));
+          if (stateBudget >= 50) {
+            try {
+              const st = await sendRpc({ type: "get_state" }, stateBudget);
+              if (st && st.isStreaming === false) {
+                finishActiveRun(run, run.action, { emitStopDone: true });
+                return;
+              }
+            } catch {}
+          }
         }
       }
       if (!run.completed) {
         const stale = child;
         child = null;
         initialized = false;
-        await killChildTree(stale, 3000);
+        readyEmitted = false;
+        await killChildTree(stale, Math.max(200, remainingMs()));
         if (!run.stopStateEmitted) {
           run.stopStateEmitted = true;
           emit({ type: "stop_state", state: "timed_out", remaining: [], unconfirmed: true });
         }
-        finishActiveRun(run.action);
+        finishActiveRun(run, run.action);
         return;
       }
     }
@@ -806,6 +919,11 @@ async function handleCommand(cmd) {
     return;
   }
 
+  while (stopInFlight) {
+    await stopInFlight;
+    if (shuttingDown) return;
+  }
+
   const run = (type === "prompt" || type === "compact")
     ? { seq: ++runSeq, action: type, cancelled: false, promptSent: false, agentStarted: false, completed: false, stopStateEmitted: false }
     : null;
@@ -823,16 +941,16 @@ async function handleCommand(cmd) {
       emit({ type: "rename", id: target.id, key: target.key, title: target.title, ok: false, error: String(err?.message || err) });
     }
     if (run?.cancelled) {
-      finishActiveRun(type, { emitStopDone: true });
+      finishActiveRun(run, type, { emitStopDone: true });
       return;
     }
     emit({ type: "error", message: String(err?.message || err) });
-    if (run) finishActiveRun(type);
+    if (run) finishActiveRun(run, type);
     else emit({ type: "done", action: type || "warm" });
     return;
   }
   if (run?.cancelled) {
-    finishActiveRun(type, { emitStopDone: true });
+    finishActiveRun(run, type, { emitStopDone: true });
     return;
   }
 
@@ -881,7 +999,7 @@ async function handleCommand(cmd) {
   }
   if (type === "compact") {
     if (run?.cancelled) {
-      finishActiveRun("compact", { emitStopDone: true });
+      finishActiveRun(run, "compact", { emitStopDone: true });
       return;
     }
     try {
@@ -894,7 +1012,7 @@ async function handleCommand(cmd) {
     } catch (err) {
       if (!run?.cancelled) emit({ type: "error", message: String(err?.message || err) });
     } finally {
-      finishActiveRun("compact", { emitStopDone: Boolean(run?.cancelled) });
+      finishActiveRun(run, "compact", { emitStopDone: Boolean(run?.cancelled) });
     }
     return;
   }
@@ -916,7 +1034,7 @@ async function handleCommand(cmd) {
   if (type === "prompt") {
     currentTurnId += 1;
     if (run?.cancelled) {
-      finishActiveRun("prompt", { emitStopDone: true });
+      finishActiveRun(run, "prompt", { emitStopDone: true });
       return;
     }
     if (cmd.externalProvider && cmd.externalModel &&
@@ -924,7 +1042,7 @@ async function handleCommand(cmd) {
       try {
         await sendRpc({ type: "set_model", provider: cmd.externalProvider, modelId: cmd.externalModel }, 10000);
         if (run?.cancelled) {
-          finishActiveRun("prompt", { emitStopDone: true });
+          finishActiveRun(run, "prompt", { emitStopDone: true });
           return;
         }
         const state = await sendRpc({ type: "get_state" }, 6000);
@@ -934,7 +1052,7 @@ async function handleCommand(cmd) {
       }
     }
     if (run?.cancelled) {
-      finishActiveRun("prompt", { emitStopDone: true });
+      finishActiveRun(run, "prompt", { emitStopDone: true });
       return;
     }
     if (cmd.reasoningEffort && cmd.reasoningEffort !== thinkingLevel && thinkingLevels.includes(cmd.reasoningEffort)) {
@@ -944,7 +1062,7 @@ async function handleCommand(cmd) {
       } catch {}
     }
     if (run?.cancelled) {
-      finishActiveRun("prompt", { emitStopDone: true });
+      finishActiveRun(run, "prompt", { emitStopDone: true });
       return;
     }
     const images = Array.isArray(cmd.images) && cmd.images.length ? cmd.images : undefined;
@@ -957,10 +1075,10 @@ async function handleCommand(cmd) {
       }, 30000);
     } catch (err) {
       if (run?.cancelled) {
-        finishActiveRun("prompt", { emitStopDone: true });
+        finishActiveRun(run, "prompt", { emitStopDone: true });
       } else {
         emit({ type: "error", message: String(err?.message || err) });
-        finishActiveRun("prompt");
+        finishActiveRun(run, "prompt");
       }
     }
     return;

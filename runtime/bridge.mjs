@@ -662,7 +662,7 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   // that empty row so the next message's image cannot be assigned to it.
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(databaseQueueText),
     imagesByMessage:items.map(item=>item.images || [])}),
-  beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  beforeInterrupt:()=>{currentRun?.turnAbort?.abort(); currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
@@ -1867,6 +1867,11 @@ async function init(input, testExtensions = []) {
   await bindSession(runtime.session);
   if (currentRun?.cancelled || closing) {
     blockedSessions.add(runtime.session);
+    const staleRuntime = runtime;
+    runtime = undefined;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    await staleRuntime.dispose().catch(() => {});
     return;
   }
   if (input.type !== "warm") emit({ type: "ready", version, session: sessionInfo() });
@@ -2072,7 +2077,16 @@ async function directImages(input, session, signal) {
     try {
       if ((await raceAbortSignal(realpath(path), signal)).normalize("NFC") !== path.normalize("NFC")) continue;
       if (signal?.aborted) return [];
-      const file = await raceAbortSignal(openFile(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK), signal);
+      const openPromise = openFile(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      let file;
+      try {
+        file = await raceAbortSignal(openPromise, signal);
+      } catch (error) {
+        if (signal?.aborted) {
+          openPromise.then(handle => handle.close().catch(() => {}), () => {});
+        }
+        throw error;
+      }
       try {
         if (signal?.aborted) return [];
         const stat = await raceAbortSignal(file.stat(), signal);
@@ -2103,8 +2117,12 @@ const quoteMemory = createQuoteMemory({
 async function promptWithInterrupts(first) {
   await inputQueue.run(first,async next=>{
     const generation = commandCancellation;
-    const stopSignal = currentRun?.abortController?.signal;
-    const cancelled = () => closing || generation !== commandCancellation || currentRun?.cancelled || stopSignal?.aborted === true;
+    const turnAbort = new AbortController();
+    if (currentRun) currentRun.turnAbort = turnAbort;
+    const runSignal = currentRun?.abortController?.signal;
+    const stopSignal = runSignal ? AbortSignal.any([runSignal, turnAbort.signal]) : turnAbort.signal;
+    const cancelled = () => closing || generation !== commandCancellation || currentRun?.cancelled || stopSignal.aborted === true;
+    try {
     if (cancelled()) return;
     const shellInput = (config.remoteWorkspace || (!config.pluginSessionPolicy && !config.globalCoordinator)) &&
       /^(!{1,2})\s*(\S[\s\S]*)$/.exec(next.text);
@@ -2205,6 +2223,9 @@ async function promptWithInterrupts(first) {
       activeDatabaseIndexedDocuments = new Set();
       activeDatabaseIndexedPaths = new Set();
       activeDatabaseTargetSource = undefined;
+    }
+    } finally {
+      if (currentRun?.turnAbort === turnAbort) delete currentRun.turnAbort;
     }
   });
 }
@@ -2581,6 +2602,13 @@ async function execute(input) {
     return;
   }
   if (executing) { emit({ type: "error", message: "Pi 正在处理当前操作" }); return; }
+  while (stopWork) {
+    const pendingStop = stopWork;
+    await pendingStop;
+    if (closing) return;
+    if (executing) { emit({ type: "error", message: "Pi 正在处理当前操作" }); return; }
+    if (stopWork === pendingStop) stopWork = undefined;
+  }
   if (input.type === "warm") {
     if (runtime || closing) return;
     executing = true;
@@ -2625,7 +2653,7 @@ async function execute(input) {
     }
     else if (input.targetFile && resolve(input.targetFile) !== resolve(runtime.session.sessionManager.getSessionFile() || ".")) await runtime.switchSession(input.targetFile);
     if (run.cancelled || closing) return;
-    if (input.type === "prompt" || input.type === "mcp-command") blockedSessions.delete(runtime.session);
+    if (input.type === "prompt" || input.type === "mcp-command" || input.type === "compact") blockedSessions.delete(runtime.session);
     if (config.pluginSessionPolicy?.isolatedContext) isolatePluginContext(input);
     if (typeof input.systemPromptEnabled === "boolean") config.systemPromptEnabled = input.systemPromptEnabled;
     if (Array.isArray(input.widgetPrompts)) config.widgetPrompts = input.widgetPrompts;

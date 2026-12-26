@@ -55,7 +55,7 @@ Item {
     readonly property bool sidebarLiveText: boldIcons && !waitingState && state === "running" && hasStartedAt
     readonly property string statusText: sidebarLiveText
         ? sidebarLiveDuration
-        : label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && (live || hasRecordedElapsed) ? " · " + duration : "")
+        : label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && hasDetailDuration ? " · " + duration : "")
     readonly property string detailStatusText: {
         if (!showState) return ""
         const base = waitingState ? I18n.t("等待你的确认")

@@ -282,6 +282,7 @@ def check_pre_first_token_stop():
         settle()
         retire.assert_called_once_with(record)
     assert not backend.running and not backend.busy
+    assert record.messages[-1]["text"] == "" and not record.messages[-1]["error"]
     assert_turn("stop_timed_out", "停止清理超时", "x")
 
     # 2) During cold-start loading phase, Stop button stays enabled and stops cleanly.
@@ -298,7 +299,7 @@ def check_pre_first_token_stop():
     assert not backend.running and not backend.busy
     assert_turn("stopped", "已停止", "stop")
 
-    # 3) TaskStatus maps terminal stopStage values explicitly instead of silently saying 正在停止.
+    # 3) TaskStatus maps terminal stopStage values explicitly and omits frozen 0s when no startedAt/elapsed exists.
     component = QQmlComponent(engine, QUrl.fromLocalFile(str(ROOT / "app/qml/TaskStatus.qml")))
     status_item = component.createWithInitialProperties({"status": {"state": "stopping", "stopStage": "stop_timed_out"}})
     assert status_item is not None, "\n".join(error.toString() for error in component.errors())
@@ -314,6 +315,7 @@ def check_pre_first_token_stop():
             status_item.setProperty("status", {"state": "stopping", "stopStage": stage})
             QTest.qWait(10)
             assert status_item.property("label") == expected, (stage, status_item.property("label"))
+            assert "0s" not in status_item.property("statusText"), (stage, status_item.property("statusText"))
     finally:
         status_item.deleteLater()
         app.processEvents()

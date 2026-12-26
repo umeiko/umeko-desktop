@@ -284,8 +284,13 @@ rl.on("line", line => {
     process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "ui-pre-1", method: "confirm", title: "Confirm", message: "Proceed?" }) + "\\n");
     setTimeout(() => respond({}), 300);
   } else if (cmd.type === "prompt") {
-    writeFileSync(${JSON.stringify(promptMarker)}, "PROMPT_LEAKED");
+    writeFileSync(${JSON.stringify(promptMarker)}, String(cmd.message || ""));
     respond({});
+    process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_start", message: { role: "assistant" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "turn2-ok" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "turn2-ok" }], stopReason: "stop" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "agent_end" }) + "\\n");
   } else if (cmd.type === "abort") {
     respond({});
   } else {
@@ -362,14 +367,138 @@ rl.on("line", line => {
 
   send({ type: "abort" });
   await wait(() => events.some(e => e.type === "done" && e.action === "prompt"), "synthesized done after pre-prompt abort", 4000);
-  // Wait past the delayed set_model response to verify prompt is NEVER sent afterwards.
+  // Immediately submit Turn 2 while Turn 1's delayed set_model is still settling;
+  // Turn 1's late cleanup must NEVER emit a duplicate done or kill Turn 2.
+  send({
+    type: "prompt",
+    text: "Turn 2 after pre-prompt abort",
+    externalProvider: "p1",
+    externalModel: "m1",
+    reasoningEffort: "off",
+  });
+  await wait(() => events.filter(e => e.type === "done" && e.action === "prompt").length >= 2,
+    "Turn 2 done on reused external-pi-bridge", 6000);
   await new Promise(resolve => setTimeout(resolve, 450));
 
-  assert.equal(existsSync(promptMarker), false, "Aborted external-pi prompt must never send RPC prompt");
+  const promptDones = events.filter(e => e.type === "done" && e.action === "prompt");
+  assert.equal(promptDones.length, 2, `Expected exactly 1 done per turn (total 2), got ${promptDones.length}`);
+  assert.equal(readFileSync(promptMarker, "utf8").trim(), "Turn 2 after pre-prompt abort",
+    "Only Turn 2 should reach external Pi prompt RPC, never aborted Turn 1");
   assert.ok(events.some(e => e.type === "ui_request_cleared" && e.id === "ui-pre-1"), "Pending ui_request must be cleared on abort");
   const stopStates = events.filter(e => e.type === "stop_state").map(e => e.state);
   assert.ok(stopStates.includes("cleaning"), `Expected cleaning stop_state, got ${JSON.stringify(stopStates)}`);
   assert.ok(stopStates.includes("done"), `Expected done stop_state, got ${JSON.stringify(stopStates)}`);
+});
+
+test("external-pi-bridge cold ensureStarted abort cleans up child so Turn 2 emits ready and succeeds", { timeout: 30000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "umeko-ext-pi-cold-abort-"));
+  const fakeScript = join(dir, "fake-pi-cold.mjs");
+  const modelsEnteredMarker = join(dir, "models-entered.flag");
+  const spawnCountFile = join(dir, "spawn-count.log");
+
+  writeFileSync(fakeScript, `
+import { createInterface } from "node:readline";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+
+appendFileSync(${JSON.stringify(spawnCountFile)}, process.pid + "\\n");
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", line => {
+  if (!line.trim()) return;
+  const cmd = JSON.parse(line);
+  const respond = (data = {}) => process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, success: true, data }) + "\\n");
+  if (cmd.type === "get_state") {
+    respond({ sessionId: "ext-cold-1", sessionFile: "", sessionName: "ExtCold", isStreaming: false, model: { provider: "p1", id: "m1" }, thinkingLevel: "off" });
+  } else if (cmd.type === "get_available_models") {
+    if (!existsSync(${JSON.stringify(modelsEnteredMarker)})) {
+      writeFileSync(${JSON.stringify(modelsEnteredMarker)}, "1");
+      // First cold start stalls here so abort arrives mid-ensureStarted before ready.
+      setTimeout(() => respond([{ provider: "p1", id: "m1", name: "m1" }]), 4000);
+    } else {
+      respond([{ provider: "p1", id: "m1", name: "m1" }]);
+    }
+  } else if (cmd.type === "get_available_thinking_levels") {
+    respond(["off"]);
+  } else if (cmd.type === "prompt") {
+    respond({});
+    process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_start", message: { role: "assistant" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "cold-turn-2-ok" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "cold-turn-2-ok" }], stopReason: "stop" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "agent_end" }) + "\\n");
+  } else {
+    respond({});
+  }
+});
+`, "utf8");
+
+  let launcher = fakeScript;
+  if (process.platform === "win32") {
+    launcher = join(dir, "fake-pi-cold.cmd");
+    writeFileSync(launcher, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`, "utf8");
+  } else {
+    launcher = join(dir, "fake-pi-cold.sh");
+    writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o755 });
+  }
+
+  const bridge = spawn(process.execPath, [join(root, "runtime/external-pi-bridge.mjs")], {
+    cwd: dir,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const events = [];
+  let buffer = "", stderr = "";
+  bridge.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-2000); });
+  bridge.stdout.on("data", chunk => {
+    buffer += chunk;
+    let idx;
+    while ((idx = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 1);
+      if (line.startsWith("{")) events.push(JSON.parse(line));
+    }
+  });
+  const send = payload => bridge.stdin.write(JSON.stringify(payload) + "\n");
+  const wait = async (predicate, label, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (bridge.exitCode !== null) throw new Error(`External bridge exited (${bridge.exitCode}) waiting for ${label}: ${stderr}`);
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}: ${JSON.stringify(events.slice(-8))} ${stderr}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  t.after(async () => {
+    if (bridge.exitCode === null) {
+      try { send({ type: "shutdown" }); } catch {}
+      await Promise.race([once(bridge, "exit"), new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (bridge.exitCode === null) bridge.kill();
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+  });
+
+  const coldBase = {
+    externalPiPath: launcher,
+    workspace: dir,
+    defaultCwd: dir,
+    dataDir: dir,
+    sessionDir: join(dir, "sessions"),
+  };
+  send({ type: "prompt", text: "Cold turn 1 aborted mid-init", ...coldBase });
+  await wait(() => existsSync(modelsEnteredMarker), "cold ensureStarted entered get_available_models");
+
+  send({ type: "abort" });
+  await wait(() => events.filter(e => e.type === "done" && e.action === "prompt").length === 1,
+    "cold turn 1 done after abort", 5000);
+  assert.equal(events.filter(e => e.type === "ready").length, 0, "Aborted cold turn 1 must not emit ready");
+
+  // Turn 2 must cleanly spawn fresh external Pi, emit external_pi_info + ready, and complete.
+  send({ type: "prompt", text: "Cold turn 2", ...coldBase });
+  await wait(() => events.filter(e => e.type === "done" && e.action === "prompt").length === 2,
+    "cold turn 2 done", 10000);
+  assert.equal(events.filter(e => e.type === "ready").length, 1, "Turn 2 must emit ready once");
+  assert.ok(events.some(e => e.type === "external_pi_info"), "Turn 2 must emit external_pi_info");
+  assert.ok(events.some(e => e.type === "delta" && e.text.includes("cold-turn-2-ok")));
+  const spawnedPids = readFileSync(spawnCountFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+  assert.equal(spawnedPids.length, 2, `Expected exactly 2 spawns (aborted Turn 1 + fresh Turn 2), got ${spawnedPids.length}`);
 });
 
 test("external-pi-bridge clears pending /control requests on abort", { timeout: 30000 }, async t => {
@@ -522,3 +651,63 @@ export class HookMemory {
   assert.equal(run.requests.length, 0, "Zero upstream requests should be leaked after pre-prompt abort");
 });
 
+test("bridge clears blockedSessions on user-initiated compact after a stopped turn", { timeout: 60000 }, async t => {
+  const run = await startBridge(t, {
+    onRequest(entry, count) {
+      const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: MODEL };
+      const chunk = (delta, finish = null) =>
+        `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      if (count === 3) {
+        // Hold third turn pre-TTFT so we abort it cleanly and seal blockedSessions.
+        return;
+      }
+      entry.res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const text = count <= 2
+        ? ("Detailed analysis section " + count + ": " + "context ".repeat(120))
+        : "## Goal\nCompacted summary.";
+      entry.res.end(chunk({ role: "assistant", content: text }) + chunk({}, "stop") + "data: [DONE]\n\n");
+    },
+  });
+  // Configure a low keepRecentTokens threshold (with safeMode disabled so settings.json loads)
+  // so manual compaction actually calls the summary model through configurePayload/prepareRequest.
+  writeFileSync(join(run.basePayload.agentDir, "settings.json"),
+    JSON.stringify({ compaction: { reserveTokens: 16384, keepRecentTokens: 100 } }));
+
+  // Two turns populate enough real transcript history for manual compaction to call the model.
+  run.send({ type: "prompt", text: "older history ".repeat(1000), ...run.basePayload, agent: { autoCompaction: false } });
+  await run.wait(() => run.events.filter(e => e.type === "done" && e.action === "prompt").length === 1, "turn 1 done");
+  run.send({ type: "prompt", text: "recent history ".repeat(80), model: MODEL, reasoningEffort: "off" });
+  await run.wait(() => run.events.filter(e => e.type === "done" && e.action === "prompt").length === 2, "turn 2 done");
+
+  // Turn 3 stalls pre-TTFT and is aborted -> seals blockedSessions on this warm bridge.
+  const doneBeforeAbort = run.events.filter(e => e.type === "done").length;
+  run.send({ type: "prompt", text: "Turn 3 stalled and aborted", model: MODEL, reasoningEffort: "off" });
+  await run.wait(() => run.requests.length === 3, "turn 3 stalled request");
+  run.send({ type: "abort" });
+  await run.wait(() => run.events.filter(e => e.type === "done").length > doneBeforeAbort, "turn 3 aborted done", 4000);
+
+  // User-initiated compact on the same warm bridge must unblock blockedSessions and call the summary model.
+  const doneBeforeCompact = run.events.filter(e => e.type === "done").length;
+  run.send({ type: "compact", model: MODEL, reasoningEffort: "off" });
+  await run.wait(() => run.events.filter(e => e.type === "done").length > doneBeforeCompact, "compact done", 10000);
+  const compactErrors = run.events.filter(e => e.type === "error" && /stopped/i.test(String(e.message || "")));
+  assert.deepEqual(compactErrors, [], "Compact after stopped turn must not be rejected by blockedSessions");
+  assert.ok(run.requests.length >= 4, `Expected compaction summary request to reach upstream, got ${run.requests.length}`);
+  assert.ok(run.events.some(e => e.type === "compaction_event" && e.state === "success"),
+    `Expected successful compaction_event, got ${JSON.stringify(run.events.filter(e => e.type === "compaction_event"))}`);
+});
+
+test("bridge serializes Turn 2 prompt behind an in-flight idle abort stopWork", { timeout: 60000 }, async t => {
+  const run = await startBridge(t);
+  run.send({ type: "warm", ...run.basePayload });
+  await run.wait(() => run.events.some(e => e.type === "ready" && e.warm === true), "warm ready");
+
+  // Send idle abort immediately followed by a prompt on the next line without waiting.
+  run.send({ type: "abort" });
+  run.send({ type: "prompt", text: "Turn 2 immediately after idle abort", model: MODEL, reasoningEffort: "off" });
+
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "prompt"), "prompt done after idle abort", 10000);
+  assert.equal(run.requests.length, 1, "Prompt after idle abort must reach upstream cleanly");
+  assert.deepEqual(run.events.filter(e => e.type === "error"), [], "No busy/overlap error should be emitted");
+  assert.ok(run.events.some(e => e.type === "delta" && e.text.includes("ok")));
+});

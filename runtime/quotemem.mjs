@@ -73,6 +73,8 @@ export function createQuoteMemory({ open = connect, warn = () => {}, onInjection
 
   async function run(client, session, cancelled, send, signal) {
     const stopped = () => Boolean(cancelled?.() || signal?.aborted);
+    // Short-circuit immediately when an AbortSignal is already aborted (stop or steer);
+    // keep the legacy cancelled() path entering finally so memory.reply records completed=false.
     if (signal?.aborted) return;
     if (!client?.text || !client.hooks || !client.data || !/^http:\/\/127\.0\.0\.1:\d+$/.test(client.url)) {
       if (!stopped()) return send();
