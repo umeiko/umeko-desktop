@@ -60,20 +60,31 @@ let thinkingLevel = "medium";
 
 const emit = obj => process.stdout.write(JSON.stringify(obj) + "\n");
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const rpcLogPath = process.env.UMEKO_MOCK_PI_RPC_LOG || "";
+const logRpc = type => {
+  if (rpcLogPath) {
+    try { writeFileSync(rpcLogPath, type + "\n", { flag: "a" }); } catch {}
+  }
+};
 
 rl.on("line", async line => {
   const trimmed = line.trim();
   if (!trimmed) return;
   const cmd = JSON.parse(trimmed);
+  logRpc(cmd.type);
   if (cmd.type === "get_state") {
     emit({ type: "response", id: cmd.id, command: "get_state", success: true, data: { model: currentModel, thinkingLevel, sessionId, sessionFile, sessionName: "External Mock Chat", isStreaming: false } });
     return;
   }
   if (cmd.type === "get_available_models") {
+    const delay = Number(process.env.UMEKO_MOCK_PI_MODELS_DELAY_MS || "0");
+    if (delay > 0) await new Promise(r => setTimeout(r, delay));
     emit({ type: "response", id: cmd.id, command: "get_available_models", success: true, data: { models } });
     return;
   }
   if (cmd.type === "get_available_thinking_levels") {
+    const delay = Number(process.env.UMEKO_MOCK_PI_MODELS_DELAY_MS || "0");
+    if (delay > 0) await new Promise(r => setTimeout(r, delay));
     emit({ type: "response", id: cmd.id, command: "get_available_thinking_levels", success: true, data: ["off", "low", "medium", "high"] });
     return;
   }
@@ -216,6 +227,109 @@ class ExternalPiTests(unittest.TestCase):
                     # Reopening the External Pi session restores activeExternalPi=True
                     controller.openSession(ext_session_id)
                     self.assertTrue(controller.activeExternalPi)
+                finally:
+                    controller.close()
+
+    def test_bridge_skips_redundant_rpcs_and_fetches_catalog_in_parallel_after_ready(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='umeko-ext-pi-fast-') as tmp:
+            base = Path(tmp).resolve()
+            mock_bin = _make_mock_pi_executable(base)
+            rpc_log = base / 'rpcs.log'
+            session_dir = base / 'sessions'
+            session_dir.mkdir()
+            env = {
+                **os.environ,
+                'UMEKO_MOCK_PI_RPC_LOG': str(rpc_log),
+                'UMEKO_MOCK_PI_MODELS_DELAY_MS': '200',
+            }
+            proc = subprocess.Popen(
+                [node_executable(), str(ROOT / 'runtime/external-pi-bridge.mjs')],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding='utf-8',
+                env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0,
+            )
+            try:
+                proc.stdin.write(json.dumps({
+                    'type': 'warm',
+                    'externalPiPath': str(mock_bin),
+                    'sessionDir': str(session_dir),
+                    'workspace': str(base),
+                    'externalProvider': 'google-ai-ultra',
+                    'externalModel': 'gemini-4-neon',
+                    'reasoningEffort': 'medium',
+                }) + '\n')
+                proc.stdin.flush()
+                events = []
+                ready_at = None
+                full_info_at = None
+                t0 = time.perf_counter()
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    ev = json.loads(line)
+                    events.append(ev)
+                    if ev.get('type') == 'ready':
+                        ready_at = (time.perf_counter() - t0) * 1000.0
+                    elif ev.get('type') == 'external_pi_info' and len(ev.get('models') or []) >= 2:
+                        full_info_at = (time.perf_counter() - t0) * 1000.0
+                        break
+                self.assertIsNotNone(ready_at, events)
+                self.assertIsNotNone(full_info_at, events)
+                # ready arrives BEFORE the delayed 200ms catalog RPC finishes (async after ready)!
+                self.assertLess(ready_at, full_info_at)
+                # Both catalog RPCs ran in parallel (~200ms), not sequentially (~400ms+).
+                self.assertLess(full_info_at - ready_at, 380.0, f'Catalog RPCs appeared sequential: {full_info_at - ready_at:.1f}ms')
+                rpcs = [line.strip() for line in rpc_log.read_text(encoding='utf-8').splitlines() if line.strip()]
+                # Matching initial model & thinking level must skip set_model, set_thinking_level, and second get_state!
+                self.assertEqual(rpcs.count('get_state'), 1, rpcs)
+                self.assertEqual(rpcs.count('set_model'), 0, rpcs)
+                self.assertEqual(rpcs.count('set_thinking_level'), 0, rpcs)
+                self.assertIn('get_available_models', rpcs)
+                self.assertIn('get_available_thinking_levels', rpcs)
+            finally:
+                try:
+                    proc.stdin.write(json.dumps({'type': 'shutdown'}) + '\n')
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+
+    def test_warm_active_pi_never_runs_detect_external_pi_synchronously_on_gui_thread(self):
+        with tempfile.TemporaryDirectory(prefix='umeko-ext-pi-warm-') as tmp:
+            base = Path(tmp).resolve()
+            with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(base / 'profile')}), \
+                 patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+                controller = Controller(ROOT)
+                try:
+                    controller._external_pi_status = {'installed': False, 'checking': False, 'customPath': ''}
+                    controller._view.external_pi = True
+                    controller._view.file = str(base / 'session.jsonl')
+                    controller._view.process = None
+                    with patch('app.external_pi.detect_external_pi',
+                               side_effect=AssertionError('detect_external_pi called synchronously on GUI thread')), \
+                         patch.object(controller, 'refreshExternalPi') as refresh_mock:
+                        controller._warm_active_pi()
+                        refresh_mock.assert_called_once()
                 finally:
                     controller.close()
 

@@ -15,6 +15,7 @@ Rectangle {
     property string mode: "web"
     readonly property bool subagentInputFocused: !!agentSurface.item && agentSurface.item.inputFocused
     signal sideConfigureProvider()
+    signal sideConfigureReasoning(string provider, string alias)
     signal sideConfigureVoiceInput()
     signal studyAttachFile(string path)
     readonly property bool sideInputFocused: !!sideSurface.item && sideSurface.item.inputFocused
@@ -261,6 +262,7 @@ Rectangle {
     }
     Connections { target: agentSurface.item; function onClosed() { pane.dismiss() }
         function onConfigureProvider() { pane.sideConfigureProvider() }
+        function onConfigureReasoning(providerId, alias) { pane.sideConfigureReasoning(providerId, alias) }
         function onConfigureVoiceInput() { pane.sideConfigureVoiceInput() }
     }
     Loader {
@@ -273,6 +275,7 @@ Rectangle {
         target: sideSurface.item
         function onClosed() { pane.dismiss() }
         function onConfigureProvider() { pane.sideConfigureProvider() }
+        function onConfigureReasoning(providerId, alias) { pane.sideConfigureReasoning(providerId, alias) }
         function onConfigureVoiceInput() { pane.sideConfigureVoiceInput() }
     }
     Connections {

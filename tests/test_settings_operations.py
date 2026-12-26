@@ -59,7 +59,6 @@ class SettingsOperationTests(unittest.TestCase):
             patch('app.controller.Controller.loadNativeIndex', lambda self: None),
             patch('app.provider_plugins.BundledProviders.sync', return_value=[]),
             patch('app.login_session.LoginStartupSettings', return_value=self.startup),
-            patch('app.controller.ReasoningDiscovery.sync_active'),
             patch('app.controller.ReasoningDiscovery.refresh'),
         ]
         for item in self.patches:

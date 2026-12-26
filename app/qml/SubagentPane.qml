@@ -15,6 +15,7 @@ Rectangle {
     signal closed()
     signal configureVoiceInput()
     signal configureProvider()
+    signal configureReasoning(string provider, string alias)
     readonly property var agentModel: backend.subagents.modelSelection
     readonly property string agentId: agent.id || ""
     onAgentIdChanged: modelPopup.close()
@@ -123,6 +124,7 @@ Rectangle {
         onModelRequested: (provider, alias) => backend.subagents.selectModel(provider, alias)
         onEffortRequested: effort => backend.subagents.setReasoningEffort(effort)
         onConfigure: root.configureProvider()
+        onConfigureReasoning: (providerId, alias) => root.configureReasoning(providerId, alias)
         onDismissed: if (!desiredOpen && root.visible) Qt.callLater(root.focusInput)
     }
     Connections { target: backend.subagents

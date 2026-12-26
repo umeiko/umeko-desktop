@@ -72,6 +72,8 @@ class SideChat(QObject):
         self.states = {}
         self.viewing = None  # Record key shown in the pane, or None.
         self._closed = False
+        self._view_switching = False
+        self._view_switch_dirty = False
         self._stream = QTimer(self)
         self._stream.setSingleShot(True)
         self._stream.setInterval(32)
@@ -313,12 +315,11 @@ class SideChat(QObject):
     def toggle(self):
         if self.viewing == self.controller._view.key:
             self.closeView()
-            self.changed.emit()
         else:
             self.open()
 
     @Slot()
-    def closeView(self):
+    def closeView(self, *, notify=True):
         """Hiding the pane does not cancel a running question (opencode)."""
         if self.viewing is None:
             return
@@ -328,11 +329,32 @@ class SideChat(QObject):
         self.viewing = None
         self._stream.stop()
         self.presentation.switch_to("")
-        self.changed.emit()
+        if notify:
+            self._emit_changed()
+
+    def _emit_changed(self):
+        if self._view_switching:
+            self._view_switch_dirty = True
+        else:
+            self.changed.emit()
+
+    def notify_external_change(self):
+        self._emit_changed()
+
+    def begin_view_switch(self):
+        self._view_switching = True
+        self._view_switch_dirty = False
+
+    def end_view_switch(self):
+        dirty = self._view_switch_dirty
+        self._view_switching = False
+        self._view_switch_dirty = False
+        if dirty:
+            self.changed.emit()
 
     def _view_changed(self):
-        self.closeView()
-        self.changed.emit()
+        self.closeView(notify=False)
+        self._emit_changed()
 
     @Slot(str)
     def setDraft(self, text):

@@ -13,21 +13,33 @@
         "contextWindow": 1000000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "max"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "anthropic-adaptive",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "claude-opus-5-5",
         "contextWindow": 1000000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "max"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "anthropic-adaptive",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "claude-haiku-5-5",
         "contextWindow": 1000000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "anthropic-adaptive",
+        "reasoningFormatAuto": true
       }
     ]
   },
@@ -53,28 +65,44 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "xhigh"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gpt-6.2-sol",
         "contextWindow": 1050000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "xhigh"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gpt-6.1-terra",
         "contextWindow": 1050000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "xhigh"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gpt-6-luna",
         "contextWindow": 1050000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "xhigh"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       }
     ]
   },
@@ -97,7 +125,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gemini-4-carbon",
@@ -108,7 +140,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gemini-4-hydrogen",
@@ -119,7 +155,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gemini-helium",
@@ -130,7 +170,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gemini-3.8-flash",
@@ -141,7 +185,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "gemini-3.5-flash-lite",
@@ -152,7 +200,11 @@
         "audioInput": true,
         "audioInputAuto": false,
         "videoInput": true,
-        "videoInputAuto": false
+        "videoInputAuto": false,
+        "reasoningLevels": ["minimal", "low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "gemini",
+        "reasoningFormatAuto": true
       }
     ]
   },
@@ -170,42 +222,66 @@
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "k3.1-pro-highspeed",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "k3",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "k3-256k",
         "contextWindow": 262144,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "kimi-for-coding",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "kimi-for-coding-highspeed",
         "contextWindow": 262144,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       }
     ]
   },
@@ -223,14 +299,22 @@
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "max"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "deepseek",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "deepseek-v4-pro",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": false,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high", "max"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "deepseek",
+        "reasoningFormatAuto": true
       }
     ]
   },
@@ -249,14 +333,22 @@
         "contextWindow": 1000000,
         "contextWindowAuto": false,
         "vision": false,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "deepseek-switch",
+        "reasoningFormatAuto": true
       },
       {
         "upstream": "glm-5.3-flash",
         "contextWindow": 1000000,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "deepseek-switch",
+        "reasoningFormatAuto": true
       }
     ],
     "international": {
@@ -272,14 +364,22 @@
           "contextWindow": 1000000,
           "contextWindowAuto": false,
           "vision": false,
-          "visionAuto": false
+          "visionAuto": false,
+          "reasoningLevels": ["high"],
+          "reasoningLevelsAuto": true,
+          "reasoningFormat": "deepseek-switch",
+          "reasoningFormatAuto": true
         },
         {
           "upstream": "glm-5.3-flash",
           "contextWindow": 1000000,
           "contextWindowAuto": false,
           "vision": true,
-          "visionAuto": false
+          "visionAuto": false,
+          "reasoningLevels": ["high"],
+          "reasoningLevelsAuto": true,
+          "reasoningFormat": "deepseek-switch",
+          "reasoningFormatAuto": true
         }
       ],
       "siteUrl": "https://z.ai/"
@@ -301,7 +401,11 @@
         "contextWindow": 524288,
         "contextWindowAuto": false,
         "vision": true,
-        "visionAuto": false
+        "visionAuto": false,
+        "reasoningLevels": ["low", "medium", "high"],
+        "reasoningLevelsAuto": true,
+        "reasoningFormat": "openai",
+        "reasoningFormatAuto": true
       }
     ],
     "international": {
@@ -317,7 +421,11 @@
           "contextWindow": 524288,
           "contextWindowAuto": false,
           "vision": true,
-          "visionAuto": false
+          "visionAuto": false,
+          "reasoningLevels": ["low", "medium", "high"],
+          "reasoningLevelsAuto": true,
+          "reasoningFormat": "openai",
+          "reasoningFormatAuto": true
         }
       ],
       "siteUrl": "https://platform.minimax.io"

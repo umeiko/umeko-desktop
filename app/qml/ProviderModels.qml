@@ -17,7 +17,10 @@ ColumnLayout {
     property string apiKey: ""
     property bool fetchingModels: false
     property string fetchError: ""
+    property string pendingFetchToken: ""
     function load(models) {
+        pendingFetchToken = ""
+        fetchingModels = false
         entries.clear()
         models.forEach(m => entries.append({upstream:m.upstream, savedUpstream:m.upstream, alias:m.alias || "", contextWindowText:String(m.contextWindow || ""), contextWindowAuto:m.contextWindowAuto !== false, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision === true, visionAuto:m.visionAuto !== false, audioInputValue:m.audioInput === true, audioInputAuto:m.audioInputAuto !== false, videoInputValue:m.videoInput === true, videoInputAuto:m.videoInputAuto !== false, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", hiddenModel:m.hidden === true}))
         if (!entries.count && !fixedModels) addModel()
@@ -31,48 +34,65 @@ ColumnLayout {
         }
         return JSON.stringify(rows)
     }
+    function handleFetchedModels(resp) {
+        if (!resp || !resp.ok) {
+            fetchError = (resp && resp.error) || I18n.t("拉取可用模型失败")
+            backend.toast.emit(fetchError)
+            return
+        }
+        const existing = new Set()
+        for (let i = 0; i < entries.count; i++) {
+            const u = entries.get(i).upstream.trim()
+            if (u) existing.add(u)
+        }
+        fetchedModels.clear()
+        for (const m of (resp.models || [])) {
+            const id = m.upstream || m.id || ""
+            if (!id) continue
+            fetchedModels.append({
+                upstream: id,
+                contextWindow: Number(m.contextWindow || 0),
+                vision: m.vision === true,
+                audioInput: m.audioInput === true,
+                videoInput: m.videoInput === true,
+                reasoningLevelsJson: m.reasoningLevels ? JSON.stringify(m.reasoningLevels) : "",
+                alreadyAdded: existing.has(id),
+                checked: !existing.has(id)
+            })
+        }
+        if (!fetchedModels.count) {
+            backend.toast.emit(I18n.t("接口未返回可用的对话模型"))
+            return
+        }
+        fetchModelsPopup.open()
+    }
     function fetchFromOfficial() {
         if (fetchingModels) return
         fetchingModels = true
         fetchError = ""
         try {
-            const resp = JSON.parse(backend.fetchProviderModels(root.providerId, root.api || "openai", root.baseUrl, root.apiKey, "chat"))
-            if (!resp.ok) {
-                fetchError = resp.error || I18n.t("拉取可用模型失败")
-                backend.toast.emit(fetchError)
+            const token = backend.fetchProviderModels(root.providerId, root.api || "openai", root.baseUrl, root.apiKey, "chat")
+            if (!token) {
+                fetchingModels = false
                 return
             }
-            const existing = new Set()
-            for (let i = 0; i < entries.count; i++) {
-                const u = entries.get(i).upstream.trim()
-                if (u) existing.add(u)
-            }
-            fetchedModels.clear()
-            for (const m of (resp.models || [])) {
-                const id = m.upstream || m.id || ""
-                if (!id) continue
-                fetchedModels.append({
-                    upstream: id,
-                    contextWindow: Number(m.contextWindow || 0),
-                    vision: m.vision === true,
-                    audioInput: m.audioInput === true,
-                    videoInput: m.videoInput === true,
-                    alreadyAdded: existing.has(id),
-                    checked: !existing.has(id)
-                })
-            }
-            if (!fetchedModels.count) {
-                backend.toast.emit(I18n.t("接口未返回可用的对话模型"))
-                return
-            }
-            fetchModelsPopup.open()
+            pendingFetchToken = token
         } catch (err) {
+            fetchingModels = false
             fetchError = String(err)
             backend.toast.emit(fetchError)
-        } finally {
-            fetchingModels = false
         }
     }
+    Connections {
+        target: backend; ignoreUnknownSignals: true
+        function onProviderModelsFetched(token, resp) {
+            if (!root.pendingFetchToken || token !== root.pendingFetchToken) return
+            root.pendingFetchToken = ""
+            root.fetchingModels = false
+            root.handleFetchedModels(resp)
+        }
+    }
+    onVisibleChanged: if (!visible) { pendingFetchToken = ""; fetchingModels = false }
     function importSelectedFetchedModels() {
         const existing = new Set()
         for (let i = 0; i < entries.count; i++) {
@@ -98,7 +118,7 @@ ColumnLayout {
                 audioInputAuto: true,
                 videoInputValue: item.videoInput,
                 videoInputAuto: true,
-                reasoningLevelsJson: JSON.stringify(Reasoning.defaults),
+                reasoningLevelsJson: item.reasoningLevelsJson || JSON.stringify(Reasoning.defaults),
                 reasoningLevelsAuto: true,
                 reasoningFormat: "openai",
                 reasoningFormatAuto: true,

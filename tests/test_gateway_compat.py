@@ -92,12 +92,54 @@ class GatewayCompatibilityTests(unittest.TestCase):
     def test_validation_location_identifies_the_automatic_parameter(self):
         def reply(body, count):
             if 'reasoning_effort' in body:
-                return 400, {'detail': [{'loc': ['body', 'reasoning_effort'], 'type': 'literal_error', 'msg': 'Input should be low or high'}]}, {}
+                return 400, {'detail': [{'loc': ['body', 'reasoning_effort'], 'type': 'extra_forbidden', 'msg': 'Extra inputs are not permitted'}]}, {}
             return 200, OK, {}
         gateway, service, _ = self.gateway(reply)
         self.assertEqual(gateway.complete('fixture', MESSAGES, parameters={
             'reasoning_effort': 'medium', '_umeko_auto_parameters': ['reasoning_effort']}).text, 'OK')
         self.assertNotIn('reasoning_effort', service.requests[-1])
+
+    def test_effort_enum_rejection_does_not_poison_parameter_memory(self):
+        def reply(body, count):
+            if body.get('reasoning_effort') == 'medium':
+                return 400, {'detail': [{'loc': ['body', 'reasoning_effort'], 'type': 'literal_error', 'msg': "Input should be 'low' or 'high'"}]}, {}
+            return 200, OK, {}
+        gateway, service, _ = self.gateway(reply)
+        with self.assertRaisesRegex(Exception, 'low'):
+            gateway.complete('fixture', MESSAGES, parameters={
+                'reasoning_effort': 'medium', '_umeko_auto_parameters': ['reasoning_effort']})
+        self.assertEqual(len(service.requests), 1)
+        self.assertEqual(gateway.compatibility.rejections, {})
+        self.assertEqual(gateway.complete('fixture', MESSAGES, parameters={
+            'reasoning_effort': 'low', '_umeko_auto_parameters': ['reasoning_effort']}).text, 'OK')
+        self.assertEqual(service.requests[-1].get('reasoning_effort'), 'low')
+
+    def test_anthropic_output_config_and_gemini_extra_body_automatic_provenance(self):
+        # Anthropic: translated output_config must carry automatic provenance and recover on unsupported rejection.
+        def anthropic_reply(body, count):
+            if 'output_config' in body:
+                return 400, {'type': 'error', 'error': {'type': 'invalid_request_error', 'param': 'output_config',
+                                                        'message': 'output_config is not supported'}}, {}
+            return 200, {'content': [{'type': 'text', 'text': 'OK'}], 'stop_reason': 'end_turn'}, {}
+        gateway, service, _ = self.gateway(anthropic_reply, api='anthropic',
+            models=[{'alias': 'fixture', 'upstream': 'fixture', 'reasoningFormat': 'anthropic'}])
+        self.assertEqual(gateway.complete('fixture', MESSAGES, parameters={'_umeko_reasoning_effort': 'high'}).text, 'OK')
+        self.assertEqual(len(service.requests), 2)
+        self.assertIn('output_config', service.requests[0])
+        self.assertNotIn('output_config', service.requests[1])
+
+        # Gemini: translated extra_body must carry automatic provenance and recover on unsupported rejection.
+        def gemini_reply(body, count):
+            if 'extra_body' in body:
+                return 400, {'error': {'type': 'UnsupportedParamsError', 'param': 'extra_body',
+                                       'message': 'extra_body is not supported'}}, {}
+            return 200, OK, {}
+        gateway_g, service_g, _ = self.gateway(gemini_reply, api='openai',
+            models=[{'alias': 'fixture', 'upstream': 'fixture', 'reasoningFormat': 'gemini'}])
+        self.assertEqual(gateway_g.complete('fixture', MESSAGES, parameters={'_umeko_reasoning_effort': 'high'}).text, 'OK')
+        self.assertEqual(len(service_g.requests), 2)
+        self.assertIn('extra_body', service_g.requests[0])
+        self.assertNotIn('extra_body', service_g.requests[1])
 
     def test_user_configured_parameter_is_preserved(self):
         gateway, service, _ = self.gateway(lambda body, n: (400, {'error': {
@@ -319,11 +361,14 @@ class GatewayCompatibilityTests(unittest.TestCase):
         frame = {'choices': [{'delta': {'content': '<think>reason</think>OK'}}]}
         stream = b'data: null\n\ndata: ' + json.dumps(frame).encode() + b'\n\n'
         gateway, _, _ = self.gateway(lambda body, n: (200, stream, {}))
-        with patch('app.gateway.detect_model', side_effect=lambda request, **kwargs: request('high', 'openai', 16)):
-            self.assertEqual(gateway.detect_reasoning('fixture'), {
-                'thinking': True, 'content': True, 'thinkingChars': 6,
-                'reasoningTokens': None, 'answer': 'OK', 'correct': False,
-                'finishReason': None})
+        result = gateway.test_reasoning('fixture', effort='high', format='openai', test_off=False)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['requestCount'], 1)
+        self.assertEqual(result['on'], {
+            'ok': True, 'status': 200, 'error': '',
+            'thinking': True, 'content': True, 'thinkingChars': 6,
+            'reasoningTokens': None, 'answer': 'OK',
+            'finishReason': None})
 
     def test_other_client_parameter_status_uses_the_same_recovery(self):
         gateway, service, _ = self.gateway(lambda body, n: (415, {'error': {

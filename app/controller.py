@@ -117,9 +117,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
+    providersChanged = Signal()
     modelSelectionChanged = Signal()
     compactionModelChanged = Signal()
     externalPiChanged = Signal()
+    reasoningTestFinished = Signal(str, 'QVariantMap')
+    providerModelsFetched = Signal(str, 'QVariantMap')
     startupPhase1ReadyChanged = Signal()
     startupPhase2ReadyChanged = Signal()
 
@@ -537,6 +540,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
         self.changed.connect(self.workspaceChanged)
+        self.changed.connect(self.providersChanged)
         self.changed.connect(self.modelSelectionChanged)
         self.viewChanged.connect(self.compactionModelChanged)
         from .login_session import LoginStartupSettings
@@ -735,8 +739,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .desktop_plugins import DesktopPlugins
         self._desktop_plugins = DesktopPlugins(self)
         self._desktop_plugins.changed.connect(self._side_chat.changed)
-        self.reasoningChanged.connect(self._side_chat.changed)
-        self.reasoningDetectionChanged.connect(self._side_chat.changed)
+        self.reasoningChanged.connect(self._side_chat.notify_external_change)
+        self.reasoningDetectionChanged.connect(self._side_chat.notify_external_change)
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
@@ -1030,80 +1034,105 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_model = tuple(settings.get(key) for key in model_keys)
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
-        self._view = record
-        record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
-        self._view_open_generation += 1
-        model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
-        if model is not self._chat_model:
-            self._chat_model = model
-            self.messageModelChanged.emit()
-            self.messageCountChanged.emit()
-        self._pool.touch(record, current=True, dirty=False)
-        # The Cowork landing page has no instance or folder. Visiting it
-        # must not clear the active coding project (or persist an empty one).
-        if not self._cowork.active:
-            if record.workspace:
-                project = self._ensure_project(record.workspace, reopen=True)
-                self.store.data.update(workspace=project["path"], activeProject=project["id"])
-            else:
-                self.store.data.update(workspace="", activeProject="")
-        # The index can name a deleted supplier or a retired pre-plugin model.
-        # Keep a valid historical selection; otherwise use the current selection.
-        if not record.external_pi:
-            available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
-                         if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                         for m in p["models"] if m.get("hidden") is not True]
-            if self.modelGroupReady:
-                available.append(GROUP_SELECTION)
-            historical = record.pending_selection or (record.provider, record.model)
-            current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
-            selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
-            if not record.busy and historical != selected:
-                if record.process and historical == GROUP_SELECTION:
-                    record.stale = True
-                record.provider, record.model = selected
-                record.context_usage = {}
-            if record.pending_selection and record.pending_selection != selected:
-                record.pending_selection = selected if selected != (record.provider, record.model) else None
-            self._remember_model_selection(*selected)
-            self._reconcile_reasoning(record)
-            self._reasoning_discovery.sync_active()
-        self._mark_read(record)
-        self._viewport_save.start()
-        self._cowork.view_changed(previous)
-        # Switching between existing projects only changes the active workspace.
-        workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
-        projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
-        model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
-        cowork_changed = previous.cowork != record.cowork or (
-            record.cowork and previous.workspace != record.workspace)
-        # An existing project's draft has no session id. It needs the same
-        # workspace notification as an existing saved session.
-        if (model_changed or projects_changed
+        previous_unread = settings.get("sessionMeta", {}).get(record.id, {}).get("unread") if record.id else None
+        previous_ext_route = (previous.provider, previous.model) if previous is not None else ("", "")
+        previous_effort = record.reasoning_effort
+        previous_ui_effort = settings.get("ui", {}).get("reasoningEffort")
+        self._side_chat.begin_view_switch()
+        try:
+            self._view = record
+            record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
+            self._view_open_generation += 1
+            model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
+            if model is not self._chat_model:
+                self._chat_model = model
+                self.messageModelChanged.emit()
+                self.messageCountChanged.emit()
+            self._pool.touch(record, current=True, dirty=False)
+            # The Cowork landing page has no instance or folder. Visiting it
+            # must not clear the active coding project (or persist an empty one).
+            if not self._cowork.active:
+                if record.workspace:
+                    project = self._ensure_project(record.workspace, reopen=True)
+                    self.store.data.update(workspace=project["path"], activeProject=project["id"])
+                else:
+                    self.store.data.update(workspace="", activeProject="")
+            # The index can name a deleted supplier or a retired pre-plugin model.
+            # Keep a valid historical selection; otherwise use the current selection.
+            if not record.external_pi:
+                available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
+                             if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
+                             for m in p["models"] if m.get("hidden") is not True]
+                if self.modelGroupReady:
+                    available.append(GROUP_SELECTION)
+                historical = record.pending_selection or (record.provider, record.model)
+                current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
+                selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
+                if not record.busy and historical != selected:
+                    if record.process and historical == GROUP_SELECTION:
+                        record.stale = True
+                    record.provider, record.model = selected
+                    record.context_usage = {}
+                if record.pending_selection and record.pending_selection != selected:
+                    record.pending_selection = selected if selected != (record.provider, record.model) else None
+                self._remember_model_selection(*selected)
+                self._reconcile_reasoning(record)
+            unread_changed = bool(record.id and self._chat_visible and previous_unread is not False)
+            self._mark_read(record)
+            self._cowork.view_changed(previous)
+            # Switching between existing projects only changes the active workspace.
+            workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
+            projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
+            model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
+            effort_changed = (
+                record.reasoning_effort != previous_effort
+                or settings.get("ui", {}).get("reasoningEffort") != previous_ui_effort
+            )
+            if model_changed or workspace_changed or projects_changed or unread_changed or effort_changed:
+                self._viewport_save.start()
+            cowork_changed = previous.cowork != record.cowork or (
+                record.cowork and previous.workspace != record.workspace)
+            external_changed = previous.external_pi != record.external_pi or record.external_pi
+            reasoning_route_changed = (
+                model_changed
+                or (previous.external_pi != record.external_pi)
+                or (record.external_pi and previous_ext_route != (record.provider, record.model))
+            )
+            # An existing project's draft has no session id. It needs the same
+            # workspace notification as an existing saved session.
+            global_changed = (
+                projects_changed
                 or (workspace_changed and (not record.workspace or (not record.id and not existing_project)))
-                or previous_approval != self._dangerous_allowed(record)):
-            self.changed.emit()
-        elif workspace_changed or cowork_changed:
-            self.workspaceChanged.emit()
-        self.chatChanged.emit()
-        self.attachmentsChanged.emit()
-        self.approvalChanged.emit()
-        self.editorText.emit(record.draft)
-        self.contextUsageChanged.emit()
-        self.reasoningChanged.emit()
-        self.retryChanged.emit()
-        self.backgroundJobsChanged.emit()
-        self.viewChanged.emit()
-        # Database UI derives session scope and enablement from the selected
-        # record. Notify it directly when the selected chat changes. The
-        # signal must not be wired back to Controller.changed, which would
-        # create a notification loop during ordinary settings updates.
-        self.database.changed.emit()
-        self.agentResourcesChanged.emit()
-        if previous.external_pi != record.external_pi or record.external_pi:
-            self.externalPiChanged.emit()
-            self.modelSelectionChanged.emit()
-            self.reasoningDetectionChanged.emit()
+                or previous_approval != self._dangerous_allowed(record)
+            )
+            if global_changed:
+                self.changed.emit()
+            else:
+                if workspace_changed or cowork_changed:
+                    self.workspaceChanged.emit()
+                if model_changed or external_changed:
+                    self.modelSelectionChanged.emit()
+            self.chatChanged.emit()
+            self.attachmentsChanged.emit()
+            self.approvalChanged.emit()
+            self.editorText.emit(record.draft)
+            self.contextUsageChanged.emit()
+            self.reasoningChanged.emit()
+            self.retryChanged.emit()
+            self.backgroundJobsChanged.emit()
+            self.viewChanged.emit()
+            # Database UI derives session scope and enablement from the selected
+            # record. Notify it directly when the selected chat changes. The
+            # signal must not be wired back to Controller.changed, which would
+            # create a notification loop during ordinary settings updates.
+            self.database.changed.emit()
+            self.agentResourcesChanged.emit()
+            if external_changed:
+                self.externalPiChanged.emit()
+            if reasoning_route_changed:
+                self.reasoningDetectionChanged.emit()
+        finally:
+            self._side_chat.end_view_switch()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
 
@@ -1419,7 +1448,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return {key: copy.deepcopy(data[key]) for key in ('agent', 'ui', 'fontFamily', 'theme')} | {
             'server': {k: v for k, v in data['server'].items() if k != 'keys'}}
 
-    @Property("QVariantList", notify=changed)
+    @Property("QVariantList", notify=providersChanged)
     def modelPickerProviders(self):
         hide_internal = isinstance(self.adapter, UnconfiguredAdapter)
         return [{'id': p['id'], 'name': p['name'], 'api': p['api'],
@@ -1457,7 +1486,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model.update(normalize_video_input(model))
         return provider
 
-    @Property("QVariantList", notify=changed)
+    @Property("QVariantList", notify=providersChanged)
     def apiProviderSettings(self):
         return [self._public_provider_settings(copy.deepcopy(provider)) for provider in self.store.data["providers"]
                 if provider["api"] in ("openai", "anthropic")]
@@ -1538,32 +1567,39 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, str, str, str, str, result=str)
     def fetchProviderModels(self, provider_id, api, base_url, api_key, kind="chat"):
         from .provider_models import fetch_available_models
-        try:
-            existing = self.gateway.provider(provider_id) if provider_id else None
-            key = (api_key or "").strip() or (existing or {}).get("key", "")
-            if not key:
-                raise ValueError("请先填写或保存 API Key")
-            url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
-            if not url:
-                raise ValueError("请先填写 Base URL")
-            protocol = (api or "").strip() or (existing or {}).get("api", "openai")
-            if protocol not in ("openai", "anthropic"):
-                protocol = "openai"
-            temp_provider = {
-                "api": protocol,
-                "baseUrl": url,
-                "key": key,
-                "proxy": (existing or {}).get("proxy", {"mode": "system", "url": ""}),
-            }
+        token = "provider-models:" + uuid.uuid4().hex
+        existing = self.gateway.provider(provider_id) if provider_id else None
+        key = (api_key or "").strip() or (existing or {}).get("key", "")
+        if not key:
+            self.providerModelsFetched.emit(token, {"ok": False, "models": [], "error": "请先填写或保存 API Key"})
+            return token
+        url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
+        if not url:
+            self.providerModelsFetched.emit(token, {"ok": False, "models": [], "error": "请先填写 Base URL"})
+            return token
+        protocol = (api or "").strip() or (existing or {}).get("api", "openai")
+        if protocol not in ("openai", "anthropic"):
+            protocol = "openai"
+        temp_provider = {
+            "api": protocol,
+            "baseUrl": url,
+            "key": key,
+            "proxy": copy.deepcopy((existing or {}).get("proxy", {"mode": "system", "url": ""})),
+        }
+        headers = copy.deepcopy(self.store.data.get("requestHeaders"))
+        selected_kind = kind or "chat"
+
+        def work():
             models = fetch_available_models(
                 temp_provider,
-                kind=kind or "chat",
-                request_headers=self.store.data.get("requestHeaders"),
+                kind=selected_kind,
+                request_headers=headers,
                 timeout=12,
             )
-            return json.dumps({"ok": True, "models": models}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "models": [], "error": str(exc)}, ensure_ascii=False)
+            return {"ok": True, "models": models}
+
+        self._job(token, work)
+        return token
 
     @Property("QVariantList", notify=chatChanged)
     def messages(self):
@@ -2723,23 +2759,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=reasoningDetectionChanged)
     def reasoningLevelsAuto(self):
-        return self.reasoningSettings.get('reasoningLevelsAuto', True)
+        row = self._reasoning_discovery.current()
+        return True if row is None else row.get('reasoningLevelsAuto', 'reasoningLevels' not in row)
 
     @Property(bool, notify=reasoningDetectionChanged)
     def reasoningFormatAuto(self):
-        return self.reasoningSettings.get('reasoningFormatAuto', True)
+        row = self._reasoning_discovery.current()
+        return True if row is None else row.get('reasoningFormatAuto', True)
 
     @Property('QVariant', notify=reasoningDetectionChanged)
     def reasoningOffSupported(self):
-        if not self.reasoningFormatAuto:
+        row = self._reasoning_discovery.current()
+        if row is None or row.get('reasoningFormatAuto', True) is False:
             return None
-        return self.reasoningSettings.get('reasoningFormatDetection', {}).get('offSupported')
+        return row.get('reasoningFormatDetection', {}).get('offSupported')
 
     @Property(str, notify=reasoningDetectionChanged)
     def reasoningSwitchStatus(self):
-        if not self.reasoningFormatAuto:
+        row = self._reasoning_discovery.current()
+        if row is None:
+            return 'unknown'
+        if row.get('reasoningFormatAuto', True) is False:
             return 'manual'
-        return self.reasoningSettings.get('reasoningFormatDetection', {}).get('status', 'unknown')
+        return row.get('reasoningFormatDetection', {}).get('status', 'unknown')
 
     @Property('QVariantList', constant=True)
     def reasoningFormatOptions(self):
@@ -2765,12 +2807,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit(str(error))
             return False
 
+    @Slot(str, str, str, str, result=str)
+    def testModelReasoning(self, provider, alias, effort, fmt):
+        return self._reasoning_discovery.test_config(provider, alias, effort=effort or 'high', fmt=fmt or None)
+
+    @Slot()
+    def cancelModelReasoningTest(self):
+        self._reasoning_discovery.cancel_test()
+
     @Slot(str, str, result=bool)
     def redetectModelReasoning(self, provider, alias):
         row = self._reasoning_discovery.model(provider, alias)
         if row:
             self.gateway.compatibility.clear_provider(provider)
-        return self._reasoning_discovery.refresh(provider, only=row['upstream']) if row else False
+            return self._reasoning_discovery.refresh(provider, only=row['upstream'])
+        return False
 
     @Slot(result=bool)
     def redetectReasoning(self):
@@ -3994,7 +4045,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._activate(record)
         self._command_pi("warm", record=record)
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=providersChanged)
     def providerNames(self):
         """Provider display names by id, read without copying the configuration."""
         hide_internal = isinstance(self.adapter, UnconfiguredAdapter)
@@ -4178,7 +4229,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # the viewport debounce instead of a synchronous save on the UI thread.
         self._viewport_save.start()
 
-    def _validate_model_mappings(self, rows, previous_models, taken, *, plugin=False):
+    def _validate_model_mappings(self, rows, previous_models, taken, *, plugin=False, provider=None):
         """Share the mapping editor's alias rules with the provider editor."""
         if not isinstance(rows, list):
             raise ValueError("模型映射必须是数组")
@@ -4193,7 +4244,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if not upstream or not alias or alias in taken or any(c.isspace() for c in alias):
                 raise ValueError("模型 ID 不能为空；别名不能重复或包含空白")
             taken.add(alias)
-            settings = self._provider_plugins.modelSettings(row, previous) if plugin else normalize_model(row, previous or {})
+            settings = self._provider_plugins.modelSettings(row, previous) if plugin else normalize_model(row, previous or {}, provider=provider)
             models.append({"upstream": upstream, "alias": alias, **settings})
         return models
 
@@ -4217,16 +4268,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
-            models = self._validate_model_mappings(rows, (existing or {}).get("models", []), taken)
-            provider = {**(existing or {}), "id": provider_id, "name": name.strip(), "api": api, "baseUrl": base_url, "key": kept_key, "models": models,
-                        "proxy": (existing or {}).get('proxy', {'mode':'system', 'url':''})}
-            if existing and ReasoningDiscovery.connection(existing) != ReasoningDiscovery.connection(provider):
-                for model in models:
-                    if model['reasoningLevelsAuto']:
+            provider_ctx = {**(existing or {}), "id": provider_id, "name": name.strip(), "api": api, "baseUrl": base_url}
+            connection_changed = bool(existing and ReasoningDiscovery.connection(existing) != ReasoningDiscovery.connection(provider_ctx))
+            previous_models = (existing or {}).get("models", [])
+            if connection_changed:
+                previous_models = copy.deepcopy(previous_models)
+                for model in previous_models:
+                    if model.get('reasoningLevelsAuto', 'reasoningLevels' not in model):
                         model.pop('reasoningLevels', None)
                         model['reasoningDetection'] = {'state': 'unknown'}
-                    if model['reasoningFormatAuto']:
+                    if model.get('reasoningFormatAuto', True):
                         model.update(reasoningFormat='openai', reasoningFormatDetection={'state': 'unknown'})
+                for row in rows:
+                    if row.get('reasoningLevelsAuto', 'reasoningLevels' not in row):
+                        row.pop('reasoningLevels', None)
+                        row.pop('reasoningDetection', None)
+                    if row.get('reasoningFormatAuto', True):
+                        row.pop('reasoningFormat', None)
+                        row.pop('reasoningFormatDetection', None)
+            models = self._validate_model_mappings(rows, previous_models, taken, provider=provider_ctx)
+            provider = {**(existing or {}), "id": provider_id, "name": name.strip(), "api": api, "baseUrl": base_url, "key": kept_key, "models": models,
+                        "proxy": (existing or {}).get('proxy', {'mode':'system', 'url':''})}
             self.store.data["providers"] = [provider if p["id"] == provider_id else p for p in self.store.data["providers"]]
             if not existing:
                 self.store.data["providers"].append(provider)
@@ -4238,8 +4300,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.gateway.compatibility.clear_provider(provider_id)
             self._restart_pi()
             self.changed.emit()
+            if hasattr(self, "reasoningDetectionChanged"):
+                self.reasoningDetectionChanged.emit()
             self.toast.emit("供应商配置已保存")
-            QTimer.singleShot(0, lambda: self._reasoning_discovery.refresh(provider_id, force=False))
             return True
         except (ValueError, KeyError, TypeError) as exc:
             self.toast.emit(str(exc))
@@ -4252,7 +4315,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return self.toast.emit("请在账号页刷新插件模型 / Refresh plugin models on the account page")
         self.toast.emit("正在获取供应商模型信息 / Fetching provider model information")
         self.gateway.compatibility.clear_provider(provider_id)
-        self._reasoning_discovery.refresh(provider_id)
+        self._reasoning_discovery.refresh(provider_id, force=True)
 
     @Slot(str)
     def removeProvider(self, provider_id):
@@ -4305,7 +4368,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if p["api"] == "plugin":
                     self._provider_plugins._idle(p["id"])
                 models = self._validate_model_mappings([row for row in rows if row["provider"] == p["id"]],
-                    p["models"], seen, plugin=p["api"] == "plugin")
+                    p["models"], seen, plugin=p["api"] == "plugin", provider=p)
                 if not models and p["models"]:
                     raise ValueError("已有模型的供应商至少需要一个模型映射")
                 if p["api"] == "plugin" and {m["upstream"] for m in models} != {m["upstream"] for m in p["models"]}:
@@ -4319,10 +4382,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.gateway.compatibility.clear_provider(identifier)
             self._restart_pi()
             self.changed.emit()
+            if hasattr(self, "reasoningDetectionChanged"):
+                self.reasoningDetectionChanged.emit()
             self.toast.emit("模型映射已保存")
-            for provider in updated.values():
-                if not is_embedding_plugin(provider):
-                    self._reasoning_discovery.refresh(provider['id'], force=False)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
@@ -4670,6 +4732,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             request, self._pending_repair = self._pending_repair, None
             self._start_repair(request, result['value'] if result['ok'] else {})
             return
+        if name.startswith('provider-models:'):
+            payload = result['value'] if result['ok'] else {'ok': False, 'models': [], 'error': str(result.get('value', ''))}
+            self.providerModelsFetched.emit(name, payload)
+            return
         if name.startswith('common-catalog:'):
             return self._finish_catalog(name.split(':', 1)[1], result)
         if name.startswith('common-preview:'):
@@ -4692,6 +4758,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 else:
                     self._external_pi_status = {**self._external_pi_status, 'installed': False, 'healthy': False, 'error': str(result.get('value', '')), 'checking': False}
                 self.externalPiChanged.emit()
+                if (self._external_pi_status.get('installed') and self._view.external_pi
+                        and self._view.file and not self._view.process and not self._view.busy):
+                    self._pi_warmup.start()
             return
         if name.startswith('group-chat:'):
             # GroupChat delivers its own results without changing desktop settings.

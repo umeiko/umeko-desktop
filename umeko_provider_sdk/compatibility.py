@@ -41,8 +41,73 @@ def raise_api_error(payload):
         raise error
 
 
+_EFFORT_FIELDS = frozenset((
+    'reasoning_effort',
+    'output_config',
+    'output_config.effort',
+    'reasoning',
+    'reasoning.effort',
+    'chat_template_kwargs.reasoning_effort',
+))
+_UNSUPPORTED_PARAM_RE = re.compile(
+    r'extra_forbidden|extra inputs are not permitted|'
+    r'(?:unsupported|unknown|unrecognized|unexpected)\s+(?:request\s+)?(?:parameter|argument|field|param)|'
+    r'(?:parameter|argument|field)\s+[^\n]{0,60}(?:is\s+)?(?:unsupported|not supported|unknown|unrecognized)|'
+    r'does not support\s+[^\n]{0,60}(?:reasoning_effort|output_config|reasoning|effort)|'
+    r'(?:reasoning_effort|output_config(?:\.effort)?)\s+(?:is\s+)?(?:unsupported|not supported)',
+    re.I,
+)
+_ENUM_VALUE_RE = re.compile(
+    r'literal_error|\benum\b|expected(?:\s+one\s+of)?|must\s+be(?:\s+one\s+of)?|should\s+be|'
+    r'one\s+of|allowed(?:\s+values)?|permitted(?:\s+values)?|supported\s+values|valid\s+values|'
+    r'invalid\s+(?:value|effort|reasoning[_. -]*effort)',
+    re.I,
+)
+
+
+def _has_enum_hint(payload, text):
+    if isinstance(payload, (dict, list)):
+        stack = [payload]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                if any(isinstance(node.get(k), list) and node.get(k)
+                       for k in ('allowed', 'allowed_values', 'enum', 'permitted', 'expected')):
+                    return True
+                for child in node.values():
+                    if isinstance(child, (dict, list)):
+                        stack.append(child)
+            elif isinstance(node, list):
+                for item in node:
+                    if isinstance(item, (dict, list)):
+                        stack.append(item)
+    return bool(re.search(
+        r'literal_error|expected\s+(?:one\s+of|values?)|must\s+be(?:\s+one\s+of)?|'
+        r'should\s+be|allowed\s+values|permitted\s+values|supported\s+values|valid\s+values',
+        text, re.I))
+
+
+def _is_effort_value_rejection(name, explicit, payload, text):
+    """Distinguish an invalid effort enum value from an unsupported parameter name."""
+    if name not in _EFFORT_FIELDS:
+        return False
+    if name in ('output_config', 'reasoning') and explicit:
+        effort_scoped = any(val in ('output_config.effort', 'reasoning.effort') or 'effort' in val.lower()
+                            for val in explicit)
+        if not effort_scoped and not re.search(r'\beffort\b', text, re.I):
+            return False
+    if _has_enum_hint(payload, text):
+        return True
+    return bool(_ENUM_VALUE_RE.search(text) and not _UNSUPPORTED_PARAM_RE.search(text))
+
+
 def rejected_parameters(status, raw, automatic):
-    """Select named automatic fields from parameter-specific client errors."""
+    """Select named automatic fields from parameter-specific client errors.
+
+    Effort-value enum rejections are excluded so ParameterMemory never blacklists
+    reasoning_effort / output_config / reasoning for 7 days when only the chosen
+    effort value was out of range.
+    """
     if not 400 <= status < 500 or status in (401, 403, 408, 425, 429):
         return set()
     payload = _payload(raw)
@@ -66,9 +131,10 @@ def rejected_parameters(status, raw, automatic):
         r'not permitted|not allowed|does not support', text, re.I))
     if not clear:
         return set()
-    return {name for name in automatic if name in explicit or any(
+    matched = {name for name in automatic if name in explicit or any(
         value.startswith(name + '.') or name.startswith(value + '.') for value in explicit
     ) or (not explicit and re.search(r'(?<![\w])' + re.escape(name) + r'(?![\w])', text))}
+    return {name for name in matched if not _is_effort_value_rejection(name, explicit, payload, text)}
 
 
 def _adapt(body, name):

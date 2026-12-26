@@ -233,17 +233,15 @@ class KernelUpdateTests(unittest.TestCase):
                 controller.saveMappings(json.dumps(rows))
                 self.assertEqual(controller.gateway.provider(provider["id"])["models"][0]["contextWindow"], 524288)
                 self.assertEqual(controller.gateway.provider(provider["id"])["models"][1]["contextWindow"], 200000)
-                # Drive the real discovery completion with a controlled catalog task.
-                # Keep worker/network scheduling outside this persistence test.
-                import queue
+                # Drive the real catalog completion deterministically without network I/O.
                 manager = controller._reasoning_discovery
-                with patch.object(manager, 'tasks', queue.Queue()):
-                    self.assertTrue(manager.refresh(provider['id']))
-                    kind, snapshot, upstream, alias, token = manager.tasks.get_nowait()
-                    self.assertEqual(kind, 'catalog')
-                    manager._finished((kind, snapshot, upstream, token,
-                                       {'windows': {'k3': 300000, 'k3-256': 400000}}))
-                    self.assertTrue(manager.tasks.empty())
+                snapshot = json.loads(json.dumps(provider))
+                manager.sequence += 1
+                token = manager.sequence
+                manager.jobs[('catalog', provider['id'], '')] = (token, {'k3', 'k3-256'})
+                manager._catalog_finished((snapshot, token,
+                                           {'ok': True, 'windows': {'k3': 300000, 'k3-256': 400000}}))
+                self.assertFalse(manager.jobs)
                 discovered = controller.gateway.provider(provider['id'])['models']
                 self.assertEqual([model['providerContextWindow'] for model in discovered], [300000, 400000])
                 self.assertEqual([model['contextWindow'] for model in discovered], [524288, 200000])

@@ -39,10 +39,16 @@ from .multimodal_settings import (
     MULTIMODAL_APIS, is_embedding_plugin, is_gemini_chat_provider, is_generation_plugin,
     is_openai_chat_provider, provider_models,
 )
-from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
+from .reasoning_catalog import is_official_openai_host
+from .reasoning_detection import (
+    DEFAULT_TEST_MAX_TOKENS,
+    TEST_PROMPT,
+    allowed_levels,
+    is_effort_rejection,
+    test_reasoning_config,
+)
 from .reasoning_observation import observe_reasoning
-from .reasoning_activity import ReasoningActivity
-from .thinking_formats import format_parameters, valid_format
+from .thinking_formats import format_parameters, gemini_thinking_config, valid_format
 from umeko_provider_sdk.network import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     RequestCancellation,
@@ -65,14 +71,36 @@ from .project_info import VERSION
 
 def _gemini_thinking_config(model, effort):
     """Match Google's OpenAI effort mapping when requesting thought summaries."""
-    if effort not in ('minimal', 'low', 'medium', 'high', 'xhigh'):
+    if effort not in ('minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
         return None
-    if model.startswith('gemini-2.5-'):
-        budget = {'minimal': 1024, 'low': 1024, 'medium': 8192, 'high': 24576}.get(effort)
-        return {'thinking_budget': budget, 'include_thoughts': True} if budget else None
-    if re.match(r'^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))', model):
-        return {'thinking_level': effort, 'include_thoughts': True}
+    bare = str(model or '').strip().rsplit('/', 1)[-1].lower()
+    if bare.startswith('gemini-2.5-') or re.match(r'^gemini-(?:[34](?:[.-]|$)|helium(?:[.-]|$))', bare):
+        return gemini_thinking_config(bare, effort)
     return None
+
+
+def _event_has_reasoning(event):
+    if not isinstance(event, dict):
+        return False
+    usage = event.get('usage') or {}
+    details = usage.get('completion_tokens_details') or {}
+    count = details.get('reasoning_tokens')
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        return True
+    for choice in event.get('choices') or ():
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get('delta') or choice.get('message') or {}
+        if not isinstance(delta, dict):
+            continue
+        for key in ('reasoning_content', 'reasoning', 'reasoning_text'):
+            val = delta.get(key)
+            if isinstance(val, str) and val.strip():
+                return True
+        content = delta.get('content')
+        if isinstance(content, str) and '<think>' in content.lower():
+            return True
+    return False
 
 
 def validate_base_url(url: str) -> str:
@@ -220,13 +248,13 @@ def _member_unavailable(error, records):
 
 
 class Gateway:
-    def __init__(self, store, adapter, plugins=None, reasoning_rejected=None):
+    def __init__(self, store, adapter, plugins=None, reasoning_rejected=None, reasoning_observed=None):
         self.store, self.adapter, self.plugins = store, adapter, plugins
         self.reasoning_rejected = reasoning_rejected
+        self.reasoning_observed = reasoning_observed
         self._group_lock = threading.Lock()
         self._group_cooldown = {}
         self._group_next = {False: 0, True: 0}
-        self.reasoning_activity = ReasoningActivity()
         self.diagnostics = RequestDiagnostics(store.directory)
         self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
@@ -454,36 +482,51 @@ class Gateway:
         detail = f"（最后一次失败：{last_summary}）" if last_summary else ""
         raise RequestFailure("模型组中的可用模型均请求失败" + detail + last_report, retryable=any_retryable)
 
-    def detect_reasoning(self, alias, provider_id=None, advertised_levels=None):
-        """Use the normal mapper/transport, with ephemeral probe observations only."""
+    def test_reasoning(self, alias, provider_id=None, *, effort="high", format=None,
+                       test_off=True, timeout=15.0, max_tokens=DEFAULT_TEST_MAX_TOKENS, cancelled=None):
+        """Strictly manual, cancellable 1-2 call diagnostic test. Never persists."""
         provider, _ = self.resolve(alias, provider_id)
         configured = next(model for model in provider["models"] if model["alias"] == alias)
+        fmt = format or configured.get("reasoningFormat") or (
+            "anthropic" if provider["api"] == "anthropic"
+            else "responses" if provider.get("wireApi") == "responses" else "openai")
 
-        def request(effort, format, max_tokens):
+        def request(level, style, cap):
             records = []
             try:
-                with self.reasoning_activity.probe({(provider['id'], configured['upstream'])}), network_scope(provider.get("proxy"), records):
-                    return observe_reasoning(self._events(
-                        alias, [{"role": "user", "content": PROBE_QUESTION}],
-                        max_tokens=max_tokens, provider_id=provider["id"],
-                        parameters={"_umeko_reasoning_effort": effort,
-                                    "_umeko_reasoning_format": format}), probe_answer_correct)
+                if cancelled is not None:
+                    with request_scope(cancelled), network_scope(provider.get("proxy"), records):
+                        obs = observe_reasoning(self._events(
+                            alias, [{"role": "user", "content": TEST_PROMPT}],
+                            max_tokens=cap, provider_id=provider["id"],
+                            parameters={"_umeko_reasoning_effort": level,
+                                        "_umeko_reasoning_format": style},
+                            first_packet_timeout=timeout), lambda _ans: True)
+                else:
+                    with network_scope(provider.get("proxy"), records):
+                        obs = observe_reasoning(self._events(
+                            alias, [{"role": "user", "content": TEST_PROMPT}],
+                            max_tokens=cap, provider_id=provider["id"],
+                            parameters={"_umeko_reasoning_effort": level,
+                                        "_umeko_reasoning_format": style},
+                            first_packet_timeout=timeout), lambda _ans: True)
+                status = (records[-1].get("response") or {}).get("status") if records else 200
+                obs["status"] = status or 200
+                return obs
+            except RequestCancelled:
+                raise
             except Exception as error:
                 response = records[-1].get("response", {}) if records else {}
                 failure = ValueError(safe_text(response.get("body") or str(error), [provider.get("key", "")]))
                 failure.status_code = response.get("status")
                 raise failure from None
 
-        protocol = "anthropic" if provider["api"] == "anthropic" else (
-            "responses" if provider.get("wireApi") == "responses" else "openai")
-        return detect_model(request, advertised_levels=advertised_levels,
-                            manual_levels=None if configured.get("reasoningLevelsAuto", "reasoningLevels" not in configured)
-                            else reasoning_levels(configured),
-                            manual_format=None if configured.get("reasoningFormatAuto", True)
-                            else configured.get("reasoningFormat", "openai"), protocol=protocol)
-
-    def detect_reasoning_levels(self, alias, provider_id=None):
-        return self.detect_reasoning(alias, provider_id)["levels"]
+        if cancelled is not None and cancelled.is_set():
+            return {
+                "ok": False, "cancelled": True, "status": 0, "format": fmt, "effort": effort,
+                "requestCount": 0, "on": None, "off": None, "allowedLevels": None, "summary": "已取消测试",
+            }
+        return test_reasoning_config(request, effort=effort, format=fmt, test_off=test_off, max_tokens=max_tokens)
 
     def supports_vision(self, alias, provider_id=None):
         return any(m["alias"] == alias and normalize_vision(m)["vision"]
@@ -531,9 +574,17 @@ class Gateway:
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
+        watch_reasoning = False
+        if callable(self.reasoning_observed):
+            configured = next((item for item in p.get('models', ()) if item.get('upstream') == model), None)
+            if (configured is not None
+                    and configured.get('reasoningLevelsAuto', 'reasoningLevels' not in configured) is True
+                    and configured.get('reasoningDetection', {}).get('state', 'unknown') == 'unknown'):
+                watch_reasoning = True
         try:
-            with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
+            with network_scope(p.get('proxy'), records):
                 def open_events(projected):
+                    nonlocal watch_reasoning
                     extra = {}
                     if group:
                         extra["group"] = True
@@ -545,6 +596,12 @@ class Gateway:
                             check_cancelled(cancelled)
                             if event.get('error'):
                                 raise ValueError(json.dumps(event, ensure_ascii=False))
+                            if watch_reasoning and _event_has_reasoning(event):
+                                watch_reasoning = False
+                                try:
+                                    self.reasoning_observed(p['id'], model, {'observedThinking': True})
+                                except RuntimeError:
+                                    pass
                             yield event
                     finally:
                         transport.close()
@@ -624,15 +681,11 @@ class Gateway:
             configured = next(m for m in p["models"] if m["alias"] == alias)
             format = format_override or configured.get("reasoningFormat") or (
                 "anthropic" if p["api"] == "anthropic" else "responses" if p.get("wireApi") == "responses" else "openai")
-            detection = configured.get("reasoningFormatDetection", {})
-            if (not probe_override and private_intent and intent == "off"
-                    and configured.get("reasoningFormatAuto", True) is not False
-                    and isinstance(detection, dict) and detection.get("state") == "known"
-                    and detection.get("offVerified") is True and valid_format(detection.get("offFormat"))):
-                format = detection["offFormat"]
             for key in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"):
                 parameters.pop(key, None)
-            parameters.update(format_parameters(format, intent))
+            if format == "gemini":
+                parameters.pop("extra_body", None)
+            parameters.update(format_parameters(format, intent, model=model))
         if not probe_override:
             automatic.update(set(parameters) - set(user_parameters))
             parameters.update(user_parameters)
@@ -660,6 +713,9 @@ class Gateway:
             parameters = dict(parameters)
             if "reasoning_effort" in parameters:
                 parameters["output_config"] = {"effort": parameters.pop("reasoning_effort")}
+                if not probe_override and "reasoning_effort" in automatic and "output_config" not in user_parameters:
+                    automatic.discard("reasoning_effort")
+                    automatic.add("output_config")
             if "stop" in parameters:
                 stop = parameters.pop("stop")
                 parameters["stop_sequences"] = [stop] if isinstance(stop, str) else stop
@@ -673,6 +729,11 @@ class Gateway:
                 parameters.setdefault("tool_choice", {"type": "auto"})["disable_parallel_tool_use"] = not parallel
             body = {**parameters, "model": model, "max_tokens": max_tokens, "stream": parameters.get('stream', True),
                     "messages": [self.to_anthropic_message(m) for m in messages if m["role"] != "system"]}
+            thinking_cfg = body.get("thinking")
+            if isinstance(thinking_cfg, dict) and thinking_cfg.get("type") == "enabled":
+                budget = thinking_cfg.get("budget_tokens")
+                if isinstance(budget, int) and not isinstance(budget, bool) and body["max_tokens"] <= budget:
+                    body["max_tokens"] = budget + (4096 if default_tokens else 1024)
             system = "\n".join(str(m.get("content", "")) for m in messages if m["role"] == "system")
             if system:
                 body["system"] = system
@@ -680,7 +741,8 @@ class Gateway:
                 body["tools"] = [{"name": t["name"], "description": t.get("description", ""), "input_schema": t["parameters"]} for t in tools]
         elif p.get('wireApi') == 'responses':
             url = base + '/responses'
-            body = {**responses_request(messages, tools, max_tokens, parameters), 'model': model}
+            body = {**responses_request(messages, tools, max_tokens, parameters,
+                                        official_openai=is_official_openai_host(base)), 'model': model}
             if "reasoning" in parameters:
                 body["reasoning"] = parameters["reasoning"]
         else:
@@ -693,6 +755,9 @@ class Gateway:
                 if config:
                     del body['reasoning_effort']
                     body['extra_body'] = {'google': {'thinking_config': config}}
+                    if 'reasoning_effort' in automatic and 'extra_body' not in user_parameters:
+                        automatic.discard('reasoning_effort')
+                        automatic.add('extra_body')
             if 'max_completion_tokens' not in body:
                 body.setdefault('max_tokens', max_tokens)
             if tools:
@@ -715,7 +780,8 @@ class Gateway:
         if title:
             idle_timeout = min(first_packet_timeout, idle_timeout)
         if probe_override:
-            header_timeout = min(90.0, idle_timeout)
+            header_timeout = min(float(first_packet_timeout) if first_packet_timeout is not None else 15.0, idle_timeout)
+            idle_timeout = header_timeout
         elif first_packet_timeout is not None:
             header_timeout = min(float(first_packet_timeout), idle_timeout)
         else:
@@ -1083,7 +1149,8 @@ class LocalServer:
                         allowed = {'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
                                    'temperature', 'top_p', 'top_k', 'seed', 'n', 'user', 'dimensions', 'max_tokens',
                                    'max_completion_tokens', 'stream', 'reasoning_effort', 'thinking', 'reasoning',
-                                   'enable_thinking', 'enable_reasoning', 'chat_template_kwargs'}
+                                   'enable_thinking', 'enable_reasoning', 'chat_template_kwargs',
+                                   'output_config', 'extra_body'}
                         if not isinstance(automatic, list) or any(not isinstance(key, str) or key not in allowed for key in automatic):
                             raise ValueError('Invalid automatic parameter metadata')
                         parameters['_umeko_auto_parameters'] = automatic

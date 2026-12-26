@@ -301,9 +301,9 @@ ApplicationWindow {
         c._publish_stream()
         self.assertEqual(refreshed.count(), 0)
         c.chatChanged.emit()
-        self.assertGreater(refreshed.count(), 0)
+        self.assertEqual(refreshed.count(), 0)
 
-    def test_model_switch_between_existing_projects_refreshes_global_settings(self):
+    def test_model_switch_between_existing_projects_uses_targeted_signals_without_global_changed(self):
         c = self.controller
         first = self.session('model-first', 'project-alpha')
         second = self.session('model-second', 'project-beta', provider='fixture-two', model='fixture-beta')
@@ -311,9 +311,93 @@ ApplicationWindow {
         c._ensure_project(second.workspace)
         c.openSession(first.id)
         changed = QSignalSpy(c.changed)
+        providers_changed = QSignalSpy(c.providersChanged)
+        model_changed = QSignalSpy(c.modelSelectionChanged)
+        reasoning_det = QSignalSpy(c.reasoningDetectionChanged)
         c.openSession(second.id)
-        self.assertEqual(changed.count(), 1)
+        self.assertEqual(changed.count(), 0)
+        self.assertEqual(providers_changed.count(), 0)
+        self.assertEqual(model_changed.count(), 1)
+        self.assertEqual(reasoning_det.count(), 1)
         self.assertEqual(c.config['selectedModel'], 'fixture-beta')
+        self.assert_display(second, 'auto')
+
+    def _close_popup(self):
+        from PySide6.QtTest import QTest
+        popup = self.find('modelPopup')
+        QMetaObject.invokeMethod(popup, 'close', Qt.DirectConnection)
+        for _ in range(100):
+            QTest.qWait(20)
+            if not popup.property('visible'):
+                break
+        self.assertFalse(popup.property('visible'))
+        return popup
+
+    def test_closed_model_popup_does_zero_model_reasoning_evaluations_on_session_switch(self):
+        c = self.controller
+        popup = self._close_popup()
+        first = self.session('closed-first', 'project-alpha', effort='low')
+        second = self.session('closed-second', 'project-beta', provider='fixture-two', model='fixture-beta', effort='high')
+        c._ensure_project(first.workspace)
+        c._ensure_project(second.workspace)
+        c.openSession(first.id)
+        self.application.processEvents()
+        with patch.object(c._reasoning_discovery, 'settings', wraps=c._reasoning_discovery.settings) as settings_spy, \
+                patch.object(c, '_public_provider_settings', wraps=c._public_provider_settings) as pub_spy:
+            c.openSession(second.id)
+            self.application.processEvents()
+            c.openSession(first.id)
+            self.application.processEvents()
+        self.assertEqual(settings_spy.call_count, 0)
+        self.assertEqual(pub_spy.call_count, 0)
+        # Opening the popup immediately populates the list and slider bindings.
+        QMetaObject.invokeMethod(popup, 'open', Qt.DirectConnection)
+        self.application.processEvents()
+        self.assert_display(first, 'auto')
+
+    def test_cross_model_switch_35_models_under_50ms(self):
+        import time
+        c = self.controller
+        self._close_popup()
+        c.store.data['providers'] = [
+            {
+                'id': f'p-{p}',
+                'name': f'Provider {p}',
+                'api': 'openai',
+                'baseUrl': 'https://api.openai.com/v1',
+                'key': '',
+                'models': [
+                    {'alias': f'gpt-6.3-astra-{p}-{m}', 'upstream': 'gpt-6.3-astra'}
+                    for m in range(7)
+                ],
+            }
+            for p in range(5)
+        ]
+        c.providersChanged.emit()
+        first = self.session('bench-a', 'project-alpha', provider='p-0', model='gpt-6.3-astra-0-0', effort='low')
+        second = self.session('bench-b', 'project-beta', provider='p-4', model='gpt-6.3-astra-4-6', effort='high')
+        c._ensure_project(first.workspace)
+        c._ensure_project(second.workspace)
+        c.openSession(first.id)
+        c.openSession(second.id)
+        c.openSession(first.id)
+        self.application.processEvents()
+
+        changed = QSignalSpy(c.changed)
+        providers_changed = QSignalSpy(c.providersChanged)
+        reasoning_det = QSignalSpy(c.reasoningDetectionChanged)
+        times_ms = []
+        for idx in range(10):
+            target = second.id if idx % 2 == 0 else first.id
+            t0 = time.perf_counter()
+            c.openSession(target)
+            self.application.processEvents()
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+        self.assertEqual(changed.count(), 0)
+        self.assertEqual(providers_changed.count(), 0)
+        self.assertEqual(reasoning_det.count(), 10)
+        median_ms = sorted(times_ms)[len(times_ms) // 2]
+        self.assertLess(median_ms, 50.0, f'35-model cross-model switch median too slow: {times_ms}')
 
     def test_tool_approval_switch_between_existing_projects_refreshes_global_settings(self):
         c = self.controller

@@ -136,5 +136,5 @@ def normalize_capabilities(model: dict, previous: dict | None = None) -> dict:
             **({'applyPatch': True} if apply_patch else {}), **({'hidden': True} if hidden else {})}
 
 
-def normalize_model(model: dict, previous: dict | None = None) -> dict:
-    return {**normalize_capabilities(model, previous), **normalize_reasoning(model, previous)}
+def normalize_model(model: dict, previous: dict | None = None, *, provider: dict | None = None) -> dict:
+    return {**normalize_capabilities(model, previous), **normalize_reasoning(model, previous, provider=provider)}

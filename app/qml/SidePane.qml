@@ -14,6 +14,7 @@ Rectangle {
     readonly property var attachments: side.attachments || []
     signal closed()
     signal configureProvider()
+    signal configureReasoning(string provider, string alias)
     signal configureVoiceInput()
     function focusInput() { composer.focusInput(true) }
     function acceptChatFiles(urls) {
@@ -115,6 +116,7 @@ Rectangle {
         sideChat: backend.sideChat
         heightLimit: root.height - 72
         onConfigure: root.configureProvider()
+        onConfigureReasoning: (providerId, alias) => root.configureReasoning(providerId, alias)
         onDismissed: if (!desiredOpen && root.visible) Qt.callLater(root.focusInput)
     }
     ChatFileDrop {
