@@ -67,6 +67,7 @@ from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
+from .background_job_preview import resolve_job_preview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
 from .request_headers import key_issue
@@ -657,6 +658,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
+        self._background_file_preview = DocumentPreview(self)
+        self._background_file_preview.setMode("markdown", "source")
         self._subagents = Subagents(self)
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
@@ -971,6 +974,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
+
+    @Property(QObject, constant=True)
+    def backgroundFilePreview(self):
+        return self._background_file_preview
 
     @Property(QObject, constant=True)
     def subagents(self):
@@ -3026,12 +3033,32 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not (record.ready and record.process and record.background_jobs_session
                 and any(job['id'] == job_id for job in record.background_jobs)):
             return False
+        job = next(job for job in record.background_jobs if job["id"] == job_id)
+        self._background_job_preview_cwd = job.get("cwd", "")
         self._background_job_output = (record, record.process, record.background_jobs_session, job_id)
         return True
+
+    @Slot(str, result=str)
+    def previewBackgroundJobFile(self, raw):
+        selection = self._background_job_output
+        if not selection:
+            return "此任务详情已关闭"
+        record, process, _, _ = selection
+        if record is not self._view or process is not record.process:
+            return "此任务详情已关闭"
+        if self._remote_project_for_workspace(record.workspace):
+            return "暂不支持预览远程任务文件"
+        try:
+            path, kind = resolve_job_preview(raw, self._background_job_preview_cwd, record.workspace)
+        except ValueError as error:
+            return str(error)
+        self._background_file_preview.load(path, kind)
+        return ""
 
     @Slot()
     def closeBackgroundJobOutput(self):
         self._background_job_output = None
+        self._background_job_preview_cwd = ""
 
     @Slot("QVariantMap", result=bool)
     def pollBackgroundJobOutput(self, offsets):
