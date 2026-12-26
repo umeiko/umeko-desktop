@@ -226,7 +226,7 @@ Popup {
         if (offKey) {
             if (offKey === "关闭档失败") {
                 const offStatus = Number(result.offStatus || 0)
-                text += I18n.t("；关闭档 ") + (offStatus > 0 ? ("HTTP " + offStatus) : I18n.t("失败"))
+                text += offStatus > 0 ? (I18n.t("；关闭档 ") + "HTTP " + offStatus) : (I18n.t("；") + I18n.t("关闭档失败"))
             } else {
                 text += I18n.t("；") + I18n.t(offKey)
             }

@@ -3800,7 +3800,7 @@ var strings = {
   "请求成功，但未检测到思考内容": "Request succeeded, but no thinking content detected",
   "关闭档仍输出思考": "Off still emitted thinking",
   "关闭档已无思考": "Off suppressed thinking",
+  "关闭档失败": "Off failed",
   "；关闭档 ": "; Off ",
-  "；": "; ",
-  "失败": "failed"
+  "；": "; "
 }
