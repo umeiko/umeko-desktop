@@ -1207,7 +1207,6 @@ Item {
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
                     readonly property bool backgroundJobNotice: modelData.customType === "umeko-background-job-result"
-                    property bool backgroundJobExpanded: false
                     readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || interruptionNotice
                         || gatewayContinuationNotice || networkRetryNotice || backgroundJobNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
@@ -1225,7 +1224,7 @@ Item {
                         conversation.beginBrowsing();
                         pane.expandedMemory = memoryDetails.active ? "" : memoryKey;
                     }
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || memoryDetails.active
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || memoryDetails.active
                         || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
                         || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
@@ -1267,7 +1266,7 @@ Item {
                                 duration: 180
                             }
                         }
-                        visible: !modelData._loading && !messageRow.statusNotice
+                        visible: !modelData._loading && (!messageRow.statusNotice || messageRow.backgroundJobNotice)
                         readonly property bool userMessage: modelData.role === "user"
                         readonly property real userBodyWidth: userBody.item ? userBody.item.implicitWidth : 0
                         width: userMessage ? (modelData?.text?.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
@@ -1284,6 +1283,7 @@ Item {
                             ActivityHistory {
                                 id: activityHistory
                                 width: parent.width
+                                activityModel: pane.messageModel
                                 activity: modelData.activity || []
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
@@ -1584,36 +1584,6 @@ Item {
                                     }
                                 }
                             }
-                        }
-                    }
-                    Loader {
-                        active: !modelData._loading && messageRow.backgroundJobNotice
-                        visible: active
-                        x: 33
-                        width: parent.width - x
-                        sourceComponent: ToolHistory {
-                            objectName: "backgroundJobReceipt"
-                            flat: true
-                            selectionController: chatSelection
-                            messageIndex: messageRow.index
-                            tools: (modelData.backgroundJobs || []).map(job => {
-                                const output = job.output || {}
-                                const label = job.status === "completed" ? "后台任务已完成"
-                                    : job.status === "killed" ? "后台任务已停止" : "后台任务执行失败"
-                                const parts = []
-                                if (output.stdout) parts.push("stdout\n" + output.stdout)
-                                if (output.stderr) parts.push("stderr\n" + output.stderr)
-                                if (output.hasMore) parts.push(I18n.t("输出过长，完整输出见日志文件。"))
-                                return {
-                                    id: "background-result-" + job.id, name: "background_job_end", label: I18n.t(label),
-                                    state: job.status === "completed" ? "done" : job.status === "killed" ? "stopped" : "error",
-                                    arguments: {command: job.command, cwd: job.cwd, exitCode: job.exitCode,
-                                        signal: job.signal, reason: job.reason, error: job.error,
-                                        stdoutPath: output.stdoutPath, stderrPath: output.stderrPath},
-                                    result: parts.join("\n\n")
-                                }
-                            })
-                            onFoldChanged: messageRow.backgroundJobExpanded = Object.values(expansionState.details).some(Boolean)
                         }
                     }
                     Loader {

@@ -190,6 +190,90 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     wait_for(lambda: lookup("activityProcessSummary") is None, "replaced the mixed activity with tools only")
     assert find("toolHistorySummary").property("text") == "执行了 3 项操作 · 读取 检查入口.md、运行命令"
 
+    # Receipts arriving between calls should not restart the assistant or count
+    # as extra calls. The original command/output is still available on demand.
+    messages = [
+        {"role": "user", "text": "检查网页截图，整理测试结果。"},
+        {"role": "assistant", "thinking": "检查截图尺寸和页面布局。", "tools": [
+            {"id": "capture", "name": "bash", "state": "done", "arguments": {"command": "node capture.js"}}]},
+        {"role": "notice", "customType": "umeko-background-job-result", "backgroundJobs": [
+            {"id": "old", "status": "killed", "command": "node capture.js --preview"},
+            {"id": "shot", "status": "completed", "command": "node capture.js --width 1440",
+             "output": {"stdout": "Captured 1440x900", "stderr": "Retry 1"}}]},
+        {"role": "assistant", "thinking": "核对移动端样式。", "tools": [
+            {"id": "verify", "name": "bash", "state": "done", "arguments": {"command": "node verify.js"}}]},
+    ]
+    backend._view.messages = messages
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "调用工具 2 次 · 后台任务（2）" in preview_text(), "receipt count")
+    assert backend.messageModel.rowCount() == 2 and not displayed("backgroundJobReceipt")
+    click(find("toggleActivityProcess_1_0"), 15, 10)
+    click(find("toggleToolDetail_background-result-shot"), 80, 10)
+    detail = "toolDetail_background-result-shot"
+    wait_for(lambda: displayed(detail), "receipt detail")
+    assert all(text in find(detail).property("text") for text in ("--width 1440", "Captured 1440x900", "Retry 1"))
+    messages.extend([
+        {"role": "notice", "customType": "umeko-background-job-result", "backgroundJobs": [
+            {"id": "mobile", "status": "failed", "command": "node verify.js --mobile", "exitCode": 1}]},
+        {"role": "assistant", "text": "桌面端截图已生成。移动端验证失败，需要检查导航栏。", "stopReason": "stop"},
+    ])
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "调用工具 2 次 · 后台任务（3） · 1 项失败" in preview_text(), "live failure receipt")
+    assert backend.messageModel.rowCount() == 2 and displayed(detail)
+    assert displayed("toggleToolDetail_background-result-mobile")
+    # Appending the final answer moves the fold header while following the
+    # tail. Render the updated layout before mapping the next pointer click.
+    expanded = window.grabWindow()
+    if preview:
+        expanded.save(preview + "-jobs-expanded.png")
+    click(find("toggleActivityProcess_1_0"), 15, 10)
+    wait_for(lambda: lookup(detail) is None, "receipt unloaded on collapse")
+    collapsed = window.grabWindow()
+    if preview:
+        collapsed.save(preview + "-jobs-collapsed.png")
+    click(find("toggleActivityProcess_1_0"), 15, 10)
+    wait_for(lambda: displayed(detail), "retained receipt expansion")
+    click(find("toggleActivityProcess_1_0"), 15, 10)
+    wait_for(lambda: lookup(detail) is None, "close receipt before changing tasks")
+
+    # Cross both the old 24k hidden-output and 16-step boundaries without
+    # making extra process headers. Start with commands only, then add vision.
+    messages = [{"role": "user", "text": "检查网页截图。"}]
+    for i in range(10):
+        messages.append({"role": "assistant", "thinking": "核对命令结果。" * 100, "tools": [
+            {"id": f"cmd-{i}", "name": "bash", "state": "done", "arguments": {"command": "ls"},
+             "result": "command output " * 300}]})
+    backend._view.messages = messages
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "调用工具 10 次" in preview_text(), "long run of commands")
+    assert backend.messageModel.rowCount() == 2
+    messages.append({"role": "assistant", "thinking": "检查图片。", "tools": [
+        {"id": "inspect", "name": "analyze_image", "state": "done", "arguments": {"model": "Vision"},
+         "result": "IMAGE_DETAIL " * 400}]})
+    messages.append({"role": "assistant", "text": "核对完成。", "stopReason": "stop"})
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "调用工具 11 次" in preview_text(), "appended vision output")
+    assert sum(item.objectName() == "activityProcessSummary" for item in descendants(window.contentItem())) == 1
+    assert backend.messageModel.rowCount() == 2
+    window.grabWindow()
+    click(find("toggleActivityProcess_1_0"), 15, 10)
+    wait_for(lambda: displayed("toggleTools_1_210000"), "last tool is still accessible")
+    window.grabWindow()
+    click(find("toggleTools_1_210000"), 12, 10)
+    wait_for(lambda: displayed("toggleToolDetail_inspect"), "vision detail toggle")
+    window.grabWindow()
+    click(find("toggleToolDetail_inspect"), 80, 10)
+    wait_for(lambda: displayed("toolDetail_inspect"), "vision result")
+    assert "IMAGE_DETAIL" in find("toolDetail_inspect").property("text")
+    messages[-2]["tools"][0]["result"] = "Updated vision result"
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "Updated vision result" in find("toolDetail_inspect").property("text"), "deferred detail refresh")
+
     assert not warnings, "\n".join(warnings)
     backend.close()
     import shiboken6

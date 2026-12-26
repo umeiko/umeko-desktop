@@ -1808,6 +1808,7 @@ var strings = {
   "运行中": "Running",
   "后台任务": "Background tasks",
   "后台任务（%1）": "Background tasks (%1)",
+  "%1 项失败": "%1 failed",
   "任务详情": "Details",
   "后台任务详情": "Background task details",
   "退出码 %1": "Exit code %1",

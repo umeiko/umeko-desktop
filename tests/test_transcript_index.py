@@ -200,6 +200,59 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(row['activity'][-1]['error'], True)
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_hidden_outputs_stay_together_on_append_and_reload(self):
+        entries = [self.message('u', None, 'user', 'inspect')]
+        for i in range(144):
+            call = f'call{i}'
+            name = 'analyze_image' if i % 4 == 3 else 'bash'
+            entries.append(self.message(f'a{i}', entries[-1]['id'], 'assistant', [
+                {'type':'thinking', 'thinking':f'Step {i} ' + 'x' * 4000},
+                {'type':'toolCall', 'id':call, 'name':name, 'arguments':{}}], stopReason='toolUse'))
+            entries.append(self.message(f'r{i}', f'a{i}', 'toolResult', [
+                {'type':'text', 'text':f'Output {i} ' + 'y' * 2200}], toolCallId=call))
+        self.write(entries[:15])
+        self.assertEqual(self.repo.open(self.file).count, 2)
+        entries.append(self.message('f', 'r143', 'assistant', 'Verified', stopReason='stop'))
+        with self.file.open('a', encoding='utf-8') as stream:
+            for entry in entries[15:]:
+                stream.write(json.dumps(entry) + '\n')
+        before = self.file.read_bytes()
+        for repo in (self.repo, TranscriptRepository(self.path/'cache'), TranscriptRepository(self.path/'fresh')):
+            snap = repo.open(self.file)
+            self.assertEqual(snap.count, 2)
+            reply = snap.row(1)
+            self.assertEqual(len(reply['tools']), 144)
+            self.assertEqual(reply['tools'][-1]['name'], 'analyze_image')
+            self.assertTrue(reply['tools'][-1]['result'].startswith('Output 143 '))
+            self.assertEqual(snap.copy_text(1), 'Verified')
+            self.assertEqual(fork_entry_id(reply), 'f')
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_background_results_keep_the_assistant_chain_on_append_and_reload(self):
+        entries = [self.message('u', None, 'user', 'check'),
+                   self.message('a', 'u', 'assistant', [
+                       {'type':'thinking', 'thinking':'compare'},
+                       {'type':'toolCall', 'id':'call', 'name':'bash', 'arguments':{'command':'echo one'}}],
+                       stopReason='toolUse')]
+        self.write(entries)
+        self.repo.open(self.file)
+        with self.file.open('a', encoding='utf-8') as stream:
+            for i, state in enumerate(('killed', 'completed', 'failed')):
+                job = {'id':str(i), 'command':'echo one', 'status':state, 'output':{'stdout':'out'}}
+                entry = dict(type='custom_message', customType='umeko-background-job-result', id=str(i),
+                             parentId=str(i-1) if i else 'a', details={'version':1, 'jobs':[job]})
+                stream.write(json.dumps(entry) + '\n')
+            stream.write(json.dumps(self.message('f', '2', 'assistant', 'All done', stopReason='stop')) + '\n')
+        before = self.file.read_bytes()
+        for snapshot in (self.repo.open(self.file), self.repo.open(self.file)):
+            self.assertEqual(snapshot.count, 2)
+            self.assertEqual(self.rows(snapshot), ChatModel.project(preview(self.file)[0]))
+            reply = snapshot.row(1)
+            self.assertEqual(fork_entry_id(reply), 'f')
+            self.assertEqual(reply['_entries'], ['a', '0', '1', '2', 'f'])
+            self.assertEqual(snapshot.copy_text(1), 'All done')
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_active_branch_tools_deliveries_and_original_file_are_preserved(self):
         entries = [self.message('u', None, 'user', 'task'),
                    self.message('old', 'u', 'assistant', 'unselected branch'),

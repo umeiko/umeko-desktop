@@ -22,18 +22,22 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .chat_model import ChatModel
+from .chat_model import ACTIVITY_BATCH_SIZE, ChatModel
 from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, widget_message_view
 
-SCHEMA = 12
+SCHEMA = 13
 LARGE_FILE = 256 * 1024
 # Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
 SYNC_PREVIEW_MAX_BYTES = 16 * 1024
 PAGE_ROWS = 24
-GROUP_MESSAGES = 16
-GROUP_BYTES = 512 * 1024
+# Bound native replay separately from the much smaller visible QML budget.
+# A single continuous tool run may contain hundreds of small native entries.
+GROUP_MESSAGES = 256
+GROUP_BYTES = 1024 * 1024
 FRAGMENT_CHARS = 24000
+FOLDED_CHARS = 1024 * 1024
+FOLDED_STEPS = 2 * GROUP_MESSAGES
 CACHE_BYTES = 64 * 1024 * 1024
 # A first visit shows about this many of the latest messages before the
 # whole transcript is indexed.
@@ -198,12 +202,56 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
         yield (chunk, copy_prefix, copy_join) if with_metadata else chunk
 
 
+def _process_step(step):
+    # Same boundaries as ActivityHistory.expandableStep. In particular an IM
+    # reply, a delivered file or a visible error must stay in the normal flow.
+    return step['kind'] in ('thinking', 'backgroundJobs') or (step['kind'] == 'tools' and not step.get('imReply'))
+
+
+def _activity_pieces(activity):
+    for step in activity:
+        if step['kind'] == 'thinking' and len(step['text']) > FRAGMENT_CHARS:
+            # ThinkingHistory is plain text. Never synthesize Markdown fences.
+            for i in range(0, len(step['text']), FRAGMENT_CHARS):
+                yield {**step, 'text': step['text'][i:i + FRAGMENT_CHARS]}
+        elif step['kind'] == 'text' and len(step['text']) > FRAGMENT_CHARS:
+            for text, prefix, join in text_fragments(step['text'], with_metadata=True):
+                yield {**step, 'text': text, '_copyPrefix': prefix, '_copyJoin': join}
+        elif step['kind'] == 'tools' and len(step['tools']) > ACTIVITY_BATCH_SIZE:
+            for i in range(0, len(step['tools']), ACTIVITY_BATCH_SIZE):
+                yield {**step, 'tools': step['tools'][i:i + ACTIVITY_BATCH_SIZE]}
+        else:
+            yield step
+
+
+def _detail_size(step):
+    size = len(step.get('text', '')) + sum(len(t.get('result') or '') for t in step.get('tools', ()))
+    for job in step.get('jobs', ()):
+        output = job.get('output') or {}
+        size += len(job.get('command') or '') + len(output.get('stdout') or '') + len(output.get('stderr') or '')
+    return size
+
+
+def _activity_runs(activity):
+    """Pack a whole expandable run before deciding where to page the reply."""
+    run, size = [], 0
+    for step in _activity_pieces(activity):
+        process = _process_step(step)
+        cost = _detail_size(step)
+        if run and (not process or len(run) >= FOLDED_STEPS or size + cost > FOLDED_CHARS):
+            yield True, run, size
+            run, size = [], 0
+        if process:
+            run.append(step)
+            size += cost
+        else:
+            yield False, [step], cost
+    if run:
+        yield True, run, size
+
+
 def display_fragments(row):
     activity = row.get('activity', [])
-    cost = sum(len(step.get('text', '')) + sum(len(tool.get('result', '')) for tool in step.get('tools', [])) for step in activity)
-    if activity and cost <= FRAGMENT_CHARS and len(activity) <= 16 and all(len(step.get('tools', [])) <= 16 for step in activity):
-        yield row
-        return
     if not activity:
         text = row.get('text', '')
         user = row.get('role') == 'user'
@@ -216,29 +264,37 @@ def display_fragments(row):
                 value['attachments'] = []
             yield value
         return
-    steps, weight = [], 0
+    # Hidden output has its own limit. Keep the old layout budget for multiple
+    # sections, but allow one long folded run beside its intro and answer.
+    steps = []
+    prose = items = details = 0
+    has_process = fragmented = False
     def fragment():
         result = {**row, 'activity': [{**step, 'blockOffset': i * 10000} for i, step in enumerate(steps)]}
         result['text'] = '\n\n'.join(step['text'] for step in steps if step['kind'] == 'text')
         result['thinking'] = '\n\n'.join(step['text'] for step in steps if step['kind'] == 'thinking')
         result['tools'] = [tool for step in steps if step['kind'] == 'tools' for tool in step['tools']]
         return result
-    for step in activity:
-        if step['kind'] in ('text', 'thinking'):
-            pieces = ({**step, 'text': text, '_copyPrefix':prefix, '_copyJoin':join} for text, prefix, join in text_fragments(step.get('text', ''), with_metadata=True))
-        elif step['kind'] == 'tools':
-            pieces = ({**step, 'tools': step['tools'][i:i + 16]} for i in range(0, len(step['tools']), 16))
+    for process, run, size in _activity_runs(activity):
+        if process:
+            full = has_process and (len(steps) + len(run) > ACTIVITY_BATCH_SIZE or details + size > FOLDED_CHARS)
         else:
-            pieces = iter([step])
-        for piece in pieces:
-            size = len(piece.get('text', '')) + sum(len(t.get('result', '')) for t in piece.get('tools', []))
-            if steps and (weight + size > FRAGMENT_CHARS or len(steps) >= 16):
-                yield fragment()
-                steps, weight = [], 0
-            steps.append(piece)
-            weight += size
+            full = prose + size > FRAGMENT_CHARS
+        if steps and (full or items >= ACTIVITY_BATCH_SIZE):
+            yield fragment()
+            fragmented = True
+            steps = []
+            prose = items = details = 0
+            has_process = False
+        items += 1
+        if process:
+            details += size
+            has_process = True
+        else:
+            prose += size
+        steps.extend(run)
     if steps:
-        yield fragment()
+        yield fragment() if fragmented or len(steps) != len(activity) else row
 
 
 def estimated_height(row):
@@ -253,7 +309,8 @@ def estimated_height(row):
     activity = row.get('activity', [])
     if activity:
         text = '\n'.join(step.get('text', '') for step in activity if step['kind'] == 'text')
-        headers = sum(1 for step in activity if step['kind'] != 'text')
+        headers = sum(1 for i, step in enumerate(activity) if step['kind'] != 'text'
+                      and not (i and _process_step(step) and _process_step(activity[i - 1])))
     else:
         text, headers = row.get('text', ''), 0
         if row.get('role') == 'user' and (len(text) > 512 or text.count('\n') >= 8):
@@ -1354,6 +1411,8 @@ class TranscriptRepository:
         logical = previous['logical'] if previous else ''
         previous_role = previous['role'] if previous else ''
         prior = db.execute('SELECT e.tools,e.stop,e.kind FROM native n JOIN entries e ON e.id=n.id WHERE n.pos=?', (start - 1,)).fetchone()
+        if prior and prior['kind'] == 'operation' and previous_role == 'notice':
+            previous_role = 'assistant'
         previous_notice = bool(prior and prior['kind'] == 'custom')
         has_tools = bool(prior and prior['tools'])
         if prior and previous_role == 'assistant':
@@ -1459,7 +1518,12 @@ class TranscriptRepository:
             for value in rows:
                 if cancelled():
                     raise Cancelled()
-                merge = bool(previous_role == value['role'] == 'assistant' and not previous_notice and value['kind'] != 'custom'
+                # Both the native and Python scanners mark background results as
+                # operation notices. Match ChatModel.project before paging rows.
+                job_result = value['kind'] == 'operation' and value['role'] == 'notice'
+                role = 'assistant' if job_result else value['role']
+                merge = bool(previous_role == role == 'assistant' and not previous_notice and value['kind'] != 'custom'
+                             and not (job_result and stop in ('stop', 'aborted', 'error'))
                              and (has_tools or value['tools'] or stop == 'length') and not value['error'])
                 bounded = len(group) >= GROUP_MESSAGES or weight + value['length'] > GROUP_BYTES
                 if group and (not merge or bounded):
@@ -1473,6 +1537,6 @@ class TranscriptRepository:
                 group.append(read(source, value))
                 weight += value['length']
                 last = value['pos']
-                previous_role, has_tools, stop = value['role'], bool(value['tools']) if not merge else has_tools or bool(value['tools']), value['stop']
+                previous_role, has_tools, stop = role, bool(value['tools']) if not merge else has_tools or bool(value['tools']), value['stop']
                 previous_notice = value['kind'] == 'custom'
             flush()

@@ -2,9 +2,127 @@ import copy
 import unittest
 
 from app.chat_model import ChatModel
+from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, estimated_height
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_continuous_work_uses_one_header_despite_hidden_text_or_step_count(self):
+        for name, count, reasoning, result in (
+                ('bash', 10, 800, 3000), ('analyze_image', 13, 1350, 4700),
+                ('bash', 10, 3000, 0), ('bash', 40, 10, 10)):
+            with self.subTest(name=name, calls=count, reasoning=reasoning):
+                messages = [{'role':'assistant', 'thinking':'x' * reasoning, 'stopReason':'toolUse',
+                             'tools':[{'id':str(i), 'name':name if i % 4 == 3 else 'bash',
+                                       'state':'done', 'result':'y' * result}]} for i in range(count)]
+                model = ChatModel()
+                model.update(messages)
+                row, = model.rows
+                self.assertEqual([s['kind'] for s in row['activity']], ['thinking', 'tools'] * count)
+                self.assertEqual([t['id'] for t in row['tools']], list(map(str, range(count))))
+                self.assertEqual(estimated_height(row), estimated_height({'activity':row['activity'][:4]}))
+                self.assertEqual(row['tools'][-1]['result'], 'y' * result)
+                model.close()
+
+    def test_long_reasoning_and_prose_have_independent_limits(self):
+        model = ChatModel()
+        thought = 'a' * (FRAGMENT_CHARS * 2 + 1)
+        messages = [{'role':'assistant', 'thinking':thought, 'tools':[{'name':'read', 'id':'t'}]},
+                    {'role':'assistant', 'text':'b' * (FRAGMENT_CHARS + 1)}]
+        model.update(messages)
+        steps = [step for row in model.rows for step in row['activity']]
+        self.assertTrue(all(len(s.get('text', '')) <= FRAGMENT_CHARS for s in steps))
+        self.assertEqual(''.join(s['text'] for s in model.rows[0]['activity'] if s['kind'] == 'thinking'), thought)
+        self.assertEqual(model.rows[0]['tools'], messages[0]['tools'])
+        self.assertEqual(''.join(row['text'] for row in model.rows), messages[-1]['text'])
+        messages[0]['thinking'] = 'a' * (FOLDED_CHARS * 2)
+        model.update(messages)
+        self.assertGreater(len(model.rows), 2)
+        self.assertTrue(all(len(row.get('thinking', '')) <= FOLDED_CHARS for row in model.rows))
+        model.close()
+
+    def test_long_process_defers_payload_and_stops_at_visible_media(self):
+        model = ChatModel()
+        messages = []
+        for i in range(142):
+            messages.append({'role':'assistant', 'thinking':'checking ' * 100,
+                             'tools':[{'name':'analyze_image' if i % 4 == 3 else 'bash',
+                                       'id':str(i), 'state':'done', 'result':'private detail ' * 230}]})
+            if i % 8 == 7:
+                messages.append({'role':'notice', 'customType':'umeko-background-job-result',
+                                 'backgroundJobs':[{'id':str(i), 'status':'completed', 'command':'run'}]})
+        model.update(messages)
+        row, = model.rows
+        data = model.data(model.index(0), model.MessageRole)
+        self.assertEqual(len(row['tools']), 142)
+        self.assertEqual(sum(len(s.get('jobs', [])) for s in data['activity']), 17)
+        self.assertNotIn('private detail', repr(data))
+        self.assertEqual(model.activityDetail(0, len(row['activity']) - 1)['tools'][0]['result'],
+                         messages[-1]['tools'][0]['result'])
+        messages.append({'role':'assistant', 'tools':[{'name':'submit_to_chatbox', 'id':'file',
+                         'media':[{'kind':'file', 'path':'report.html', 'title':'Report'}]}]})
+        messages.append({'role':'assistant', 'thinking':'next', 'tools':[{'name':'read', 'id':'last'}]})
+        model.update(messages, dirty_from=len(messages) - 2)
+        self.assertEqual(model.rows[0]['activity'][-1]['kind'], 'media')
+        self.assertEqual(model.rows[1]['activity'][0]['kind'], 'thinking')
+        model.close()
+
+    def test_incremental_background_receipts_preserve_bounded_chain_headers(self):
+        model = ChatModel()
+        messages = []
+        for i in range(GROUP_MESSAGES * 2 + 7):
+            if i and i % 4 == 0:
+                row = {'role':'notice', 'customType':'umeko-background-job-result',
+                       'backgroundJobs':[{'id':str(i), 'status':'completed', 'command':'echo ok'}]}
+            else:
+                row = {'role':'assistant', 'thinking':'checking', 'stopReason':'toolUse',
+                       'tools':[{'id':str(i), 'name':'bash'}]}
+            messages.append(row)
+            model.update(messages, dirty_from=i)
+            self.assertEqual(sum(not msg.get('continuation') for msg in model.rows), 1, i)
+            self.assertEqual(sum(msg.get('segmentLast', True) for msg in model.rows), 1, i)
+        messages.append({'role':'assistant', 'text':'finished', 'stopReason':'stop'})
+        model.update(messages, dirty_from=len(messages)-1)
+        fresh = ChatModel()
+        fresh.update(messages)
+        self.assertEqual(model.rows, fresh.rows)
+        self.assertEqual(model.rows[-1]['text'], 'finished')
+        self.assertNotIn('continuation', messages[GROUP_MESSAGES])
+
+    def test_background_results_are_ordered_steps_not_extra_tool_calls(self):
+        jobs = [{'id': state, 'command': 'echo hello', 'status': state, 'output': {'stdout': 'hello'}}
+                for state in ('completed', 'killed', 'failed')]
+        receipt = {'role': 'notice', 'entryId': 'r', 'customType': 'umeko-background-job-result',
+                   'backgroundJobs': jobs, 'text': ''}
+        start = {'role': 'assistant', 'entryId': 'a', 'text': 'Checking', 'thinking': 'prepare',
+                 'tools': [{'id': 't', 'name': 'bash'}], 'stopReason': 'toolUse'}
+        messages = [start, receipt, {'role': 'assistant', 'text': 'Done', 'entryId': 'end', 'stopReason': 'stop'}]
+        original = copy.deepcopy(messages)
+        model = ChatModel()
+        source = messages[:1]
+        model.update(source)
+        source.append(receipt)
+        model.update(source, dirty_from=1)
+        self.assertEqual(model.rows[0]['text'], 'Checking')
+        source.append(messages[-1])
+        model.update(source, dirty_from=2)
+        row, = model.rows
+        self.assertEqual(row['_entries'], ['a', 'r', 'end'])
+        self.assertEqual([step['kind'] for step in row['activity']], ['thinking', 'text', 'tools', 'backgroundJobs', 'text'])
+        self.assertEqual(row['activity'][3]['jobs'], jobs)
+        self.assertEqual(row['tools'], start['tools'])
+        self.assertEqual(row['text'], 'Done')
+        self.assertEqual(model.row_for_entry('r'), 0)
+        self.assertEqual(messages, original)
+
+        for boundary in ({'role': 'user', 'text': 'next'}, messages[-1],
+                         {'role': 'assistant', 'error': True, 'text': 'failure'},
+                         {'role': 'assistant', 'customType': 'umeko-compaction'}):
+            rows = ChatModel.project([boundary, receipt])
+            self.assertEqual([r['role'] for r in rows], [boundary['role'], 'notice'])
+        chunks = ChatModel.project([start, receipt, messages[-1]], max_group=1)
+        self.assertTrue(all(row.get('continuation') for row in chunks[1:]))
+        self.assertEqual(chunks[-1]['text'], 'Done')
+
     def test_auth_error_is_actionable_and_survives_repeated_formatting(self):
         from app.provider_errors import diagnostic_notice, AUTH_FAILURE, OLD_KEY_FAILURE
         marker = ' [Umeko:12345678-1234-1234-1234-123456789abc]'

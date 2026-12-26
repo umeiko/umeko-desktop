@@ -17,6 +17,8 @@ MAX_CACHED_ROWS = 16
 ROW_SPACING = 27
 # Upper bound on the rows one viewport request may keep prepared.
 MAX_GROUP_ROWS = 512
+ACTIVITY_BATCH_SIZE = 16
+BACKGROUND_RESULT = 'umeko-background-job-result'
 OPEN_ROWS = 20
 
 
@@ -671,7 +673,36 @@ class ChatModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.MessageRole and index.row() < self.rowCount():
             message = self.message(index.row())
-            return {**message, 'forkEntryId': fork_entry_id(message)}
+            value = {**message, 'forkEntryId': fork_entry_id(message)}
+            activity = message.get('activity', ())
+            # A long collapsed run needs only the preview, counts and status.
+            # Avoid transferring every command/result twice through QVariant
+            # on each streamed change. The original steps remain in the model.
+            if len(activity) > ACTIVITY_BATCH_SIZE:
+                value.pop('tools', None)
+                value.pop('thinking', None)
+                value['activity'] = [self._activity_preview(step) for step in activity]
+            return value
+
+    @staticmethod
+    def _activity_preview(step):
+        kind = step['kind']
+        if kind == 'thinking':
+            preview = {'text': step['text'][:513]}
+        elif kind == 'tools' and not step.get('imReply'):
+            preview = {'tools': [{'state': t.get('state')} for t in step['tools']]}
+        elif kind == 'backgroundJobs':
+            preview = {'jobs': [{'status': j.get('status')} for j in step['jobs']]}
+        else:
+            return step
+        return dict(preview, kind=kind, blockOffset=step['blockOffset'], deferred=True)
+
+    @Slot(int, int, result='QVariantMap')
+    def activityDetail(self, row, step):
+        # Never read a transcript synchronously for a QML delegate.
+        message = self._prepared.get(row, {}) if row < self.base_count else self.message(row)
+        activity = message.get('activity', ())
+        return activity[step] if 0 <= step < len(activity) else {}
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages
@@ -691,6 +722,13 @@ class ChatModel(QAbstractListModel):
             start = self._source_starts[first]
             first = bisect_left(self._source_starts, start)
         visible_source = source[start:]
+        # A dirty tail can start in the middle of a bounded assistant chain.
+        # Keep the join to the untouched prefix without re-projecting it.
+        if (first and visible_source and self.rows[first].get('continuation')
+                and (visible_source[0].get('role') == 'assistant'
+                     or visible_source[0].get('customType') == BACKGROUND_RESULT)):
+            visible_source[0] = {**visible_source[0], 'continuation': True,
+                                 '_chain_tools': self.rows[first].get('_chain_tools', False)}
         if preparing_index is not None:
             relative = preparing_index - start
             row = visible_source[relative]
@@ -699,15 +737,16 @@ class ChatModel(QAbstractListModel):
             # contain actual calls only, including when the history is saved.
             preparing = {'state': 'preparing', 'calls': preparing_tools, 'handoff': bool(actual)}
             visible_source[relative] = {**row, 'tools': [*actual, preparing]}
-        projected, native_starts = self.project(visible_source, with_starts=True, max_group=16)
+        from .transcript_index import GROUP_MESSAGES, display_fragments, estimated_height
+        projected, native_starts = self.project(visible_source, with_starts=True, max_group=GROUP_MESSAGES)
         self._preparing_index = preparing_index
-        from .transcript_index import display_fragments, estimated_height
         messages, starts = [], []
         for row, native in zip(projected, native_starts):
             pieces = list(display_fragments(row))
             for part, piece in enumerate(pieces):
                 if len(pieces) > 1:
-                    piece = {**piece, '_chunked':True, 'continuation':bool(row.get('continuation')) or part > 0, 'segmentLast':part == len(pieces) - 1}
+                    piece = {**piece, '_chunked':True, 'continuation':bool(row.get('continuation')) or part > 0,
+                             'segmentLast':part == len(pieces) - 1 and row.get('segmentLast', True)}
                 messages.append(piece)
                 starts.append(native)
         del self._source_starts[first:]
@@ -856,7 +895,14 @@ class ChatModel(QAbstractListModel):
                 current["text"], attachments = split_attachments(current.get("text", ""))
                 if attachments:
                     current["attachments"] = attachments
-            if current.get("role") == "assistant" and current.get("customType") != "umeko-compaction":
+            # Results arrive as Pi notices, not additional calls. Treat them as
+            # steps only in the display projection, keeping the native log intact.
+            receipt = current.get('customType') == BACKGROUND_RESULT and bool(current.get('backgroundJobs'))
+            if receipt:
+                current['role'] = 'assistant'
+                current['_chain_tools'] = True
+                current['activity'] = [{'kind': 'backgroundJobs', 'jobs': current.pop('backgroundJobs')}]
+            elif current.get("role") == "assistant" and current.get("customType") != "umeko-compaction":
                 # Native failures can contain both partial output and a separate
                 # errorMessage. Keep both; the report ID belongs to the failure.
                 # The error is projected into activity below. Keeping its raw
@@ -937,10 +983,17 @@ class ChatModel(QAbstractListModel):
             merging = bool(rows and current.get("role") == rows[-1].get("role") == "assistant"
                     and current.get("customType") != "umeko-compaction" and rows[-1].get("customType") != "umeko-compaction"
                     and not rows[-1].get("error")
-                    and (continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
+                    and not (receipt and rows[-1].get('stopReason') in ('stop', 'aborted', 'error'))
+                    and (receipt or continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
             if merging and (max_group is None or source_index - starts[-1] < max_group):
                 group = rows[-1]
                 group['_entries'] = group.get('_entries', []) + current['_entries']
+                if receipt:
+                    group['activity'].extend(current['activity'])
+                    group['_chain_tools'] = True
+                    continue
+                if group.get('customType') == BACKGROUND_RESULT:
+                    group.pop('customType')
                 # The first entry identifies the group, the last includes the full reply.
                 group['_lastEntryId'] = current.get('entryId')
                 if current.get('diagnosticId'): group['diagnosticId'] = current['diagnosticId']
@@ -978,11 +1031,13 @@ class ChatModel(QAbstractListModel):
             else:
                 if merging:
                     current['continuation'] = True
-                    current['_chain_tools'] = bool(rows[-1].get('tools') or rows[-1].get('_chain_tools') or current.get('tools'))
+                    current['_chain_tools'] = bool(receipt or rows[-1].get('tools') or rows[-1].get('_chain_tools') or current.get('tools'))
                     rows[-1]['segmentLast'] = False
                 rows.append(current)
                 starts.append(source_index)
         for row in rows:
+            if row.get('customType') == BACKGROUND_RESULT:
+                row['role'] = 'notice'
             for index, step in enumerate(row.get("activity", [])):
                 step["blockOffset"] = index * 10000
         return (rows, starts) if with_starts else rows
