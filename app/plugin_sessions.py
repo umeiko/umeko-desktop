@@ -427,12 +427,16 @@ class PluginSessions(QObject):
                 self._finish(self.runs[identifier], 'cancelled')
         active = self.runs.get(self.active.get(record.key))
         stopping = active and (run_id is None or active['runId'] == run_id)
+        for identifier, pending in list(self.approvals.items()):
+            if pending['record'] is record and (stopping or run_id is None):
+                self._answer(identifier, False)
         if stopping:
             active['cancelling'] = True
-            record.cancelled = True
-            self.b._pool.write(record, {'type': 'abort'})
-        for identifier, pending in list(self.approvals.items()):
-            if pending['record'] is record and (stopping or run_id is None): self._answer(identifier, False)
+            pending_starts = getattr(self.b, '_pending_pi_starts', None)
+            waiting = bool(pending_starts and any(item[0] is record for item in pending_starts))
+            if not waiting and record.phase not in ('running', 'loading'):
+                record.phase = 'running'
+            self.b._stop(record)
 
     def approval(self, record, event):
         """Called before the ordinary controller publishes its desktop dialog."""

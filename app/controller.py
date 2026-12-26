@@ -1233,7 +1233,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=chatChanged)
     def running(self):
-        return self._view.phase == "running" or (self._view.busy and self._view.action in ('prompt', 'widget-notify') and self._view.prompt_started is not None)
+        return self._view.phase == "running" or (self._view.busy and self._view.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and self._view.prompt_started is not None)
 
     @Property("QVariantMap", notify=chatChanged)
     def turnStatus(self):

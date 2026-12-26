@@ -23,6 +23,7 @@ from .task_recovery import sanitize_queued_inputs
 
 log = logging.getLogger(__name__)
 STOP_RECEIPT_DEADLINE_MS = 6500
+FORCE_STOP_ESCALATION_GRACE_S = 1.0
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
 RECOVERABLE_ACTIONS = ('prompt', 'staged-continue', 'resume-model')
 
@@ -269,11 +270,16 @@ class PiControllerMixin:
 
     def _turn_status(self, record):
         """Execution is live only in this process; terminal UI metadata survives reopening."""
-        if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
-            elapsed = max(0, time.monotonic() - record.prompt_started)
+        if record.busy and (
+            (record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None)
+            or (record.action == 'compact' and record.cancelled)
+        ):
             state = getattr(record, 'stop_state', '')
-            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
-                'startedAt': (time.time() - elapsed) * 1000}
+            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state}
+            if record.prompt_started is not None:
+                elapsed = max(0, time.monotonic() - record.prompt_started)
+                status['elapsed'] = elapsed
+                status['startedAt'] = (time.time() - elapsed) * 1000
             if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
             elif not record.cancelled:
@@ -302,13 +308,15 @@ class PiControllerMixin:
         state = 'failed' if message.get('error') or reason == 'error' else {'aborted': 'stopped', 'length': 'stopped'}.get(reason, '')
         return {'state': state}
 
-    def _finish_turn(self, record, failed=False):
-        if record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') or record.prompt_started is None:
+    def _finish_turn(self, record, failed=False, *, cancelled=None, started=None):
+        prompt_started = record.prompt_started if started is None else started
+        if record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') or prompt_started is None:
             return
+        is_cancelled = record.cancelled if cancelled is None else cancelled
         stop_state = getattr(record, 'stop_state', '')
-        state = stop_state if stop_state in STOP_TERMINAL.values() else 'stopped' if record.cancelled else 'failed' if failed or record.failed else 'finished'
+        state = stop_state if stop_state in STOP_TERMINAL.values() else 'stopped' if is_cancelled else 'failed' if failed or record.failed else 'finished'
         status = {'state': state,
-            'elapsed': max(0, time.monotonic() - record.prompt_started)}
+            'elapsed': max(0, time.monotonic() - prompt_started)}
         if getattr(record, 'stop_detail', ''):
             status['detail'] = record.stop_detail
         plugins = getattr(self, '_desktop_plugins', None)
@@ -333,7 +341,10 @@ class PiControllerMixin:
             row = next((s for s in sessions if isinstance(s, dict) and s.get('id') == record.id), None)
             if row is not None:
                 row['lastRunAt'] = finished_at
-            self.store.save()
+            try:
+                self.store.save()
+            except OSError:
+                log.warning("Failed to persist turn metadata for session %s", record.id, exc_info=True)
 
     def _queue_transcript_index(self, record, leaf=None, canonical=False, captured=None):
         if not record.file or self._closing:
@@ -822,6 +833,9 @@ class PiControllerMixin:
         if getattr(record, 'resume_inflight_queue', None):
             record.resume_inflight_queue.clear()
         record.stop_token = record.stop_state = record.stop_detail = ''
+        record.stop_requested_at = 0.0
+        if action != "prompt":
+            record.optimistic_composer_prompt = False
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
@@ -1132,6 +1146,7 @@ class PiControllerMixin:
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
+        record.optimistic_composer_prompt = bool(use_composer and not _auto_resume)
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
@@ -1213,9 +1228,12 @@ class PiControllerMixin:
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
                     metadata = {}
-                    if ordinary_paths and os.path.normcase(str(Path(item['path']).resolve())) in ordinary_paths:
+                    try:
+                        normalized = os.path.normcase(str(Path(item['path']).resolve()))
+                    except (OSError, RuntimeError, ValueError):
+                        normalized = os.path.normcase(str(item['path']))
+                    if ordinary_paths and normalized in ordinary_paths:
                         metadata['databaseUsage'] = 'ordinary'
-                    normalized = os.path.normcase(str(Path(item['path']).resolve()))
                     if isinstance(usages, dict):
                         for raw_path, usage in usages.items():
                             try:
@@ -1378,7 +1396,7 @@ class PiControllerMixin:
         if kind == 'ready' and event.get('warm'):
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
-            if command:
+            if command and not record.cancelled:
                 record.phase = 'running' if record.action in ('prompt', 'compact', 'widget-notify', 'resume-model', 'staged-continue') else 'working'
                 record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
@@ -1410,6 +1428,7 @@ class PiControllerMixin:
             state = event.get('state')
             if state == 'cleaning':
                 record.stop_state = 'stopping'
+                record.tool_status = '正在清理进程'
             elif state in STOP_TERMINAL:
                 record.stop_state = STOP_TERMINAL[state]
                 remaining = ', '.join(str(pid) for pid in event.get('remaining') or [])
@@ -1544,8 +1563,9 @@ class PiControllerMixin:
         elif kind == "ready":
             record.ready = True
             self._subagents.process_ready(record)
-            record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
-            record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
+            if not record.cancelled:
+                record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
+                record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
             if event.get("session"):
                 info = event["session"]
                 if record.id.startswith("pending-") and record.action == "prompt":
@@ -1595,6 +1615,7 @@ class PiControllerMixin:
                         break
             if record.optimistic_user:
                 record.optimistic_user = False
+                record.optimistic_composer_prompt = False
             else:
                 user = {"role": "user", "text": text, "error": False}
                 if record.global_agent and isinstance(event.get("fromPet"), bool):
@@ -1710,7 +1731,8 @@ class PiControllerMixin:
                         dirty = min(dirty, found)
                     record.compaction_running = event.get("state") == "running"
                     record.compaction_event_id = event.get("eventId", "") if record.compaction_running else ""
-                    record.tool_status = "正在压缩上下文" if record.compaction_running else ""
+                    if not record.cancelled:
+                        record.tool_status = "正在压缩上下文" if record.compaction_running else ""
                     transcript = True
         elif kind == "message" and event.get("role") == "assistant":
             if (start := _clear_network_activity(record)) is not None:
@@ -1769,7 +1791,8 @@ class PiControllerMixin:
                     if cleared_preparing and visible:
                         self._publish_stream()
                     return
-            record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
+            if not record.cancelled:
+                record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
             tool = found[1] if found else None
             if found:
@@ -1841,7 +1864,8 @@ class PiControllerMixin:
                                     'customType': 'umeko-gateway-continuation', 'networkActivityTemporary': True})
             dirty, transcript = min(dirty, start), True
         elif kind == "status":
-            record.tool_status = event["text"]
+            if not record.cancelled:
+                record.tool_status = event["text"]
         elif kind == "notice":
             if visible:
                 self.toast.emit(event["message"])
@@ -1964,39 +1988,69 @@ class PiControllerMixin:
             if visible:
                 self.retryChanged.emit()
             was_busy = record.busy
-            if kind == 'exit' and getattr(record, 'stop_token', '') and record.stop_state not in STOP_TERMINAL.values():
+            was_cancelled = record.cancelled
+            had_stop_token = bool(getattr(record, 'stop_token', ''))
+            prompt_started = record.prompt_started
+            user_stopped_exit = kind == 'exit' and event.get('stopped') is True
+            if kind == 'exit' and had_stop_token and record.stop_state not in STOP_TERMINAL.values():
                 record.stop_state = 'stop_failed'
                 record.stop_detail = '未能确认剩余进程'
-            long_running = record.prompt_started is not None and time.monotonic() - record.prompt_started > 180
-            if record.task_attempt:
-                self._task_records.end_turn(record, exited=kind == "exit")
-            self._finish_turn(record, failed=kind == 'exit')
-            if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
-                record.database_clarification = ''
-            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
-                self.database.cleanup_documents(record)
+            long_running = prompt_started is not None and time.monotonic() - prompt_started > 180
+            # Transition in-memory lifecycle state BEFORE any persistence or cleanup so
+            # an OSError can never leave the record wedged in running/stopping.
+            record.phase, record.tool_status = "idle", ""
             record.prompt_started = None
             record.prompt_started_at = 0
+            record.stop_token = ''
+            record.stop_requested_at = 0.0
+            record.optimistic_user = False
+            record.optimistic_composer_prompt = False
+            record.preparing_tools = []
             if getattr(record, 'active_tool_ids', None):
                 record.active_tool_ids.clear()
             record._recovery_tool_running = False
             record._recovery_queued_cache = None
+            if kind == 'exit' or not record.approval.get('subagent'):
+                record.approval = {}
+            if kind == 'exit' or was_cancelled or record.failed or had_stop_token:
+                record.database_clarification = ''
+            if kind == 'exit':
+                record.ready = False
+                record.prewarming = False
+                record.warm_command = None
+                record.pending_manual_title = ""
+                record.previous_manual_title = ""
+            if record.task_attempt:
+                try:
+                    self._task_records.end_turn(record, exited=kind == "exit")
+                except OSError:
+                    log.warning("Failed to finalize task record for session %s", record.id, exc_info=True)
+            self._finish_turn(record, failed=(kind == 'exit' and not user_stopped_exit),
+                              cancelled=was_cancelled, started=prompt_started)
+            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
+                try:
+                    self.database.cleanup_documents(record)
+                except OSError:
+                    log.warning("Failed to clean up database documents for session %s", record.id, exc_info=True)
             pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
             if getattr(record, 'recovery_pending_queue', None):
                 record.recovery_pending_queue.clear()
             if record.queue:
-                self._restore_queued(record, record.queue)
-                record.queue = []
-            record.phase, record.tool_status = "idle", ""
-            if kind == 'exit' or not record.approval.get('subagent'):
-                record.approval = {}
+                queued_items, record.queue = record.queue, []
+                try:
+                    self._restore_queued(record, queued_items)
+                except OSError:
+                    log.warning("Failed to restore queued inputs on %s for session %s", kind, record.id, exc_info=True)
             recovery = getattr(self, '_task_recovery', None)
             if recovery is not None:
-                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+                try:
+                    recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+                except OSError:
+                    log.warning("Failed to clear task recovery on %s for session %s", kind, record.id, exc_info=True)
             inflight_queue = getattr(record, 'resume_inflight_queue', None)
             queued_inputs = getattr(record, 'resume_queued_inputs', None)
             after_done = getattr(record, 'resume_followup_after_done', None)
-            if kind == 'done' and not record.cancelled and not record.failed:
+            if kind == 'done' and not was_cancelled and not record.failed:
                 if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
                     _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
                     inflight_queue.clear()
@@ -2029,24 +2083,27 @@ class PiControllerMixin:
                 if inflight_queue:
                     inflight_queue.clear()
                 if leftover:
-                    self._restore_queued(record, leftover)
-            if getattr(record, 'stop_token', ''):
-                record.stop_token = ''
+                    try:
+                        self._restore_queued(record, leftover)
+                    except OSError:
+                        log.warning("Failed to restore leftover inputs on %s for session %s", kind, record.id, exc_info=True)
+            if had_stop_token:
                 pending, record.prompt_after_stop = record.prompt_after_stop, None
                 if pending is not None:
                     def send_after_stop():
                         text, steering = pending[:2]
                         pending_fields = pending[2] if len(pending) > 2 and isinstance(pending[2], dict) else None
                         if record is not self._view or not self._send(text, steering, _database_fields=pending_fields):
-                            self._restore_queued(record, [{"text": text, **(pending_fields or {})}])
+                            try:
+                                self._restore_queued(record, [{"text": text, **(pending_fields or {})}])
+                            except OSError:
+                                log.warning("Failed to restore prompt queued after stop for session %s", record.id, exc_info=True)
                     QTimer.singleShot(0, send_after_stop)
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
                 self._side_chat.process_ready(record)
             if kind == "exit":
-                record.pending_manual_title = ""
-                record.previous_manual_title = ""
                 self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
@@ -2056,8 +2113,7 @@ class PiControllerMixin:
                 for child in list(record.subagents.values()):
                     if child.get("status") in ("queued", "running"):
                         self._subagents.merge(record, {**child, "status": "stopped"})
-                record.ready = False
-                if was_busy:
+                if was_busy and not user_stopped_exit:
                     record.failed = True
                     message = event.get("message") or "Pi 内核已退出，原生会话保存在本机"
                     if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
@@ -2065,9 +2121,12 @@ class PiControllerMixin:
                         transcript = True
                     if visible:
                         self.toast.emit(message)
-            if was_busy and not record.global_agent and record.action in ("prompt", "staged-continue") and not record.cancelled and record.id:
+            if was_busy and not record.global_agent and record.action in ("prompt", "staged-continue") and not was_cancelled and record.id:
                 self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
-                self.store.save()
+                try:
+                    self.store.save()
+                except OSError:
+                    log.warning("Failed to persist unread state for session %s", record.id, exc_info=True)
                 self.taskFinished.emit(record.id, record.title, kind == 'done' and not record.failed, long_running)
             if visible:
                 self.approvalChanged.emit()
@@ -2096,73 +2155,129 @@ class PiControllerMixin:
         if transcript and visible:
             self.transcriptChanged.emit()
 
+    def _cleanup_stop_queues_and_recovery(self, record, *, extra_restore=None):
+        recovery = getattr(self, "_task_recovery", None)
+        if recovery is not None:
+            try:
+                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
+            except OSError:
+                log.warning("Failed to clear task recovery while stopping session %s", record.id, exc_info=True)
+        inflight_queue = getattr(record, "resume_inflight_queue", None)
+        queued_inputs = getattr(record, "resume_queued_inputs", None)
+        after_done = getattr(record, "resume_followup_after_done", None)
+        pending_queue = getattr(record, "recovery_pending_queue", None)
+        leftover = self._dedupe_queued_items((
+            inflight_queue.values() if inflight_queue else (),
+            queued_inputs or (),
+            after_done or (),
+            pending_queue or (),
+        ))
+        if queued_inputs:
+            queued_inputs.clear()
+        if after_done:
+            after_done.clear()
+        if inflight_queue:
+            inflight_queue.clear()
+        if pending_queue:
+            pending_queue.clear()
+        to_restore = [*(extra_restore or ()), *leftover]
+        if to_restore:
+            try:
+                self._restore_queued(record, to_restore)
+            except OSError:
+                log.warning("Failed to restore queued inputs while stopping session %s", record.id, exc_info=True)
+
+    def _rollback_unsent_optimistic_prompt(self, record):
+        if not (getattr(record, "optimistic_user", False) and not record.ready
+                and len(record.messages) >= 2
+                and record.messages[-1].get("role") == "assistant"
+                and not record.messages[-1].get("text")
+                and not record.messages[-1].get("thinking")
+                and not record.messages[-1].get("tools")
+                and record.messages[-2].get("role") == "user"):
+            record.optimistic_composer_prompt = False
+            return None
+        from_composer = bool(getattr(record, "optimistic_composer_prompt", False))
+        unsent_prompt = record.messages[-2].get("text", "") if from_composer else None
+        del record.messages[-2:]
+        record.optimistic_user = False
+        record.optimistic_composer_prompt = False
+        record.body_dirty = True
+        record.projection_dirty_from = len(record.messages)
+        if record is self._view:
+            self.transcriptChanged.emit()
+        return unsent_prompt
+
+    def _force_stop(self, record, token):
+        if self._closing or not token or getattr(record, 'stop_token', '') != token:
+            return
+        if getattr(record, 'stop_state', '') not in STOP_TERMINAL.values():
+            self._pool.event.emit(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
+        self._pool.retire(record)
+        self._pool.event.emit(record, {'type': 'exit', 'stopped': True})
+
     def _stop(self, record=None):
         record = record or self._view
         pending = getattr(self, "_pending_pi_starts", None)
-        waiting = pending and any(item[0] is record for item in pending)
-        if waiting or (record.phase == "running" and not record.cancelled):
-            if hasattr(self, "_titles"):
-                self._titles.cancel(record)
-            record.cancelled = True
-            record.preparing_tools = []
-            if getattr(record, "active_tool_ids", None):
-                record.active_tool_ids.clear()
-            record._recovery_tool_running = False
-            record._recovery_queued_cache = None
-            recovery = getattr(self, "_task_recovery", None)
-            if recovery is not None:
-                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
-            inflight_queue = getattr(record, "resume_inflight_queue", None)
-            queued_inputs = getattr(record, "resume_queued_inputs", None)
-            after_done = getattr(record, "resume_followup_after_done", None)
-            pending_queue = getattr(record, "recovery_pending_queue", None)
-            leftover = self._dedupe_queued_items((
-                inflight_queue.values() if inflight_queue else (),
-                queued_inputs or (),
-                after_done or (),
-                pending_queue or (),
-            ))
-            if queued_inputs:
-                queued_inputs.clear()
-            if after_done:
-                after_done.clear()
-            if inflight_queue:
-                inflight_queue.clear()
-            if pending_queue:
-                pending_queue.clear()
-            if leftover:
-                self._restore_queued(record, leftover)
+        waiting = bool(pending and any(item[0] is record for item in pending))
+        # A second Stop click while already stopping escalates to force-stop once
+        # past the accidental double-click window.
+        if (not waiting and record.phase in ("running", "loading")
+                and record.cancelled and getattr(record, "stop_token", "")):
+            requested_at = getattr(record, "stop_requested_at", 0.0) or 0.0
+            if requested_at <= 0.0 or (time.monotonic() - requested_at) >= FORCE_STOP_ESCALATION_GRACE_S:
+                self._force_stop(record, record.stop_token)
+            return
+        if not (waiting or (record.phase in ("running", "loading") and not record.cancelled)):
+            return
+        if hasattr(self, "_titles"):
+            self._titles.cancel(record)
+        record.cancelled = True
+        record.preparing_tools = []
+        if getattr(record, "active_tool_ids", None):
+            record.active_tool_ids.clear()
+        record._recovery_tool_running = False
+        record._recovery_queued_cache = None
+
+        if waiting or record.phase == "loading":
             if waiting:
                 self._pending_pi_starts = [item for item in pending if item[0] is not record]
-                record.phase = "idle"
-                record.tool_status = ""
-                self._finish_turn(record, failed=False)
-                record.prompt_started = None
-                record.prompt_started_at = 0
-                self.chatChanged.emit()
-                return
-            token = uuid.uuid4().hex
-            record.stop_token, record.stop_state = token, 'stop_requested'
+            record.warm_command = None
+            record.stop_state = 'stopped'
+            record.stop_token = ''
+            record.stop_requested_at = 0.0
+            record.tool_status = '正在停止'
             record.network_retry = {}
             self.retryChanged.emit()
-            if (start := _clear_network_activity(record)) is not None:
-                record.body_dirty = True
-                previous = record.projection_dirty_from
-                record.projection_dirty_from = min(start, previous) if previous is not None else start
-                if record is self._view:
-                    self.transcriptChanged.emit()
-            self._pool.write(record, {"type": "abort"})
+            unsent_prompt = self._rollback_unsent_optimistic_prompt(record)
+            self._cleanup_stop_queues_and_recovery(record, extra_restore=[unsent_prompt] if unsent_prompt else None)
             if not record.approval.get('subagent'):
                 record.approval = {}
                 self.approvalChanged.emit()
-            self.chatChanged.emit()
-
-            def finish_unresponsive_stop():
-                if self._closing or record.stop_token != token:
-                    return
-                if record.stop_state not in STOP_TERMINAL.values():
-                    self._handle_pi_event(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
+            if record.process:
                 self._pool.retire(record)
-                self._handle_pi_event(record, {'type': 'exit'})
+            self._pool.event.emit(record, {'type': 'exit', 'stopped': True})
+            return
 
-            QTimer.singleShot(STOP_RECEIPT_DEADLINE_MS, finish_unresponsive_stop)
+        token = uuid.uuid4().hex
+        record.stop_token = token
+        record.stop_state = 'stop_requested'
+        record.stop_requested_at = time.monotonic()
+        record.tool_status = '正在停止'
+        record.network_retry = {}
+        self.retryChanged.emit()
+        if (start := _clear_network_activity(record)) is not None:
+            record.body_dirty = True
+            previous = record.projection_dirty_from
+            record.projection_dirty_from = min(start, previous) if previous is not None else start
+            if record is self._view:
+                self.transcriptChanged.emit()
+        if not record.approval.get('subagent'):
+            record.approval = {}
+            self.approvalChanged.emit()
+        self._pool.write(record, {"type": "abort"})
+        QTimer.singleShot(STOP_RECEIPT_DEADLINE_MS, self, lambda tok=token, rec=record: self._force_stop(rec, tok))
+        try:
+            self._cleanup_stop_queues_and_recovery(record)
+        finally:
+            self.chatChanged.emit()

@@ -123,6 +123,7 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
+    stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     stale: bool = False
     mcp_reload_pending: bool = False
@@ -145,6 +146,7 @@ class SessionState:
     async_compaction_notice: dict | None = None
     portrait: int = 0
     optimistic_user: bool = False
+    optimistic_composer_prompt: bool = False
     scroll_y: float = -1
     scroll_index: int = -1
     follow_tail: bool = True

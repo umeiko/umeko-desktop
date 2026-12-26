@@ -30,9 +30,16 @@ let controlUrl = "";
 let controlToken = randomBytes(24).toString("hex");
 let initConfig = null;
 let initialized = false;
+let readyEmitted = false;
+let startPromise = null;
 let shuttingDown = false;
 let activeAction = "";
 let currentTurnId = 0;
+let runSeq = 0;
+let activeRun = null;
+let activeUiRequestId = "";
+let stopInFlight = null;
+const STOP_DEADLINE_MS = 5500;
 let activeModel = null;
 let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
@@ -46,6 +53,71 @@ let lastAssistantThinking = "";
 const rpcPending = new Map();
 const controlPending = new Map();
 let rpcSeq = 0;
+
+function killChildTree(proc, timeoutMs = 3000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  if (process.platform !== "win32" || !proc.pid) {
+    try { proc.kill("SIGKILL"); } catch {}
+    return Promise.resolve();
+  }
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const killer = spawn(
+      join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
+      ["/PID", String(proc.pid), "/T", "/F"],
+      { stdio: "ignore", windowsHide: true },
+    );
+    const timer = setTimeout(() => {
+      try { killer.kill(); } catch {}
+      try { proc.kill(); } catch {}
+      finish();
+    }, timeoutMs);
+    killer.once("error", () => {
+      try { proc.kill(); } catch {}
+      finish();
+    });
+    killer.once("exit", finish);
+  });
+}
+
+function clearPendingControls(reason = "This run was stopped") {
+  for (const [id, waiter] of controlPending) {
+    controlPending.delete(id);
+    waiter.resolve({ ok: false, error: reason });
+  }
+}
+
+function clearPendingUiRequest() {
+  if (!activeUiRequestId) return;
+  const id = activeUiRequestId;
+  activeUiRequestId = "";
+  sendRpcFireAndForget({ type: "extension_ui_response", id, cancelled: true });
+  emit({ type: "ui_request_cleared", id });
+}
+
+function finishActiveRun(targetRun, actionFallback = "prompt", { emitStopDone = false } = {}) {
+  if (targetRun) {
+    if (targetRun.completed || activeRun !== targetRun) return;
+    if (emitStopDone && targetRun.cancelled && !targetRun.stopStateEmitted) {
+      targetRun.stopStateEmitted = true;
+      emit({ type: "stop_state", state: "done", remaining: [], unconfirmed: false });
+    }
+    targetRun.completed = true;
+    activeRun = null;
+    activeAction = "";
+    activeUiRequestId = "";
+    emit({ type: "done", action: targetRun.action || actionFallback });
+    return;
+  }
+  if (!activeRun) return;
+  finishActiveRun(activeRun, actionFallback, { emitStopDone });
+}
 
 function extractText(content) {
   if (typeof content === "string") return content;
@@ -287,6 +359,21 @@ function handleRpcEvent(evt) {
 
   switch (evt.type) {
     case "agent_start": {
+      if (!activeRun) {
+        activeRun = {
+          seq: ++runSeq,
+          action: "prompt",
+          cancelled: false,
+          promptSent: true,
+          agentStarted: true,
+          completed: false,
+          stopStateEmitted: false,
+          adopted: true,
+        };
+        activeAction = "prompt";
+      } else {
+        activeRun.agentStarted = true;
+      }
       lastAssistantText = "";
       lastAssistantThinking = "";
       emit({ type: "agent_run" });
@@ -376,9 +463,15 @@ function handleRpcEvent(evt) {
         break;
       }
       if (method === "confirm" || method === "select" || method === "input") {
+        const uiId = String(evt.id || randomUUID());
+        if (activeRun?.cancelled) {
+          sendRpcFireAndForget({ type: "extension_ui_response", id: uiId, cancelled: true });
+          break;
+        }
+        activeUiRequestId = uiId;
         emit({
           type: "ui_request",
-          id: String(evt.id || randomUUID()),
+          id: uiId,
           method,
           title: String(evt.title || "外部 Pi 请求确认"),
           message: String(evt.message || ""),
@@ -408,15 +501,16 @@ function handleRpcEvent(evt) {
     }
     case "agent_end": {
       activeTools.clear();
-      syncStateAfterTurn().finally(() => {
-        if (activeAction) {
-          const finished = activeAction;
-          activeAction = "";
-          emit({ type: "done", action: finished });
-        } else {
-          emit({ type: "done", action: "prompt" });
-        }
-      });
+      activeUiRequestId = "";
+      const run = activeRun;
+      if (!run || run.completed) break;
+      const wasCancelled = Boolean(run.cancelled);
+      const finish = () => finishActiveRun(run, "prompt", { emitStopDone: wasCancelled });
+      if (wasCancelled) {
+        finish();
+      } else {
+        syncStateAfterTurn().finally(finish);
+      }
       break;
     }
     default:
@@ -467,6 +561,7 @@ async function spawnExternalPi(input, withExtension) {
     cwd,
     env: buildChildEnv(input),
     stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
     shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
   });
   child = proc;
@@ -491,6 +586,9 @@ async function spawnExternalPi(input, withExtension) {
         waiter.reject(new Error(`外部 Pi 已退出 (code=${code}, signal=${signal}) ${stderrTail.trim()}`));
       }
       rpcPending.clear();
+      clearPendingControls("外部 Pi 进程已退出");
+      clearPendingUiRequest();
+      if (child !== proc) return;
       if (!initialized) {
         rejectPromise(new Error(`外部 Pi 启动失败 (code=${code}) ${stderrTail.trim()}`));
       } else if (!shuttingDown) {
@@ -501,7 +599,7 @@ async function spawnExternalPi(input, withExtension) {
   });
 
   const state = await Promise.race([sendRpc({ type: "get_state" }, 15000), earlyExit]);
-  return state;
+  return { state, proc };
 }
 
 function cleanSessionRenameTitle(raw) {
@@ -526,79 +624,237 @@ async function applyRename(target) {
   }
 }
 
-async function ensureStarted(input) {
-  if (initialized && child && !child.killed) return;
-  initConfig = input;
-  if (!controlServer) await startControlServer();
-
-  let state;
-  try {
-    state = await spawnExternalPi(input, true);
-  } catch (firstError) {
-    // Graceful fallback if the user's external CLI doesn't support `-e` or our extension API.
-    if (child && !child.killed) {
-      try { child.kill(); } catch {}
-    }
+async function resetExternalChild(procToKill = child, timeoutMs = 2000) {
+  if (procToKill && child === procToKill) {
     child = null;
+    initialized = false;
+    readyEmitted = false;
+  } else if (!procToKill) {
+    child = null;
+    initialized = false;
+    readyEmitted = false;
+  }
+  await killChildTree(procToKill, timeoutMs);
+}
+
+async function ensureStarted(input, run = null) {
+  while (startPromise) {
+    try { await startPromise; } catch {}
+    if (run?.cancelled) return;
+  }
+  if (initialized && readyEmitted && child && child.exitCode === null && !child.killed) return;
+  initConfig = input;
+
+  let myProc = null;
+  const doStart = (async () => {
+    if (!controlServer) await startControlServer();
+    if (run?.cancelled) return;
+
+    let state;
     try {
-      state = await spawnExternalPi(input, false);
-      emit({
-        type: "notice",
-        message: "已以兼容模式连接外部 Pi（该版本不支持挂载 Umeko 扩展工具）",
-      });
+      ({ state, proc: myProc } = await spawnExternalPi(input, true));
+    } catch (firstError) {
+      const failedProc = myProc || child;
+      myProc = null;
+      await resetExternalChild(failedProc, 2000);
+      if (run?.cancelled) return;
+      // Graceful fallback if the user's external CLI doesn't support `-e` or our extension API.
+      try {
+        ({ state, proc: myProc } = await spawnExternalPi(input, false));
+        if (!run?.cancelled) {
+          emit({
+            type: "notice",
+            message: "已以兼容模式连接外部 Pi（该版本不支持挂载 Umeko 扩展工具）",
+          });
+        }
+      } catch {
+        await resetExternalChild(myProc || child, 2000);
+        if (run?.cancelled) return;
+        throw firstError;
+      }
+    }
+
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+
+    initialized = true;
+    if (state?.model) activeModel = state.model;
+    if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
+    sessionInfo = {
+      id: state?.sessionId || input.sessionId || "",
+      file: state?.sessionFile || input.sessionFile || "",
+      workspace: input.workspace || input.defaultCwd || "",
+      title: state?.sessionName || input.initialSessionTitle || "",
+    };
+
+    try {
+      const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
+      availableModels = normalizeModelList(modelsData);
     } catch {
-      throw firstError;
+      availableModels = activeModel ? normalizeModelList([activeModel]) : [];
     }
-  }
-
-  initialized = true;
-  if (state?.model) activeModel = state.model;
-  if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
-  sessionInfo = {
-    id: state?.sessionId || input.sessionId || "",
-    file: state?.sessionFile || input.sessionFile || "",
-    workspace: input.workspace || input.defaultCwd || "",
-    title: state?.sessionName || input.initialSessionTitle || "",
-  };
-
-  try {
-    const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
-    availableModels = normalizeModelList(modelsData);
-  } catch {
-    availableModels = activeModel ? normalizeModelList([activeModel]) : [];
-  }
-
-  try {
-    const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
-    if (Array.isArray(levelsData) && levelsData.length) {
-      thinkingLevels = levelsData.map(String);
-    } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
-      thinkingLevels = levelsData.levels.map(String);
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
     }
-  } catch {}
 
-  if (input.externalProvider && input.externalModel) {
     try {
-      await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
-      const updated = await sendRpc({ type: "get_state" }, 6000);
-      if (updated?.model) activeModel = updated.model;
+      const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
+      if (Array.isArray(levelsData) && levelsData.length) {
+        thinkingLevels = levelsData.map(String);
+      } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
+        thinkingLevels = levelsData.levels.map(String);
+      }
     } catch {}
-  }
-  if (input.reasoningEffort && thinkingLevels.includes(input.reasoningEffort)) {
-    try {
-      await sendRpc({ type: "set_thinking_level", level: input.reasoningEffort }, 6000);
-      thinkingLevel = input.reasoningEffort;
-    } catch {}
-  }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
 
-  if (pendingRename) {
-    const target = pendingRename;
-    pendingRename = null;
-    await applyRename(target);
-  }
+    if (input.externalProvider && input.externalModel) {
+      try {
+        await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
+        if (run?.cancelled || child !== myProc) {
+          await resetExternalChild(myProc, 2000);
+          return;
+        }
+        const updated = await sendRpc({ type: "get_state" }, 6000);
+        if (updated?.model) activeModel = updated.model;
+      } catch {}
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+    if (input.reasoningEffort && thinkingLevels.includes(input.reasoningEffort)) {
+      try {
+        await sendRpc({ type: "set_thinking_level", level: input.reasoningEffort }, 6000);
+        thinkingLevel = input.reasoningEffort;
+      } catch {}
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
 
-  emitExternalInfo();
-  emit({ type: "ready", session: sessionInfo });
+    if (pendingRename) {
+      const target = pendingRename;
+      pendingRename = null;
+      await applyRename(target);
+    }
+    if (run?.cancelled || child !== myProc) {
+      await resetExternalChild(myProc, 2000);
+      return;
+    }
+
+    readyEmitted = true;
+    emitExternalInfo();
+    emit({ type: "ready", session: sessionInfo });
+  })();
+
+  startPromise = doStart;
+  try {
+    await doStart;
+  } finally {
+    if (startPromise === doStart) startPromise = null;
+  }
+}
+
+async function stopExternalRun() {
+  if (stopInFlight) return stopInFlight;
+  const run = activeRun;
+  if (run) run.cancelled = true;
+  clearPendingControls("This run was stopped");
+  clearPendingUiRequest();
+  emit({ type: "stop_state", state: "cleaning" });
+
+  const deadline = Date.now() + STOP_DEADLINE_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+
+  const work = (async () => {
+    // If cold startup (ensureStarted) is still in flight, tear down any half-started child
+    // and wait for startPromise within our single shared deadline so Turn 2 starts fresh.
+    if (startPromise && !readyEmitted) {
+      const stale = child;
+      child = null;
+      initialized = false;
+      readyEmitted = false;
+      const killBudget = Math.min(2000, Math.max(200, remainingMs()));
+      await killChildTree(stale, killBudget);
+      if (startPromise && remainingMs() > 0) {
+        await Promise.race([
+          startPromise.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, remainingMs())),
+        ]);
+      }
+      if (run && !run.completed) {
+        if (remainingMs() <= 0 && startPromise) {
+          if (!run.stopStateEmitted) {
+            run.stopStateEmitted = true;
+            emit({ type: "stop_state", state: "timed_out", remaining: [], unconfirmed: true });
+          }
+          finishActiveRun(run, run.action);
+        } else {
+          finishActiveRun(run, run.action, { emitStopDone: true });
+        }
+        return;
+      }
+    }
+
+    const hasLiveChild = Boolean(child && child.exitCode === null && child.signalCode === null && !child.killed);
+    const needRemoteAbort = Boolean(hasLiveChild && (!run || run.promptSent || run.agentStarted));
+    if (needRemoteAbort && remainingMs() > 0) {
+      const abortBudget = Math.min(2500, Math.max(100, remainingMs() - 1500));
+      try { await sendRpc({ type: "abort" }, abortBudget); } catch {}
+    }
+    if (run && !run.completed) {
+      if (!run.promptSent && !run.agentStarted) {
+        finishActiveRun(run, run.action, { emitStopDone: true });
+        return;
+      }
+      // Reserve 1500ms within STOP_DEADLINE_MS for forced process-tree cleanup if external Pi hangs.
+      const pollDeadline = deadline - 1500;
+      while (!run.completed && Date.now() < pollDeadline) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(10, pollDeadline - Date.now()))));
+        if (run.completed) break;
+        if (!run.agentStarted && hasLiveChild && child && child.exitCode === null && !child.killed) {
+          const stateBudget = Math.min(500, Math.max(50, pollDeadline - Date.now()));
+          if (stateBudget >= 50) {
+            try {
+              const st = await sendRpc({ type: "get_state" }, stateBudget);
+              if (st && st.isStreaming === false) {
+                finishActiveRun(run, run.action, { emitStopDone: true });
+                return;
+              }
+            } catch {}
+          }
+        }
+      }
+      if (!run.completed) {
+        const stale = child;
+        child = null;
+        initialized = false;
+        readyEmitted = false;
+        await killChildTree(stale, Math.max(200, remainingMs()));
+        if (!run.stopStateEmitted) {
+          run.stopStateEmitted = true;
+          emit({ type: "stop_state", state: "timed_out", remaining: [], unconfirmed: true });
+        }
+        finishActiveRun(run, run.action);
+        return;
+      }
+    }
+    if (!run || !run.stopStateEmitted) {
+      if (run) run.stopStateEmitted = true;
+      emit({ type: "stop_state", state: "done", remaining: [], unconfirmed: false });
+    }
+  })().finally(() => {
+    stopInFlight = null;
+  });
+  stopInFlight = work;
+  return work;
 }
 
 async function handleCommand(cmd) {
@@ -614,7 +870,9 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "ui_response") {
-    const payload = { type: "extension_ui_response", id: String(cmd.id || "") };
+    const uiId = String(cmd.id || "");
+    if (uiId && uiId === activeUiRequestId) activeUiRequestId = "";
+    const payload = { type: "extension_ui_response", id: uiId };
     if (cmd.cancelled) {
       payload.cancelled = true;
     } else if (typeof cmd.confirmed === "boolean") {
@@ -632,16 +890,18 @@ async function handleCommand(cmd) {
   }
   if (type === "shutdown") {
     shuttingDown = true;
-    if (child && !child.killed) {
-      try { child.kill(); } catch {}
-    }
+    clearPendingControls("外部 Pi 已关闭");
+    clearPendingUiRequest();
+    const targetChild = child;
+    child = null;
+    await killChildTree(targetChild, 3000);
     if (controlServer) {
       try { controlServer.close(); } catch {}
     }
     process.exit(0);
   }
   if (type === "stop" || type === "abort") {
-    try { await sendRpc({ type: "abort" }, 6000); } catch {}
+    await stopExternalRun();
     return;
   }
   if (type === "rename") {
@@ -659,16 +919,38 @@ async function handleCommand(cmd) {
     return;
   }
 
+  while (stopInFlight) {
+    await stopInFlight;
+    if (shuttingDown) return;
+  }
+
+  const run = (type === "prompt" || type === "compact")
+    ? { seq: ++runSeq, action: type, cancelled: false, promptSent: false, agentStarted: false, completed: false, stopStateEmitted: false }
+    : null;
+  if (run) {
+    activeRun = run;
+    activeAction = type;
+  }
+
   try {
-    await ensureStarted(cmd);
+    await ensureStarted(cmd, run);
   } catch (err) {
     if (pendingRename) {
       const target = pendingRename;
       pendingRename = null;
       emit({ type: "rename", id: target.id, key: target.key, title: target.title, ok: false, error: String(err?.message || err) });
     }
+    if (run?.cancelled) {
+      finishActiveRun(run, type, { emitStopDone: true });
+      return;
+    }
     emit({ type: "error", message: String(err?.message || err) });
-    emit({ type: "done", action: type || "warm" });
+    if (run) finishActiveRun(run, type);
+    else emit({ type: "done", action: type || "warm" });
+    return;
+  }
+  if (run?.cancelled) {
+    finishActiveRun(run, type, { emitStopDone: true });
     return;
   }
 
@@ -716,16 +998,21 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "compact") {
-    activeAction = "compact";
+    if (run?.cancelled) {
+      finishActiveRun(run, "compact", { emitStopDone: true });
+      return;
+    }
     try {
       emit({ type: "compaction_event", eventId: "ext-manual-" + (++currentTurnId), mode: "manual", state: "running" });
+      if (run) run.promptSent = true;
       await sendRpc({ type: "compact", ...(cmd.instructions ? { customInstructions: cmd.instructions } : {}) }, 120000);
-      emit({ type: "compaction_event", eventId: "ext-manual-" + currentTurnId, mode: "manual", state: "success" });
+      if (!run?.cancelled) {
+        emit({ type: "compaction_event", eventId: "ext-manual-" + currentTurnId, mode: "manual", state: "success" });
+      }
     } catch (err) {
-      emit({ type: "error", message: String(err?.message || err) });
+      if (!run?.cancelled) emit({ type: "error", message: String(err?.message || err) });
     } finally {
-      activeAction = "";
-      emit({ type: "done", action: "compact" });
+      finishActiveRun(run, "compact", { emitStopDone: Boolean(run?.cancelled) });
     }
     return;
   }
@@ -746,16 +1033,27 @@ async function handleCommand(cmd) {
   }
   if (type === "prompt") {
     currentTurnId += 1;
-    activeAction = "prompt";
+    if (run?.cancelled) {
+      finishActiveRun(run, "prompt", { emitStopDone: true });
+      return;
+    }
     if (cmd.externalProvider && cmd.externalModel &&
         (!activeModel || activeModel.provider !== cmd.externalProvider || activeModel.id !== cmd.externalModel)) {
       try {
         await sendRpc({ type: "set_model", provider: cmd.externalProvider, modelId: cmd.externalModel }, 10000);
+        if (run?.cancelled) {
+          finishActiveRun(run, "prompt", { emitStopDone: true });
+          return;
+        }
         const state = await sendRpc({ type: "get_state" }, 6000);
         if (state?.model) activeModel = state.model;
       } catch (err) {
-        emit({ type: "notice", message: "切换外部 Pi 模型失败：" + String(err?.message || err) });
+        if (!run?.cancelled) emit({ type: "notice", message: "切换外部 Pi 模型失败：" + String(err?.message || err) });
       }
+    }
+    if (run?.cancelled) {
+      finishActiveRun(run, "prompt", { emitStopDone: true });
+      return;
     }
     if (cmd.reasoningEffort && cmd.reasoningEffort !== thinkingLevel && thinkingLevels.includes(cmd.reasoningEffort)) {
       try {
@@ -763,17 +1061,25 @@ async function handleCommand(cmd) {
         thinkingLevel = cmd.reasoningEffort;
       } catch {}
     }
+    if (run?.cancelled) {
+      finishActiveRun(run, "prompt", { emitStopDone: true });
+      return;
+    }
     const images = Array.isArray(cmd.images) && cmd.images.length ? cmd.images : undefined;
     try {
+      if (run) run.promptSent = true;
       await sendRpc({
         type: "prompt",
         message: String(cmd.text || ""),
         ...(images ? { images } : {}),
       }, 30000);
     } catch (err) {
-      activeAction = "";
-      emit({ type: "error", message: String(err?.message || err) });
-      emit({ type: "done", action: "prompt" });
+      if (run?.cancelled) {
+        finishActiveRun(run, "prompt", { emitStopDone: true });
+      } else {
+        emit({ type: "error", message: String(err?.message || err) });
+        finishActiveRun(run, "prompt");
+      }
     }
     return;
   }
@@ -791,11 +1097,14 @@ stdinRl.on("line", line => {
 });
 stdinRl.on("close", () => {
   shuttingDown = true;
-  if (child && !child.killed) {
-    try { child.kill(); } catch {}
-  }
-  if (controlServer) {
-    try { controlServer.close(); } catch {}
-  }
-  process.exit(0);
+  clearPendingControls("外部 Pi 已关闭");
+  clearPendingUiRequest();
+  const targetChild = child;
+  child = null;
+  killChildTree(targetChild, 3000).finally(() => {
+    if (controlServer) {
+      try { controlServer.close(); } catch {}
+    }
+    process.exit(0);
+  });
 });
