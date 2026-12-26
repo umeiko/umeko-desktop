@@ -4,9 +4,18 @@
 
 ## 启用与范围
 
-Windows x64 可在设置中的「本地能力管理 → 开发与环境」安装「Umeko CUA · 桌面控制」，然后新建本机聊天。组件来自客户端附带的离线包，可校验、移除和重新安装。开发环境也可通过启动环境中的 UMEKO_CUA_ENTRY 指定已验证的 dist/cli.js 绝对路径。优先使用本地能力管理器的安装记录。不要从对话、项目配置或 MCP 提供的路径加载引擎。未配置时不会注册工具或下载组件。
+在 Windows x64、macOS（Apple 芯片或 Intel）和 Linux 上，打开「设置 → Agent → Umeko Desktop → 本地能力管理 → 开发与环境」安装「Umeko CUA · 桌面控制」，然后新建本机聊天。组件来自客户端附带的离线包，可校验、移除和重新安装。
+
+开发环境执行 `python scripts/build-local-capabilities.py --with-cua` 可构建当前平台的离线组件。也可通过启动环境中的 UMEKO_CUA_ENTRY 指定已验证的 dist/cli.js 绝对路径。优先使用本地能力管理器的安装记录。不要从对话、项目配置或 MCP 提供的路径加载引擎。未配置时不会注册工具或下载组件。
 
 使用内嵌 Pi 的普通本机聊天，在完整工具集启用 `umeko-control`。只有从桌面输入框发起的交互任务可以执行。远程工作区、终端、外部 Pi、子代理、全局智能体、侧聊、Cowork、插件会话、安全模式和 Windows 沙箱下不可用。Windows、macOS 和 Linux 需要各自的本机适配器和系统权限。若当前平台提示能力尚未实现，说明具体限制并停止。
+
+## 按系统选择操作
+
+- macOS 使用辅助功能读取窗口和操作控件。若返回 `permission_required`，请用户在「系统设置 → 隐私与安全性」中允许系统提示的宿主或助手使用「辅助功能」，再重启应用。单窗口截图需要 macOS 14 或更新版本及录屏权限。窗口必须可见、唯一且能核对身份。无法核对时改用控件树。没有坐标点击、滚动、模拟按键或直接打字，填写文本用 `setValue`。
+- Linux 使用当前桌面会话的 D-Bus、AT-SPI 2 和系统的 `/usr/bin/python3`。Debian / Ubuntu 需要 `python3-gi gir1.2-atspi-2.0 at-spi2-core`。目标程序需提供可访问性控件。`win.typeText(text)` 只适用于有焦点的可编辑控件。
+- 原生 X11 可截图和定向发送鼠标、键盘事件，需系统的 libX11、libXext、libXcomposite、libXfixes、libpng16 和 libstdc++。Qt 窗口点击前需有焦点，不支持定向滚轮。Wayland 会话只使用 AT-SPI，无截图、坐标点击、滚动或按键，不能改用 XWayland 绕过限制。
+- Windows 使用 UI Automation，必要时可结合窗口截图与定向输入。
 
 ## 先观察，再操作
 
@@ -29,7 +38,7 @@ Windows x64 可在设置中的「本地能力管理 → 开发与环境」安装
 ```
 
 - 优先用 `await win.find({name, role})` 查询可访问性控件，用当前结果中的标识调用 `await win.invoke(id)` 或 `await win.setValue(id, value)`。窗口变化后重新检查。
-- 需要视觉定位时，使用 `await win.screenshot()` 并检查返回的图片。只根据最新窗口画面定位，再用 `await win.click([x, y])`。输入前核对焦点，使用 `await win.typeText(text)` 或 `await win.pressKey(key, modifiers)`。
+- 在支持截图和坐标操作的平台上，需要视觉定位时，使用 `await win.screenshot()` 并检查返回的图片。只根据最新窗口画面定位，再用 `await win.click([x, y])`。输入前核对焦点，使用 `await win.typeText(text)` 或 `await win.pressKey(key, modifiers)`。
 - 逐步执行并核实结果。发送、购买、删除等操作须有用户对该操作的明确授权。遇到登录、验证码、密码或其他敏感输入，请用户自行操作。不要自动处理 Umeko 自身的授权提示。
 
 ## 撤销与恢复

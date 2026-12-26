@@ -8,21 +8,52 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {localComputerUseSession, registerComputerUse, resolveComputerUseEntry} from '../runtime/computer-use.mjs';
+import {desktopActions, localComputerUseSession, registerComputerUse, resolveComputerUseEntry} from '../runtime/computer-use.mjs';
 
 const entry = fileURLToPath(new URL('./fixtures/computer-use-engine.mjs', import.meta.url));
-function harness(t, confirm, canRun = () => true) {
+function harness(t, confirm, canRun = () => true, register = registerComputerUse) {
   let tool;
   const pi = {
     registerTool(value) { tool = value; },
     on(name, callback) { assert.equal(name, 'session_shutdown'); t.after(callback); },
   };
-  registerComputerUse(pi, {entry, language:()=>'zh', canRun});
+  register(pi, {entry, language:()=>'zh', canRun});
   assert.equal(tool.exposure, 'model-only');
   assert.equal(tool.executionMode, 'sequential');
   assert.equal(tool.annotations.readOnlyHint, false);
   return (args, signal, hasUI = true) => tool.execute('test', args, signal, null, {hasUI, ui:{confirm}});
 }
+
+test('desktop guidance does not advertise X11 input under Wayland or macOS', () => {
+  assert.match(desktopActions('win32', {}), /win.click/);
+  assert.match(desktopActions('linux', {DISPLAY:':1'}), /win.click/);
+  for (const extra of [{XDG_SESSION_TYPE:'wayland'}, {WAYLAND_DISPLAY:'wayland-0'}]) {
+    const actions = desktopActions('linux', {DISPLAY:':1', ...extra});
+    assert.match(actions, /AT-SPI/);
+    assert.doesNotMatch(actions, /win\.(click|pressKey|screenshot)/);
+  }
+  assert.match(desktopActions('darwin'), /Accessibility/);
+  assert.doesNotMatch(desktopActions('darwin'), /win\.(click|typeText|pressKey)/);
+});
+
+test('the engine receives the launching desktop session even after MCP settings change', async t => {
+  const keys = ['XDG_SESSION_TYPE', 'AT_SPI_BUS_ADDRESS'];
+  const saved = keys.map(key => process.env[key]);
+  try {
+    process.env.XDG_SESSION_TYPE = 'wayland';
+    process.env.AT_SPI_BUS_ADDRESS = 'unix:path=/fixture/atspi';
+    const runtime = await import('../runtime/computer-use.mjs?desktop-env');
+    process.env.XDG_SESSION_TYPE = 'x11';
+    process.env.AT_SPI_BUS_ADDRESS = 'untrusted';
+    const run = harness(t, () => true, () => true, runtime.registerComputerUse);
+    assert.equal((await run({code:'desktop-env'})).content[0].text, 'desktop env preserved');
+  } finally {
+    keys.forEach((key, i) => {
+      if (saved[i] === undefined) delete process.env[key];
+      else process.env[key] = saved[i];
+    });
+  }
+});
 
 test('only a configured local main chat is eligible', async t => {
   assert.equal(resolveComputerUseEntry(entry), entry);

@@ -710,6 +710,17 @@ PidPopup {
         RemovalHint { button: uninstallProvider; objectName: "uninstallProviderReason" }
         Text {
             Layout.fillWidth: true
+            visible: root.packageId === "computer-use" && (Qt.platform.os === "osx" || Qt.platform.os === "linux")
+            color: Theme.muted
+            font.pixelSize: Theme.font(12)
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: Qt.platform.os === "osx"
+                ? I18n.t("安装后新建本机对话，首次操作时确认授权。在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。")
+                : I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+        }
+        Text {
+            Layout.fillWidth: true
             visible: root.packageId === "data-qa" || root.packageId === "presentation-video"
             color: Theme.muted
             font.pixelSize: Theme.font(12)

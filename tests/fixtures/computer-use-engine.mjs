@@ -29,6 +29,10 @@ for await (const line of createInterface({input:process.stdin})) {
     ok(id + 1, 'unexpected');
   } else if (params.code === 'oversized') {
     ok(id, '图'.repeat(4 * 1024 * 1024));
+  } else if (params.code === 'desktop-env') {
+    assert.equal(process.env.XDG_SESSION_TYPE, 'wayland');
+    assert.equal(process.env.AT_SPI_BUS_ADDRESS, 'unix:path=/fixture/atspi');
+    ok(id, 'desktop env preserved');
   } else if (params.code === 'pid') {
     ok(id, String(process.pid));
   } else if (grants.has(params.code)) {

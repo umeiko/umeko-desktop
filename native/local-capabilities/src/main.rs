@@ -146,6 +146,15 @@ fn supports_cpu_feature(feature: &str) -> bool {
     }
 }
 
+fn cua_url(platform: &str) -> String {
+    let suffix = if platform == "windows-x64" {
+        "win-x64"
+    } else {
+        platform
+    };
+    format!("bundle://local-capabilities/umeko-cua-{suffix}.zip")
+}
+
 fn platform() -> String {
     let arch = match env::consts::ARCH {
         "x86_64" => "x64",
@@ -538,8 +547,7 @@ impl Store<'_> {
             migrated_base = Some(base);
             files
         } else {
-            let found = if downloading
-                && source.url == "bundle://local-capabilities/umeko-cua-win-x64.zip"
+            let found = if downloading && asset.id == "umeko-cua" && source.url == cua_url(platform)
             {
                 checked_path(self.root, &archive)?;
                 let path = Path::new("local-capabilities").join(source.filename());
@@ -1147,10 +1155,12 @@ fn run(request: Request) -> Result<Value> {
         platform: platform(),
     };
     // Only builds with a pinned offline package advertise this optional engine.
-    if store.platform == "windows-x64" {
-        if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
-            catalog.assets.push(serde_json::from_str(entry)?);
+    if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
+        let asset: Asset = serde_json::from_str(entry)?;
+        if asset.id != "umeko-cua" || !asset.variants.contains_key(&store.platform) {
+            bail!("Incompatible bundled CUA platform");
         }
+        catalog.assets.push(asset);
     }
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {

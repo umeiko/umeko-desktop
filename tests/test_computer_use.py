@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from scripts.cua_bundle import catalog_entry
+from scripts.cua_bundle import bundle_name, catalog_entry
 from app.terminal_host import TerminalHost
 from app.umeko_control import UmekoControl
 from tests.test_database_attachments import _SendHarness
@@ -76,3 +76,45 @@ class ComputerUseTests(TestCase):
             pack(helper)
             with self.assertRaisesRegex(ValueError, 'Incompatible'):
                 catalog_entry(archive, archive)
+
+    def test_unix_packages_are_platform_specific_and_pin_native_dependencies(self):
+        for system, platform, helper in [
+            ('macos', 'darwin', 'bin/umeko-cua-macos'),
+            ('linux', 'linux', 'bin/umeko-cua-linux.py'),
+        ]:
+            for arch in ('arm64', 'x64'):
+                target = f'{system}-{arch}'
+                with self.subTest(target=target), TemporaryDirectory() as tmp:
+                    bundle = Path(tmp) / bundle_name(target)
+                    manifest = dict(name='umeko-cua', protocol=1, platform=platform, arch=arch,
+                                    version='0.0.0-dev', entry='dist/cli.js', helper=helper,
+                                    helperSha256=hashlib.sha256(b'helper').hexdigest())
+                    files = {helper: b'helper', 'dist/cli.js': b'entry'}
+                    if system == 'linux':
+                        manifest.update(x11='bin/umeko-cua-x11.so', x11License='licenses/libXRes.txt',
+                                        x11Sha256=hashlib.sha256(b'x11').hexdigest())
+                        files[manifest['x11']] = b'x11'
+                        files[manifest['x11License']] = b'notice'
+
+                    def pack():
+                        with zipfile.ZipFile(bundle, 'w') as archive:
+                            archive.writestr('fixture/capability.json', json.dumps(manifest))
+                            for path, data in files.items():
+                                archive.writestr('fixture/' + path, data)
+
+                    pack()
+                    variant = catalog_entry(bundle, bundle, target)['variants'][target]
+                    self.assertEqual(variant['url'], f'bundle://local-capabilities/umeko-cua-{target}.zip')
+                    self.assertEqual(variant['paths']['helper'], helper)
+                    wrong_arch = 'x64' if arch == 'arm64' else 'arm64'
+                    with self.assertRaisesRegex(ValueError, 'Incompatible'):
+                        catalog_entry(bundle, bundle, f'{system}-{wrong_arch}')
+                    if system == 'macos':
+                        self.assertEqual(variant['executable'], ['helper'])
+                        files[helper] = b'mismatch'
+                    else:
+                        self.assertEqual(variant['paths']['x11License'], manifest['x11License'])
+                        files[manifest['x11']] = b'mismatch'
+                    pack()
+                    with self.assertRaisesRegex(ValueError, 'checksum'):
+                        catalog_entry(bundle, bundle, target)

@@ -17,7 +17,8 @@ if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-metho
 .venv/bin/python scripts/bundle_node.py
 .venv/bin/python scripts/build-command-host.py
 .venv/bin/python scripts/build-system-snapshot.py
-.venv/bin/python scripts/build-local-capabilities.py
+.venv/bin/python scripts/build-local-capabilities.py --with-cua
+cua_bundle=$(.venv/bin/python -c 'from scripts.cua_bundle import bundle_name, host_target; print(bundle_name(host_target()))')
 .venv/bin/python scripts/build-pet-speech.py
 .venv/bin/python scripts/build-pet-soul.py
 .venv/bin/python scripts/build-umeko-core.py
@@ -48,6 +49,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     trap 'rm -rf -- "$bundle_output"' EXIT
 fi
 .venv/bin/python -m PyInstaller --clean --noconfirm --windowed --onedir --name Umeko \
+    --add-data "build/local-capabilities/$cua_bundle:local-capabilities" \
     --add-binary 'build/local-capabilities/umeko-local-capabilities:local-capabilities' \
     --add-binary 'build/system-snapshot/umeko-system-snapshot:system-snapshot' \
     --add-binary 'build/transcript-worker/umeko-transcript-worker:transcript-worker' \

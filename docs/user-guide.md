@@ -35,7 +35,20 @@ On Linux, install your distribution's Qt/X11/Wayland runtime libraries and deskt
 
 Inline audio playback on Linux requires the PulseAudio client library (`libpulse0` on Debian and Ubuntu). If it is missing, you can still open the original audio attachment in a system player.
 
+## Desktop control
+
+Install **Umeko CUA** under **Settings → Agent → Umeko Desktop → Local capability manager → Development**, then start a new local chat. The desktop asks for consent on first use. The component installs from the application bundle. Resetting the tool or ending its session revokes access.
+
+On macOS allow Accessibility in System Settings. Window capture also needs macOS 14 or later and Screen Recording permission. On Linux, install system Python 3, PyGObject and AT-SPI 2 in a graphical D-Bus session. Wayland supports accessible controls. Screenshots and directed pointer and key events require native X11.
+
 ## Build
+
+The build includes the native CUA package. For a source checkout, run `python scripts/build-local-capabilities.py --with-cua` after setup to enable its installer. Use Xcode Command Line Tools with the macOS 14 SDK or later on macOS. On Debian or Ubuntu install the build dependencies with:
+
+```sh
+sudo apt-get install python3-gi gir1.2-atspi-2.0 at-spi2-core g++ pkg-config \
+    libx11-dev libxext-dev libxcomposite-dev libxfixes-dev libxres-dev libpng-dev
+```
 
 Build on the target OS and CPU architecture:
 
