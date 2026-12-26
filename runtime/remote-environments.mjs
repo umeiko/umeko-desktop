@@ -341,7 +341,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         const variables = Object.entries(commandProxyEnvironment(port, windows, shell)).map(([key, value]) =>
           windows ? `$env:${key} = ${quotePs(value)}` : `export ${key}=${quoteSh(value)}`);
         if (port) variables.push(commandProxySetup(windows, shell));
-        return { ok: true, name: args.name, host: entry.host, platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
+        const { host, port: sshPort } = entry.connection.target;
+        return { ok: true, name: args.name, host, ...(sshPort ? { sshPort } : {}), platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
           ...(entry.identityFile ? { identityFile: entry.identityFile } : {}),
           ...(getConfig()?.remoteTestSshCommand ? { sshCommand: getConfig().remoteTestSshCommand } : {}) };
       }

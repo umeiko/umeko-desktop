@@ -18,7 +18,7 @@ def _remote_posix_cd(remote_path):
     return 'cd ' + shlex.quote(raw)
 
 
-def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file=''):
+def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file='', ssh_port=None):
     args = [
         *(ssh_client if isinstance(ssh_client, list) else [ssh_client]), '-tt',
         '-o', 'StrictHostKeyChecking=yes',
@@ -27,6 +27,10 @@ def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', id
     ]
     if identity_file:
         args.extend(['-i', str(identity_file), '-o', 'IdentitiesOnly=yes'])
+    if ssh_port is not None:
+        if type(ssh_port) is not int or not 1 <= ssh_port <= 65535:
+            raise ValueError('SSH port must be between 1 and 65535')
+        args.extend(['-o', f'Port={ssh_port}'])
     args.append(host)
     if platform == 'windows':
         escaped = str(remote_path or '').replace("'", "''")
@@ -88,7 +92,7 @@ class Terminals(Plugin):
             ssh_command=ssh_info.get('sshCommand')
             if ssh_command:
                 env['UMEKO_REAL_SSH']=ssh_client
-            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''))
+            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''),ssh_info.get('sshPort'))
             cwd=Path(target.get('workspace') or Path.home()).resolve()
             cwd.mkdir(parents=True,exist_ok=True)
             name=host;profile_id='remote-ssh';display_cwd=f'{host}:{remote_path}'
