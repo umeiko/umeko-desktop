@@ -1,6 +1,7 @@
 """Build the desktop's standalone native asset manager."""
 from argparse import ArgumentParser
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,9 @@ output = root / 'build/local-capabilities'
 parser = ArgumentParser()
 parser.add_argument('--target-dir', type=Path, default=output / 'target')
 parser.add_argument('--optional', action='store_true')
+parser.add_argument('--with-cua', action='store_true', help='Build the pinned Windows CUA helper')
+parser.add_argument('--cua-bundle', type=Path, default=os.environ.get('UMEKO_CUA_BUNDLE') or None,
+                    help='Include a verified offline Windows x64 Umeko CUA package')
 args = parser.parse_args()
 if args.optional and not shutil.which('cargo'):
     print('Rust Cargo unavailable. Local capability management requires Cargo.', file=sys.stderr)
@@ -17,8 +21,22 @@ if args.optional and not shutil.which('cargo'):
 target = args.target_dir.resolve()
 manifest = root / 'native/local-capabilities/Cargo.toml'
 binary = 'umeko-local-capabilities' + ('.exe' if sys.platform == 'win32' else '')
+environment = os.environ.copy()
+environment.pop("UMEKO_CUA_CATALOG_ENTRY", None)
+bundle = output / "umeko-cua-win-x64.zip"
+if args.cua_bundle or args.with_cua:
+    if sys.platform != "win32":
+        parser.error("The bundled CUA engine requires Windows x64")
+    from cua_bundle import catalog_entry, build_engine
+    import json
+    if not args.cua_bundle:
+        build_engine(bundle)
+    environment["UMEKO_CUA_CATALOG_ENTRY"] = json.dumps(catalog_entry(args.cua_bundle or bundle, bundle))
+else:
+    bundle.unlink(missing_ok=True)
+
 subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', str(manifest),
-                '--target-dir', str(target)], check=True, cwd=root)
+                '--target-dir', str(target)], check=True, cwd=root, env=environment)
 output.mkdir(parents=True, exist_ok=True)
 shutil.copy2(target / 'release' / binary, output / binary)
 

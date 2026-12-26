@@ -710,6 +710,7 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
@@ -1060,6 +1061,10 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
+        # A workflow, terminal client or automatic recovery can also submit a
+        # prompt. Only a local composer turn may use the interactive desktop.
+        if use_composer and not _auto_resume and not record.task_attempt:
+            turn_input["desktopComposer"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)

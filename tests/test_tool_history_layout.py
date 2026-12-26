@@ -18,7 +18,7 @@ def check_tool_icons(history, backend, descendants):
     from app.pi_capabilities import REMOTE_WORKSPACE_TOOLS
 
     names = sorted(set(TOOL_OWNERS) | REMOTE_WORKSPACE_TOOLS | {
-        "background_job_end", "spec_main_chat", "submit_to_chatgroup", "reply_to_groupchat",
+        "computer_use", "background_job_end", "spec_main_chat", "submit_to_chatgroup", "reply_to_groupchat",
         "send_to_user", "reminder", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
     })
     actions = ["create", "list", "chat", "reply", "delete", "requests", "set_model"]
@@ -36,6 +36,7 @@ def check_tool_icons(history, backend, descendants):
         assert Path(icon.property("source").toLocalFile()).is_file(), name
         if name in names:
             assert icon.property("iconName") not in {"tool-mcp", "tool-extension", "file"}, name
+    assert icons["computer_use"].property("iconName") == "tool-computer-use"
     assert {icons[key].property("iconName") for key in ("mcp", "short")} == {"tool-mcp"}
     assert {icons[key].property("iconName") for key in ("extension", "reserved")} == {"tool-extension"}
     assert {icons[key].property("iconName") for key in actions} == {"tool-agent"}

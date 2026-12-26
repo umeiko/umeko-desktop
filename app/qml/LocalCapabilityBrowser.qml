@@ -15,12 +15,13 @@ RowLayout {
         { id: "speech", title: I18n.t("语音处理"), icon: "mic", packages: ["speech-input", "speech-output", "speech-qwen3", "speech-irodori"] },
         { id: "image", title: I18n.t("图像生成"), icon: "image", packages: ["image-q8", "image-bf16"] },
         { id: "presentation", title: I18n.t("演示与视频"), icon: "video", packages: ["html-slides", "presentation-video"] },
-        { id: "tools", title: I18n.t("开发与环境"), icon: "terminal", packages: ["html-preview", "remote-engine"] },
+        { id: "tools", title: I18n.t("开发与环境"), icon: "terminal", packages: ["computer-use", "html-preview", "remote-engine"] },
         { id: "other", title: I18n.t("其他"), icon: "puzzle", packages: [] }
     ]
     readonly property var descriptions: ({
         "quotemem": I18n.t("在本机保存和召回对话记忆"),
         "quotemem-embedding": I18n.t("使用 Qwen3-Embedding 在本机生成检索向量"),
+        "computer-use": I18n.t("在本机聊天中查看和操作桌面应用，首次使用时确认"),
         "quick-ocr": I18n.t("提取图片和截图中的文字"),
         "complex-ocr": I18n.t("识别表格和复杂文档版面"),
         "data-qa": I18n.t("在本机分析表格、参考文档与业务规则并用自然语言问答"),

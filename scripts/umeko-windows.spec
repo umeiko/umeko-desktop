@@ -34,6 +34,7 @@ runtime_files = (
     'async-compaction.mjs',
     'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
+    'computer-use.mjs',
     'desktop-output.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',
@@ -95,6 +96,9 @@ data_files = (
 )
 datas = [(str(root / path), destination) for path, destination in data_files]
 datas += [(str(root / "runtime" / name), "runtime") for name in runtime_files]
+cua_bundle = root / "build/local-capabilities/umeko-cua-win-x64.zip"
+if cua_bundle.is_file():
+    datas.append((str(cua_bundle), "local-capabilities"))
 binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
