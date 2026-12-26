@@ -19,6 +19,29 @@ async function connect(client) {
   return new HookMemory({ settings, host: "umeko", env, log: makeLog(settings, () => {}) });
 }
 
+function abortError() {
+  return Object.assign(new Error("aborted"), { name: "AbortError" });
+}
+
+function raceAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    Promise.resolve(promise).catch(() => {});
+    return Promise.reject(abortError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      Promise.resolve(promise).catch(() => {});
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      value => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      error => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
+
 export function createQuoteMemory({ open = connect, warn = () => {}, onInjection = () => {} } = {}) {
   let active, connection;
   function extension(pi) {
@@ -48,21 +71,28 @@ export function createQuoteMemory({ open = connect, warn = () => {}, onInjection
     });
   }
 
-  async function run(client, session, cancelled, send) {
-    if (!client?.text || !client.hooks || !client.data || !/^http:\/\/127\.0\.0\.1:\d+$/.test(client.url))
-      return send();
+  async function run(client, session, cancelled, send, signal) {
+    const stopped = () => Boolean(cancelled?.() || signal?.aborted);
+    if (signal?.aborted) return;
+    if (!client?.text || !client.hooks || !client.data || !/^http:\/\/127\.0\.0\.1:\d+$/.test(client.url)) {
+      if (!stopped()) return send();
+      return;
+    }
     const id = session.sessionManager.getSessionId();
     const turn = { session: id, turn: randomUUID() };
     let memory, context, kind;
     try {
-      if (connection?.url !== client.url || connection.data !== client.data || connection.hooks !== client.hooks)
-        connection = { url: client.url, data: client.data, hooks: client.hooks, memory: await open(client) };
+      if (connection?.url !== client.url || connection.data !== client.data || connection.hooks !== client.hooks) {
+        const opened = await raceAbort(open(client), signal);
+        if (signal?.aborted) return;
+        connection = { url: client.url, data: client.data, hooks: client.hooks, memory: opened };
+      }
       memory = connection.memory;
-      ({ context, kind } = await memory.prompt({ ...turn, text: client.text }));
+      ({ context, kind } = await raceAbort(memory.prompt({ ...turn, text: client.text }), signal));
     } catch {
+      if (stopped()) return;
       warn();
-      if (!cancelled()) return send();
-      return;
+      return send();
     }
     let final, completed = false;
     active = { session: id, context, url: client.url, report: kind === "recall" };
@@ -72,15 +102,15 @@ export function createQuoteMemory({ open = connect, warn = () => {}, onInjection
       if (event.message.role === "user") final = undefined;
     });
     try {
-      if (cancelled()) return;
+      if (stopped()) return;
       await send();
-      completed = !cancelled() && final?.stopReason === "stop";
+      completed = !stopped() && final?.stopReason === "stop";
     } finally {
       off();
       active = undefined;
       const text = completed && Array.isArray(final.content) ? final.content.filter(part => part.type === "text").map(part => part.text).join("\n") : "";
-      try { await memory.reply({ ...turn, text, completed }); }
-      catch { warn(); }
+      try { await raceAbort(memory.reply({ ...turn, text, completed }), signal); }
+      catch { if (!stopped()) warn(); }
     }
   }
   return { extension, run };

@@ -123,6 +123,7 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
+    stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     stale: bool = False
     mcp_reload_pending: bool = False

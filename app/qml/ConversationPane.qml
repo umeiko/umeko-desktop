@@ -1389,8 +1389,15 @@ Item {
                                 preparedBlocks: modelData._rendered || null
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                readonly property string activeStatusText: {
+                                    const raw = (pane.turnStatus && pane.turnStatus.state === "stopping")
+                                        ? (pane.toolStatus === "正在清理进程" ? "正在清理进程" : "正在停止")
+                                        : pane.toolStatus
+                                    const translated = I18n.t(raw)
+                                    return translated.endsWith("…") || translated.endsWith("...") ? translated : translated + "…"
+                                }
                                 visible: modelData.role !== "user" && text.length > 0 && !(modelData.activity || []).length
-                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? I18n.t(pane.toolStatus) + "…" : "")
+                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? activeStatusText : "")
                                 markdown: modelData.role === "assistant" && !modelData.error
                                 textColor: modelData.error ? Theme.danger : Theme.ink
                             }
