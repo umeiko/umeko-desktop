@@ -317,6 +317,23 @@ class DatabaseAttachmentTests(unittest.TestCase):
                 self.assertIn('inspect', payload['text'])
                 self.assertIn(str(path), payload['text'])
 
+    def test_memory_gets_only_original_composer_text_for_idle_and_queued_turns(self):
+        with tempfile.TemporaryDirectory() as td:
+            for mode in ('prompt', 'follow-up', 'steer', 'native-steer'):
+                harness = _SendHarness(Path(td))
+                harness.quoteMem = NS(client=Mock(return_value={'instance': 'one'}))
+                harness._view.attachments = [dict(kind='file', name='example.txt', path=str(Path(td) / 'example.txt'))]
+                if mode != 'prompt':
+                    harness._view.phase = 'running'
+                self.assertTrue(harness._send('2', steering=mode == 'steer', native_steer=mode == 'native-steer'))
+                payload = (harness._command_pi.call_args.kwargs if mode == 'prompt'
+                           else harness._write_pi.call_args.args[0])
+                self.assertEqual(payload['quoteMem'], {'instance': 'one', 'text': '2'})
+                self.assertIn('example.txt', payload['text'])
+            harness.store.data['sessionMeta']['chat']['pluginSession'] = {'plugin': 'sample'}
+            self.assertTrue(harness._send('private'))
+            self.assertNotIn('quoteMem', harness._write_pi.call_args.args[0])
+
     def test_send_preflight_error_names_file_and_preserves_composer_state(self):
         with tempfile.TemporaryDirectory() as td:
             harness = _SendHarness(Path(td))

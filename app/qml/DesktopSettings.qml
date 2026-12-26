@@ -878,6 +878,7 @@ Column {
                     if (result.ok) {
                         remoteHostInput.currentIndex = 0
                         remoteHostInput.editText = ""
+                        remotePortInput.clear()
                         remoteSettingsSection.remoteActionMessage = ""
                     } else {
                         remoteSettingsSection.remoteActionMessage = result.error || I18n.t("无法添加远程机器")
@@ -937,7 +938,7 @@ Column {
                     font.pixelSize: Theme.font(13)
                     palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
                     palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
-                    Accessible.name: I18n.t("OpenSSH 主机别名")
+                    Accessible.name: I18n.t("主机别名、IP 或 user@host")
                     delegate: ItemDelegate {
                         id: remoteHostDelegate
                         required property string modelData
@@ -974,7 +975,7 @@ Column {
                     background: Rectangle { radius: 8; color: Theme.surface; border.color: remoteHostInput.activeFocus ? Theme.accent : Theme.line }
                     contentItem: TextField {
                         text: remoteHostInput.editable ? remoteHostInput.editText : remoteHostInput.displayText
-                        placeholderText: I18n.t("OpenSSH 主机别名")
+                        placeholderText: I18n.t("主机别名、IP 或 user@host")
                         placeholderTextColor: Theme.muted
                         font: remoteHostInput.font
                         color: Theme.ink
@@ -985,6 +986,14 @@ Column {
                         onTextEdited: remoteHostInput.editText = text
                     }
                     indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 10; y: (parent.height - height) / 2; color: Theme.muted }
+                }
+                SshPortField {
+                    id: remotePortInput
+                    objectName: "remoteEnvironmentPortInput"
+                    hostText: remoteHostInput.editText
+                    enabled: !remoteSettingsSection.addingRemote
+                    onTextEdited: remoteSettingsSection.remoteActionMessage = ""
+                    onAccepted: if (remoteAddButton.enabled) remoteAddButton.clicked()
                 }
                 Picker {
                     id: remotePlatformInput
@@ -999,10 +1008,11 @@ Column {
                     indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 8; y: (parent.height - height) / 2; color: Theme.muted }
                 }
                 Button {
+                    id: remoteAddButton
                     objectName: "remoteEnvironmentAddButton"
                     implicitHeight: Theme.control(36)
                     leftPadding: 14; rightPadding: 14
-                    enabled: !remoteSettingsSection.addingRemote && remoteHostInput.editText.trim().length > 0
+                    enabled: !remoteSettingsSection.addingRemote && remotePortInput.endpoint.length > 0
                     hoverEnabled: true
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     background: Rectangle { radius: 8; color: parent.enabled ? Theme.button : Theme.hover; opacity: parent.enabled ? 1.0 : 0.5 }
@@ -1013,7 +1023,7 @@ Column {
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     }
                     onClicked: {
-                        const host = remoteHostInput.editText.trim()
+                        const host = remotePortInput.endpoint
                         if (!host) return
                         const platform = remotePlatformInput.currentIndex === 1 ? "linux" : remotePlatformInput.currentIndex === 2 ? "windows" : ""
                         remoteSettingsSection.addingRemote = true
@@ -1025,8 +1035,8 @@ Column {
             Text {
                 objectName: "remoteEnvironmentActionError"
                 Layout.fillWidth: true
-                visible: remoteSettingsSection.remoteActionMessage.length > 0
-                text: remoteSettingsSection.remoteActionMessage
+                visible: text.length > 0
+                text: remotePortInput.errorText || remoteSettingsSection.remoteActionMessage
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 color: Theme.danger
@@ -1147,7 +1157,6 @@ Column {
                                     Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                                 }
                                 Rectangle {
-                                    id: envIndeterminate
                                     visible: envProgressBox.connStatus.progress < 0
                                     width: Math.max(36, parent.width * 0.3)
                                     height: parent.height
@@ -1156,7 +1165,7 @@ Column {
                                     property real phase: 0
                                     x: (parent.width + width) * phase - width
                                     NumberAnimation on phase {
-                                        running: envIndeterminate.visible && envProgressBox.visible
+                                        running: envProgressBox.visible && envProgressBox.connStatus.progress < 0
                                         from: 0; to: 1; duration: 1200; loops: Animation.Infinite
                                         easing.type: Easing.InOutQuad
                                     }

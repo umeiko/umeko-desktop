@@ -16,6 +16,22 @@ function registry(events = [], getConfig) {
   });
 }
 
+test("remote terminal receives a bare host and its SSH port independently of network sharing", async context => {
+  const environments = createRemoteEnvironments({
+    request: async () => ({ ok: true, environments: [{ ...settings, host: "user@build:2222" }] }),
+    getNetworkConfig: () => ({ enabled: true }),
+    emit() {},
+  });
+  context.mock.method(RemoteConnection.prototype, "waitForReady", async function () { this.sshClient = sshClient; });
+  context.mock.method(RemoteConnection.prototype, "commandProxyPort", () => 43321);
+  try {
+    const info = await environments.workspaceOp({ name: settings.name, op: "sshTarget" });
+    assert.equal(info.host, "user@build");
+    assert.equal(info.sshPort, 2222);
+    assert.match(info.shellSetup, /43321/);
+  } finally { environments.dispose(); }
+});
+
 test("SSH test exposes the chosen executable and actual failure; state events retain retry detail", async context => {
   context.mock.method(RemoteConnection.prototype, "waitForReady", async function () {
     this.options.onState("connecting", { sshClient });

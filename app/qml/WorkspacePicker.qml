@@ -645,7 +645,7 @@ Popup {
     }
 
     function submitNewHost() {
-        const host = pickerAddHostField.text.trim()
+        const host = pickerAddPort.endpoint
         if (!host || addingHost) return
         const plat = pickerAddPlatformCombo.currentIndex === 1 ? "linux"
             : pickerAddPlatformCombo.currentIndex === 2 ? "windows" : ""
@@ -759,7 +759,7 @@ Popup {
                                 || methods.indexOf("password") >= 0
                                 || methods.indexOf("keyboard-interactive") >= 0
                             root.addAuthMode = allowsPassword ? "password" : "key"
-                            root.addAuthHint = I18n.t("服务器 %1 需要身份认证，请输入密码（自动配置免密）或拖入 SSH 私钥。").arg(pickerAddHostField.text.trim())
+                            root.addAuthHint = I18n.t("服务器 %1 需要身份认证，请输入密码（自动配置免密）或拖入 SSH 私钥。").arg(pickerAddPort.endpoint)
                             root.addHostError = ""
                             Qt.callLater(() => {
                                 if (root.addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
@@ -781,6 +781,7 @@ Popup {
                 root.addHostError = ""
                 root.resetAddAuthState()
                 pickerAddHostField.text = ""
+                pickerAddPort.clear()
                 root.resetRemoteBrowseState()
                 root.selectedEnvName = added.name || ""
                 root.selectedHost = added.host || ""
@@ -1544,6 +1545,17 @@ Popup {
                                 Keys.onReturnPressed: root.submitNewHost()
                                 Keys.onEnterPressed: root.submitNewHost()
                             }
+                            SshPortField {
+                                id: pickerAddPort
+                                objectName: "remotePickerAddPortInput"
+                                hostText: pickerAddHostField.text
+                                enabled: !root.addingHost
+                                onTextEdited: {
+                                    root.addHostError = ""
+                                    root.addAuthHint = ""
+                                }
+                                onAccepted: root.submitNewHost()
+                            }
                             ComboBox {
                                 id: pickerAddPlatformCombo
                                 objectName: "remotePickerAddPlatformInput"
@@ -1619,6 +1631,16 @@ Popup {
                             }
                         }
 
+                        Text {
+                            Layout.fillWidth: true
+                            visible: !pickerAddPort.valid
+                            text: pickerAddPort.errorText
+                            color: Theme.danger
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.font(12)
+                            wrapMode: Text.Wrap
+                        }
+
                         // Quick-pick chips from ~/.ssh/config
                         Flow {
                             Layout.fillWidth: true
@@ -1655,6 +1677,7 @@ Popup {
                                     }
                                     onClicked: {
                                         pickerAddHostField.text = modelData
+                                        pickerAddPort.clear()
                                         root.addHostError = ""
                                         pickerAddHostField.forceActiveFocus()
                                     }
@@ -2018,8 +2041,8 @@ Popup {
                                         text: root.addAuthRequired && root.addAuthMode === "password"
                                             ? I18n.t("正在验证密码并自动配置免密 SSH 密钥…")
                                             : root.addAuthRequired && root.addAuthMode === "key"
-                                                ? I18n.t("正在使用私钥连接 %1 并探测系统平台…").arg(pickerAddHostField.text.trim())
-                                                : I18n.t("正在连接 %1 并探测系统平台…").arg(pickerAddHostField.text.trim())
+                                                ? I18n.t("正在使用私钥连接 %1 并探测系统平台…").arg(pickerAddPort.endpoint)
+                                                : I18n.t("正在连接 %1 并探测系统平台…").arg(pickerAddPort.endpoint)
                                         textFormat: Text.PlainText
                                         color: Theme.ink
                                         wrapMode: Text.Wrap
@@ -2104,7 +2127,7 @@ Popup {
                                 text: root.addingHost ? I18n.t("连接中…")
                                     : root.addAuthRequired ? I18n.t("认证并添加")
                                     : I18n.t("连接并添加")
-                                enabled: !root.addingHost && pickerAddHostField.text.trim().length > 0
+                                enabled: !root.addingHost && pickerAddPort.endpoint.length > 0
                                     && (!root.addAuthRequired
                                         || (root.addAuthMode === "password" ? pickerAddPasswordField.text.length > 0 : root.addAuthKeyPath.length > 0))
                                 onClicked: root.submitNewHost()
