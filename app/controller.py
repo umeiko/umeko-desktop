@@ -32,7 +32,7 @@ from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS
 from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
-from .remote_environments import RemoteEnvironments
+from .remote_environments import RemoteEnvironments, valid_ssh_target
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
@@ -3687,9 +3687,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 'keyPath': str(auth.get('keyPath') or ''),
                 'passphrase': str(auth.get('passphrase') or ''),
             }
-        if not host:
+        if not valid_ssh_target(host):
             req_id = uuid.uuid4().hex
-            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入 OpenSSH 主机别名'}))
+            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入有效的 SSH 主机地址或别名，端口范围为 1 到 65535'}))
             return req_id
         if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex

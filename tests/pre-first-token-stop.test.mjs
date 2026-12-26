@@ -225,8 +225,10 @@ test("quotemem.run aborts promptly on AbortSignal during open, prompt, and reply
     let warned = 0, sent = 0;
     const memory = createQuoteMemory({
       open: async () => ({
-        prompt: () => new Promise(() => {}),
-        reply: () => new Promise(() => {}),
+        memory: {
+          prompt: () => new Promise(() => {}),
+          reply: () => new Promise(() => {}),
+        },
       }),
       warn: () => { warned++; },
     });
@@ -243,8 +245,10 @@ test("quotemem.run aborts promptly on AbortSignal during open, prompt, and reply
     let warned = 0, replyCalled = 0;
     const memory = createQuoteMemory({
       open: async () => ({
-        prompt: async () => ({ context: "ctx", kind: "recall" }),
-        reply: () => { replyCalled++; return new Promise(() => {}); },
+        memory: {
+          prompt: async () => ({ context: "ctx", kind: "recall" }),
+          reply: () => { replyCalled++; return new Promise(() => {}); },
+        },
       }),
       warn: () => { warned++; },
     });

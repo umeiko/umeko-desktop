@@ -1275,6 +1275,7 @@ Item {
                         const key = pane.memorySession + "/" + modelData.timestamp;
                         return pane.memoryKeys[key] ? key : "";
                     }
+                    readonly property bool forgetReceipt: !!memoryKey && pane.memoryKeys[memoryKey] === "forget"
                     function toggleMemory() {
                         conversation.resetScrollDemand();
                         conversation.beginBrowsing();
@@ -1689,15 +1690,12 @@ Item {
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
                         width: parent.width
                         height: 18
-                        readonly property bool showActions: messageRow.hovered || actionHover.hovered || memoryDetails.active
-                        opacity: showActions || memoryButton.active ? 1 : 0
+                        opacity: messageRow.hovered || actionHover.hovered ? 1 : 0
                         HoverHandler {
                             id: actionHover
                         }
                         Row {
                             x: modelData?.role === "user" ? parent.width - width : 33
-                            rightPadding: memoryButton.active ? memoryButton.width + spacing : 0
-                            visible: !memoryButton.active || messageActions.showActions
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1752,22 +1750,21 @@ Item {
                                 hint: I18n.t("插入主输入框")
                                 onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
-                        }
-                        Loader {
-                            id: memoryButton
-                            anchors.right: parent.right
-                            active: !!messageRow.memoryKey
-                            sourceComponent: ActionButton {
-                                objectName: "quoteMemInjection_" + messageRow.index
-                                selectionController: chatSelection
-                                glyph: "memory-thought"
-                                glyphColor: memoryDetails.active || interactionHovered ? Theme.accent : Theme.muted
-                                width: Theme.control(22)
-                                height: Theme.control(18)
-                                quiet: true
-                                hint: memoryDetails.active ? I18n.t("收起本轮记忆") : I18n.t("查看本轮注入的记忆")
-                                Accessible.name: hint
-                                onClicked: messageRow.toggleMemory()
+                            Loader {
+                                active: !!messageRow.memoryKey
+                                visible: active
+                                sourceComponent: ActionButton {
+                                    objectName: "quoteMemInjection_" + messageRow.index
+                                    selectionController: chatSelection
+                                    glyph: "memory-thought"
+                                    width: Theme.control(22)
+                                    height: Theme.control(18)
+                                    quiet: true
+                                    enabled: messageActions.opacity > 0
+                                    hint: I18n.t("记忆系统")
+                                    Accessible.name: hint
+                                    onClicked: messageRow.toggleMemory()
+                                }
                             }
                         }
                     }
@@ -1779,6 +1776,7 @@ Item {
                         visible: active
                         sourceComponent: QuoteMemInjection {
                             memoryKey: messageRow.memoryKey
+                            forgetReceipt: messageRow.forgetReceipt
                             messageIndex: messageRow.index
                             selectionController: chatSelection
                             onToggling: messageRow.toggleMemory()

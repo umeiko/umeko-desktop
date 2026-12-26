@@ -3,8 +3,13 @@ import re
 
 
 _NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
-_HOST = re.compile(r'(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}')
+_HOST = re.compile(r'(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}(?::(?P<port>[1-9][0-9]{0,4}))?')
 _STATES = {'disconnected', 'connecting', 'connected', 'reconnecting', 'error'}
+
+
+def valid_ssh_target(host):
+    match = _HOST.fullmatch(host)
+    return bool(match and (not match['port'] or int(match['port']) <= 65535))
 
 
 def network_config(store):
@@ -27,7 +32,7 @@ class RemoteEnvironments:
         for item in saved:
             if not (isinstance(item, dict)
                     and all(isinstance(item.get(key), str) for key in ('name', 'host', 'platform'))
-                    and _NAME.fullmatch(item['name']) and _HOST.fullmatch(item['host'])
+                    and _NAME.fullmatch(item['name']) and valid_ssh_target(item['host'])
                     and item['platform'] in ('linux', 'windows')):
                 continue
             entry = {key: item[key] for key in ('name', 'host', 'platform')}
@@ -53,8 +58,8 @@ class RemoteEnvironments:
     def add(self, name, host, platform, identity_file=''):
         if not _NAME.fullmatch(name):
             raise ValueError('Use a unique environment name made of letters, numbers, dots, dashes or underscores.')
-        if not _HOST.fullmatch(host):
-            raise ValueError('Enter an OpenSSH host alias. Configure credentials, port and jump hosts in OpenSSH.')
+        if not valid_ssh_target(host):
+            raise ValueError('Enter an OpenSSH host alias or [user@]host with an optional port (1–65535).')
         if platform not in ('linux', 'windows'):
             raise ValueError('platform must be linux or windows')
         clean_identity = str(identity_file or '').strip()

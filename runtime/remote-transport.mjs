@@ -15,7 +15,7 @@ import { pipeline } from "node:stream/promises";
 import { deflateRawSync } from "node:zlib";
 import WebSocket from "ws";
 import { updateRequest } from "./update-engine.mjs";
-import { selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
+import { parseSshTarget, selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
 import { releaseLeaseScript, refreshLeaseScript, uploadLeaseScript, withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { networkProbeUrl, networkTestScript, outboundLabels, remoteForwardStatus, remoteOutbound, serverNetwork } from "./remote-network.mjs";
 import { prepareRemoteShellProcess } from "./remote-network-command.mjs";
@@ -70,9 +70,10 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener("abort", abort, { once: true });
 });
 export function sshArguments(host, options = {}) {
-  if (typeof host !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.@:\-]*$/.test(host)) throw new Error("Enter an OpenSSH host alias or hostname");
+  const { portArgs } = parseSshTarget(host);
   const strictMode = options?.acceptNewHostKey ? "accept-new" : "yes";
   const args = ["-T", "-o", "BatchMode=yes", "-o", `StrictHostKeyChecking=${strictMode}`, "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  args.push(...portArgs);
   if (typeof options?.identityFile === "string" && options.identityFile.trim()) {
     args.push("-i", options.identityFile.trim(), "-o", "IdentitiesOnly=yes");
   }
@@ -549,7 +550,7 @@ function attachSessionStream(child, socket, marker) {
 export class RemoteConnection {
   constructor(config, options = {}) {
     if (!config || !["windows", "linux"].includes(config.platform)) throw new Error("Remote platform must be windows or linux");
-    sshArguments(config.host);
+    this.target = parseSshTarget(config.host);
     this.config = { ...config }; this.options = options;
     const command = options.sshCommand;
     this.sshCommand = command === undefined ? null : checkedSshCommand(command);
@@ -656,7 +657,7 @@ export class RemoteConnection {
   async _ssh(script, { inputFile, timeout = 30_000, onBytes } = {}) {
     if (this.closed) throw abortError();
     const streamScript = !inputFile && process.platform !== "win32" && this.config.platform === "linux";
-    const child = this._spawn([...(inputFile || streamScript ? [] : ["-n"]), this.config.host,
+    const child = this._spawn([...(inputFile || streamScript ? [] : ["-n"]), this.target.host,
       streamScript ? "sh -s" : remoteCommand(this.config.platform, script)]);
     return this._readChild(child, { inputFile, inputText: streamScript ? `${script}\n` : undefined, timeout, label: "SSH command", onBytes });
   }
@@ -719,7 +720,7 @@ export class RemoteConnection {
     try {
       const put = resume ? "put -a" : "put";
       await writeFile(batch, `${put} ${sftpPath(inputFile, windowsClient)} ${sftpPath(destination, this.config.platform === "windows", true)}\n`, { mode: 0o600 });
-      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host, { identityFile: this.config.identityFile }).slice(1), this.config.host], this.sshEnv);
+      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host, { identityFile: this.config.identityFile }).slice(1), this.target.host], this.sshEnv);
       await this._readChild(child, { timeout, label: "OpenSSH SFTP upload", sftp: true });
     } finally {
       await unlink(batch).catch(() => {});
@@ -864,7 +865,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
     });
     const child = this._spawn(["-v", "-n", "-N", "-o", "ClearAllForwardings=no", "-o", "ExitOnForwardFailure=yes",
       "-L", `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
-      ...(route ? ["-R", `127.0.0.1:0:${route.host}:${route.port}`] : []), this.config.host]);
+      ...(route ? ["-R", `127.0.0.1:0:${route.host}:${route.port}`] : []), this.target.host]);
     child.stdin.end(); this.tunnel = child;
     let failure, diagnostics = "", ended = false, listening = false, forwarded;
     const forward = watchLocalForward(localPort, remotePort);
@@ -911,7 +912,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
     let child;
     const bridge = createServer(socket => {
       bridge.close();
-      child = this._spawn(["-v", "-o", "ClearAllForwardings=yes", this.config.host, script], true);
+      child = this._spawn(["-v", "-o", "ClearAllForwardings=yes", this.target.host, script], true);
       this.tunnel = child;
       child.stderr.on("data", data => {
         if (this.tunnel === child) this.tunnelDiagnostics = (this.tunnelDiagnostics + data).slice(-8192);
@@ -1386,9 +1387,11 @@ async function probePlatformWithArgs(command, baseArgs, host, sshEnv, sshClient,
 }
 
 /** Detect whether an OpenSSH alias runs Linux or Windows; optionally authenticate via password or dragged SSH private key. */
-export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper, sshCommand, signal, acceptNewHostKey = false, identityFile = "", auth = null, keyStoreDir = "" } = {}) {
-  sshArguments(host);
-  const { command, sshClient, sshEnv } = await resolveSshClientCommand(host, { getSshEnvironment, sshWrapper, sshCommand });
+export async function detectRemotePlatform(target, { getSshEnvironment, sshWrapper, sshCommand, signal, acceptNewHostKey = false, identityFile = "", auth = null, keyStoreDir = "" } = {}) {
+  const { host, portArgs } = parseSshTarget(target);
+  const { command: client, sshClient, sshEnv } = await resolveSshClientCommand(target, { getSshEnvironment, sshWrapper, sshCommand });
+  // Use the same port for discovery, password/key setup and verification.
+  const command = [...client, ...portArgs];
 
   if (auth && typeof auth === "object" && auth.mode === "password") {
     const password = String(auth.password ?? "");

@@ -1060,6 +1060,14 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
+        # A queued desktop message needs the same eligibility check and original
+        # composer text as an idle prompt, before paths and tool hints are added.
+        memory = getattr(self, "quoteMem", None)
+        if (memory and use_composer and not record.task_attempt and not record.prepared_task and user_text
+                and not user_text.startswith(("/", "!"))
+                and not self.store.data.get("sessionMeta", {}).get(record.id, {}).get("pluginSession")):
+            if client := memory.client(record):
+                turn_input["quoteMem"] = {**client, "text": user_text}
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -1137,11 +1145,6 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        memory = getattr(self, "quoteMem", None)
-        if (memory and targeted is None and use_composer and not record.task_attempt
-                and user_text and not user_text.startswith(("/", "!"))):
-            if client := memory.client(record):
-                tracking["quoteMem"] = {**client, "text": user_text}
         if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
         if track_fallback or (is_fresh_turn and record.title):
