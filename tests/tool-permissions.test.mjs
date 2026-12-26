@@ -486,3 +486,19 @@ test('one bounded typical-command batch measures average classifier latency', t 
   // Timing is secondary evidence, not an unstable wall-clock CI gate.
   assert.ok(Number.isFinite(averageMs));
 });
+
+test("ask mode leaves forget confirmation to the bundled QuoteMem extension only", async () => {
+  let handler, source = "<inline:quotemem>";
+  const tool = { exposure: "model-only", annotations: { readOnlyHint: false, destructiveHint: true } };
+  const names = ["quotemem_forget_prepare", "quotemem_forget_confirm", "quotemem_other_delete"];
+  createToolPermissionExtension({ getPolicy: () => ({ mode: "ask" }) })({
+    on(_name, fn) { handler = fn; },
+    getAllTools: () => names.map(name => ({ ...tool, name, sourceInfo: { path: source } })),
+  });
+  const call = toolName => handler({ toolName, input: {} }, { hasUI: false });
+  assert.equal(await call(names[0]), undefined);
+  assert.equal(await call(names[1]), undefined);
+  assert.equal((await call(names[2])).block, true);
+  source = "third-party";
+  assert.equal((await call(names[1])).block, true);
+});

@@ -253,12 +253,13 @@ class MemorySettingsTests(unittest.TestCase):
             self.assertTrue(settings.save(dict(enabled=True, chatSource='custom', chatUrl='http://127.0.0.1:8181/v1',
                                                chatModel='chat', embedSource='umeko')))
             settings._client = {'url': 'local'}
-            for invalid in (dict(sessionId='other'), dict(url='old'), dict(context=''), dict(timestamp=0)):
+            for invalid in (dict(sessionId='other'), dict(url='old'), dict(instance='old'),
+                            dict(context=''), dict(timestamp=0)):
                 settings.record_injection(record, {**event, **invalid})
             self.assertFalse(settings.injectionKeys)
             settings.record_injection(record, event)
             settings.record_injection(record, dict(event, context='changed'))
-            self.assertEqual(settings.injectionKeys, {key: True})
+            self.assertEqual(settings.injectionKeys, {key: 'recall'})
             self.assertEqual(settings.injection(key), event['context'])
             self.assertEqual(settings.injectionPreview(key), event['context'])
             context = ('instructions\n<said-recently said_at="now">\n杭州 &amp; &lt;上海&gt;\n</said-recently>\n'
@@ -266,10 +267,17 @@ class MemorySettingsTests(unittest.TestCase):
             settings.record_injection(record, dict(event, context=context, timestamp=29))
             self.assertEqual(settings.injectionPreview('one/29'), '杭州 & <上海>\n\n第二条')
             self.assertEqual(settings.injection('one/29'), context)
+            receipts = [dict(status='pending'), dict(status='forgotten', earlier=True, memories=2)]
+            settings.record_injection(record, dict(event, timestamp=30, kind='forget',
+                                                   context=context, receipts=receipts))
+            self.assertEqual(settings.injectionKeys['one/30'], 'forget')
+            self.assertEqual(settings.injectionPreview('one/30'), '杭州 & <上海>\n\n第二条')
+            self.assertEqual(settings.injection('one/30'), context)
+            self.assertEqual(settings.forgetReceipts('one/30'), receipts)
             self.assertNotIn('杭州', json.dumps(backend.store.data, ensure_ascii=False))
             settings.record_injection(SimpleNamespace(id='two'), dict(event, sessionId='two'))
             settings.clear_injections({'two'})
-            self.assertEqual(settings.injectionKeys, {key: True, 'one/29': True})
+            self.assertEqual(settings.injectionKeys, {key: 'recall', 'one/29': 'recall', 'one/30': 'forget'})
             for stamp in range(1, 129):
                 settings.record_injection(record, dict(event, timestamp=stamp))
             self.assertEqual(len(settings.injectionKeys), 128)
@@ -318,7 +326,11 @@ class MemoryWorkspaceTests(unittest.TestCase):
         # output that must never be forwarded to the UI.
         seen = []
 
+        self.ports = []
+
         def launch(*_args, **_kwargs):
+            command = _args[1]
+            self.ports.append(command[command.index('--port') + 1])
             self.assertTrue(self.root.is_dir())
             seen.append(self.data.exists())
             diagnostic = json.dumps(dict(code=code, message='secret detail')).encode()
@@ -349,6 +361,23 @@ class MemoryWorkspaceTests(unittest.TestCase):
                 args = launch.call_args.args[1]
                 self.assertEqual(args.count('--privacy-data'), 1)
                 self.assertEqual(args[args.index('--privacy-data') + 1], expected)
+
+    def test_start_errors_use_only_known_codes(self):
+        for code, expected in quotemem_service.START_ERRORS.items():
+            self.assertEqual(self.supervise_failure(code)[1], expected)
+        self.assertIn('已退出', self.supervise_failure('unknown')[1])
+
+    def test_reuse_store_port_and_retry_once_on_conflict(self):
+        self.data.mkdir(parents=True)
+        hint = self.data.with_suffix('.port')
+        hint.write_text('50201')
+        self.supervise_failure('workspace_locked')
+        self.assertEqual(self.ports, ['50201'])
+        self.supervise_failure('port_in_use')
+        self.assertEqual(self.ports, ['50201', '0'])
+        hint.write_text('65536')
+        self.supervise_failure('port_in_use')
+        self.assertEqual(self.ports, ['0'])
 
     def test_service_creates_its_own_private_store(self):
         seen, _ = self.supervise_failure('workspace_unsafe')
