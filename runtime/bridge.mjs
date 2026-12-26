@@ -609,7 +609,9 @@ function databaseTurnContext(next) {
   };
 }
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
-  preparingPrompt:()=>!!currentRun?.ocr,
+  preparingPrompt:()=>!!currentRun?.ocr || quoteMemory.preparing,
+  canQueueNative:item=>quoteMemory.canQueue(item.quoteMem),
+  onNativeDelivery:item=>quoteMemory.dequeued(item.quoteMem),
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:databaseQueueText(item),images:item.images || []}),
   // A text-only model can receive an image path without its bytes. Preserve
@@ -1207,7 +1209,8 @@ function exposeNativeTools(session) {
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
-  const declared = session.getAllTools().filter(tool => ["direct", "model-only"].includes(tool.exposure));
+  const declared = session.getAllTools().filter(tool =>
+    !quoteMemory.owns(tool.name) && ["direct", "model-only"].includes(tool.exposure));
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))

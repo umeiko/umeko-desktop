@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { WebSocketServer } from "ws";
-import { RemoteConnection, RemoteRpcError, sshArguments, discoveryScript, listenerScript } from "./remote-transport.mjs";
+import { RemoteConnection, RemoteRpcError, sshArguments, discoveryScript, listenerScript, detectRemotePlatform } from "./remote-transport.mjs";
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { windowsSessionScript } from "./remote-windows-session.mjs";
 
@@ -47,6 +47,31 @@ test("existing OpenSSH configuration stays authoritative and unsafe aliases are 
   assert.ok(args.includes("BatchMode=yes"));
   assert.ok(!args.some(arg => arg.startsWith("IdentityFile=") || arg.startsWith("ProxyJump=")));
   for (const host of ["-oProxyCommand=evil", "alias\ncommand", "alias;evil", "user@host $(bad)"]) assert.throws(() => sshArguments(host));
+});
+
+test("custom SSH ports are separate OpenSSH options and do not override aliases when omitted", () => {
+  assert.ok(!sshArguments("build").some(arg => arg.startsWith("Port=")));
+  for (const port of [1, 22, 2222, 65535]) {
+    const connection = new RemoteConnection({ host: "user@build:" + port, platform: "linux" }, { sshCommand: "ssh" });
+    connection._spawnClient = (_, args) => args;
+    const args = connection._spawn([connection.target.host]);
+    assert.deepEqual(args.slice(-3), ["-o", "Port=" + port, "user@build"]);
+  }
+  for (const host of ["build:0", "build:65536", "build:1:2", "build:", "build:bad", "build:22 -v"]) {
+    assert.throws(() => sshArguments(host));
+  }
+});
+
+test("platform detection passes the explicit port once and keeps the raw alias as destination", async () => {
+  const fixture = `
+    const args = process.argv.slice(1);
+    const i = args.indexOf("Port=2222");
+    if (i < 1 || args[i - 1] !== "-o" || i !== args.lastIndexOf("Port=2222") ||
+        args.at(-2) !== "dev@box" || args.at(-1) !== "uname -s") process.exit(255);
+    console.log("Linux");
+  `;
+  const result = await detectRemotePlatform("dev@box:2222", { sshCommand: [process.execPath, "-e", fixture, "--"] });
+  assert.equal(result.platform, "linux");
 });
 
 test("a new SSH connection picks up the current session shell environment", async t => {
