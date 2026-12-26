@@ -432,7 +432,7 @@ def main():
     if not (resources / "runtime/pet-catalog.mjs").is_file():
         raise RuntimeError("Missing pet catalog helper")
     for name in ("context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs",
-                 "tool-spill.mjs", "session-archive.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+                 "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         if hashlib.sha256((runtime / name).read_bytes()).digest() != hashlib.sha256((ROOT / "runtime" / name).read_bytes()).digest():
             raise RuntimeError("Packaged Pi bridge differs from the source: " + name)
     for name in ("subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "rpc-ui.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs"):

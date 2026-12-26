@@ -35,7 +35,7 @@ class RuntimeResourcesTest(unittest.TestCase):
         expected = {
             'auxiliary-vision.mjs', 'command-output.mjs', 'generation.mjs',
             'context-tokens.mjs', 'session-archive-files.mjs', 'session-archive-index.mjs',
-            'tool-spill.mjs', 'session-archive.mjs',
+            'tool-spill.mjs', 'session-archive.mjs', 'session-fork.mjs',
             'http-retry-boundary.mjs', 'mcp-connection-pool.mjs', 'recent-images.mjs',
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
             'read-text.mjs', 'subagent-sdk.mjs', 'shell-snapshot.mjs', 'command-process.mjs',

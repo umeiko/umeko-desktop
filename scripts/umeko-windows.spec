@@ -27,6 +27,7 @@ runtime_files = (
     'session-archive-index.mjs',
     'tool-spill.mjs',
     'session-archive.mjs',
+    'session-fork.mjs',
     'update-engine.mjs',
     'pet-catalog.mjs',
     'update-cleanup.mjs',

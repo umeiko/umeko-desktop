@@ -1378,6 +1378,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         mgmt_jobs = getattr(self, "_management_jobs", ())
         session_files = getattr(self, "_session_files", None)
         pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
+        session_file = (
+            (session_row.get("file") if isinstance(session_row, dict) else "")
+            or (record.file if record is not None else "")
+        )
+        is_history = bool(
+            (isinstance(session_row, dict) and is_history_only(session_row))
+            or (record is not None and getattr(record, "history_only", False))
+        )
+        is_external = bool(
+            (isinstance(session_row, dict) and session_row.get("runtime") == "external-pi")
+            or meta.get("runtime") == "external-pi"
+            or (record is not None and getattr(record, "external_pi", False))
+        )
+        is_pending = isinstance(session_id, str) and session_id.startswith("pending-")
+        has_legacy_history = bool(isinstance(session_row, dict) and session_row.get("history"))
+        record_busy = bool(record and record.busy)
+        can_fork = (
+            session_id not in mgmt_jobs
+            and session_id not in pending_files
+            and not is_history
+            and not is_external
+            and (bool(session_file) or (not record_busy and not is_pending and has_legacy_history))
+        )
         flags = {
             "running": running,
             "loading": bool(record and record.phase in ("loading", "working")),
@@ -1385,7 +1408,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "waitingSubagent": waiting_subagent,
             "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in mgmt_jobs or session_id in pending_files,
+            "busy": record_busy or session_id in mgmt_jobs or session_id in pending_files,
+            "canFork": can_fork,
             "lastRunAt": last_run_at,
         }
         if started_at > 0:
@@ -2225,9 +2249,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if QUrl(url).isLocalFile():
             self._session_action("export", session_id, outputFile=QUrl(url).toLocalFile())
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def forkSessionById(self, session_id):
-        self._fork_session(session_id)
+        return self._fork_session(session_id)
 
     @Slot(str, int, str)
     def forkAtMessage(self, view_key, row, entry_id):
@@ -2242,21 +2266,40 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._fork_session(view.id, entry_id)
 
     def _fork_session(self, session_id, entry_id=None):
+        if session_id in self._session_files.pending:
+            self.toast.emit("会话数据正在处理中，暂时无法创建分支，请稍后再试")
+            return False
+        if session_id in self._management_jobs:
+            self.toast.emit("当前会话正在执行管理操作，请等待完成后再创建分支")
+            return False
         source = self._pool.find(session_id)
-        if source and source.busy:
-            return self.toast.emit("此会话结束后可创建分支")
         session = next((s for s in self._sessions if s["id"] == session_id), None)
-        if session and not is_history_only(session):
-            record = self._new_view(session.get("workspace") or self.store.data["workspace"])
-            record.cowork = session.get("cowork", "")
-            record.history = copy.deepcopy(session.get("history", []))
-            record.model = session.get("model") or record.model
-            record.provider = session.get("provider") or record.provider
-            self._activate(record)
-            target = {"targetFile": session.get("file", "")}
-            if entry_id is not None:
-                target["entryId"] = entry_id
-            self._command_pi("fork", **target)
+        if not session or is_history_only(session) or (source and getattr(source, "history_only", False)):
+            return False
+        meta = self.store.data.get("sessionMeta", {}).get(session_id, {})
+        is_external = (
+            session.get("runtime") == "external-pi"
+            or meta.get("runtime") == "external-pi"
+            or bool(source and getattr(source, "external_pi", False))
+        )
+        if is_external:
+            self.toast.emit("外部 Pi 会话暂不支持创建分支")
+            return False
+        target_file = session.get("file") or (source.file if source else "")
+        if (source and source.busy and not target_file) or (session_id.startswith("pending-") and not target_file):
+            self.toast.emit("首条消息尚未落盘，请等待落盘后再创建分支")
+            return False
+        record = self._new_view(session.get("workspace") or self.store.data["workspace"])
+        record.cowork = session.get("cowork", "")
+        record.history = [] if target_file else copy.deepcopy(session.get("history", []))
+        record.model = session.get("model") or record.model
+        record.provider = session.get("provider") or record.provider
+        record.fork_source_id = session_id
+        self._activate(record)
+        target = {"targetFile": target_file}
+        if entry_id is not None:
+            target["entryId"] = entry_id
+        return bool(self._command_pi("fork", **target))
 
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
@@ -4505,7 +4548,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def forkSession(self):
-        if self._view.id and not self._view.busy:
+        if self._view.id:
             self.forkSessionById(self._view.id)
 
     @Slot()

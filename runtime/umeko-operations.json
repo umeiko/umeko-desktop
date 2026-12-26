@@ -97,7 +97,7 @@
     "sessions.rename": {"target":"backend","method":"renameSession","exists":"session","async":true,"args":[["id","string"],["title","string"]]},
     "sessions.archive": {"target":"backend","method":"archiveSession","exists":"session","args":[["id","string"],["archived","boolean",true]]},
     "sessions.delete": {"target":"backend","method":"deleteSession","exists":"session","idle":"session","args":[["id","string"]]},
-    "sessions.fork": {"target":"backend","method":"forkSessionById","exists":"session","idle":"session","async":true,"args":[["id","string"]]},
+    "sessions.fork": {"target":"backend","method":"forkSessionById","exists":"session","async":true,"args":[["id","string"]]},
     "sessions.export": {"target":"backend","method":"exportSession","exists":"session","idle":"session","async":true,"args":[["id","string"],["path","string"]]},
     "workspace.set": {"target":"backend","method":"setWorkspace","idle":"view","args":[["path","string"]]},
     "workspace.setRemote": {"target":"backend","method":"setRemoteWorkspace","idle":"view","editions":["python"],"args":[["environment","string"],["remotePath","string"]]},

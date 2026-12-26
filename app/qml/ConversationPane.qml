@@ -1722,13 +1722,13 @@ Item {
                             ActionButton {
                                 objectName: "forkMessage_" + messageRow.index
                                 visible: pane.controller === backend && !pane.messagePrefix && !!modelData.forkEntryId
-                                    && !pane.window.studyBuddyActive && !backend.historyOnly
+                                    && !pane.window.studyBuddyActive && !backend.historyOnly && !backend.activeExternalPi
                                 selectionController: chatSelection
                                 glyph: "chat-fork"
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: parent.parent.opacity > 0 && !backend.busy
+                                enabled: parent.parent.opacity > 0
                                 hint: I18n.t("从这条消息分叉")
                                 Accessible.name: hint
                                 onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.forkEntryId)

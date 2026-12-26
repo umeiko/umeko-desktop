@@ -97,7 +97,7 @@
 | `sessions.rename` | `id: string`, `title: string` | 无 | 是 |
 | `sessions.archive` | `id: string`, `archived: boolean=true` | 无 | 否 |
 | `sessions.delete` | `id: string` | session | 否 |
-| `sessions.fork` | `id: string` | session | 是 |
+| `sessions.fork` | `id: string` | 无 | 是 |
 | `sessions.export` | `id: string`, `path: string` | session | 是 |
 | `workspace.set` | `path: string` | view | 否 |
 | `workspace.setRemote`（仅 python） | `environment: string`, `remotePath: string` | view | 否 |
