@@ -30,6 +30,7 @@ const optionalGroups = new Set(['workspace', 'extensions']);
 const sectionNames = {
   preamble: '角色说明', tools: '工具说明', rules: '工作规则', docs: 'Pi 文档指引',
   cwd: '当前工作目录', addendum: '附加说明', project_context: '工作区指令', skills: '技能目录',
+  vision_routing: '非视觉模型状态',
 };
 
 /**
@@ -94,6 +95,15 @@ class SystemPromptController {
   }
 
   setEnabled(value) { this.enabled = Boolean(value); return this.refresh(); }
+  isAppendSourceEnabled(id) {
+    if (!this.enabled) return true;
+    this.load();
+    const key = `group:umeko/append:${id}`;
+    if (this.state.toggles[key] !== undefined) return Boolean(this.state.toggles[key]);
+    if (this.state.toggles['group:umeko'] !== undefined) return Boolean(this.state.toggles['group:umeko']);
+    if (this.state.edits[key] !== undefined && !String(this.state.edits[key].text ?? '').trim()) return false;
+    return true;
+  }
   setMetadata({ appendSources } = {}) {
     if (appendSources) this.appendSources = appendSources;
     return this.refresh();

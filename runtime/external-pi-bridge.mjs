@@ -19,7 +19,8 @@ const UMEKO_EXTERNAL_PROMPT =
   "Authentication and model routing come from your local Pi setup. " +
   "You have Umeko desktop tools available: use submit_to_chatbox to present local files/HTML/images/videos in Umeko, " +
   "use umeko_desktop (e.g. sessions.list, sessions.send, sessions.status, sessions.result, widgets.list, help) for cross-session communication and desktop features, " +
-  "and use super_agent for Umeko Super Agents.";
+  "and use super_agent for Umeko Super Agents. " +
+  "When your active model does not support native image/vision input and you need to inspect images or screenshots, prefer invoking a vision-capable model (for example, the Qwen vision series such as Qwen-VL / Qwen3-VL) rather than defaulting to OCR tools or OCR scripts; fall back to OCR only when no vision-capable model is available or the user explicitly requests OCR.";
 
 const emit = desktopEventWriter();
 

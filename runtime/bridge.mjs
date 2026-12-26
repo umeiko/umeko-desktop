@@ -41,7 +41,7 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
-import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
+import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, VISION_ROUTING_PROMPT, VISION_ROUTING_SOURCE_ID, VISION_ROUTING_SOURCE_NAME, automaticVisionView, visionRoutingAllowed } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
@@ -719,6 +719,8 @@ globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   canDeliverChatbox: () => runtime?.session.getActiveToolNames().includes(CHATBOX_TOOL) === true,
 };
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
+globalThis[Symbol.for("umeko:vision-routing-enabled")] = () =>
+  promptControllers.get(runtime?.session)?.isAppendSourceEnabled?.(VISION_ROUTING_SOURCE_ID) !== false;
 
 async function bindSession(session) {
   unsubscribe?.();
@@ -1354,6 +1356,10 @@ async function restoreSubagentSession(child, context, customTools) {
       }] : []),
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
+      { name: "vision-routing", hidden: true, replaceable: false,
+        factory: pi => auxiliaryVision.promptExtension(pi, {
+          isEnabled: () => promptControllers.get(runtime?.session)?.isAppendSourceEnabled?.(VISION_ROUTING_SOURCE_ID) !== false,
+        }) },
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
@@ -1551,6 +1557,7 @@ async function init(input, testExtensions = []) {
       : input.globalCoordinator || toolSelection(input.piCapabilities, { name: UMEKO_TOOL, source: "builtin:umeko-control" });
     const piPrompt = desktopControlPrompt && canRunPiCommand() ? DESKTOP_PI_PROMPT + " " : "";
     const controlPrompt = desktopControlPrompt ? UMEKO_PROMPT + " " : "";
+    const visionPrompt = visionRoutingAllowed(input) ? VISION_ROUTING_PROMPT : "";
     const sessionGroup = Array.isArray(input.sessionGroup) && !input.globalCoordinator && !input.cowork &&
       !input.terminalOwned && !input.pluginSessionPolicy;
     const groupPrompt = sessionGroup ? [
@@ -1571,6 +1578,7 @@ async function init(input, testExtensions = []) {
       appendSources: [
         { id: "desktop-pi", name: "Pi 操作说明", text: piPrompt },
         { id: "desktop-control", name: "桌面能力说明", text: controlPrompt },
+        ...(visionPrompt ? [{ id: VISION_ROUTING_SOURCE_ID, name: VISION_ROUTING_SOURCE_NAME, text: visionPrompt }] : []),
         ...(groupPrompt && !sideWorker ? [{ id: "session-group", name: "群聊进度汇报", text: groupPrompt }] : []),
         ...(sidePrompt ? [{id: "side-chat", name: "侧边聊天", text: sidePrompt}] : []),
         ...(shellPrompt ? [{ id: "windows-shell", name: "Windows shell", text: shellPrompt }] : []),
@@ -1591,7 +1599,7 @@ async function init(input, testExtensions = []) {
         ...(remoteProject && !coordinatorSkills && !isolatedPlugin ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions.filter(availablePath)} : {}),
         ...(isolatedPlugin ? isolatedLoaderOptions : {}),
-        appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
+        appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", ...(visionPrompt ? [visionPrompt] : []), shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
@@ -1646,7 +1654,13 @@ async function init(input, testExtensions = []) {
           { name: "quotemem", hidden: true, replaceable: false, factory: quoteMemory.extension },
           // Mandatory inline factory: resource filters cannot disable the gate.
           { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
-      { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
+          { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
+          ...(visionPrompt ? [{
+            name: "vision-routing", hidden: true, replaceable: false,
+            factory: pi => auxiliaryVision.promptExtension(pi, {
+              isEnabled: () => promptController.isAppendSourceEnabled(VISION_ROUTING_SOURCE_ID),
+            }),
+          }] : []),
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
           ...(!isolatedPlugin && input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,
