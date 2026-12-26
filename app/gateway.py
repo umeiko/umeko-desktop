@@ -58,7 +58,9 @@ from umeko_provider_sdk.network import (
     trace,
 )
 from umeko_provider_sdk import ProviderError, current_request_cancelled, request_scope
-from umeko_provider_sdk.compatibility import ParameterMemory, compatible_open, raise_api_error
+from umeko_provider_sdk.compatibility import (
+    ParameterMemory, compatible_open, raise_api_error, rejected_parameters,
+)
 from umeko_provider_sdk.streaming import normalize_openai_events
 from .project_info import VERSION
 
@@ -519,7 +521,8 @@ class Gateway:
         ]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
+               *, group=False, first_packet_timeout=None, title=False, prefer_no_thinking=False):
         cancelled = current_request_cancelled()
         check_cancelled(cancelled)
         p, model = self.resolve(alias, provider_id)
@@ -533,8 +536,7 @@ class Gateway:
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
-                def open_events(projected):
-                    extra = {}
+                def open_events(projected, **extra):
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
@@ -551,6 +553,25 @@ class Gateway:
                 image_session = (parameters or {}).get('_umeko_image_session')
                 if image_session:
                     yield from self.context_images.events(image_session, messages, records, open_events)
+                elif prefer_no_thinking:
+                    # A background preference must not change chat's reasoning capabilities.
+                    fields = set()
+                    started = False
+                    try:
+                        for event in open_events(messages, optional_off=fields):
+                            started = True
+                            yield event
+                    except (ValueError, ProviderError) as error:
+                        check_cancelled(cancelled)
+                        response = records[-1]['response'] if records else {}
+                        status = response.get('status')
+                        detail = response.get('body') or str(error)
+                        if started or not fields or status not in (None, 200, 400, 422):
+                            raise
+                        # An error envelope can also arrive in a successful HTTP response.
+                        if not (is_effort_rejection(detail) or rejected_parameters(400, detail, fields)):
+                            raise
+                        yield from open_events(messages)
                 else:
                     yield from open_events(messages)
             check_cancelled(cancelled)
@@ -591,7 +612,8 @@ class Gateway:
         message = safe_text(str(error), self.diagnostics._secrets(provider, {"http": records}))
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
-    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
+                *, group=False, first_packet_timeout=None, title=False, optional_off=None):
         cancelled = current_request_cancelled()
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
@@ -605,12 +627,14 @@ class Gateway:
         automatic = set((parameters or {}).get('_umeko_auto_parameters', ()))
         default_tokens = max_tokens is None
         max_tokens = 4096 if default_tokens else max_tokens
-        # Capture provenance before the reasoning mapper consumes private intent.
-        user_parameters = {key: value for key, value in (parameters or {}).items()
-                           if not key.startswith('_umeko_') and key not in automatic}
-        if '_umeko_reasoning_effort' in (parameters or {}):
-            user_parameters.pop('reasoning_effort', None)
         parameters = dict(parameters or {})
+        if optional_off is not None:
+            parameters["_umeko_reasoning_effort"] = "off"
+        # Capture provenance before the reasoning mapper consumes private intent.
+        user_parameters = {key: value for key, value in parameters.items()
+                           if not key.startswith('_umeko_') and key not in automatic}
+        if '_umeko_reasoning_effort' in parameters:
+            user_parameters.pop('reasoning_effort', None)
         private_intent = "_umeko_reasoning_effort" in parameters
         continuation = parameters.get("_umeko_gateway_continuation") is True
         probe_override = "_umeko_reasoning_format" in parameters
@@ -632,9 +656,16 @@ class Gateway:
                 format = detection["offFormat"]
             for key in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"):
                 parameters.pop(key, None)
-            parameters.update(format_parameters(format, intent))
+            if optional_off is None or valid_format(format):
+                mapped = format_parameters(format, intent)
+                parameters.update(mapped)
+                if optional_off is not None:
+                    optional_off.update(mapped.keys() - user_parameters.keys())
         if not probe_override:
             automatic.update(set(parameters) - set(user_parameters))
+            if optional_off is not None:
+                # Keep a rejected switch out of the shared parameter cache.
+                automatic.difference_update(optional_off)
             parameters.update(user_parameters)
         else:
             automatic.clear()
