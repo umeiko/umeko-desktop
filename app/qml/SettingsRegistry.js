@@ -3,6 +3,8 @@
 var ITEMS = [
     { id: "quotemem", title: "长期记忆（QuoteMem）", titleEn: "Long-term memory (QuoteMem)", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 自动更新 检查更新 embedding haidass quotemem memory release", tab: 14, target: "quoteMemSettings" },
+    { id: "computer-use", title: "电脑操作", titleEn: "Computer use", category: "模型与能力", categoryEn: "Models & capabilities",
+      keywords: "CUA Umeko CUA computer_use desktop control 电脑操作 桌面控制 本机应用 安装 组件 权限", tab: 16, target: "computerUseSettings" },
     { id: "database", title: "数据库（表格、文档与业务规则问答）", titleEn: "Database (Spreadsheets, Docs & Rules Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
     { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",

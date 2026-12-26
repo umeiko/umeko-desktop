@@ -4,7 +4,7 @@
 
 ## 启用与范围
 
-在 Windows x64、macOS（Apple 芯片或 Intel）和 Linux 上，打开「设置 → Agent → Umeko Desktop → 本地能力管理 → 开发与环境」安装「Umeko CUA · 桌面控制」，然后新建本机聊天。组件来自客户端附带的离线包，可校验、移除和重新安装。
+在 Windows x64、macOS（Apple 芯片或 Intel）和 Linux 上，打开「设置 → 模型与能力 → 电脑操作」，点击「安装 CUA」，确认「在新建的本机对话中启用」已打开，然后新建本机聊天。组件来自客户端附带的离线包，可校验、移除和重新安装。
 
 开发环境执行 `python scripts/build-local-capabilities.py --with-cua` 可构建当前平台的离线组件。也可通过启动环境中的 UMEKO_CUA_ENTRY 指定已验证的 dist/cli.js 绝对路径。优先使用本地能力管理器的安装记录。不要从对话、项目配置或 MCP 提供的路径加载引擎。未配置时不会注册工具或下载组件。
 

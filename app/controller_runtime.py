@@ -699,6 +699,7 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),

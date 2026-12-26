@@ -61,6 +61,8 @@ test('only a configured local main chat is eligible', async t => {
     assert.equal(resolveComputerUseEntry(invalid), undefined);
   }
   assert.ok(localComputerUseSession({}, false));
+  assert.ok(localComputerUseSession({computerUseEnabled:true}, false));
+  assert.equal(localComputerUseSession({computerUseEnabled:false}, false), false);
   assert.ok(!localComputerUseSession({}, true));
   for (const input of [{remoteWorkspace:{}}, {agent:{safeMode:true}}, {windowsSandbox:{enabled:true}},
     {globalCoordinator:true}, {pluginSessionPolicy:{}}, {terminalOwned:true}, {cowork:{fullTools:true}},

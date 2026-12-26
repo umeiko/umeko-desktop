@@ -459,6 +459,7 @@ Item {
                                 { id: 13, title: I18n.t("多模态能力") },
                                 { id: 14, title: I18n.t("长期记忆（QuoteMem）") },
                                 { id: 15, title: I18n.t("数据库") },
+                                { id: 16, title: I18n.t("电脑操作") },
                                 { id: 11, title: I18n.t("本地能力与环境") },
                                 { id: 1,  title: I18n.t("API 代理服务") },
                                 { id: 3,  title: I18n.t("权限与工具") },
@@ -860,6 +861,14 @@ Item {
                 Connections {
                     target: generalTabLoader.item
                     function onRequestHeadersRequested() { root.openRequestHeaders() }
+                }
+
+                Loader {
+                    objectName: "computerUseTabLoader"
+                    width: parent.width
+                    active: root.tab === 16
+                    visible: active
+                    source: active ? Qt.resolvedUrl("ComputerUseSettings.qml") : ""
                 }
 
                 Item {

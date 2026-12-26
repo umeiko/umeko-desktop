@@ -33,7 +33,7 @@ export function desktopActions(platform = process.platform, env = environment) {
 }
 
 export function localComputerUseSession(input, sideWorker) {
-  return !sideWorker && !input.agent?.safeMode && !input.windowsSandbox?.enabled &&
+  return input.computerUseEnabled !== false && !sideWorker && !input.agent?.safeMode && !input.windowsSandbox?.enabled &&
     !input.remoteWorkspace && !input.externalPi && !input.cowork && !input.pluginSessionPolicy &&
     !input.terminalOwned && !input.globalCoordinator && !input.imChannel;
 }
