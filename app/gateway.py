@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
+from .credentials import cached_provider_key
 from .integration import Completion, IntegrationRequired
 from .model_capabilities import normalize_audio_input, normalize_capabilities, normalize_video_input, normalize_vision
 from .protocols import response_events, collect_openai, anthropic_events_to_openai, openai_events_to_anthropic, chat_completion_messages
@@ -470,7 +471,7 @@ class Gateway:
                                     "_umeko_reasoning_format": format}), probe_answer_correct)
             except Exception as error:
                 response = records[-1].get("response", {}) if records else {}
-                failure = ValueError(safe_text(response.get("body") or str(error), [provider.get("key", "")]))
+                failure = ValueError(safe_text(response.get("body") or str(error), [cached_provider_key(provider)]))
                 failure.status_code = response.get("status")
                 raise failure from None
 
@@ -710,7 +711,7 @@ class Gateway:
                                  if 'strict' not in tool)
         from .request_headers import build, OmitHeaders
         headers, omitted = build(self.store.data.get('requestHeaders'), p)
-        secrets = [p['key'], *headers.values()]
+        secrets = [cached_provider_key(p), *headers.values()]
         idle_timeout = provider_stream_idle_timeout_seconds(p)
         if title:
             idle_timeout = min(first_packet_timeout, idle_timeout)

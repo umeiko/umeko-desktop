@@ -1,5 +1,9 @@
 # Third-party notices
 
+## macOS credential storage
+
+The macOS desktop application uses [cryptography 51.0.1](https://github.com/pyca/cryptography) for authenticated encryption. See [the BSD license](licenses/cryptography-BSD.txt).
+
 ## IMBot
 
 IMBot uses the API and CDN helpers from [Tencent openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.10 (MIT) and the QR encoder by Kazuhiko Arase (MIT) from qrcode-terminal 0.12.0. Source information, adapters and notices are in `umeko-plugins/im-bot/vendor/`.

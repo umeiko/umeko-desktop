@@ -264,7 +264,7 @@ See [preferences and upgrades](preferences-and-upgrades.md) for automatic profil
 | macOS | `~/.umeko/desktop` |
 | Linux | `~/.umeko/desktop` |
 
-`UMEKO_DATA_DIR` overrides the location. Account and supplier credentials use Windows DPAPI or the macOS/Linux system keyring; Unix settings contain opaque keyring references. Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
+`UMEKO_DATA_DIR` overrides the location. Windows protects credentials with DPAPI. Linux stores them in the system keyring. On macOS, Umeko encrypts credentials locally with a key kept in the login Keychain. See [upgrading on macOS](preferences-and-upgrades.md#macos-keychain). Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
 
 ## Validation
 

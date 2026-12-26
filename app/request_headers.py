@@ -1,6 +1,7 @@
 """User-editable headers for Umeko's built-in model transports only."""
 import re
 import urllib.request
+from .credentials import provider_key
 
 DEFAULTS = [
     {'id': 'content-type', 'name': 'Content-Type', 'value': 'application/json', 'enabled': True},
@@ -72,11 +73,13 @@ def build(value, provider):
     rows = validate(value if value is not None else [])
     protocol = 'anthropic' if provider.get('api') == 'anthropic' else 'openai'
     rows = [row for row in rows if SCOPES.get(row['id'], protocol) == protocol]
+    key = ''
     if any(row['enabled'] and '{{apiKey}}' in row['value'] for row in rows):
-        issue = key_issue(provider.get('key', ''))
+        key = provider_key(provider)
+        issue = key_issue(key)
         if issue:
             raise ValueError(issue)
-    headers = {row['name']: row['value'].replace('{{apiKey}}', provider.get('key', ''))
+    headers = {row['name']: row['value'].replace('{{apiKey}}', key)
                for row in rows if row['enabled']}
     if any(len(text) > 4096 or any(ord(c) < 32 or ord(c) == 127 or ord(c) > 255 for c in text) for text in headers.values()):
         raise ValueError(KEY_ERRORS['length'])

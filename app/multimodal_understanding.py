@@ -14,6 +14,7 @@ import urllib.parse
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.network import network_scope
 
+from .credentials import cached_provider_key, provider_key
 from .generation import _Transport
 from .provider_errors import safe_text
 from .request_headers import build
@@ -120,7 +121,7 @@ def _validate_provider_url(provider: dict) -> str:
 
 def _provider_secret_values(provider: dict, headers: dict | None = None) -> list[str]:
     secrets = []
-    key = provider.get('key')
+    key = cached_provider_key(provider)
     if isinstance(key, str) and key:
         secrets.append(key)
     if isinstance(headers, dict):
@@ -132,7 +133,7 @@ def _provider_secret_values(provider: dict, headers: dict | None = None) -> list
 
 
 def _gemini_headers(provider: dict) -> tuple[dict[str, str], set[str]]:
-    key = provider.get('key', '')
+    key = provider_key(provider)
     if not isinstance(key, str) or not key:
         raise ValueError('请先配置供应商 API Key / Provider API key is required')
     return {

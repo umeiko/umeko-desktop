@@ -12,6 +12,7 @@ import uuid
 
 from PySide6.QtCore import Slot
 
+from .credentials import StoredSecret
 from .multimodal_settings import (
     DEFAULTS, GEMINI_DECISION_MODEL_IDS, GEMINI_EMBEDDING_MODEL_IDS, GEMINI_IMAGE_CATALOG, MULTIMODAL_APIS,
     OPENAI_EMBEDDING_MODEL_IDS, OPENAI_IMAGE_MODEL_IDS, image_prompt_instructions,
@@ -442,7 +443,7 @@ class ImageProvidersMixin:
             if self._models_busy():
                 raise ValueError('请等待当前任务结束后修改多模态设置')
             key = key.strip() or (existing or {}).get('key', '')
-            if not key or len(key) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in key):
+            if not isinstance(key, StoredSecret) and (not key or len(key) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in key)):
                 raise ValueError('请输入有效的 API Key / Enter a valid API Key')
             # A changed key gets a fresh credential slot. If settings.json
             # cannot be replaced, its old account still resolves the old key.

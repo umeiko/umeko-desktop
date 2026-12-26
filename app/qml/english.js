@@ -2254,6 +2254,8 @@ var strings = {
   "工具与资源": "Tools and resources",
   "已保存，关闭": "Saved, close",
   "已保存，留空保持现有密钥": "Saved; leave blank to keep",
+  "读取已保存的登录信息": "Load saved login details",
+  "无法读取已保存的登录信息，请检查系统钥匙串": "Could not load login details. Check your Keychain.",
   "已保存，账号未变时留空可继续使用": "Saved; leave blank to reuse for the same account",
   "已停用": "Disabled",
   "已启用": "Enabled",

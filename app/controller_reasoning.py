@@ -5,6 +5,7 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from .credentials import cached_provider_key
 from .model_groups import GROUP_PROVIDER, configured_members
 from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
@@ -67,7 +68,7 @@ class ReasoningDiscovery(QObject):
                                   for row in snapshot['models'] if row['upstream'] == upstream
                                   and row.get('reasoningDetection', {}).get('source') == 'metadata'), None))
             except Exception as error:
-                message = str(error).replace(snapshot.get('key') or '\0', '[redacted]')[:500]
+                message = str(error).replace(cached_provider_key(snapshot) or '\0', '[redacted]')[:500]
                 failure = {'state': 'failed', 'error': message, 'verified': False}
                 result = {'levels': {**failure, 'levels': []}, 'format': failure}
             if not self.closed:

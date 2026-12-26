@@ -22,6 +22,7 @@ from dataclasses import replace
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
+from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
@@ -1540,7 +1541,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .provider_models import fetch_available_models
         try:
             existing = self.gateway.provider(provider_id) if provider_id else None
-            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            key = (api_key or "").strip() or provider_key(existing)
             if not key:
                 raise ValueError("请先填写或保存 API Key")
             url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
@@ -4213,7 +4214,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
-            if issue := key_issue(kept_key):
+            if not isinstance(kept_key, StoredSecret) and (issue := key_issue(kept_key)):
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
@@ -4643,7 +4644,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 or source.async_compaction_running or self._kernel_busy):
             self.toast.emit('会话或报错已变化，请重新选择。')
             return False
-        secrets = [p.get('key') for p in self.store.data['providers']]
+        secrets = [cached_provider_key(p) for p in self.store.data['providers']]
         prompt = repair_prompt(source, info, report, secrets)
         # Use normal new-chat defaults, including the selected model and tool profile.
         target = self._new_view(source.workspace)
