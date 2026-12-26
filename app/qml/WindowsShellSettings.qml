@@ -37,7 +37,7 @@ SectionCard {
         Switch {
             id: preferGitBash
             objectName: "preferGitBash"
-            text: I18n.t("普通 Bash 使用 Git for Windows")
+            text: I18n.t("仅使用 Git for Windows 提供的 Bash")
             checked: backend.desktopSettings.preferGitBash === true
         }
         Text {
@@ -45,8 +45,8 @@ SectionCard {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.RichText
-            text: I18n.t("留空自动查找。也可输入 Git for Windows 的 bash.exe 完整路径。")
-                  + " <a href=\"" + card.downloadUrl + "\">" + I18n.t("下载 Git for Windows") + "</a>"
+            text: I18n.t("默认优先使用 Git Bash，自动跳过 WSL 启动器。开启后可指定 bash.exe 的完整路径，留空则自动查找。")
+                  + "<br><a href=\"" + card.downloadUrl + "\">" + I18n.t("下载 Git for Windows") + "</a>"
             color: Theme.muted; linkColor: Theme.accent
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             onLinkActivated: url => { if (url === card.downloadUrl) Qt.openUrlExternally(url) }

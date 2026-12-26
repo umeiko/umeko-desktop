@@ -32,7 +32,7 @@ import { createQuoteMemory } from "./quotemem.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
 import { closeCommandHost } from "./command-process.mjs";
-import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
+import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
@@ -130,7 +130,7 @@ const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerClean
       const root = windowsSandbox.gitRoot;
       return root ? getShellConfig(join(root, "usr", "bin", "bash.exe")) : null;
     }
-    return ordinaryGitBash(windowsSandbox, getShellConfig) || getShellConfig(shellPath);
+    return resolveOrdinaryBash({ policy: windowsSandbox, shellPath, getShellConfig });
   },
   bundledBin: existsSync(bundledBin) ? bundledBin : undefined,
   bundledNodeDir: existsSync(bundledNodeDir) ? bundledNodeDir : undefined,

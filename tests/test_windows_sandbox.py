@@ -16,6 +16,47 @@ from app.sandbox_git_bash import VERSION, component_archive
 
 
 class WindowsSandboxStartupTests(unittest.TestCase):
+    def test_ordinary_bash_finds_git_cmd_and_registry_without_using_wsl(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = root / 'Custom Git'
+            shell = git / 'bin/bash.exe'
+            system = root / 'Windows/System32'
+            aliases = root / 'Microsoft/WindowsApps'
+            for path in (system / 'bash.exe', aliases / 'bash.exe', shell,
+                         git / 'cmd/git.exe', git / 'usr/bin/msys-2.0.dll'):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            path = os.pathsep.join(map(str, (system, aliases, git / 'cmd')))
+            with patch('app.git_for_windows._registered_git_roots', return_value=[]):
+                self.assertEqual(find_git_bash(environment={'PATH': path}), str(shell.resolve()))
+                self.assertIsNone(find_git_bash(environment={'PATH': str(system)}))
+            with patch('app.git_for_windows._registered_git_roots', return_value=[root / 'stale', git]):
+                self.assertEqual(find_git_bash(environment={'PATH': str(aliases)}), str(shell.resolve()))
+                self.assertIsNone(find_git_bash(str(system / 'bash.exe')))
+                (git / 'usr/bin/msys-2.0.dll').unlink()
+                self.assertIsNone(find_git_bash(environment={'PATH': path}))
+
+    def test_windows_policy_auto_detects_unless_sandboxed_and_respects_preference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = QObject()
+            backend.root = Path(directory)
+            desktop = {'gitBashPath': 'previous-choice'}
+            backend.store = SimpleNamespace(directory=backend.root / 'profile',
+                                            data={'agent': {}, 'desktop': desktop})
+            sandbox = windows_sandbox.WindowsSandbox(backend)
+            sandbox._supported = True
+            with patch('app.git_for_windows.find_git_bash', return_value='detected') as detect:
+                self.assertEqual(sandbox.policy()['ordinaryBash'], 'detected')
+                detect.assert_called_once_with('')
+                desktop['preferGitBash'] = True
+                sandbox.policy()
+                detect.assert_called_with('previous-choice')
+                backend.store.data['agent']['windowsSandboxEnabled'] = True
+                detect.reset_mock()
+                self.assertEqual(sandbox.policy()['ordinaryBash'], '')
+                detect.assert_not_called()
+
     def test_finds_git_bash_on_path_or_at_the_configured_path(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

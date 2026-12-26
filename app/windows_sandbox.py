@@ -122,9 +122,9 @@ class WindowsSandbox(QObject):
         desktop = self.backend.store.data.get("desktop", {})
         prefer_git = desktop.get("preferGitBash") is True
         ordinary_bash = ""
-        if prefer_git and not state["enabled"]:
+        if not state["enabled"]:
             from .git_for_windows import find_git_bash
-            ordinary_bash = find_git_bash(desktop.get("gitBashPath", "")) or ""
+            ordinary_bash = find_git_bash(desktop.get("gitBashPath", "") if prefer_git else "") or ""
         return {"enabled": state["enabled"], "allowNetwork": state["allowNetwork"], "elevated": self._elevated,
                 "powerShellEnabled": desktop.get("powerShellEnabled") is not False,
                 "preferGitBash": prefer_git, "ordinaryBash": ordinary_bash,
