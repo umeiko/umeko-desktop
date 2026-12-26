@@ -155,23 +155,29 @@ Column {
                     id: codeShell
                     readonly property real indentPx: Math.min(48, (part.modelData.indent || 0) * 16)
                     property bool wrapCode: false
-                    readonly property bool overflowsX: !wrapCode && codeText.implicitWidth > codeViewport.width + 2
+                    readonly property bool diagram: (part.modelData.language || "").toLowerCase() === "mermaid"
+                        && !part.modelData.incomplete && typeof mermaidRenderer !== "undefined"
+                    readonly property bool preview: !!diagramLoader.item?.preview
+                    readonly property bool overflowsX: !preview && !wrapCode && codeText.implicitWidth > codeViewport.width + 2
                     height: codeCard.height
                     Rectangle {
                         id: codeCard
                         x: codeShell.indentPx
                         width: Math.max(0, codeShell.width - codeShell.indentPx)
-                        height: codeHeader.height + codeText.contentHeight + (codeShell.overflowsX ? 28 : 20)
+                        height: codeHeader.height + (codeShell.preview ? diagramLoader.item.bodyHeight
+                            : codeText.contentHeight + (codeShell.overflowsX ? 28 : 20))
                         radius: 9; clip: true
-                        color: Theme.dark ? Qt.rgba(Theme.sidebar.r, Theme.sidebar.g, Theme.sidebar.b, 0.92)
+                        color: codeShell.preview ? diagramLoader.item.background
+                              : Theme.dark ? Qt.rgba(Theme.sidebar.r, Theme.sidebar.g, Theme.sidebar.b, 0.92)
                                           : Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b, 0.78)
                         border.color: Theme.line
                         Rectangle {
                             id: codeHeader
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            height: Theme.control(32)
+                            height: Theme.control(codeShell.diagram ? 40 : 32)
                             color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.06 : 0.045)
                             Text {
+                                visible: !codeShell.diagram
                                 x: 14; anchors.verticalCenter: parent.verticalCenter
                                 text: part.modelData.language || I18n.t("代码")
                                 font.pixelSize: Theme.font(10, visible, root.selectionController)
@@ -179,10 +185,12 @@ Column {
                                 color: Theme.muted; font.family: Theme.monoFont
                             }
                             Row {
+                                id: codeActions
                                 anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
                                 spacing: 2
                                 ActionButton {
                                     id: wrapButton; objectName: "wrapCode_" + part.index
+                                    visible: !codeShell.preview
                                     selectionController: root.selectionController
                                     height: Theme.control(26)
                                     text: codeShell.wrapCode ? I18n.t("取消换行") : I18n.t("换行")
@@ -194,7 +202,9 @@ Column {
                                     selectionController: root.selectionController
                                     property bool copied: false
                                     height: Theme.control(26)
-                                    text: copied ? I18n.t("已复制") : I18n.t("复制"); glyph: copied ? "check" : "copy"; quiet: true
+                                    text: codeShell.diagram && codeCard.width < Theme.control(380) ? "" : copied ? I18n.t("已复制") : I18n.t("复制")
+                                    hint: codeShell.diagram ? I18n.t("复制代码") : ""
+                                    glyph: copied ? "check" : "copy"; quiet: true
                                     onClicked: { backend.copy(part.modelData.text); copied = true; resetCopy.restart() }
                                     Timer { id: resetCopy; interval: 1600; onTriggered: copyButton.copied = false }
                                 }
@@ -204,8 +214,22 @@ Column {
                                 height: 1; color: Theme.line
                             }
                         }
+                        Loader {
+                            id: diagramLoader
+                            active: codeShell.diagram
+                            width: codeCard.width
+                            sourceComponent: Component {
+                                MermaidPreview {
+                                    sourceText: part.modelData.text
+                                    selectionController: root.selectionController
+                                    headerHeight: codeHeader.height
+                                    rightInset: codeActions.width + 6
+                                }
+                            }
+                        }
                         Flickable {
                             id: codeViewport
+                            visible: !codeShell.preview
                             anchors.left: parent.left; anchors.right: parent.right
                             anchors.top: codeHeader.bottom; anchors.bottom: parent.bottom
                             anchors.leftMargin: 12; anchors.rightMargin: 12

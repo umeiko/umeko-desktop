@@ -295,7 +295,11 @@ function blocks(text, markdown, compact) {
             } else code.push(stripped)
         }
     }
-    if (fence) result.push({code:true, text:code.join("\n"), language:language, indent:indent})
+    if (fence) {
+        const block = {code:true, text:code.join("\n"), language:language, indent:indent}
+        if (language.toLowerCase() === "mermaid") block.incomplete = true
+        result.push(block)
+    }
     flush()
     return result
 }

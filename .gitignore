@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 runtime/node_modules/
 runtime/math-service.mjs
+runtime/mermaid-service.cjs
 runtime/releases/
 runtime/staging-*/
 build/

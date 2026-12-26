@@ -12,3 +12,5 @@ print("Pi runtime verified:", target)
 # The formula service ships as one bundled file next to the other runtime scripts.
 subprocess.run([node_executable(), str(root / "runtime/math/build.mjs")], check=True)
 print("Formula service bundled:", root / "runtime/math-service.mjs")
+subprocess.run([node_executable(), str(root / "runtime/mermaid/build.mjs")], check=True)
+print("Diagram service bundled:", root / "runtime/mermaid-service.cjs")

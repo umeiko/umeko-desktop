@@ -1,5 +1,12 @@
 .pragma library
 var strings = {
+  "图表": "Diagram",
+  "复制代码": "Copy code",
+  "放大查看": "Enlarge diagram",
+  "无法预览": "Preview unavailable",
+  "正在绘制图表…": "Rendering diagram…",
+  "图片暂不可预览": "Image preview unavailable",
+  "图片保存失败": "Failed to save image",
   "安装 Irodori 必需组件后即可在本机克隆音色，无需额外权重。安装后将切换语音合成供应商。": "Installing Irodori enables voice cloning locally and selects it for speech. No extra weights are needed.",
   "Irodori 直接使用参考录音，无需填写原文。保存后录音将保留在本机。": "Irodori uses the recording directly. No transcript is needed. Saved recordings stay on this device.",
   "匹配的音色": "Matching voices",

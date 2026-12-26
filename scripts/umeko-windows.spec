@@ -17,6 +17,7 @@ runtime_files = (
     'database-mcp.mjs',
     'markdown-preview.mjs',
     'math-service.mjs',
+    'mermaid-service.cjs',
     'session-capabilities.mjs',
     'tool-visibility.mjs',
     'conversation-search.mjs',

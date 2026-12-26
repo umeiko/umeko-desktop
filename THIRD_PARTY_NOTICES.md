@@ -8,6 +8,10 @@ The Feishu and QQ transports use [@larksuiteoapi/node-sdk](https://github.com/la
 
 The [QQ penguin logo](https://static-res.qq.com/static-res/imqq/qq-logo.png) belongs to Tencent and identifies the QQ Bot channel.
 
+## Chat diagrams
+
+The local Mermaid preview bundles [beautiful-mermaid 1.1.3](https://github.com/lukilabs/beautiful-mermaid) (Craft Docs, MIT), [entities 7.0.1](https://github.com/fb55/entities) (Felix Böhm, BSD-2-Clause), and [elkjs 0.11.1](https://github.com/kieler/elkjs) (Eclipse Layout Kernel contributors, EPL-2.0). The unmodified elkjs package is available [from npm](https://registry.npmjs.org/elkjs/-/elkjs-0.11.1.tgz) and the [ELK source](https://github.com/eclipse-elk/elk) is available under EPL-2.0. License texts are in licenses/beautiful-mermaid-MIT.txt, licenses/entities-BSD-2-Clause.txt and licenses/elkjs-EPL-2.0.md.
+
 ## Chat formulas
 
 `runtime/math-service.mjs` is built from [MathJax 4.1.3](https://github.com/mathjax/MathJax-src/tree/4.1.3) (`@mathjax/src`) and its New Computer Modern SVG font data (`@mathjax/mathjax-newcm-font` 4.1.3), copyright The MathJax Consortium (Apache-2.0), bundled into one file by `runtime/math/build.mjs`. The complete license is in `licenses/mathjax-APACHE.txt`.

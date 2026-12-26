@@ -155,18 +155,30 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
     fence_has_text = False
     copy_prefix, copy_join = '', False
     fence_pattern = re.compile(r'^ {0,3}(`{3,}|~{3,})([^\r\n]*)')
+    diagram_start = re.compile(r'^ {0,3}(?:`{3,}|~{3,})\s*mermaid(?:\s|$)', re.I)
     separator = re.compile(r'^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$')
     for original in io.StringIO(text):
         # A single very long paragraph also has a finite rendering cost.
         for start in range(0, len(original), limit):
             line = original[start:start + limit]
+            # Give a diagram its own fragment budget in a long reply.
+            if pending and not fence and not math and diagram_start.match(line):
+                chunk = ''.join(pending)
+                yield (chunk, copy_prefix, copy_join) if with_metadata else chunk
+                pending, count, table, copy_prefix, copy_join = [], 0, (), '', ''
             overhead = len(fence) + 1 if fence else sum(map(len, table))
             if count + len(line) > limit and pending and count > overhead and (not math or count + len(line) > 2 * limit):
                 # Move an opening fence with its first code line, so a prose
                 # preface never produces a separate empty code card.
                 trailing_header = bool(fence and not fence_has_text)
                 chunk = ''.join(pending[:-1] if trailing_header else pending)
-                chunk += (('' if chunk.endswith('\n') else '\n') + fence.split(' ', 1)[0]) if fence and not trailing_header else ''
+                if fence and not trailing_header:
+                    if diagram_start.match(fence):
+                        # A synthetic closing fence must not render a partial graph.
+                        chunk = chunk.removesuffix('\n')
+                        fence = fence.split(' ', 1)[0]
+                    else:
+                        chunk += ('' if chunk.endswith('\n') else '\n') + fence.split(' ', 1)[0]
                 yield (chunk, copy_prefix, copy_join) if with_metadata else chunk
                 pending = [fence + '\n'] if fence else list(table)
                 copy_prefix = ''.join(table) if not fence else ''
