@@ -1026,7 +1026,7 @@ class PiControllerMixin:
         else:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
-        if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
+        if images and not vision_enabled:
             images = []
             vision = self._auxiliary_vision()
             if not (vision['model'] and vision['toolEnabled']):

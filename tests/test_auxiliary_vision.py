@@ -22,15 +22,15 @@ class AuxiliaryVisionTests(unittest.TestCase):
         self.b.store.data['providers']=[{'id':'p','name':'Fixture','api':'internal','models':[
             {'alias':'text','upstream':'text','vision':False,'visionAuto':False},
             {'alias':'eyes','upstream':'vision-upstream-model','vision':True,'visionAuto':False}]}]
-    def test_selection_and_independent_switches_persist(self):
+    def test_selection_persists_and_legacy_auto_analyze_is_discarded(self):
         self.assertEqual([row['model'] for row in self.b.auxiliaryVisionModels],['eyes'])
         self.assertTrue(self.b.saveAuxiliaryVision(json.dumps({'providerId':'p','model':'eyes'})))
         self.assertEqual(self.b._auxiliary_vision()['modelName'],'vision-upstream-model')
         self.assertEqual(self.b._auxiliary_vision()['providerName'],'Fixture')
-        self.assertTrue(self.b._can_analyze_attachments('text','p'))
-        self.assertFalse(self.b._can_analyze_attachments('eyes','p'))
-        self.assertTrue(self.b.saveAuxiliaryVision('{"autoAnalyze":false}'))
-        self.assertFalse(self.b._can_analyze_attachments('text','p'))
+        for legacy in (True, False):
+            config = self.b.store.data['auxiliaryVision']
+            self.assertEqual(normalize({**config, 'autoAnalyze': legacy}), config)
+            self.assertNotIn('autoAnalyze', config)
         self.assertTrue(self.b.store.data['auxiliaryVision']['toolEnabled'])
         from app.storage import Store
         self.assertEqual(Store().data['auxiliaryVision'],self.b.store.data['auxiliaryVision'])
@@ -55,18 +55,18 @@ class AuxiliaryVisionTests(unittest.TestCase):
         self.assertEqual(self.b.store.data['auxiliaryVision'],before)
         with self.assertRaises(ValueError):normalize({'unrecognized':True})
     def test_missing_configuration_follows_original_path(self):
-        self.assertFalse(self.b._can_analyze_attachments('text','p'))
+        self.assertFalse(self.b._auxiliary_vision()['model'])
 
     def test_switch_save_is_scoped_and_noop_does_not_invalidate_pi(self):
         changed = QSignalSpy(self.b.changed)
         vision = QSignalSpy(self.b.auxiliaryVisionSettingsChanged)
         with patch.object(self.b, '_restart_pi') as restart:
-            self.assertTrue(self.b.saveAuxiliaryVision('{"autoAnalyze":false}'))
-            self.assertFalse(self.b.auxiliaryVisionSettings['autoAnalyze'])
+            self.assertTrue(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
+            self.assertFalse(self.b.auxiliaryVisionSettings['toolEnabled'])
             self.assertEqual(changed.count(), 0)
             self.assertEqual(vision.count(), 1)
             restart.assert_called_once()
-            self.assertTrue(self.b.saveAuxiliaryVision('{"autoAnalyze":false}'))
+            self.assertTrue(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
             self.assertEqual(vision.count(), 1)
             restart.assert_called_once()
 
@@ -74,7 +74,7 @@ class AuxiliaryVisionTests(unittest.TestCase):
         before = self.b.auxiliaryVisionSettings
         vision = QSignalSpy(self.b.auxiliaryVisionSettingsChanged)
         with patch.object(self.b.store, 'save', side_effect=OSError('fixture write failure')), patch.object(self.b, '_restart_pi') as restart:
-            self.assertFalse(self.b.saveAuxiliaryVision('{"autoAnalyze":false}'))
+            self.assertFalse(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
             self.assertEqual(self.b.auxiliaryVisionSettings, before)
             self.assertEqual(vision.count(), 0)
             restart.assert_not_called()

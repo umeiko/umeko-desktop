@@ -6,7 +6,6 @@ from .model_capabilities import normalize_vision
 DEFAULTS = {
     'providerId': '',
     'model': '',
-    'autoAnalyze': True,
     'toolEnabled': True,
     'videoProviderId': '',
     'videoModel': '',
@@ -15,13 +14,16 @@ DEFAULTS = {
 
 
 def normalize(value):
-    if not isinstance(value, dict) or value.keys() - DEFAULTS.keys():
+    if not isinstance(value, dict) or value.keys() - DEFAULTS.keys() - {'autoAnalyze'}:
         raise ValueError('辅助视觉设置无效')
+    # Read pre-migration settings without restoring automatic image uploads.
     result = {**DEFAULTS, **value}
+    if type(result.pop('autoAnalyze', False)) is not bool:
+        raise ValueError('辅助视觉开关必须为 true 或 false')
     for key in ('providerId', 'model', 'videoProviderId', 'videoModel'):
         if not isinstance(result[key], str) or len(result[key]) > 256:
             raise ValueError('辅助视觉模型无效')
-    for key in ('autoAnalyze', 'toolEnabled', 'videoToolEnabled'):
+    for key in ('toolEnabled', 'videoToolEnabled'):
         if type(result[key]) is not bool:
             raise ValueError('辅助视觉开关必须为 true 或 false')
     if bool(result['providerId']) != bool(result['model']):
@@ -67,10 +69,6 @@ class AuxiliaryVisionMixin:
             'providerName': chosen['providerName'] if chosen else '',
             'toolEnabled': bool(config.get('videoToolEnabled', True)),
         }
-
-    def _can_analyze_attachments(self, model, provider):
-        config = self._auxiliary_vision()
-        return bool(config['model'] and config['autoAnalyze'] and not self.gateway.supports_vision(model, provider))
 
     @Slot(str, result=bool)
     def saveAuxiliaryVision(self, raw):

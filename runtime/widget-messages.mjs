@@ -1,10 +1,18 @@
 // The host owns the route. Never infer it from user text, even on replay.
 const legacyPetPrefix = '(input from pet)\n';
 export function desktopChatExtension(pi, getRun) {
-  pi.on('before_agent_start', event => {
-    if (getRun()?.fromPet) {
-      return {systemPrompt: event.systemPrompt + '\n本轮用户消息来自桌面聊天（桌宠输入框），优先通过 send_to_user 回复。'};
+  pi.on('before_agent_start', (event, ctx) => {
+    if (!getRun()?.fromPet) return;
+    let prompt = '\n本轮用户消息来自桌面聊天（桌宠输入框），优先通过 send_to_user 回复。';
+    if (event.images?.length) {
+      const native = ctx.model?.input?.includes('image');
+      const helper = pi.getActiveTools().includes('analyze_image');
+      if (native) prompt += '图片已随消息提供，直接查看即可，无需读取文件。';
+      if (helper) prompt += native ? '需要进一步辨认细节时，可按附件路径调用 analyze_image。'
+        : '请按附件中的图片路径调用 analyze_image 查看图片，再回应用户。';
+      if (!native && !helper) prompt += '当前无法查看图片，请提示用户选择支持视觉的模型或配置辅助视觉。';
     }
+    return {systemPrompt: event.systemPrompt + prompt};
   });
   pi.on('message_end', ({message}) => {
     if (message.role !== 'user') return;

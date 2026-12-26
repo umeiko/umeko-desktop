@@ -26,11 +26,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_POST(self):
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])));requests.append(body)
+        finish='stop'
         if body['model']==VISION_MODEL:
-            entered.set();release.wait(20);text='The image contains a blue square.'
-        else:text='I received the auxiliary visual observation.'
+            entered.set();release.wait(20);delta={'content':'The image contains a blue square.'}
+        elif body['messages'][-1]['role']=='user' and 'Describe the square' in json.dumps(body['messages'][-1]):
+            delta={'role':'assistant','tool_calls':[{'index':0,'id':'inspect-square','type':'function','function':{
+                'name':'analyze_image','arguments':json.dumps({'paths':[str(path.resolve())],'question':'Describe the square.'})}}]}
+            finish='tool_calls'
+        else:delta={'content':'Fixture reply.'}
         self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
-        self.wfile.write(('data: '+json.dumps({'choices':[{'index':0,'delta':{'role':'assistant','content':text},'finish_reason':None}]})+'\n\ndata: '+json.dumps({'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]})+'\n\ndata: [DONE]\n\n').encode());self.wfile.flush()
+        self.wfile.write(('data: '+json.dumps({'choices':[{'index':0,'delta':delta,'finish_reason':None}]})+'\n\ndata: '+json.dumps({'choices':[{'index':0,'delta':{},'finish_reason':finish}]})+'\n\ndata: [DONE]\n\n').encode());self.wfile.flush()
 
 server=_LoopbackServer(('127.0.0.1',0),Handler)
 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -70,7 +75,7 @@ try:
         profile=cProfile.Profile();profile.enable()
         QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
         profile.disable()
-        if item.objectName() in ('auxiliaryVisionAutomatic','auxiliaryVisionTool'):
+        if item.objectName() == 'auxiliaryVisionTool':
             config_reads=sum(value[1] for (file,line,function),value in pstats.Stats(profile).stats.items()
                              if Path(file).name=='controller.py' and Path(file).parent.name=='app' and function=='config')
             assert config_reads==0,('A vision switch refreshed the whole QML configuration',item.objectName(),config_reads)
@@ -86,18 +91,16 @@ try:
     assert not find('commonProvidersSection').isVisible()
     picker=find('auxiliaryVisionModel');click(picker);QTest.keyClick(window,Qt.Key_End);QTest.keyClick(window,Qt.Key_Return)
     wait(lambda:b.config['auxiliaryVision']['model']=='eyes')
-    automatic=find('auxiliaryVisionAutomatic');click(automatic)
-    wait(lambda:not b.config['auxiliaryVision']['autoAnalyze'])
-    assert b.config['auxiliaryVision']['toolEnabled']
-    click(automatic);wait(lambda:b.config['auxiliaryVision']['autoAnalyze'])
+    assert find('auxiliaryVisionAutomatic') is None
+    assert 'autoAnalyze' not in b.config['auxiliaryVision']
     tool=find('auxiliaryVisionTool');click(tool);wait(lambda:not b.config['auxiliaryVision']['toolEnabled'])
-    assert b.config['auxiliaryVision']['autoAnalyze'];click(tool);wait(lambda:b.config['auxiliaryVision']['toolEnabled'])
+    click(tool);wait(lambda:b.config['auxiliaryVision']['toolEnabled'])
     window.grabWindow().save(str(out/'settings-zh.png'))
     click(find('backMultimodalSettings'));wait(lambda:find('multimodalCategory_vision').isVisible())
     click(find('settingsTab_0'));wait(lambda:find('apiProvidersSection').isVisible())
     click(find('settingsTab_13'));click(find('multimodalCategory_vision'))
     wait(lambda:find('auxiliaryVisionModel') is not None and find('auxiliaryVisionModel').isVisible())
-    picker=find('auxiliaryVisionModel');automatic=find('auxiliaryVisionAutomatic')
+    picker=find('auxiliaryVisionModel');tool=find('auxiliaryVisionTool')
     wait(lambda:picker.property('currentIndex') == 1)
     assert picker.property('currentIndex') == 1
     b.setLanguage('en');b.setFontScale(2.)
@@ -105,51 +108,74 @@ try:
     wait(lambda:picker.property('currentIndex') == 1)
     window.grabWindow()
     window.grabWindow().save(str(out/'settings-en-200.png'))
-    assert automatic.mapToItem(find('auxiliaryVisionSettings'),automatic.boundingRect().center()).x() < find('auxiliaryVisionSettings').width()
+    assert tool.mapToItem(find('auxiliaryVisionSettings'),tool.boundingRect().center()).x() < find('auxiliaryVisionSettings').width()
     b.setFontScale(1.);b.setLanguage('zh');window.setProperty('page','chat')
     path=Path(temp.name)/'square.png';image=QImage(32,32,QImage.Format_ARGB32);image.fill(0xff2244aa);assert image.save(str(path))
     assert b.addAttachments(json.dumps([QUrl.fromLocalFile(str(path)).toString()]))
     assert b.send('Describe the square')
     wait(entered.is_set)
-    def automatic_tools():
-        return [tool for message in b._view.messages for tool in message.get('tools',[]) if tool.get('arguments',{}).get('automatic')]
-    wait(lambda:len(automatic_tools())==1 and automatic_tools()[0]['state']=='running')
-    automatic_id=automatic_tools()[0]['id']
-    assert automatic_tools()[0]['arguments']['model']==VISION_MODEL
-    assert automatic_tools()[0]['arguments']['provider']=='Local vision fixture'
+    def vision_tools():
+        return [tool for message in b._view.messages for tool in message.get('tools',[]) if tool.get('name')=='analyze_image']
+    wait(lambda:len(vision_tools())==1 and vision_tools()[0]['state']=='running')
+    tool_id=vision_tools()[0]['id']
+    assert vision_tools()[0]['arguments']['model']==VISION_MODEL
+    assert vision_tools()[0]['arguments']['provider']=='Local vision fixture'
     assert find('auxiliaryVisionStatus') is None
     wait(lambda:find('toolHistoryHeader') is not None)
     assert VISION_MODEL in find('toolHistorySummary').property('text'),'The collapsed tool card identifies the actual vision model'
     assert 'Local vision fixture' not in find('toolHistorySummary').property('text'),'Provider information belongs in expanded details'
     click(find('toolHistoryHeader'))
-    wait(lambda:find('toggleToolDetail_'+automatic_id).isVisible())
-    click(find('toggleToolDetail_'+automatic_id))
-    wait(lambda:find('toolDetail_'+automatic_id).isVisible())
-    assert VISION_MODEL in find('toolDetail_'+automatic_id).property('text')
+    wait(lambda:find('toggleToolDetail_'+tool_id).isVisible())
+    click(find('toggleToolDetail_'+tool_id))
+    wait(lambda:find('toolDetail_'+tool_id).isVisible())
+    assert VISION_MODEL in find('toolDetail_'+tool_id).property('text')
     window.grabWindow().save(str(out/'analyzing.png'))
     release.set();wait(lambda:not b.busy)
     assert not b._view.failed,b._view.messages
-    assert automatic_tools()[0]['state']=='done'
-    assert 'blue square' in automatic_tools()[0]['result']
+    assert vision_tools()[0]['state']=='done'
+    assert 'blue square' in vision_tools()[0]['result']
     window.grabWindow().save(str(out/'analyzed.png'))
-    assert len(requests)==2,[row['model'] for row in requests]
-    assert requests[0]['model']==VISION_MODEL and requests[1]['model']=='text'
-    assert 'blue square' in json.dumps(requests[1]['messages'])
-    assert not any(block.get('type')=='image_url' for row in requests[1]['messages'] if isinstance(row['content'],list) for block in row['content'])
+    assert [row['model'] for row in requests] == ['text',VISION_MODEL,'text']
+    assert not any(tool.get('arguments',{}).get('automatic') for tool in vision_tools())
+    assert 'blue square' in json.dumps(requests[-1]['messages'])
+    assert not any(block.get('type')=='image_url' for row in requests[-1]['messages'] if isinstance(row['content'],list) for block in row['content'])
     assert b.send('What is two plus two?')
     wait(lambda:not b.busy)
-    assert [row['model'] for row in requests] == [VISION_MODEL,'text','text']
-    assert len(automatic_tools())==1,'Browsing and follow-up turns must not create another analysis card'
-    assert b.saveAuxiliaryVision('{"autoAnalyze":false}')
+    assert [row['model'] for row in requests] == ['text',VISION_MODEL,'text','text']
+    assert len(vision_tools())==1,'Browsing and follow-up turns must not create another analysis card'
     b.newSession()
     assert b.addAttachments(json.dumps([QUrl.fromLocalFile(str(path)).toString()]))
     assert b.send('Keep this attachment for an on-demand image tool')
     wait(lambda:not b.busy)
     assert not b._view.failed
-    assert [row['model'] for row in requests] == [VISION_MODEL,'text','text','text']
+    assert [row['model'] for row in requests] == ['text',VISION_MODEL,'text','text','text']
     assert 'square.png' in json.dumps(requests[-1]['messages'])
     assert not warnings,warnings
-    print('AUXILIARY_VISION_UI_OK: settings, independent switches, English/200%, actual tool cards, real Pi image fallback and follow-up reuse')
+    pet=b.desktopPlugins.pet
+    bus=b.desktopPlugins.global_agents
+    pet.configure({'visible':True,'soulEnabled':False})
+    identifier=pet.assistant.identifier
+    assert identifier
+    bus.switch_member_model(identifier,'text')
+    record=bus.ensure(identifier)
+    assert 'analyze_image' in bus.automatic_tools(identifier)
+    requests.clear()
+    assert pet.assistant.submit('Describe the square',identifier,[QUrl.fromLocalFile(str(path)).toString()])['ok']
+    wait(lambda:not record.busy)
+    assert [r['model'] for r in requests]==['text',VISION_MODEL,'text'],[r['model'] for r in requests]
+    assert 'blue square' in json.dumps(requests[-1]['messages'])
+    assert not any('image_url' in json.dumps(r['messages'][-1]) for r in requests if r['model']=='text')
+    bus.switch_member_model(identifier,'eyes')
+    record.provider='umeko'  # Old bindings can have only the internal provider placeholder.
+    assert b.saveAuxiliaryVision('{"providerId":"","model":""}')
+    assert 'analyze_image' not in bus.automatic_tools(identifier)
+    requests.clear()
+    assert pet.assistant.submit('这个很触动我',identifier,[QUrl.fromLocalFile(str(path)).toString()])['ok']
+    wait(lambda:not record.busy)
+    assert [r['model'] for r in requests]==[VISION_MODEL]
+    assert 'image_url' in json.dumps(requests[0]['messages'][-1])
+    assert not any(t['function']['name']=='analyze_image' for t in requests[0]['tools'])
+    print('AUXILIARY_VISION_UI_OK: settings, English/200%, actual tool cards, model-driven vision, desktop chat native and auxiliary images')
 finally:
     release.set()
     if b:b.close()

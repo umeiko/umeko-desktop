@@ -46,7 +46,7 @@
 
 | 页面 | 配置和用途 |
 | --- | --- |
-| 图像理解 | 使用支持视觉的聊天模型，或选辅助视觉模型处理附图及 `analyze_image` 请求 |
+| 图像理解 | 使用支持视觉的聊天模型，或选辅助视觉模型处理 `analyze_image` 请求 |
 | 图像生成 | 选择默认生图模型，设置张数、尺寸、质量和格式 |
 | 语音生成 | 选择默认语音模型及音色，用 `voice_gen` 生成音频 |
 | 语音转写 | 选择语音转文字模型，按需启用聊天语音输入、音频识别工具和文本纠错 |
@@ -72,7 +72,7 @@
 
 视频默认采用 [OpenAI Videos 协议](https://developers.openai.com/api/reference/resources/videos/methods/create)：`POST /videos` 创建，`GET /videos/{id}` 轮询，`GET /videos/{id}/content` 下载。所选供应商需要提供这一兼容协议（OpenAI 官方已关闭该 API）。其他视频任务协议由供应商插件的可选 `video` 能力扩展处理。
 
-在 **图像理解** 中，自动分析附图和按需 `analyze_image` 可独立配置。原生视觉模型直接接收原图，已分析的历史图片复用保存的观察结果。
+在 **图像理解** 中选择辅助模型并启用识图工具。支持视觉的主模型直接接收附图，只有 Agent 调用 `analyze_image` 时，图片和问题才会发送给辅助模型。桌面小助手也支持这两种方式。
 
 ## 自定义供应商 {#custom-providers}
 

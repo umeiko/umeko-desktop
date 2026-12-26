@@ -654,6 +654,9 @@ class GlobalAgents(QObject):
         if assistant:
             if assistant.binding_for(record):
                 tools.append('send_to_user')
+                vision = self.b._auxiliary_vision() if hasattr(self.b, '_auxiliary_vision') else {}
+                if vision.get('model') and vision.get('toolEnabled') and 'analyze_image' not in record.blocked_tools:
+                    tools.append('analyze_image')
                 if assistant.soul_enabled:
                     tools.append('soul_note')
         if self.active and (not identifier or identifier in self.agents):
@@ -820,12 +823,12 @@ class GlobalAgents(QObject):
                 {'type': 'image', 'data': item['data'], 'mimeType': item['mime']}
                 for item in attachments if item.get('kind') == 'image' and item.get('data')
             ]
-            if images:
-                if record.provider == GROUP_PROVIDER:
-                    vision_enabled = 'image' in (self.b.gateway.model_group_descriptor() or {}).get('input', ())
-                else:
-                    vision_enabled = self.b.gateway.supports_vision(record.model, record.provider)
-                if not vision_enabled:
+            # Desktop chat keeps the submitted pixels for Pi's selected model and
+            # attachment-only analyze_image. The bridge filters text-only requests.
+            # A new pet can still have the synthetic 'umeko' provider until selection.
+            if images and not input_from_pet:
+                route = select_route(self.b.gateway, record.model, include_hidden=True)
+                if 'image' not in route.get('input', ()):
                     images = []
             text = attachment_prompt(text, attachments)
             pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)

@@ -418,11 +418,7 @@ function remoteSessionFs() {
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
 const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
-const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
-  emit:event => {
-  if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
-  emit(event);
-}});
+const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr});
 const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
@@ -1197,7 +1193,7 @@ function exposeNativeTools(session) {
     blocked.add(ARCHIVE_EXPAND);
   }
   if (isExternalImTurn()) {
-    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, COMPUTER_USE]) blocked.add(name);
+    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE, COMPUTER_USE]) blocked.add(name);
     for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
   }
   if (sideWorker) {
@@ -1219,6 +1215,7 @@ function exposeNativeTools(session) {
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(auxiliaryVision.toolAvailable(session.model) ? [ANALYZE_IMAGE] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1648,6 +1645,7 @@ async function init(input, testExtensions = []) {
             {name:"desktop-chat-source",hidden:true,replaceable:false,factory:pi => desktopChatExtension(pi, () => currentRun)},
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               isExternalIm: isExternalImTurn,
+              petVision: Boolean(input.petAssistantBinding && auxiliaryVision.toolAvailable(null)),
               petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],

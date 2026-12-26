@@ -11,7 +11,7 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAA9hAAAPYQGoP6dpAAAAKElEQVRIie3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/0VKtIwAAAABJRU5ErkJggg==';
-test('real Pi uses automatic observations, calls the desktop tool and bypasses it for native vision', {timeout:60000},async t=>{
+test('real Pi sends native images and uses auxiliary vision only through model tool calls', {timeout:60000},async t=>{
   const dir=mkdtempSync(join(tmpdir(),'umeko-vision-'));
   const agentDir=join(dir,'agent');mkdirSync(agentDir);
   writeFileSync(join(agentDir,'settings.json'),JSON.stringify({retry:{enabled:false},cacheWarming:'off'}));
@@ -60,11 +60,10 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
           res.writeHead(406,{'Content-Type':'application/json'});
           res.end(JSON.stringify({error:{message:'The multimodal content of text is incorrect'}}));return;
         }
-        if(!text.includes('manual followup') && !text.includes('late payload image') && !text.includes('Cowork text probe') &&
-           !text.includes('read image through native tool') && !text.includes('blue square'))errors.push('Automatic observation missing');
         if(text.includes('late payload image'))assert.equal(body.fixture_marker,'extension preserved');
-        if(body.messages.at(-1).role==='user' && text.includes('manual followup')) {
-          delta={role:'assistant',tool_calls:[{index:0,id:'analyze-1',type:'function',function:{name:'analyze_image',arguments:JSON.stringify({paths:[path],question:'Read the image carefully'})}}]};
+        const question=['manual followup','cancel helper','force failure','pet asks'].find(trigger=>text.includes(trigger));
+        if(body.messages.at(-1).role==='user' && question) {
+          delta={role:'assistant',tool_calls:[{index:0,id:'analyze-1',type:'function',function:{name:'analyze_image',arguments:JSON.stringify({paths:[path],question})}}]};
           reason='tool_calls';
         } else if(body.messages.at(-1).role==='user' && text.includes('read image through native tool')) {
           delta={role:'assistant',tool_calls:[{index:0,id:'read-image',type:'function',function:{name:'read',arguments:JSON.stringify({path})}}]};
@@ -101,10 +100,8 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   const loaded=inspected.findLast(event=>event.type==='state').resources.extensions.find(row=>row.path?.endsWith('images.mjs'));
   assert.ok(loaded,JSON.stringify(inspected.filter(event=>['notice','error'].includes(event.type))));
   const events=await command({type:'prompt',text:'Describe the square',images:[{type:'image',data:png,mimeType:'image/png'}]});
-  assert.equal(calls,1);assert.deepEqual(errors,[]);
-  const automatic=events.filter(event=>event.type==='tool' && event.args?.automatic);
-  assert.deepEqual(automatic.map(event=>event.state),['running','done']);
-  assert.equal(automatic[0].name,'analyze_image');assert.equal(automatic[0].args.model,'vision-upstream-model');assert.equal(automatic[0].args.provider,'Fixture');
+  assert.equal(calls,0);assert.deepEqual(errors,[]);
+  assert.equal(events.some(event=>event.type==='tool' && event.args?.automatic),false);
   const state=events.findLast(event=>event.type==='state');
   const catalog=state.resources.toolCatalog.find(row=>row.name==='analyze_image');
   assert.equal(catalog.owner,'builtin:umeko-control');
@@ -113,20 +110,14 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   const original=native.find(entry=>entry.type==='message' && entry.message.role==='user').message;
   assert.ok(original.content.some(block=>block.type==='image' && block.data===png),'Original image is saved in native history');
   assert.ok(!JSON.stringify(original).includes('blue square'),'Observations never replace the original user attachment');
-  assert.equal(native.filter(entry=>entry.customType==='umeko-auto-vision').length,1);
-  assert.ok(state.messages.some(row=>row.tools?.some(tool=>tool.arguments.automatic && tool.state==='done')),'History contains the host-initiated analysis operation');
-  for(const text of ['follow up without images','a second unrelated question']) {
-    const followup=await command({type:'prompt',text});
-    assert.equal(calls,1,'A follow-up must not resend historical images');
-    assert.ok(!followup.some(event=>event.type==='tool' && event.args?.automatic));
-  }
+  assert.equal(native.filter(entry=>entry.customType==='umeko-auto-vision').length,0);
+  await command({type:'prompt',text:'follow up without images'});
   await stop();start();
-  const reopened=await command({...initial,sessionFile:file});
-  assert.ok(reopened.findLast(event=>event.type==='state').messages.some(row=>row.tools?.some(tool=>tool.arguments.automatic)));
+  await command({...initial,sessionFile:file});
   await command({type:'prompt',text:'After restarting the application'});
-  assert.equal(calls,1,'Restarting Pi must recover observations without contacting the helper');
+  assert.equal(calls,0);
   const manual=await command({type:'prompt',text:'manual followup'});
-  assert.equal(calls,2,'Only the explicit detailed query contacts the helper again');
+  assert.equal(calls,1,'Only the explicit detailed query contacts the helper');
   const manualTool=manual.findLast(event=>event.type==='state').messages.flatMap(row=>row.tools || []).find(tool=>tool.id==='analyze-1');
   assert.equal(manualTool.arguments.model,'vision-upstream-model','Native tool history retains the actual model name');
   assert.equal(manualTool.arguments.provider,'Fixture');
@@ -137,12 +128,12 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   await command({type:'new',model:'text'});
   const custom=await command({type:'prompt',text:'custom image'});
   assert.deepEqual(errors,[]);
-  assert.equal(calls,3,'Custom messages also need an auxiliary visual observation');
+  assert.equal(calls,1,'Custom messages cannot trigger automatic image sharing');
   assert.ok(!custom.some(event=>event.type==='message' && event.error),'Custom images must not cause a primary-model 406');
   await command({type:'new',model:'text'});
   await command({type:'prompt',text:'read image through native tool'});
-  assert.equal(calls,4,'Images returned by native tools are interpreted before the primary continuation');
-  assert.ok(requests.findLast(body=>body.model==='text').messages.some(row=>row.role==='tool' && row.content.includes('blue square')));
+  assert.equal(calls,1,'Tool results cannot trigger automatic sharing');
+  assert.ok(requests.findLast(body=>body.model==='text').messages.some(row=>row.role==='tool' && row.content.includes('analyze_image')));
   const before=calls;
   await command({type:'new',model:'native'});
   await command({type:'prompt',text:'Use native vision',images:[{type:'image',data:png,mimeType:'image/png'}]});
@@ -152,11 +143,33 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   const cancelled=command({type:'prompt',text:'cancel helper',images:[{type:'image',data:png,mimeType:'image/png'}]});
   await cancelEntered;child.stdin.write(JSON.stringify({type:'abort'})+'\n');
   await cancelled;await cancelClosed;
-  assert.equal(requests.filter(body=>body.model==='text').length,primaryBefore,'Cancellation must not send a partial observation to the main model');
+  assert.equal(requests.filter(body=>body.model==='text').length,primaryBefore+1,'Cancellation must not send a partial observation to the main model');
   await command({type:'new',model:'text'});
   const failed=await command({type:'prompt',text:'force failure',images:[{type:'image',data:png,mimeType:'image/png'}]},true);
-  assert.ok(failed.some(event=>event.type==='error' && event.message.includes('Fixture vision rejected')));
-  assert.equal(requests.filter(body=>body.model==='text').length,primaryBefore,'A failed analysis must not silently continue without the image');
+  assert.ok(failed.some(event=>event.type==='tool' && event.name==='analyze_image' && event.state==='error'));
+  assert.match(JSON.stringify(requests.at(-1).messages),/Fixture vision rejected/);
+
+  // The desktop chat receives native image blocks even when no helper is configured.
+  const pet={...initial,globalCoordinator:true,petAssistantBinding:'local-pet',agent:{safeMode:true}};
+  const petImage={type:'prompt',fromPet:true,images:[{type:'image',data:png,mimeType:'image/png'}]};
+  const attached='\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: '+path;
+  await stop();start();
+  await command({...pet,model:'native',auxiliaryVision:{}});
+  await command({...petImage,text:'native pet'+attached});
+  assert.match(JSON.stringify(requests.at(-1).messages),/图片已随消息提供/);
+  assert.equal(requests.at(-1).tools.some(tool=>tool.function.name==='analyze_image'),false);
+  await stop();start();
+  await command(pet);
+  const petStart=requests.length;
+  const answer=await command({...petImage,text:'pet asks'+attached});
+  const petRequests=requests.slice(petStart);
+  assert.deepEqual(petRequests.map(body=>body.model),['text','eyes','text']);
+  assert.ok(petRequests[0].tools.some(tool=>tool.function.name==='analyze_image'));
+  assert.ok(!petRequests[0].tools.some(tool=>tool.function.name==='read'));
+  assert.match(JSON.stringify(petRequests[0].messages),/请按附件中的图片路径调用 analyze_image/);
+  assert.ok(petRequests[1].messages[1].content.some(block=>block.image_url?.url.endsWith(png)));
+  assert.ok(answer.some(event=>event.type==='tool' && event.name==='analyze_image' && event.state==='done'));
+  assert.match(JSON.stringify(petRequests[2].messages),/blue square/);
 
   // A Coworker uses the same vision settings and model switch as ordinary chat.
   await stop();start();
@@ -165,11 +178,11 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   await command({...initial,cowork});
   const beforeCowork=calls;
   await command({type:'prompt',text:'Describe the Cowork image',images:[{type:'image',data:png,mimeType:'image/png'}]});
-  assert.equal(calls,beforeCowork+1);
+  assert.equal(calls,beforeCowork);
   assert.equal(requestHasVisionTool(),true,'A text model receives the configured auxiliary tool');
   await command({type:'new',model:'native'});
   await command({type:'prompt',text:'Use native vision in Cowork',images:[{type:'image',data:png,mimeType:'image/png'}]});
-  assert.equal(calls,beforeCowork+1,'A native vision model does not use the helper');
+  assert.equal(calls,beforeCowork,'A native vision model does not use the helper');
   assert.equal(requestHasVisionTool(),false);
   await command({type:'new',model:'text'});
   await command({type:'prompt',text:'Cowork text probe after switching back'});

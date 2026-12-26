@@ -410,7 +410,7 @@ def run():
             assert Store(Path(profile)).data['multimodal']['image']['toolEnabled']
             size = find(window, 'imageGenerationSize')
             size.setProperty('text', '640x240')
-            assert backend.saveAuxiliaryVision('{"autoAnalyze":false}')
+            assert backend.saveAuxiliaryVision('{"toolEnabled":false}')
             assert size.property('text') == '640x240', 'Vision changes must preserve the image draft'
             assert QMetaObject.invokeMethod(size, 'editingFinished')
             assert Store(Path(profile)).data['multimodal']['image']['size'] == '640x240'

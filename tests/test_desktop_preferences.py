@@ -116,11 +116,11 @@ class DesktopPreferencesTests(unittest.TestCase):
                 vision = QSignalSpy(controller.auxiliaryVisionSettingsChanged)
                 data = json.loads(controller.store.path.read_text())
                 data['desktop']['chatWidthHints'] = False
-                data['auxiliaryVision']['autoAnalyze'] = False
+                data['auxiliaryVision']['toolEnabled'] = False
                 controller.store.path.write_text(json.dumps(data))
                 controller.store.save()
                 self.assertFalse(controller.desktopSettings['chatWidthHints'])
-                self.assertFalse(controller.auxiliaryVisionSettings['autoAnalyze'])
+                self.assertFalse(controller.auxiliaryVisionSettings['toolEnabled'])
                 self.assertEqual(desktop.count(), 1)
                 self.assertEqual(vision.count(), 1)
             finally:
