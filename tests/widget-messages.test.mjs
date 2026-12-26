@@ -90,6 +90,20 @@ test('disconnected review hooks have a bounded wait and shutdown releases pendin
   await handlers.agent_start();const end=handlers.agent_end({messages:[]});review.clear();await end;
 });
 
+test('loop finish uses a shorter bounded timeout than begin so slow diffs do not stall completion',async()=>{
+  const handlers={},events=[];
+  const review=createLoopReview({emit:event=>events.push(event),timeoutMs:5000,finishTimeoutMs:40});
+  review.extension({on:(name,handler)=>handlers[name]=handler});
+  const start=handlers.agent_start();
+  review.response({id:events[0].id});
+  await start;
+  const t0=Date.now();
+  await handlers.agent_end({messages:[{role:'assistant',stopReason:'stop'}]});
+  const elapsed=Date.now()-t0;
+  assert.equal(events[1].phase,'finish');
+  assert.ok(elapsed < 1000, `agent_end waited ${elapsed}ms instead of bounded finishTimeoutMs`);
+});
+
 test('ordinary sessions see a named agent bubble without exposing the Widget envelope', () => {
   const data = {requestId:'task-id',source:'agent:a',target:'session:s',status:'queued',task:'Write a poem',sender:'Kimi'};
   const project = (values, widgetId='global-agents') => widgetMessageView({

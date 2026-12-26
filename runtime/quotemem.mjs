@@ -4,6 +4,13 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const DEFAULT_REPLY_TIMEOUT_MS = 1500;
+
+function resolveReplyTimeoutMs(value) {
+  const parsed = Number(value ?? process.env.QUOTEMEM_REPLY_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_REPLY_TIMEOUT_MS;
+}
+
 async function connect(client) {
   const sdk = await import(pathToFileURL(client.hooks).href);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -14,6 +21,7 @@ async function connect(client) {
     QUOTEMEM_ENV_FILE: join(client.data, "umeko-hooks", "env"),
     QUOTEMEM_TOKEN_FILE: join(client.data, "token"), QUOTEMEM_AUTOSTART: "0",
     QUOTEMEM_CAPTURE_EVERY: "1", QUOTEMEM_FORGET: "auto", QUOTEMEM_RECALL_TIMEOUT_MS: "1200",
+    QUOTEMEM_REPLY_TIMEOUT_MS: String(resolveReplyTimeoutMs()),
   });
   const settings = sdk.resolveSettings({}, env, { client: "umeko" });
   if (settings.problem) throw new Error("QuoteMem unavailable");
@@ -38,8 +46,32 @@ async function connect(client) {
   } };
 }
 
+async function boundedCall(workFn, timeoutMs, onError) {
+  let timer;
+  let timedOut = false;
+  const work = Promise.resolve().then(workFn);
+  // Always attach a rejection handler so a late failure after timeout never becomes unhandled.
+  work.catch(() => { if (timedOut) onError(); });
+  try {
+    await Promise.race([
+      work,
+      new Promise(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    onError();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createQuoteMemory({
-  open = connect, warn = () => {}, onInjection = () => {},
+  open = connect, warn = () => {}, onInjection = () => {}, replyTimeoutMs,
 } = {}) {
   let active, connection, api, preparing = false;
   const names = new Set();
@@ -52,7 +84,7 @@ export function createQuoteMemory({
       if (previous.pending) previous.pending.then(tools => tools?.mcp.close()).catch(() => warn());
       await previous.tools?.mcp.close();
     } catch { warn(); }
-    try { await previous.memory.end({ session: previous.session }); } catch { warn(); }
+    await boundedCall(() => previous.memory.end({ session: previous.session }), resolveReplyTimeoutMs(replyTimeoutMs), warn);
   }
 
   function registerTools(definitions) {
@@ -148,10 +180,8 @@ export function createQuoteMemory({
     const completed = sent && !cancelled() && final?.stopReason === "stop";
     const text = completed && Array.isArray(final.content)
       ? final.content.filter(part => part.type === "text").map(part => part.text).join("\n") : "";
-    try { await owner.memory.reply({ ...turn, text, completed }); }
-    catch { warn(); }
+    await boundedCall(() => owner.memory.reply({ ...turn, text, completed }), resolveReplyTimeoutMs(replyTimeoutMs), warn);
   }
-
   function extension(pi) {
     api = pi;
     // Pi delivers native follow-ups and steering inside the original prompt().

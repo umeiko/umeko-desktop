@@ -231,3 +231,48 @@ test("a dropped MCP connection is replaced on the next turn without replaying ca
   });
   assert.deepEqual(calls, [[0, "quotemem_forget_confirm"], [1, "quotemem_search"]]);
 });
+
+test("slow or late-rejecting memory.reply and memory.end detach after replyTimeoutMs without stalling", async () => {
+  let rejectLateReply, rejectLateEnd;
+  let warned = 0;
+  const mock = {
+    prompt: async () => ({ context: "bg", kind: "recall" }),
+    reply: () => new Promise((_, reject) => { rejectLateReply = reject; }),
+    end: () => new Promise((_, reject) => { rejectLateEnd = reject; }),
+  };
+  const memory = createQuoteMemory({
+    open: async () => ({ memory: mock, forgetHeader: "receipt" }),
+    warn: () => { warned++; },
+    replyTimeoutMs: 40,
+  });
+  const callbacks = {};
+  const session = {
+    sessionManager: { getSessionId: () => "slow-1" },
+    subscribe: () => () => {},
+  };
+  memory.extension({
+    registerTool() {},
+    getActiveTools: () => ["read"],
+    setActiveTools() {},
+    on: (name, fn) => { callbacks[name] = fn; },
+  });
+  const start = Date.now();
+  let sent = 0;
+  await memory.run(client, session, () => false, async () => { sent++; });
+  const elapsed = Date.now() - start;
+  assert.equal(sent, 1);
+  assert.ok(elapsed < 1000, `memory.run stalled for ${elapsed}ms waiting on slow reply`);
+  assert.equal(warned, 0);
+  // Late rejection after timeout must be caught cleanly (no unhandledRejection) and trigger warn once.
+  rejectLateReply(new Error("late capture failure"));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(warned, 1);
+
+  // Bounded memory.end() on close / session_shutdown.
+  const endStart = Date.now();
+  await callbacks.session_shutdown({}, session);
+  assert.ok(Date.now() - endStart < 1000, "session_shutdown stalled on slow memory.end");
+  rejectLateEnd(new Error("late end failure"));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(warned, 2);
+});

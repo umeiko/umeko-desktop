@@ -124,11 +124,13 @@ class SessionState:
     stop_detail: str = ""
     stop_token: str = ""
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
+    pending_prompts: list = field(default_factory=list)
     stale: bool = False
     mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    inflight_sends: dict = field(default_factory=dict)
     recovery_pending_queue: list = field(default_factory=list)
     resume_queued_inputs: list = field(default_factory=list)
     resume_inflight_queue: dict = field(default_factory=dict)
@@ -430,20 +432,29 @@ class PiSessionPool(QObject):
             if output is None:
                 continue
             self._spools.move_to_end(process)
-            self._read_spool(output, process)
+            self._read_spool(output, process, deadline=deadline)
             if time.monotonic() >= deadline:
                 break
         if not self._spools:
             self._spool_timer.stop()
 
-    def _read_spool(self, output, process):
+    def _read_spool(self, output, process, *, deadline=None):
         record = output.record
         if self.closing or record.process is not process:
             if output.exit_code is not None:
                 self._finish_record(record, process)
             return
         try:
-            progress = bool(output.pending) or output.fill()
+            progress = bool(output.pending)
+            if not progress:
+                # Drain large single-line payloads (e.g. multi-MB state + done)
+                # within the tick budget instead of stalling one chunk per tick.
+                while not output.pending:
+                    if not output.fill():
+                        break
+                    progress = True
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
         except OSError:
             output.read_failed = True
             if output.exit_code is None and process.state() != QProcess.NotRunning:
@@ -537,6 +548,7 @@ class PiSessionPool(QObject):
         # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
                 or bool(record.approval) or record.async_compaction_running
+                or bool(getattr(record, 'inflight_sends', None))
                 or (side and record.side_running))
 
     @staticmethod

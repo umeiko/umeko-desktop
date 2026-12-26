@@ -141,6 +141,8 @@ jobs:
             tests/model-selection-queue.test.mjs \
             tests/running-input-delivery-queue.test.mjs \
             tests/running-input-delivery-bridge.test.mjs \
+            tests/external-pi-bridge.test.mjs \
+            tests/completion-and-always-send-bridge.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
