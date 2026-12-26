@@ -576,7 +576,9 @@ class Gateway:
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         watch_reasoning = False
         if callable(self.reasoning_observed):
-            configured = next((item for item in p.get('models', ()) if item.get('upstream') == model), None)
+            configured = next((item for item in p.get('models', ()) if item.get('alias') == alias), None)
+            if configured is None:
+                configured = next((item for item in p.get('models', ()) if item.get('upstream') == model), None)
             if (configured is not None
                     and configured.get('reasoningLevelsAuto', 'reasoningLevels' not in configured) is True
                     and configured.get('reasoningDetection', {}).get('state', 'unknown') == 'unknown'):

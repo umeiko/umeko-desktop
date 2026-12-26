@@ -78,6 +78,7 @@ class Backend(QObject):
         self.levels = ["low", "high", "max"]
         self.effort = "off"
         self.theme = "light"
+        self.lang = "zh"
         self.off_supported = True
         self.detection_state = "known"
         self.rows = {}
@@ -99,7 +100,7 @@ class Backend(QObject):
     themeStyle = Property("QVariantMap", lambda self: {}, constant=True)
     fontScale = Property(float, lambda self: 1.0, constant=True)
     lineSpacing = Property(str, lambda self: "standard", constant=True)
-    language = Property(str, lambda self: "zh", constant=True)
+    language = Property(str, lambda self: self.lang, notify=changed)
     reasoningLevels = Property("QStringList", lambda self: self.levels, notify=reasoningDetectionChanged)
     reasoningEffort = Property(str, lambda self: self.effort, notify=reasoningChanged)
     reasoningDetectionState = Property(str, lambda self: self.detection_state, notify=reasoningDetectionChanged)
@@ -324,8 +325,9 @@ ApplicationWindow {
             invoke(popup, "close")
             QTest.qWait(900)
 
-        # Quick Preset 1-click configuration (DeepSeek / Volcengine / GLM preset).
+        # Quick Preset 1-click configuration (DeepSeek / Volcengine / GLM preset) & OpenAI hides Anthropic-only Claude preset.
         open_state("unknown")
+        assert window.findChild(QObject, "providerModelReasoning_preset_claude") is None
         chip = find("providerModelReasoning_preset_deepseek", content)
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, chip.mapToScene(chip.boundingRect().center()).toPoint())
         QTest.qWait(60)
@@ -336,8 +338,35 @@ ApplicationWindow {
         assert row["reasoningLevels"] == ["low", "medium", "high"] and row["reasoningLevelsAuto"] is False
         assert row["reasoningFormat"] == "deepseek" and row["reasoningFormatAuto"] is False
 
-        # Manual 1-2 call ephemeral test button & result banner.
+        # Anthropic Claude quick preset selects anthropic-budget for 4.5 / 3.7 vs anthropic-adaptive for 4.6 / 5.5.
+        models_widget = find("providerModels")
+        models_widget.setProperty("api", "anthropic")
+        for claude_model, expected_fmt, expected_levels in (
+            ("claude-sonnet-4-5", "anthropic-budget", ["low", "medium", "high"]),
+            ("claude-3-7-sonnet-20250219", "anthropic-budget", ["low", "medium", "high"]),
+            ("claude-sonnet-4-6", "anthropic-adaptive", ["low", "medium", "high", "max"]),
+            ("claude-opus-5-5", "anthropic-adaptive", ["low", "medium", "high", "max"]),
+        ):
+            backend.rows = {claude_model: STATES["unknown"]}
+            invoke(window, "loadModels", Q_ARG("QVariant", json.dumps([{"upstream": claude_model, "alias": claude_model, **STATES["unknown"]}])))
+            invoke(find("providerModelSettings_0"), "clicked")
+            QTest.qWait(50)
+            claude_chip = find("providerModelReasoning_preset_claude", content)
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, claude_chip.mapToScene(claude_chip.boundingRect().center()).toPoint())
+            QTest.qWait(50)
+            invoke(dialog, "confirm")
+            crow = rows()[0]
+            assert crow["reasoningFormat"] == expected_fmt, (claude_model, crow)
+            assert crow["reasoningLevels"] == expected_levels, (claude_model, crow)
+        models_widget.setProperty("api", "openai")
+
+        # Manual 1-2 call ephemeral test button & English translation of preset labels + structured summary.
+        backend.lang = "en"
+        backend.changed.emit()
         open_state("auto-known")
+        en_texts = visible_texts(content)
+        assert "DeepSeek / Volcengine Ark / GLM (thinking.type)" in en_texts, en_texts
+        assert "Qwen / DashScope (enable_thinking)" in en_texts, en_texts
         button = find("providerModelReasoning_testConfig", content)
         assert button.property("enabled")
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(button.boundingRect().center()).toPoint())
@@ -345,9 +374,16 @@ ApplicationWindow {
         assert len(backend.tested) == 1
         assert shown("providerModelReasoning_testResult")
         token = backend.tested[0][4]
-        backend.reasoningTestFinished.emit(token, {"ok": True, "summary": "HTTP 200 · 检测到思考内容 (48 tokens) · 关闭已生效"})
+        backend.reasoningTestFinished.emit(token, {
+            "ok": True, "cancelled": False, "status": 200,
+            "summaryKey": "检测到思考内容", "offSummaryKey": "关闭档已无思考",
+            "detail": " (48 tokens)", "summary": "HTTP 200 · 检测到思考内容 (48 tokens)；关闭档已无思考",
+        })
         QTest.qWait(60)
-        assert "48 tokens" in text("providerModelReasoning_testResultText")
+        en_summary = text("providerModelReasoning_testResultText")
+        assert "Thinking content detected (48 tokens)" in en_summary and "Off suppressed thinking" in en_summary, en_summary
+        backend.lang = "zh"
+        backend.changed.emit()
         invoke(dialog, "close")
 
         # Unsaved rows cannot run the live test button yet.

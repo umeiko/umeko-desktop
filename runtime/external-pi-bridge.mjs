@@ -37,6 +37,7 @@ let activeModel = null;
 let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
 let thinkingLevel = "off";
+let modelEpoch = 0;
 let sessionInfo = { id: "", file: "", workspace: "", title: "" };
 let pendingRename = null;
 let activeTools = new Map();
@@ -597,6 +598,7 @@ async function ensureStarted(input) {
 
   // Fetch models and thinking levels in parallel after ready so cold open never
   // stalls behind metadata RPCs; push an updated external_pi_info when settled.
+  const startupEpoch = modelEpoch;
   Promise.allSettled([
     sendRpc({ type: "get_available_models" }, 10000),
     sendRpc({ type: "get_available_thinking_levels" }, 6000),
@@ -606,7 +608,7 @@ async function ensureStarted(input) {
       const normalized = normalizeModelList(modelsOutcome.value);
       if (normalized.length) availableModels = normalized;
     }
-    if (levelsOutcome.status === "fulfilled") {
+    if (levelsOutcome.status === "fulfilled" && modelEpoch === startupEpoch) {
       const levelsData = levelsOutcome.value;
       if (Array.isArray(levelsData) && levelsData.length) {
         thinkingLevels = levelsData.map(String);
@@ -712,12 +714,15 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "set_external_model") {
+    modelEpoch += 1;
     try {
       const setResult = await sendRpc({ type: "set_model", provider: String(cmd.provider || ""), modelId: String(cmd.modelId || "") }, 10000);
       const nextModel = setResult?.model || (setResult?.id ? setResult : null);
       if (nextModel) activeModel = nextModel;
+      const hasThinking = typeof setResult?.thinkingLevel === "string" && setResult.thinkingLevel.length > 0;
+      if (hasThinking) thinkingLevel = setResult.thinkingLevel;
       const tasks = [sendRpc({ type: "get_available_thinking_levels" }, 6000)];
-      if (!nextModel) tasks.push(sendRpc({ type: "get_state" }, 6000));
+      if (!nextModel || !hasThinking) tasks.push(sendRpc({ type: "get_state" }, 6000));
       const [levelsOutcome, stateOutcome] = await Promise.allSettled(tasks);
       if (stateOutcome && stateOutcome.status === "fulfilled" && stateOutcome.value) {
         if (stateOutcome.value.model) activeModel = stateOutcome.value.model;
@@ -735,6 +740,7 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "set_reasoning") {
+    modelEpoch += 1;
     const level = String(cmd.level || cmd.reasoningEffort || "off");
     try {
       await sendRpc({ type: "set_thinking_level", level }, 6000);

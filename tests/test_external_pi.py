@@ -83,14 +83,21 @@ rl.on("line", async line => {
     return;
   }
   if (cmd.type === "get_available_thinking_levels") {
-    const delay = Number(process.env.UMEKO_MOCK_PI_MODELS_DELAY_MS || "0");
+    const isInitial = currentModel === models[0];
+    const delay = Number((isInitial ? process.env.UMEKO_MOCK_PI_INITIAL_LEVELS_DELAY_MS : "") || process.env.UMEKO_MOCK_PI_MODELS_DELAY_MS || "0");
+    const levels = isInitial ? ["off", "low", "medium", "high"] : ["off", "high", "max"];
     if (delay > 0) await new Promise(r => setTimeout(r, delay));
-    emit({ type: "response", id: cmd.id, command: "get_available_thinking_levels", success: true, data: ["off", "low", "medium", "high"] });
+    emit({ type: "response", id: cmd.id, command: "get_available_thinking_levels", success: true, data: levels });
     return;
   }
   if (cmd.type === "set_model") {
     const found = models.find(m => m.provider === cmd.provider && m.id === cmd.modelId);
-    if (found) currentModel = found;
+    if (found) {
+      currentModel = found;
+      if (process.env.UMEKO_MOCK_PI_RESET_THINKING_ON_SET_MODEL) {
+        thinkingLevel = process.env.UMEKO_MOCK_PI_RESET_THINKING_ON_SET_MODEL;
+      }
+    }
     emit({ type: "response", id: cmd.id, command: "set_model", success: !!found, data: currentModel });
     return;
   }
@@ -232,7 +239,7 @@ class ExternalPiTests(unittest.TestCase):
 
     def test_bridge_skips_redundant_rpcs_and_fetches_catalog_in_parallel_after_ready(self):
         import subprocess
-        with tempfile.TemporaryDirectory(prefix='umeko-ext-pi-fast-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='umeko-ext-pi-fast-', ignore_cleanup_errors=True) as tmp:
             base = Path(tmp).resolve()
             mock_bin = _make_mock_pi_executable(base)
             rpc_log = base / 'rpcs.log'
@@ -307,6 +314,82 @@ class ExternalPiTests(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         proc.kill()
 
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+
+    def test_bridge_guards_stale_startup_levels_and_refreshes_thinking_on_set_model(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='umeko-ext-pi-epoch-', ignore_cleanup_errors=True) as tmp:
+            base = Path(tmp).resolve()
+            mock_bin = _make_mock_pi_executable(base)
+            session_dir = base / 'sessions'
+            session_dir.mkdir()
+            env = {
+                **os.environ,
+                'UMEKO_MOCK_PI_INITIAL_LEVELS_DELAY_MS': '300',
+                'UMEKO_MOCK_PI_MODELS_DELAY_MS': '10',
+                'UMEKO_MOCK_PI_RESET_THINKING_ON_SET_MODEL': 'high',
+            }
+            proc = subprocess.Popen(
+                [node_executable(), str(ROOT / 'runtime/external-pi-bridge.mjs')],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding='utf-8',
+                env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0,
+            )
+            try:
+                proc.stdin.write(json.dumps({
+                    'type': 'warm',
+                    'externalPiPath': str(mock_bin),
+                    'sessionDir': str(session_dir),
+                    'workspace': str(base),
+                    'externalProvider': 'google-ai-ultra',
+                    'externalModel': 'gemini-4-neon',
+                    'reasoningEffort': 'medium',
+                }) + '\n')
+                proc.stdin.flush()
+                # Wait for ready, then immediately switch model BEFORE the 300ms startup levels settle!
+                while True:
+                    ev = json.loads(proc.stdout.readline())
+                    if ev.get('type') == 'ready':
+                        break
+                proc.stdin.write(json.dumps({
+                    'type': 'set_external_model',
+                    'provider': 'anthropic',
+                    'modelId': 'claude-sonnet-5-5',
+                }) + '\n')
+                proc.stdin.flush()
+                infos = []
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    ev = json.loads(proc.stdout.readline())
+                    if ev.get('type') == 'external_pi_info':
+                        infos.append(ev)
+                        # Expect both set_external_model info AND delayed startup info to arrive.
+                        if len(infos) >= 2:
+                            break
+                self.assertGreaterEqual(len(infos), 2, infos)
+                # Final info must STILL reflect claude-sonnet-5-5's levels ['off', 'high', 'max'] and thinkingLevel='high'!
+                final_info = infos[-1]
+                self.assertEqual(final_info.get('thinkingLevels'), ['off', 'high', 'max'])
+                self.assertEqual(final_info.get('thinkingLevel'), 'high')
+            finally:
+                try:
+                    proc.stdin.write(json.dumps({'type': 'shutdown'}) + '\n')
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None:
                         try:

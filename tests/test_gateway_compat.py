@@ -114,6 +114,55 @@ class GatewayCompatibilityTests(unittest.TestCase):
             'reasoning_effort': 'low', '_umeko_auto_parameters': ['reasoning_effort']}).text, 'OK')
         self.assertEqual(service.requests[-1].get('reasoning_effort'), 'low')
 
+    def test_chat_template_kwargs_effort_enum_does_not_poison_memory_while_unsupported_strips(self):
+        # Enum rejection on chat_template_kwargs.reasoning_effort must NOT blacklist chat_template_kwargs.
+        def enum_reply(body, count):
+            ctk = body.get('chat_template_kwargs') or {}
+            if ctk.get('reasoning_effort') == 'max':
+                return 400, {'error': {'param': 'chat_template_kwargs.reasoning_effort',
+                                       'message': "invalid reasoning_effort; expected one of 'low', 'high'",
+                                       'allowed': ['low', 'high']}}, {}
+            return 200, OK, {}
+        gateway, service, _ = self.gateway(enum_reply, models=[
+            {'alias': 'fixture', 'upstream': 'fixture', 'reasoningFormat': 'chat-template',
+             'reasoningFormatAuto': False, 'reasoningLevels': ['low', 'high', 'max'], 'reasoningLevelsAuto': False}])
+        with self.assertRaisesRegex(Exception, 'low'):
+            gateway.complete('fixture', MESSAGES, parameters={'_umeko_reasoning_effort': 'max'})
+        self.assertEqual(len(service.requests), 1)
+        self.assertEqual(gateway.compatibility.rejections, {})
+        self.assertEqual(gateway.complete('fixture', MESSAGES, parameters={'_umeko_reasoning_effort': 'low'}).text, 'OK')
+        self.assertEqual(service.requests[-1].get('chat_template_kwargs'), {'enable_thinking': True, 'reasoning_effort': 'low'})
+
+        # Unsupported parameter error on chat_template_kwargs itself still strips & remembers it.
+        def unsupported_reply(body, count):
+            if 'chat_template_kwargs' in body:
+                return 400, {'error': {'param': 'chat_template_kwargs',
+                                       'message': 'chat_template_kwargs is not supported'}}, {}
+            return 200, OK, {}
+        gateway_u, service_u, _ = self.gateway(unsupported_reply, models=[
+            {'alias': 'fixture', 'upstream': 'fixture', 'reasoningFormat': 'chat-template',
+             'reasoningFormatAuto': False}])
+        self.assertEqual(gateway_u.complete('fixture', MESSAGES, parameters={'_umeko_reasoning_effort': 'high'}).text, 'OK')
+        self.assertEqual(len(service_u.requests), 2)
+        self.assertNotIn('chat_template_kwargs', service_u.requests[-1])
+        self.assertTrue(gateway_u.compatibility.rejections)
+
+    def test_unsupported_effort_value_without_inline_list_does_not_poison_memory(self):
+        def reply(body, count):
+            if body.get('reasoning_effort') == 'xhigh':
+                return 400, {'error': {'param': 'reasoning_effort',
+                                       'message': "Unsupported value: 'xhigh' is not supported for 'reasoning_effort'"}}, {}
+            return 200, OK, {}
+        gateway, service, _ = self.gateway(reply)
+        with self.assertRaisesRegex(Exception, 'xhigh'):
+            gateway.complete('fixture', MESSAGES, parameters={
+                'reasoning_effort': 'xhigh', '_umeko_auto_parameters': ['reasoning_effort']})
+        self.assertEqual(len(service.requests), 1)
+        self.assertEqual(gateway.compatibility.rejections, {})
+        self.assertEqual(gateway.complete('fixture', MESSAGES, parameters={
+            'reasoning_effort': 'high', '_umeko_auto_parameters': ['reasoning_effort']}).text, 'OK')
+        self.assertEqual(service.requests[-1].get('reasoning_effort'), 'high')
+
     def test_anthropic_output_config_and_gemini_extra_body_automatic_provenance(self):
         # Anthropic: translated output_config must carry automatic provenance and recover on unsupported rejection.
         def anthropic_reply(body, count):

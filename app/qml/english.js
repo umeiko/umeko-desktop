@@ -3789,5 +3789,18 @@ var strings = {
   "不允许使用本机、链路本地、保留或元数据 IP 作为自定义 Widget 仓库": "Loopback, link-local, reserved, or metadata IPs are not allowed as custom Widget repositories",
   "无法解析自定义 Widget 仓库域名": "Could not resolve custom Widget repository hostname",
   "界面已热重载": "UI hot-reloaded",
-  "已热重载": "Hot-reloaded"
+  "已热重载": "Hot-reloaded",
+  "DeepSeek / 火山方舟 / GLM (thinking.type)": "DeepSeek / Volcengine Ark / GLM (thinking.type)",
+  "Qwen / 通义 (enable_thinking)": "Qwen / DashScope (enable_thinking)",
+  "已取消测试": "Test cancelled",
+  "请求失败": "Request failed",
+  "关闭档仍检测到思考内容": "Thinking content still detected with off",
+  "关闭档正常返回（无思考内容）": "Off succeeded with no thinking content",
+  "检测到思考内容": "Thinking content detected",
+  "请求成功，但未检测到思考内容": "Request succeeded, but no thinking content detected",
+  "关闭档仍输出思考": "Off still emitted thinking",
+  "关闭档已无思考": "Off suppressed thinking",
+  "；关闭档 ": "; Off ",
+  "；": "; ",
+  "失败": "failed"
 }

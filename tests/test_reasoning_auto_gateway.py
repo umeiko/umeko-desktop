@@ -213,6 +213,17 @@ class ReasoningGatewayTests(unittest.TestCase):
         self.assertEqual(self.observed[0][:2], ("fixture", "actual"))
         self.assertTrue(self.observed[0][2]["observedThinking"])
 
+    def test_passive_observation_matches_sibling_alias_independently(self):
+        # First alias on same upstream is manual; second alias is auto/unknown and must observe.
+        self.model.update(alias="known-alias", upstream="shared-up", reasoningLevels=["high"], reasoningLevelsAuto=False)
+        sibling = {"alias": "unknown-alias", "upstream": "shared-up", "reasoningLevelsAuto": True,
+                   "reasoningDetection": {"state": "unknown"}, "reasoningFormat": "openai", "reasoningFormatAuto": True}
+        self.provider["models"].append(sibling)
+        self.mode = "always-thinking"
+        self.gateway.complete("unknown-alias", MESSAGES, parameters={"_umeko_reasoning_effort": "off"})
+        self.assertEqual(len(self.observed), 1)
+        self.assertEqual(self.observed[0][:2], ("fixture", "shared-up"))
+
     def test_local_server_preserves_configured_fields_and_restricts_private_intent(self):
         for private in (False, True):
             server = LocalServer(self.gateway, 0, "fixture", private=private)
@@ -279,6 +290,7 @@ class ReasoningGatewayTests(unittest.TestCase):
                 self.assertEqual(self.rejections[-1], ("fixture", "actual", "max", ["low", "high"]))
 
     def test_http_and_sse_other_format_rejections_notify_once(self):
+        self.model["reasoningFormat"] = "chat-template"
         for mode in ("reject-http", "reject-sse"):
             with self.subTest(mode=mode):
                 self.mode = mode
@@ -289,8 +301,10 @@ class ReasoningGatewayTests(unittest.TestCase):
                 self.assertFalse(error.exception.retryable)
                 self.assertIn("off, low, high", str(error.exception))
                 self.assertEqual(len(self.calls), before + 1)
+                self.assertEqual(self.calls[-1][1]["chat_template_kwargs"]["reasoning_effort"], "max")
                 self.assertEqual(len(self.rejections), notifications + 1)
                 self.assertEqual(self.rejections[-1], ("fixture", "actual", "max", ["low", "high"]))
+                self.assertEqual(self.gateway.compatibility.rejections, {})
         self.assertFalse((self.store.directory / "request-errors").exists())
 
     def test_auth_failure_does_not_change_effort_capabilities(self):

@@ -7,6 +7,7 @@ AnchoredPidPopup {
     property alias sideChat: picker.sideChat
     property alias scopedModel: picker.scopedModel
     property alias allowModelGroup: picker.allowModelGroup
+    property alias showUnknownConfigHint: picker.showUnknownConfigHint
     signal modelRequested(string provider, string alias)
     signal effortRequested(string effort)
     signal groupRequested()

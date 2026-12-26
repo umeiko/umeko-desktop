@@ -35,6 +35,7 @@ _NON_REASONING_GUARD = (
     re.compile(r"^gpt-4\.1(?:$|-)"),
     re.compile(r"^gpt-4\.5(?:$|-)"),
     re.compile(r"^gpt-4(?:$|-turbo|-vision|-32k|-0\d{3}|-1\d{3})"),
+    re.compile(r"^gpt-5-chat(?:$|-)"),
     # Anthropic non-reasoning generations (Claude 3.7+ / 4+ / 5+ are reasoning)
     re.compile(r"^claude-(?:instant|2)(?:$|-)"),
     re.compile(r"^claude-3-(?:opus|sonnet|haiku)(?:$|-)"),
@@ -53,7 +54,7 @@ _NON_REASONING_GUARD = (
     re.compile(r"^qwen3(?:\.\d+)?-coder(?:$|-)"),
     re.compile(r"^qwen3(?:\.\d+)?-.*-instruct(?:$|-)"),
     # GLM non-reasoning generations (GLM-4.5+ / 5+ are reasoning)
-    re.compile(r"^chatglm(?:$|-)"),
+    re.compile(r"^chatglm\d*(?:$|-)"),
     re.compile(r"^glm-(?:3|4(?:\.0)?)(?:$|-(?!5|6|7))"),
     re.compile(r"^glm-4-air(?:$|-)"),
     re.compile(r"^glm-4-flash(?:$|-)"),
@@ -93,7 +94,7 @@ _REASONING_PROFILES: tuple[tuple[re.Pattern[str], tuple[str, ...], str], ...] = 
     (re.compile(r"^claude-haiku-5(?:[.-]|$)"), ("low", "medium", "high"), "anthropic-adaptive"),
     (re.compile(r"^claude-(?:(?:opus|sonnet)-)?5(?:[.-]|$)"), ("low", "medium", "high", "max"), "anthropic-adaptive"),
     (re.compile(r"^claude-(?:(?:opus|sonnet)-4[.-]6|4[.-]6-(?:opus|sonnet))(?:$|-)"), ("low", "medium", "high", "max"), "anthropic-adaptive"),
-    (re.compile(r"^claude-(?:(?:opus|sonnet|haiku)-4|4(?:[.-]\d+)?-(?:opus|sonnet|haiku)|4(?:[.-]\d+)?)(?:$|-)"), ("low", "medium", "high"), "anthropic-budget"),
+    (re.compile(r"^claude-(?:(?:opus|sonnet|haiku)-4(?:[.-]\d+)?|4(?:[.-]\d+)?-(?:opus|sonnet|haiku)|4(?:[.-]\d+)?)(?:$|-)"), ("low", "medium", "high"), "anthropic-budget"),
     (re.compile(r"^claude-3[.-]7(?:$|-)"), ("low", "medium", "high"), "anthropic-budget"),
     # Google Gemini 2.5 / 3 / 4 / Helium
     (re.compile(r"^gemini-(?:[34](?:[.-]|$)|helium(?:[.-]|$))"), ("minimal", "low", "medium", "high"), "gemini"),
@@ -107,7 +108,7 @@ _REASONING_PROFILES: tuple[tuple[re.Pattern[str], tuple[str, ...], str], ...] = 
     (re.compile(r"^qwen3(?:\.\d+)?(?:$|-)"), ("low", "medium", "high"), "qwen"),
     (re.compile(r"^qwen-?(?:plus|max|turbo)-202[5-9]"), ("high",), "qwen"),
     # GLM 4.5+ / 5+
-    (re.compile(r"^glm-(?:4\.[5-9]|5(?:\.\d+)?)(?:$|-)"), ("high",), "glm"),
+    (re.compile(r"^glm-(?:4[.-][5-9]|5(?:[.-]\d+)?)(?:$|-)"), ("high",), "glm"),
     # Kimi K2.5 / K2-thinking / K3 / kimi-for-coding
     (re.compile(r"^(?:k3(?:\.\d+)?|kimi-k3(?:\.\d+)?|kimi-for-coding)(?:$|-)"), ("low", "medium", "high"), "kimi"),
     (re.compile(r"^kimi-k2(?:\.[5-9]|-thinking)(?:$|-)"), ("high",), "kimi"),
@@ -272,19 +273,16 @@ def resolve_wire_format(
 
     # 1. First-party host profile (baseUrl + api + wireApi).
     if api == "anthropic":
-        if _host_matches(host, "api.anthropic.com", "anthropic.com"):
+        if _host_matches(host, "api.anthropic.com", "anthropic.com", "openrouter.ai",
+                         "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"):
             fmt = "anthropic-budget" if family == "anthropic-budget" else "anthropic-adaptive"
             return {"state": "known", "format": fmt, "source": "host"}
         if _host_matches(host, "volces.com", "volcengine.com"):
             return {"state": "known", "format": "deepseek", "source": "host"}
-        if _host_matches(host, "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"):
-            return {"state": "known", "format": "qwen", "source": "host"}
         if _host_matches(host, "api.deepseek.com"):
             return {"state": "known", "format": "deepseek", "source": "host"}
         if _host_matches(host, "open.bigmodel.cn", "api.z.ai"):
             return {"state": "known", "format": "deepseek-switch", "source": "host"}
-        if _host_matches(host, "openrouter.ai"):
-            return {"state": "known", "format": "openrouter", "source": "host"}
     elif api == "openai":
         if wire_api == "responses":
             if _host_matches(host, "api.openai.com"):
@@ -334,7 +332,7 @@ def resolve_wire_format(
             if family == "glm":
                 return {"state": "known", "format": "deepseek-switch", "source": "catalog"}
             if family == "qwen":
-                return {"state": "known", "format": "qwen", "source": "catalog"}
+                return {"state": "known", "format": "anthropic-adaptive", "source": "catalog"}
             return {"state": "known", "format": "anthropic", "source": "catalog"}
         if wire_api == "responses":
             return {"state": "known", "format": "openai", "source": "catalog"}

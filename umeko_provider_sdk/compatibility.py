@@ -47,6 +47,7 @@ _EFFORT_FIELDS = frozenset((
     'output_config.effort',
     'reasoning',
     'reasoning.effort',
+    'chat_template_kwargs',
     'chat_template_kwargs.reasoning_effort',
 ))
 _UNSUPPORTED_PARAM_RE = re.compile(
@@ -60,7 +61,8 @@ _UNSUPPORTED_PARAM_RE = re.compile(
 _ENUM_VALUE_RE = re.compile(
     r'literal_error|\benum\b|expected(?:\s+one\s+of)?|must\s+be(?:\s+one\s+of)?|should\s+be|'
     r'one\s+of|allowed(?:\s+values)?|permitted(?:\s+values)?|supported\s+values|valid\s+values|'
-    r'invalid\s+(?:value|effort|reasoning[_. -]*effort)',
+    r'(?:invalid|unsupported)\s+(?:value|effort|reasoning[_. -]*effort)|'
+    r'value\s+[\'"]?[A-Za-z0-9_.-]+[\'"]?\s+(?:is\s+)?(?:not\s+supported|unsupported)',
     re.I,
 )
 
@@ -91,10 +93,13 @@ def _is_effort_value_rejection(name, explicit, payload, text):
     """Distinguish an invalid effort enum value from an unsupported parameter name."""
     if name not in _EFFORT_FIELDS:
         return False
-    if name in ('output_config', 'reasoning') and explicit:
-        effort_scoped = any(val in ('output_config.effort', 'reasoning.effort') or 'effort' in val.lower()
-                            for val in explicit)
-        if not effort_scoped and not re.search(r'\beffort\b', text, re.I):
+    if name in ('output_config', 'reasoning', 'chat_template_kwargs'):
+        effort_scoped = any(
+            val in ('output_config.effort', 'reasoning.effort', 'chat_template_kwargs.reasoning_effort')
+            or 'effort' in val.lower()
+            for val in explicit
+        )
+        if not effort_scoped and not re.search(r'(?:\beffort\b|reasoning[_. -]*effort)', text, re.I):
             return False
     if _has_enum_hint(payload, text):
         return True

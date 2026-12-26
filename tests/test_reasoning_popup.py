@@ -143,6 +143,15 @@ ApplicationWindow {
             self.app.processEvents()
             self.assertFalse(hint.property('visible'))
 
+            # Setting showUnknownConfigHint=false hides the hint even when unknown (e.g. Global Agents).
+            backend.state = 'unknown'
+            backend.reasoningDetectionChanged.emit()
+            self.app.processEvents()
+            self.assertTrue(hint.property('visible'))
+            popup.setProperty('showUnknownConfigHint', False)
+            self.app.processEvents()
+            self.assertFalse(hint.property('visible'))
+
             self.assertTrue(QMetaObject.invokeMethod(popup, 'close'))
             self.until(lambda: not popup.property('visible'))
             self.assertEqual(warnings, [])

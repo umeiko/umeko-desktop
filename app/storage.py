@@ -171,7 +171,7 @@ class Store:
             try:
                 st = self.path.stat()
                 self._disk_text = self.path.read_text(encoding="utf-8")
-                self._disk_stat = (st.st_mtime_ns, st.st_size)
+                self._disk_stat = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
                 loaded = json.loads(self._disk_text)
                 if not isinstance(loaded, dict):
                     raise ValueError("settings.json root must be a JSON object")
@@ -375,8 +375,8 @@ class Store:
             st = self.path.stat()
         except FileNotFoundError:
             return saved, [], False
-        stat_key = (st.st_mtime_ns, st.st_size)
-        # Skip read_text() when (mtime_ns, size) is unchanged and outside the
+        stat_key = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+        # Skip read_text() when (ino, ctime_ns, mtime_ns, size) is unchanged and outside the
         # 50ms filesystem timestamp granularity window (racy-mtime guard).
         if (self._disk_text is not None and self._disk_stat == stat_key
                 and abs(time.time_ns() - st.st_mtime_ns) >= 50_000_000):
@@ -455,7 +455,7 @@ class Store:
         self._disk_text = text
         try:
             st = self.path.stat()
-            self._disk_stat = (st.st_mtime_ns, st.st_size)
+            self._disk_stat = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
         except OSError:
             self._disk_stat = None
         if (changed or invalid) and callable(getattr(self, 'external_change', None)):

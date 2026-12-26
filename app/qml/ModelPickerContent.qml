@@ -12,6 +12,7 @@ Item {
     property var scopedModel: null
     property bool compactionMode: false
     property bool allowModelGroup: true
+    property bool showUnknownConfigHint: true
     signal modelRequested(string provider, string alias)
     signal effortRequested(string effort)
     signal groupRequested()
@@ -41,7 +42,7 @@ Item {
     readonly property bool defaultReasoning: reasoningSettings.reasoningFormatAuto !== false
         && !offUnsupported && reasoningSettings.reasoningFormat === "openai"
     readonly property bool switchOnly: Reasoning.isSwitchOnly(reasoningSettings.reasoningFormat)
-    readonly property bool unknownReasoning: root.active && !root.externalPiMode && !root.groupSelected && !root.compactionMode
+    readonly property bool unknownReasoning: root.showUnknownConfigHint && root.active && !root.externalPiMode && !root.groupSelected && !root.compactionMode
         && root.selectedProvider !== "" && root.selectedModel !== ""
         && reasoningControls.levels.length === 1
         && (reasoningSettings.states ? reasoningSettings.states.levels === "unknown"

@@ -108,6 +108,8 @@ def normalize_reasoning(model, previous=None, *, provider=None):
             result['reasoningFormatDetection'] = {'state': 'unknown'}
     upstream = model.get('upstream') or previous.get('upstream') or ''
     apply_offline_resolution(result, upstream, provider=provider)
+    if result['reasoningLevelsAuto'] is True and result['reasoningDetection'].get('state', 'unknown') == 'unknown':
+        result.pop('reasoningLevels', None)
     return result
 
 

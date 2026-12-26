@@ -1571,11 +1571,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         existing = self.gateway.provider(provider_id) if provider_id else None
         key = (api_key or "").strip() or (existing or {}).get("key", "")
         if not key:
-            self.providerModelsFetched.emit(token, {"ok": False, "models": [], "error": "请先填写或保存 API Key"})
+            QTimer.singleShot(0, self, lambda tok=token: self.providerModelsFetched.emit(
+                tok, {"ok": False, "models": [], "error": "请先填写或保存 API Key"}))
             return token
         url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
         if not url:
-            self.providerModelsFetched.emit(token, {"ok": False, "models": [], "error": "请先填写 Base URL"})
+            QTimer.singleShot(0, self, lambda tok=token: self.providerModelsFetched.emit(
+                tok, {"ok": False, "models": [], "error": "请先填写 Base URL"}))
             return token
         protocol = (api or "").strip() or (existing or {}).get("api", "openai")
         if protocol not in ("openai", "anthropic"):

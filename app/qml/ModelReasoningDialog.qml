@@ -53,15 +53,31 @@ Popup {
         if (values.indexOf(formatValue) < 0) values.push(formatValue)
         return values
     }
-    readonly property var quickPresets: [
-        { id: "openai", label: "OpenAI (reasoning_effort)", format: "openai", levels: ["low", "medium", "high"] },
-        { id: "deepseek", label: "DeepSeek / 火山方舟 / GLM (thinking.type)", format: "deepseek", levels: ["low", "medium", "high"] },
-        { id: "qwen", label: "Qwen / 通义 (enable_thinking)", format: "qwen", levels: ["low", "medium", "high"] },
-        { id: "vllm", label: "vLLM / SGLang (chat_template_kwargs)", format: "chat-template", levels: ["low", "medium", "high"] },
-        { id: "claude", label: "Claude (adaptive / budget)", format: /claude-(?:3[.-]7|4(?:[.-][0-5])?)/i.test(root.modelName) ? "anthropic-budget" : "anthropic-adaptive", levels: ["low", "medium", "high", "max"] },
-        { id: "openrouter", label: "OpenRouter", format: "openrouter", levels: ["low", "medium", "high"] },
-        { id: "none", label: "无思考", format: "openai", levels: [] }
-    ]
+    function claudePreset() {
+        const name = String(root.modelName || "").trim().toLowerCase().split("/").pop()
+        const isHaiku5 = /^claude-haiku-5(?:[.-]|$)/.test(name)
+        const isAdaptive = /^claude-(?:(?:opus|sonnet|haiku)-)?5(?:[.-]|$)/.test(name)
+            || /^claude-(?:(?:opus|sonnet)-4[.-]6|4[.-]6-(?:opus|sonnet))(?:$|-)/.test(name)
+        const isBudget = !isAdaptive && (/^claude-3[.-]7(?:$|-)/.test(name)
+            || /^claude-(?:(?:opus|sonnet|haiku)-4(?:[.-][0-5])?|4(?:[.-][0-5])?-(?:opus|sonnet|haiku)|4(?:[.-][0-5])?)(?:$|-)/.test(name))
+        if (isBudget)
+            return { id: "claude", label: "Claude (adaptive / budget)", format: "anthropic-budget", levels: ["low", "medium", "high"] }
+        return { id: "claude", label: "Claude (adaptive / budget)", format: "anthropic-adaptive", levels: isHaiku5 ? ["low", "medium", "high"] : ["low", "medium", "high", "max"] }
+    }
+    readonly property var quickPresets: {
+        const list = [
+            { id: "openai", label: "OpenAI (reasoning_effort)", format: "openai", levels: ["low", "medium", "high"] },
+            { id: "deepseek", label: "DeepSeek / 火山方舟 / GLM (thinking.type)", format: "deepseek", levels: ["low", "medium", "high"] },
+            { id: "qwen", label: "Qwen / 通义 (enable_thinking)", format: "qwen", levels: ["low", "medium", "high"] },
+            { id: "vllm", label: "vLLM / SGLang (chat_template_kwargs)", format: "chat-template", levels: ["low", "medium", "high"] }
+        ]
+        if (root.api !== "openai") list.push(root.claudePreset())
+        list.push(
+            { id: "openrouter", label: "OpenRouter", format: "openrouter", levels: ["low", "medium", "high"] },
+            { id: "none", label: "无思考", format: "openai", levels: [] }
+        )
+        return list
+    }
     signal confirmed(int rowIndex, string levelsJson, bool levelsAuto, string format, bool formatAuto)
 
     function formatLabel(value) {
@@ -193,6 +209,30 @@ Popup {
         }
         confirmed(rowIndex, JSON.stringify(values), false, formatValue, formatAuto); close()
     }
+    function formatTestSummary(result) {
+        if (!result) return ""
+        const key = result.summaryKey ? String(result.summaryKey) : ""
+        if (!key) return result.summary ? I18n.t(String(result.summary)) : ""
+        if (result.cancelled) return I18n.t(key)
+        const status = Number(result.status || 0)
+        if (!result.ok) {
+            const prefix = status > 0 ? ("HTTP " + status) : I18n.t(key)
+            const err = result.error ? String(result.error) : ""
+            return err ? (prefix + " · " + err) : prefix
+        }
+        const detail = result.detail ? String(result.detail) : ""
+        let text = "HTTP " + (status || 200) + " · " + I18n.t(key) + detail
+        const offKey = result.offSummaryKey ? String(result.offSummaryKey) : ""
+        if (offKey) {
+            if (offKey === "关闭档失败") {
+                const offStatus = Number(result.offStatus || 0)
+                text += I18n.t("；关闭档 ") + (offStatus > 0 ? ("HTTP " + offStatus) : I18n.t("失败"))
+            } else {
+                text += I18n.t("；") + I18n.t(offKey)
+            }
+        }
+        return text
+    }
     Connections {
         target: backend; ignoreUnknownSignals: true; enabled: root.visible
         function onReasoningDetectionChanged() { root.refreshDetection() }
@@ -200,7 +240,7 @@ Popup {
             if (token !== root.activeTestToken) return
             root.activeTestToken = ""
             root.testOk = !!(result && result.ok)
-            root.testSummary = result && result.summary ? String(result.summary) : ""
+            root.testSummary = root.formatTestSummary(result)
         }
     }
     ListModel { id: names }

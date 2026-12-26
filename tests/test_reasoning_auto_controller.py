@@ -231,6 +231,29 @@ class ReasoningAutoControllerTests(unittest.TestCase):
         self.assertEqual(len(results[0][1]['models']), 1)
         self.assertNotEqual(worker_tids[0], gui_tid)
 
+    def test_fetch_provider_models_validation_error_emits_asynchronously_after_return(self):
+        controller = self.controller([{'alias': 'astra', 'upstream': 'gpt-6.3-astra'}], selected='astra')
+        received = []
+        controller.providerModelsFetched.connect(lambda tok, payload: received.append((tok, payload)))
+
+        # Blank API key: must return token BEFORE emitting providerModelsFetched so QML stores pendingFetchToken first.
+        tok_key = controller.fetchProviderModels('', 'openai', 'https://api.openai.com/v1', '', 'chat')
+        self.assertTrue(tok_key)
+        self.assertEqual(received, [])
+        self.until(lambda: len(received) == 1)
+        self.assertEqual(received[0][0], tok_key)
+        self.assertFalse(received[0][1]['ok'])
+        self.assertIn('API Key', received[0][1]['error'])
+
+        # Blank Base URL: also deferred until after return.
+        tok_url = controller.fetchProviderModels('', 'openai', '', 'synthetic-key', 'chat')
+        self.assertTrue(tok_url)
+        self.assertEqual(len(received), 1)
+        self.until(lambda: len(received) == 2)
+        self.assertEqual(received[1][0], tok_url)
+        self.assertFalse(received[1][1]['ok'])
+        self.assertIn('Base URL', received[1][1]['error'])
+
     def test_side_chat_coalesces_view_switch_notifications(self):
         controller = self.controller([{'alias': 'astra', 'upstream': 'gpt-6.3-astra'}], selected='astra')
         spy = QSignalSpy(controller.sideChat.changed)

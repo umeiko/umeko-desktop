@@ -61,6 +61,8 @@ class ReasoningCatalogTests(unittest.TestCase):
             "gpt-4o-mini",
             "gpt-4.1",
             "gpt-3.5-turbo",
+            "gpt-5-chat",
+            "gpt-5-chat-latest",
             "claude-3-5-sonnet-20241022",
             "claude-3-opus-20240229",
             "qwen2.5-72b-instruct",
@@ -69,6 +71,8 @@ class ReasoningCatalogTests(unittest.TestCase):
             "deepseek-chat",
             "deepseek-v3-241226",
             "glm-4-plus",
+            "chatglm3-6b",
+            "chatglm4",
             "kimi-k2",
             "grok-2-1212",
             "doubao-seed-1-6-non-reasoning",
@@ -96,6 +100,12 @@ class ReasoningCatalogTests(unittest.TestCase):
             "claude-sonnet-5-5": ["low", "medium", "high", "max"],
             "claude-opus-5-5": ["low", "medium", "high", "max"],
             "claude-haiku-5-5": ["low", "medium", "high"],
+            "claude-sonnet-4.6": ["low", "medium", "high", "max"],
+            "claude-opus-4.6": ["low", "medium", "high", "max"],
+            "claude-sonnet-4.5": ["low", "medium", "high"],
+            "anthropic/claude-opus-4.5": ["low", "medium", "high"],
+            "claude-haiku-4.5": ["low", "medium", "high"],
+            "claude-opus-4.1": ["low", "medium", "high"],
             "claude-3-7-sonnet-20250219": ["low", "medium", "high"],
             "gemini-4-neon": ["minimal", "low", "medium", "high"],
             "gemini-4-carbon": ["minimal", "low", "medium", "high"],
@@ -109,7 +119,10 @@ class ReasoningCatalogTests(unittest.TestCase):
             "qwen3-235b-a22b": ["low", "medium", "high"],
             "qwq-32b": ["high"],
             "glm-5.3": ["high"],
+            "glm-5-3": ["high"],
             "glm-4.7": ["high"],
+            "glm-4-5": ["high"],
+            "glm-4-7": ["high"],
             "k3.1-pro": ["low", "medium", "high"],
             "kimi-k2.5": ["high"],
             "kimi-for-coding": ["low", "medium", "high"],
@@ -141,7 +154,12 @@ class ReasoningCatalogTests(unittest.TestCase):
             ("openai", "chat", "https://api.z.ai/api/paas/v4", "glm-5.3", "deepseek-switch"),
             ("openai", "chat", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "gemini"),
             ("openai", "chat", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5-5", "openrouter"),
+            ("anthropic", "chat", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5-5", "anthropic-adaptive"),
+            ("anthropic", "chat", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", "anthropic-budget"),
+            ("anthropic", "chat", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", "anthropic-adaptive"),
             ("anthropic", "chat", "https://api.anthropic.com", "claude-sonnet-5-5", "anthropic-adaptive"),
+            ("anthropic", "chat", "https://api.anthropic.com", "claude-sonnet-4.6", "anthropic-adaptive"),
+            ("anthropic", "chat", "https://api.anthropic.com", "claude-sonnet-4.5", "anthropic-budget"),
             ("anthropic", "chat", "https://api.anthropic.com", "claude-3-7-sonnet-20250219", "anthropic-budget"),
             ("openai", "responses", "https://api.openai.com/v1", "gpt-6.3-astra", "openai"),
         ]
@@ -158,7 +176,9 @@ class ReasoningCatalogTests(unittest.TestCase):
         self.assertEqual(resolve_wire_format("openai", "chat", relay, "qwen3-235b-a22b")["format"], "qwen")
         self.assertEqual(resolve_wire_format("openai", "chat", relay, "gemini-4-neon")["format"], "openai")
         self.assertEqual(resolve_wire_format("openai", "chat", relay, "glm-5.3")["format"], "deepseek-switch")
+        self.assertEqual(resolve_wire_format("anthropic", "chat", relay, "qwen3-235b-a22b")["format"], "anthropic-adaptive")
         self.assertEqual(resolve_wire_format("anthropic", "chat", relay, "claude-3-7-sonnet-20250219")["format"], "anthropic-budget")
+        self.assertEqual(resolve_wire_format("anthropic", "chat", relay, "claude-sonnet-4.5")["format"], "anthropic-budget")
         self.assertEqual(resolve_wire_format("anthropic", "chat", relay, "claude-sonnet-5-5")["format"], "anthropic-adaptive")
 
         # Unknown model on unknown relay stays unknown -> safe pass-through.
@@ -285,6 +305,16 @@ class ReasoningCatalogTests(unittest.TestCase):
                     self.assertNotIn(key, row.get("reasoningDetection", {}))
                     self.assertNotIn(key, row.get("reasoningFormatDetection", {}))
 
+    def test_normalize_reasoning_drops_phantom_levels_for_unknown_auto_model(self):
+        normalized = normalize_reasoning({
+            "upstream": "brand-new-opaque-alias",
+            "reasoningLevels": ["low", "high"],
+            "reasoningLevelsAuto": True,
+        })
+        self.assertTrue(normalized["reasoningLevelsAuto"])
+        self.assertEqual(normalized["reasoningDetection"]["state"], "unknown")
+        self.assertNotIn("reasoningLevels", normalized)
+
     def test_store_absorb_external_mtime_size_fast_path_skips_redundant_reads(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory(prefix="umeko-store-fastpath-") as tmp:
@@ -294,7 +324,7 @@ class ReasoningCatalogTests(unittest.TestCase):
             past = time.time() - 2.0
             os.utime(store.path, (past, past))
             st = store.path.stat()
-            store._disk_stat = (st.st_mtime_ns, st.st_size)
+            store._disk_stat = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
             read_count = 0
             orig_read = Path.read_text
 
@@ -308,6 +338,17 @@ class ReasoningCatalogTests(unittest.TestCase):
                 store._absorb_external(dict(store.data))
                 store._absorb_external(dict(store.data))
             self.assertEqual(read_count, 0)
+
+            # An atomic os.replace with identical size & backdated mtime still changes inode/ctime and is read!
+            raw = store.path.read_text(encoding="utf-8")
+            alt = raw.replace('"standard"', '"compact "') if '"standard"' in raw else raw
+            tmp_file = store.path.with_name("settings.atomic.tmp")
+            tmp_file.write_text(alt, encoding="utf-8")
+            os.utime(tmp_file, (past, past))
+            os.replace(tmp_file, store.path)
+            with patch.object(Path, "read_text", counting_read):
+                store._absorb_external(dict(store.data))
+            self.assertEqual(read_count, 1)
 
 
 if __name__ == "__main__":

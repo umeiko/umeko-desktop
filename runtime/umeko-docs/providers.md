@@ -27,7 +27,7 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 {"operation":"sessions.reasoning","arguments":{"value":"high"}}
 ```
 
-`value` 为 `off` 或当前模型的 `reasoningLevels` 中的原始名称。空列表仅支持关闭。在供应商设置添加或刷新模型、打开模型弹窗或已保存模型的齿轮时，对未检测的自动模型后台排队检测。OpenAI 兼容路径先发送省略参数的基线，再逐档测量思考量。服务端元数据和错误枚举提供候选名称。同一模型有进行中的轮次时，探测等该轮结束再开始。尚未检测时可以直接以 `off` 聊天。结果按供应商和模型缓存，重启后保留。模型切换或打开会话时，失效的档位会调整到最近的可用档位。
+`value` 为 `off` 或当前模型的 `reasoningLevels` 中的原始名称。空列表仅支持关闭。推理档位与思考参数格式采用离线优先解析：保存供应商或模型映射、打开模型弹窗或切换会话时，先根据内置预设与离线模型能力目录直接解析，**不会在后台自动发送探测请求，也不会阻塞正常聊天**。主动刷新供应商模型目录时仅请求 `/models` 元数据（如 OpenRouter 的 `reasoning.supported_efforts` / `supported_parameters`、Anthropic 的 `capabilities.effort` 或插件声明的 `reasoningLevels`）。未识别的自定义中转别名默认安全透传（不附带额外思考参数），可在模型弹窗点击提示或在齿轮对话框中一键套用快捷预设或手动配置。模型切换或打开会话时，失效的档位会调整到最近的可用档位。
 
 `apply_patch` 默认关闭。用以下操作为某个模型开启批量文件补丁，传 `enabled:false` 关闭。设置从下次聊天请求生效。
 
@@ -36,15 +36,13 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 ```
 
 
-档位和思考参数格式各有独立的自动开关。模型字段为 `reasoningLevels`（从低到高的字符串数组）、`reasoningLevelsAuto`（布尔值）、`reasoningFormat`（字符串）、`reasoningFormatAuto`（布尔值）。保存过的旧版 `reasoningLevels` 自动视为手动设置，保持原来的数量、名称与顺序；现有齿轮编辑档位也会切换为手动。手动设置优先于检测，模型刷新不会覆盖它。
+档位和思考参数格式各有独立的自动开关。模型字段为 `reasoningLevels`（从低到高的字符串数组）、`reasoningLevelsAuto`（布尔值）、`reasoningFormat`（字符串）、`reasoningFormatAuto`（布尔值）。保存过的旧版 `reasoningLevels` 自动视为手动设置，保持原来的数量、名称与顺序；齿轮编辑或一键套用快捷预设也会切换为手动。手动设置优先于离线识别与 `/models` 刷新，不会被覆盖。
 
-格式支持 `openai`（顶层 `reasoning_effort`，off 省略）、`openai-none`（off 发送 `none`）、`chat-template`（`chat_template_kwargs.enable_thinking`，开启时另带嵌套 `reasoning_effort`）、`qwen`（顶层 `enable_thinking` 和开启时的 effort）、`deepseek`（`thinking.type: enabled/disabled` 和开启时的 effort），以及原生 Anthropic 的 `anthropic-adaptive`。独立开关格式为 `qwen-switch`、`reasoning-switch`、`deepseek-switch`、`template-thinking`，分别只发送 `enable_thinking`、`enable_reasoning`、`thinking.type`、`chat_template_kwargs.thinking`。原生 Anthropic 的力度仍映射到 `output_config.effort`，Responses 映射到 `reasoning.effort`。
+格式支持 `openai`（顶层 `reasoning_effort`，off 省略）、`openai-none`（off 发送 `none`）、`chat-template`（`chat_template_kwargs.enable_thinking`，开启时另带嵌套 `reasoning_effort`）、`qwen`（顶层 `enable_thinking` 和开启时的 effort）、`deepseek`（`thinking.type: enabled/disabled` 和开启时的 effort）、`openrouter`（`reasoning.effort` / `reasoning.enabled: false`）、`gemini`（`extra_body.google.thinking_config`，off 发送 `thinking_budget: 0`）、`anthropic-adaptive`（`thinking.type: adaptive/disabled` + `output_config.effort`）和 `anthropic-budget`（`thinking.type: enabled/disabled` + `budget_tokens`）。独立开关格式为 `qwen-switch`、`reasoning-switch`、`deepseek-switch`、`template-thinking`，分别只发送 `enable_thinking`、`enable_reasoning`、`thinking.type`、`chat_template_kwargs.thinking`。原生 Anthropic 的力度映射到 `output_config.effort`，Responses 映射到 `reasoning.effort`（仅官方 `api.openai.com` 附带 `summary: "auto"`）。
 
-自动格式检测比较同一道题在开启、关闭时的思考量和答案。原生 effort 能产生可用分档时优先保留原生格式，再寻找实际可用的关闭方式；独立开关分别尝试开启和关闭。自动缓存可分别保存开启格式和 `offFormat`。省略参数使用上游默认模式。档位确认还要求正值使用同一指标并按名称顺序递增；观察值倒序时，档位显示“未能确认”，开关结果独立判断。
+离线格式解析优先匹配第一方供应商域名规则（如官方 OpenAI、Anthropic、DeepSeek、火山方舟、通义 DashScope、智谱/Z.ai、Google AI Studio、OpenRouter），其余多模型中转站按模型族与接口协议匹配。模型齿轮对话框提供 7 个一键快捷预设及**手动、可取消的「测试当前配置」**按钮（最多 1–2 次短请求，结果仅临时展示，不写入 `settings.json`）。`reasoningDetection` 与 `reasoningFormatDetection` 仅保存精简的状态、来源与档位/格式字段，不保存冗长的探测历史。详细说明见 `docs/reasoning-detection.md`。
 
-检测记录 `reasoningDetection`、`reasoningFormatDetection` 保存状态、来源、请求次数和逐档测量证据。OpenAI 兼容接口用同一道短题比较省略参数、关闭和各档位，优先读取 reasoning token 数，再使用思考字符数；相同实测量合并为代表档位。能看到思考而所有设置均无变化时，保留空档位；所有请求均看不到思考时，保留兼容档位并显示“未能确认”。`degradingStyles` 保存被排除的退化方式。格式结果的 `status` 为 `on-off-verified`（观察到开关）、`cannot-disable`（本次未找到关闭方式）或 `on-not-observable`（开启效果未能确认）。`offFormat` 可记录独立的关闭方式；`offVerified` 记录本次是否观察到关闭。每种参数组合只发送一次，自动检测最多 26 次请求。旧自动缓存会按原有后台触发补测一次，手动设置继续保留。详细说明见 `docs/reasoning-detection.md`。
-
-上游若拒绝正在使用的档位，当前轮报错并列出已知可用档位，缓存移除该档位，等该模型当前轮结束后重新检测；这一轮不会自动重发。手动重新检测也会等待同模型空闲。模型切换若排队，下一轮才使用新连接。
+正常对话流中如果对未识别的自动模型观察到思考内容，会零成本被动记录可用档位；上游若因档位枚举值不在允许范围内返回 400，当前轮报错并列出可用档位、从自动档位列表移除失效项（不会将 `reasoning_effort` 等参数加入 7 天兼容性黑名单，也不会自动重发或启动后台探测）。模型切换若排队，下一轮才使用新连接。
 
 每个供应商的网络模式通过 `providers.network` 设置，参数 `id`、`mode`、`address`。模式 `system` 跟随系统，`direct` 不走代理，`custom` 使用指定的 HTTP/HTTPS 代理地址。非 custom 时 `address` 留空。网络模式是每个供应商的一项设置。
 

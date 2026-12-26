@@ -315,6 +315,7 @@ def test_reasoning_config(
                 "on": None,
                 "off": None,
                 "allowedLevels": None,
+                "summaryKey": "已取消测试",
                 "summary": "已取消测试",
             }
         raise
@@ -333,27 +334,40 @@ def test_reasoning_config(
             "on": first,
             "off": None,
             "allowedLevels": first.get("allowedLevels"),
+            "summaryKey": "请求失败",
+            "detail": "",
+            "error": first["error"],
             "summary": summary,
         }
 
     detail = _format_thinking_detail(first)
+    off_key = ""
+    off_status = 0
     if effort == "off":
         if first["thinking"]:
+            summary_key = "关闭档仍检测到思考内容"
             summary = f"HTTP {status} · 关闭档仍检测到思考内容{detail}"
         else:
+            summary_key = "关闭档正常返回（无思考内容）"
             summary = f"HTTP {status} · 关闭档正常返回（无思考内容）"
     else:
         if first["thinking"]:
+            summary_key = "检测到思考内容"
             summary = f"HTTP {status} · 检测到思考内容{detail}"
         else:
+            summary_key = "请求成功，但未检测到思考内容"
             summary = f"HTTP {status} · 请求成功，但未检测到思考内容"
         if second is not None:
             if not second["ok"]:
-                off_prefix = f"HTTP {second['status']}" if second["status"] else "失败"
+                off_status = second["status"]
+                off_key = "关闭档失败"
+                off_prefix = f"HTTP {off_status}" if off_status else "失败"
                 summary += f"；关闭档 {off_prefix}"
             elif second["thinking"]:
+                off_key = "关闭档仍输出思考"
                 summary += "；关闭档仍输出思考"
             else:
+                off_key = "关闭档已无思考"
                 summary += "；关闭档已无思考"
 
     return {
@@ -366,5 +380,10 @@ def test_reasoning_config(
         "on": first,
         "off": second,
         "allowedLevels": None,
+        "summaryKey": summary_key,
+        "offSummaryKey": off_key,
+        "offStatus": off_status,
+        "detail": detail,
+        "error": "",
         "summary": summary,
     }
