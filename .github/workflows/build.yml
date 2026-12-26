@@ -164,6 +164,7 @@ jobs:
             runtime/test-plugin-session-permissions.mjs \
             tests/auxiliary-vision.test.mjs \
             tests/auxiliary-vision-bridge.test.mjs \
+            tests/vision-priority-prompt.test.mjs \
             tests/video-generation.test.mjs \
             tests/generation.test.mjs \
             tests/markdown-preview.test.mjs \

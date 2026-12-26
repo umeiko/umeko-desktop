@@ -50,8 +50,10 @@ FocusScope {
         "section:rules": ["工作规则", "Working rules"], "section:docs": ["Pi 文档指引", "Pi documentation"],
         "section:cwd": ["当前工作目录", "Working directory"], "section:addendum": ["附加说明", "Addendum"],
         "section:project_context": ["工作区指令", "Workspace instructions"], "section:skills": ["技能目录", "Skill catalog"],
+        "section:vision_routing": ["非视觉模型状态", "Non-vision model status"],
         "skill:catalog": ["技能简介", "Skill summary"],
         "umeko:desktop-pi": ["Pi 操作说明", "Pi usage"], "umeko:desktop-control": ["桌面能力说明", "Desktop capabilities"],
+        "umeko:vision-routing": ["非视觉模型看图指引", "Vision model priority"],
         "widget:prompt": ["提示词", "Prompt"],
         "umeko:language": ["回复语言", "Reply language"], "umeko:instructions": ["自定义指令", "Custom instructions"]
     })

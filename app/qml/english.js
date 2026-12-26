@@ -3761,5 +3761,7 @@ var strings = {
   "不允许使用本机、链路本地、保留或元数据 IP 作为自定义 Widget 仓库": "Loopback, link-local, reserved, or metadata IPs are not allowed as custom Widget repositories",
   "无法解析自定义 Widget 仓库域名": "Could not resolve custom Widget repository hostname",
   "界面已热重载": "UI hot-reloaded",
-  "已热重载": "Hot-reloaded"
+  "已热重载": "Hot-reloaded",
+  "非视觉模型看图指引": "Vision model priority",
+  "非视觉模型状态": "Non-vision model status"
 }
