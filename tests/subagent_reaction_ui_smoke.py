@@ -115,6 +115,8 @@ try:
         wait(lambda: find("subagentReplyMascot_1") is not None, "Child reply delegate did not appear")
         mascot = find("subagentReplyMascot_1")
         wait(lambda: mascot.isVisible() and mascot.property("loaded"), "Completed child did not show its mascot")
+        # The two rows incubate independently. The last reply can finish first.
+        wait(lambda: find("subagentReplyMascot_0") is not None, "Child user delegate did not appear")
         assert not find("subagentReplyMascot_0").isVisible()
         assert mascot.property("portraitSource").toString().endswith(role + ".png")
         click(mascot)
@@ -153,6 +155,7 @@ try:
     window.resize(1060, 1000)
     backend.subagents.open("role-1")
     wait(lambda: not backend.subagents.loading and not find("webPane").property("moving"), "Large-font child did not settle")
+    wait(lambda: clickable(find("subagentReplyMascot_1")), "Large-font reply did not become clickable")
     mascot = find("subagentReplyMascot_1")
     point = mascot.mapToScene(QPointF(mascot.width()/2, mascot.height()/2)).toPoint()
     QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
