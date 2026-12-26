@@ -1,5 +1,6 @@
 """Generate the on-demand operation reference from the shared desktop allowlist."""
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,4 +85,12 @@ def generate():
 
 
 if __name__ == '__main__':
-    (ROOT/'runtime/umeko-docs/operations.md').write_text(generate(), encoding='utf-8', newline='\n')
+    target = ROOT / 'runtime/umeko-docs/operations.md'
+    expected = generate()
+    if '--check' in sys.argv[1:]:
+        current = target.read_text(encoding='utf-8') if target.is_file() else ''
+        if current != expected:
+            sys.stderr.write('runtime/umeko-docs/operations.md is out of date; run scripts/build-umeko-docs.py\n')
+            raise SystemExit(1)
+    else:
+        target.write_text(expected, encoding='utf-8', newline='\n')

@@ -104,6 +104,7 @@ class SessionState:
     greeting: str = ""
     phase: str = "idle"
     action: str = ""
+    fork_source_id: str = ""
     prompt_started: float | None = None
     prompt_started_at: int = 0
     prepared_task: str = ""

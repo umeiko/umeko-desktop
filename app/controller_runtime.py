@@ -468,14 +468,31 @@ class PiControllerMixin:
         if record.global_agent:
             record.id=info["id"]; record.file=info.get("file") or record.file
             return
+        new_id = info.get("id") or ""
+        pool = getattr(self, "_pool", None)
+        live_records = tuple(pool.records.values()) if pool is not None else ()
+        fork_source_id = getattr(record, "fork_source_id", "")
+        if record.action == "fork":
+            other_live = next(
+                (r for r in live_records if r is not record and r.id and r.id == new_id),
+                None,
+            )
+            if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
+                return
         old_id = record.id
+        old_owned_by_other = bool(
+            old_id and (
+                (fork_source_id and old_id == fork_source_id)
+                or any(r is not record and r.id == old_id for r in live_records)
+            )
+        )
         # A draft uses ``pending-<record.key>`` until Pi emits its real UUID.
         # Move all session metadata first so Database's enablement and legacy
         # data_qa home id survive that promotion.
         old_metadata = {}
-        if old_id and old_id != info.get("id"):
+        if old_id and old_id != new_id and not old_owned_by_other:
             old_metadata = self.store.data["sessionMeta"].pop(old_id, {})
-        record.id = info["id"]
+        record.id = new_id
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
@@ -508,7 +525,7 @@ class PiControllerMixin:
             record.workspace = ''
         elif workspace:
             record.workspace = workspace
-        if old_id and old_id != record.id:
+        if old_id and old_id != record.id and not old_owned_by_other:
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
             metadata.pop("dangerousAllowed", None)
             invalidate = getattr(self, "_invalidate_session_run_time", None)
@@ -525,7 +542,7 @@ class PiControllerMixin:
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
         recovery = getattr(self, "_task_recovery", None)
-        if recovery is not None and self._is_recoverable_record(record):
+        if recovery is not None and record.action != "fork" and not old_owned_by_other and self._is_recoverable_record(record):
             recovery.bind_session(
                 old_id,
                 record.id,
@@ -599,6 +616,8 @@ class PiControllerMixin:
 
     def _pi_start_failed(self, record, error, plugin_policy):
         record.phase, record.failed = "idle", True
+        if record.action == "fork":
+            record.fork_source_id = ""
         if self._tracks_task_recovery(record, record.action, plugin_policy):
             self._task_recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
         self._finish_turn(record, failed=True)
@@ -1472,9 +1491,19 @@ class PiControllerMixin:
         dirty = max(0, len(record.messages) - 2)
         if kind == 'native_entry':
             record.search_leaf = event['entryId']
-            for message in reversed(record.messages):
+            for idx in range(len(record.messages) - 1, -1, -1):
+                message = record.messages[idx]
                 if message.get('role') == event.get('role') and message.get('timestamp') == event.get('timestamp'):
-                    message['entryId'] = event['entryId']
+                    if message.get('entryId') != event['entryId']:
+                        message['entryId'] = event['entryId']
+                        record.body_dirty = True
+                        previous = record.projection_dirty_from
+                        record.projection_dirty_from = min(idx, previous) if previous is not None else idx
+                        if visible:
+                            update_model = getattr(self, '_update_chat_model', None)
+                            if callable(update_model):
+                                update_model()
+                            self.transcriptChanged.emit()
                     break
             return
         elif kind == 'history_checkpoint':
@@ -1986,8 +2015,10 @@ class PiControllerMixin:
             if kind == 'exit' or not record.approval.get('subagent'):
                 record.approval = {}
             recovery = getattr(self, '_task_recovery', None)
-            if recovery is not None:
+            if recovery is not None and record.action != 'fork':
                 recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+            if record.action == 'fork':
+                record.fork_source_id = ''
             inflight_queue = getattr(record, 'resume_inflight_queue', None)
             queued_inputs = getattr(record, 'resume_queued_inputs', None)
             after_done = getattr(record, 'resume_followup_after_done', None)
