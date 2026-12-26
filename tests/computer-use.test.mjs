@@ -24,7 +24,7 @@ function harness(t, confirm, canRun = () => true, register = registerComputerUse
   return (args, signal, hasUI = true) => tool.execute('test', args, signal, null, {hasUI, ui:{confirm}});
 }
 
-test('desktop guidance does not advertise X11 input under Wayland or macOS', () => {
+test('desktop guidance distinguishes Wayland, X11 and macOS input', () => {
   assert.match(desktopActions('win32', {}), /win.click/);
   assert.match(desktopActions('linux', {DISPLAY:':1'}), /win.click/);
   for (const extra of [{XDG_SESSION_TYPE:'wayland'}, {WAYLAND_DISPLAY:'wayland-0'}]) {
@@ -33,7 +33,11 @@ test('desktop guidance does not advertise X11 input under Wayland or macOS', () 
     assert.doesNotMatch(actions, /win\.(click|pressKey|screenshot)/);
   }
   assert.match(desktopActions('darwin'), /Accessibility/);
-  assert.doesNotMatch(desktopActions('darwin'), /win\.(click|typeText|pressKey)/);
+  const mac = desktopActions('darwin');
+  assert.ok(mac.includes('inspect(await win.screenshot())'));
+  assert.ok(mac.includes('await win.click([x,y])'));
+  assert.match(mac, /manual confirmation/);
+  assert.doesNotMatch(mac, /win\.(typeText|pressKey)/);
 });
 
 test('the engine receives the launching desktop session even after MCP settings change', async t => {

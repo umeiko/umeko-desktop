@@ -23,13 +23,13 @@ const environment = Object.fromEntries(Object.entries(process.env).filter(([key]
 
 export function desktopActions(platform = process.platform, env = environment) {
   if (platform === 'darwin') {
-    return 'On macOS use Accessibility controls. win.screenshot() requires macOS 14+, Screen Recording permission and a unique visible window. No pointer or keyboard fallback.';
+    return 'On macOS use Accessibility controls. For visual tasks call inspect(await win.screenshot()) to send the PNG, never just its keys. Requires macOS 14+, Screen Recording permission and a unique visible window. If needed use await win.click([x,y]) on that same window object with fresh screenshot pixels. Prefer AXPress. A foreground process click needs separate manual confirmation. Never approve it or change focus yourself. Verify by reading a new tree or image. Stop on denial or unsupported older engines. No scrolling or keyboard simulation.';
   }
   const input = 'Use win.typeText(text) for focused editable fields.';
   if (platform === 'linux' && (env.XDG_SESSION_TYPE?.toLowerCase() === 'wayland' || env.WAYLAND_DISPLAY || !env.DISPLAY)) {
     return 'Use AT-SPI controls only. ' + input + ' Screenshots, pointer actions and key presses are unavailable in this session.';
   }
-  return 'Use a fresh win.screenshot() before win.click([x,y]). ' + input + ' Use win.pressKey(key,modifiers?) for keys.';
+  return 'Use inspect(await win.screenshot()) before win.click([x,y]). ' + input + ' Use win.pressKey(key,modifiers?) for keys.';
 }
 
 export function localComputerUseSession(input, sideWorker) {

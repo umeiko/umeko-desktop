@@ -698,6 +698,7 @@ var strings = {
   "需要修复": "Needs repair",
   "当前平台不支持": "Unsupported on this platform",
   "随应用提供": "Bundled with Umeko",
+  "蓝框标出正在操作的窗口。需要前台点击时，请核对黑色箭头的位置，再选择「仅允许这次」或「停止」。": "A blue outline marks the target window. For foreground clicks, check the black arrow before choosing Allow Once or Stop.",
   "安装后新建本机对话，首次操作时确认授权。在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。": "After installing, start a new local chat and approve the first use. Allow Accessibility under System Settings → Privacy & Security. Window capture requires macOS 14 or later and Screen Recording permission.",
   "安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。": "After installing, start a new local chat and approve the first use. System Python 3, PyGObject and AT-SPI are required. Wayland supports accessible controls without screen capture, mouse events or key presses.",
   "桌面控制": "Desktop control",

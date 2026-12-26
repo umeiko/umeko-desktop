@@ -141,6 +141,7 @@ Column {
             }
             LabelText { text: I18n.t("首次访问每个应用前都会询问你。授权仅在当前会话内有效。") }
             LabelText { text: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。") }
+            LabelText { visible: Qt.platform.os === "osx"; text: I18n.t("蓝框标出正在操作的窗口。需要前台点击时，请核对黑色箭头的位置，再选择「仅允许这次」或「停止」。") }
             LabelText {
                 visible: Qt.platform.os === "osx" || Qt.platform.os === "linux"
                 text: Qt.platform.os === "osx"
