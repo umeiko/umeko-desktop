@@ -188,14 +188,16 @@ def run_history(base):
         normal_creations = sum(counts.values())
         view = open_session('mixed', 2)
         results, expanded, details = [], set(), set()
-        for target in (backend.messageModel.rowCount() - 20, 450, 310, 240, 170, 100, 30, 3, 5):
+        # Visit the first assistant explicitly. Its tool is not guaranteed to be
+        # in the prefetch window when we jump to the second assistant.
+        for target in (backend.messageModel.rowCount() - 20, 450, 310, 240, 170, 100, 30, 3, 5, 1):
             invoke(view, 'jumpToMessage', target)
             assert wait(lambda: covered(view)), ('jump', target, visible(view))
             # Invoke QML actions without injecting desktop input. Leave some
             # tools folded and open others, including short and long output.
             for item in list(items(view)):
                 name = item.objectName()
-                if name.startswith('toggleTools_') and item.isVisible() and (target in (3, 5) or int(name.split('_')[1]) % 4 == 1):
+                if name.startswith('toggleTools_') and item.isVisible() and (target in (1, 3, 5) or int(name.split('_')[1]) % 4 == 1):
                     root = item.parentItem().parentItem()
                     root.property('expansionState').setProperty('expanded', True)
                     assert root.setProperty('expanded', True)

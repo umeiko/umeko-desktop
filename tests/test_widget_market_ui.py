@@ -232,7 +232,11 @@ class WidgetMarketUiTests(unittest.TestCase):
         self.assertEqual(ui.widget.width(), 499)
         self.assertEqual({row['state'] for row in ui.rows()}, {'installed', 'update-available', 'not-installed'})
         for identifier, action in [('billion-context', 'Install'), ('focus-timer', 'Open'), ('clipboard-notes', 'Update')]:
-            button = ui.find('widgetMarketAction_' + identifier)
+            # The catalog can settle before ListView has incubated each delegate.
+            name = 'widgetMarketAction_' + identifier
+            wait_for(lambda: ui.find(name, required=False) is not None, ui.app,
+                     'Market action did not load: ' + identifier, seconds=5)
+            button = ui.find(name)
             self.assertEqual(button.property('text'), action)
             self.assertLessEqual(button.mapToItem(ui.widget, button.boundingRect().bottomRight()).x(), ui.widget.width())
         ui.find('widgetMarketSearch').setProperty('text', 'Billion')
