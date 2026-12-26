@@ -318,7 +318,12 @@ class ReasoningDiscovery(QObject):
 
     @Slot(str, str, object)
     def _observed(self, provider_id, upstream, info):
-        """Zero-cost passive observation on real chat streams for unknown models."""
+        """Zero-cost passive observation on real chat streams for unknown models.
+
+        Records an observedThinking hint without fabricating unverified effort levels
+        or changing state from 'unknown', keeping unknown models safe pass-through
+        until explicitly configured via Quick Presets or manual settings.
+        """
         provider = self.c.gateway.provider(provider_id)
         if self.closed or not provider:
             return
@@ -331,13 +336,11 @@ class ReasoningDiscovery(QObject):
             det = row.get('reasoningDetection') or {'state': 'unknown'}
             if det.get('state', 'unknown') != 'unknown':
                 continue
-            fmt = row.get('reasoningFormat', 'openai')
-            levels = ['high'] if fmt in ('qwen-switch', 'reasoning-switch', 'deepseek-switch', 'template-thinking') else ['low', 'medium', 'high']
-            row['reasoningLevels'] = list(levels)
+            if det.get('observedThinking') is True:
+                continue
             row['reasoningDetection'] = {
-                'state': 'known',
-                'source': 'observed',
-                'levels': list(levels),
+                **det,
+                'state': 'unknown',
                 'observedThinking': True,
             }
             updated = True

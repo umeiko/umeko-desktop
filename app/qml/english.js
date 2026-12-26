@@ -3801,6 +3801,8 @@ var strings = {
   "关闭档仍输出思考": "Off still emitted thinking",
   "关闭档已无思考": "Off suppressed thinking",
   "关闭档失败": "Off failed",
+  "检测到思考输出 · 去配置": "Thinking output observed · Configure",
+  "已观察到思考输出，未识别控制参数": "Thinking output observed; control parameter unrecognized",
   "；关闭档 ": "; Off ",
   "；": "; "
 }

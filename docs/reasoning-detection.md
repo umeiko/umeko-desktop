@@ -12,7 +12,7 @@
    - 支持读取 OpenRouter（`reasoning.supported_efforts`、`supported_parameters`）、Anthropic（`capabilities.effort`、`capabilities.thinking`）及 Provider 插件声明的 `reasoningLevels`。
    - 插件刷新模型列表时保留此前已识别的能力缓存，不再把未知字段的刷新重置为 `unknown`。
 3. **零成本被动观察与 400 精准恢复**
-   - 真实对话流中若对 `unknown` 自动模型观察到 `reasoning_content` / `<think>` / `reasoning_tokens`，会零成本记录可用档位。
+   - 真实对话流中若对 `unknown` 自动模型观察到 `reasoning_content` / `<think>` / `reasoning_tokens`，会零成本记录 `observedThinking` 能力提示（不凭空猜测或写入未验证的档位列表，保持安全透传并在弹窗与齿轮中提示一键配置）。
    - 当上游返回 400 档位枚举值错误时，仅缩小可用档位并提示用户，不会将 `reasoning_effort`、`output_config`、`reasoning` 或 `chat_template_kwargs` 错误拉入 7 天参数兼容性黑名单。
 
 ## 快捷预设与手动配置测试

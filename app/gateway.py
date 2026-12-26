@@ -581,7 +581,8 @@ class Gateway:
                 configured = next((item for item in p.get('models', ()) if item.get('upstream') == model), None)
             if (configured is not None
                     and configured.get('reasoningLevelsAuto', 'reasoningLevels' not in configured) is True
-                    and configured.get('reasoningDetection', {}).get('state', 'unknown') == 'unknown'):
+                    and configured.get('reasoningDetection', {}).get('state', 'unknown') == 'unknown'
+                    and configured.get('reasoningDetection', {}).get('observedThinking') is not True):
                 watch_reasoning = True
         try:
             with network_scope(p.get('proxy'), records):

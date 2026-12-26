@@ -29,6 +29,7 @@ class PopupBackend(QObject):
         self.picker_reads = 0
         self.settings_reads = 0
         self.state = 'unknown'
+        self.observed_thinking = False
         self.levels = []
 
     def _picker_providers(self):
@@ -42,7 +43,7 @@ class PopupBackend(QObject):
             'reasoningLevelsAuto': True,
             'reasoningFormat': 'openai',
             'reasoningFormatAuto': True,
-            'reasoningDetection': {'state': self.state},
+            'reasoningDetection': {'state': self.state, **({'observedThinking': True} if self.observed_thinking else {})},
             'reasoningFormatDetection': {'state': self.state},
             'states': {'levels': self.state, 'format': self.state},
         }
@@ -61,6 +62,9 @@ class PopupBackend(QObject):
     reasoningSettings = Property('QVariantMap', _reasoning_settings, notify=reasoningDetectionChanged)
     reasoningDetectionState = Property(str, lambda self: self.state, notify=reasoningDetectionChanged)
     reasoningOffSupported = Property('QVariant', lambda self: None, notify=reasoningDetectionChanged)
+    reasoningFormat = Property(str, lambda self: 'openai', notify=reasoningDetectionChanged)
+    modelGroupSelected = Property(bool, lambda self: False, notify=modelSelectionChanged)
+    activeExternalPi = Property(bool, lambda self: False, constant=True)
     reasoningEffort = Property(str, lambda self: 'off', notify=reasoningChanged)
 
     @Slot(str, str, result='QVariantMap')
@@ -100,6 +104,11 @@ import "app/qml"
 ApplicationWindow {
     visible: true; width: 900; height: 700
     property var configured: []
+    // Verify ModelSelectorButton handles a sideModel omitting optional format without QML warnings.
+    ModelSelectorButton {
+        objectName: "fallbackSideModelButton"
+        sideModel: ({provider: "", alias: "", effort: "off", levels: []})
+    }
     Item { id: anchor; x: 30; y: 600; width: 200; height: 32
         ModelPopup {
             objectName: "testedModelPopup"; parent: anchor
@@ -136,6 +145,15 @@ ApplicationWindow {
             hint = content.findChild(QObject, 'reasoningUnknownConfigHint')
             self.assertIsNotNone(hint)
             self.assertTrue(hint.property('visible'))
+
+            # Passive observedThinking upgrades the hint prompt while staying unknown.
+            backend.observed_thinking = True
+            backend.reasoningDetectionChanged.emit()
+            self.app.processEvents()
+            self.assertTrue(hint.property('visible'))
+            hint_texts = [c.property('text') for c in hint.childItems() if c.metaObject().indexOfProperty('text') >= 0]
+            self.assertIn('检测到思考输出 · 去配置', hint_texts)
+            backend.observed_thinking = False
 
             # Once resolved as known (even with empty levels), the unknown hint hides.
             backend.state = 'known'

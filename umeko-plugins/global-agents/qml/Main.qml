@@ -12,7 +12,7 @@ Rectangle {
     property var state: ({agents:[],appearances:[],models:[],messages:[],queue:[]})
     property string selected: ""
     readonly property var chatModel: state.selectedId === selected && state.modelSelection
-        ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[]})
+        ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[], format:"openai"})
     property string formModelAlias: ""
     property string formEffort: "off"
     readonly property var formRoute: state.models.find(row => row.id === formModelAlias)

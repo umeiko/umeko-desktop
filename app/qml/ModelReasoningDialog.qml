@@ -321,7 +321,9 @@ Popup {
                         Text {
                             objectName: root.objectName + "_levelsState"
                             Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: root.levelsState === "known" ? I18n.t(Reasoning.detectedStatus(root.levelsDetection, root.formatDetection)) : root.stateText(root.levelsState)
+                            text: root.levelsState === "known" ? I18n.t(Reasoning.detectedStatus(root.levelsDetection, root.formatDetection))
+                                : (root.levelsState === "unknown" && root.levelsDetection.observedThinking === true) ? I18n.t("已观察到思考输出，未识别控制参数")
+                                : root.stateText(root.levelsState)
                             color: root.levelsState === "failed" ? Theme.danger : Theme.ink
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                         }

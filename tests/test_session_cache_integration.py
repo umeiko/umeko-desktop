@@ -73,15 +73,29 @@ class ControllerCacheTests(unittest.TestCase):
         c.openSession(second.id)
         c.openSession(first.id)
         changed, view = QSignalSpy(c.changed), QSignalSpy(c.viewChanged)
+        model_changed = QSignalSpy(c.modelSelectionChanged)
+        reasoning_det = QSignalSpy(c.reasoningDetectionChanged)
         c.openSession(second.id)
         self.assertEqual(changed.count(), 0)
+        self.assertEqual(model_changed.count(), 0)
         self.assertEqual(view.count(), 1)
         c.store.data['providers'] = [{'id': 'test-provider', 'name': 'Test provider',
                                      'api': 'openai', 'models': [{'alias': 'test-model', 'upstream': 'test-model'}]}]
         different = self.session('different', provider='test-provider', model='test-model')
         c.openSession(different.id)
-        self.assertEqual(changed.count(), 1)
+        # Model-only switch uses targeted signals instead of a full global settings refresh.
+        self.assertEqual(changed.count(), 0)
+        self.assertEqual(model_changed.count(), 1)
+        self.assertEqual(reasoning_det.count(), 1)
+        self.assertEqual(c.modelSelection, {'provider': 'test-provider', 'model': 'test-model'})
         self.assertEqual(c.config['selectedModel'], 'test-model')
+        # A genuine global configuration change (e.g. adding a new project workspace) still refreshes global settings.
+        project_dir = self.root / 'new-project'
+        project_dir.mkdir()
+        with_project = self.session('with-project', workspace=str(project_dir))
+        c.openSession(with_project.id)
+        self.assertEqual(changed.count(), 1)
+        self.assertEqual(c.workspacePath, str(project_dir))
 
     def test_crashed_cached_kernel_restarts_on_switch_back_but_cold_history_is_lazy(self):
         c = self.controller

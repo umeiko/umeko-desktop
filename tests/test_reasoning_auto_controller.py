@@ -184,19 +184,25 @@ class ReasoningAutoControllerTests(unittest.TestCase):
     def test_passive_observation_and_rejection_update_without_starting_probes(self):
         controller = self.controller([{'alias': 'opaque', 'upstream': 'my-corp-opaque'}], selected='opaque')
         self.assertEqual(controller.reasoningDetectionState, 'unknown')
-        # Zero-cost passive observation on real stream sets levels.
+        # Zero-cost passive observation records an observedThinking hint without fabricating effort levels.
         controller.gateway.reasoning_observed('fixture', 'my-corp-opaque', {'observedThinking': True})
         self.app.processEvents()
-        self.assertEqual(controller.reasoningLevelsState, 'known')
-        self.assertEqual(self.row(controller, 'opaque')['reasoningDetection']['source'], 'observed')
-        self.assertEqual(controller.reasoningLevels, ['low', 'medium', 'high'])
+        self.assertEqual(controller.reasoningLevelsState, 'unknown')
+        self.assertEqual(controller.reasoningLevels, [])
+        self.assertTrue(self.row(controller, 'opaque')['reasoningDetection'].get('observedThinking'))
+        self.assertNotIn('reasoningLevels', self.row(controller, 'opaque'))
         self.assertFalse(controller._reasoning_discovery.jobs)
 
-        # Real 400 enum rejection narrows levels without starting any background probes.
-        self.assertTrue(controller.setReasoningEffort('medium'))
+        # Real 400 enum rejection with allowed list records levels cleanly without starting any background probes.
         controller.gateway.reasoning_rejected('fixture', 'my-corp-opaque', 'medium', ['low', 'high'])
         self.app.processEvents()
+        self.assertEqual(controller.reasoningLevelsState, 'known')
+        self.assertEqual(self.row(controller, 'opaque')['reasoningDetection']['source'], 'error')
         self.assertEqual(controller.reasoningLevels, ['low', 'high'])
+        self.assertTrue(controller.setReasoningEffort('high'))
+        controller.gateway.reasoning_rejected('fixture', 'my-corp-opaque', 'high', ['low'])
+        self.app.processEvents()
+        self.assertEqual(controller.reasoningLevels, ['low'])
         self.assertEqual(controller.reasoningEffort, 'low')
         self.assertFalse(controller._reasoning_discovery.jobs)
         self.assertEqual(self.catalog_calls, [])

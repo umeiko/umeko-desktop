@@ -280,7 +280,9 @@ Item {
                     id: unknownHintText
                     anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.right: parent.right
                     anchors.leftMargin: 4; anchors.rightMargin: 4
-                    text: I18n.t("未识别思考参数 · 去配置"); textFormat: Text.PlainText
+                    text: (root.reasoningSettings.reasoningDetection && root.reasoningSettings.reasoningDetection.observedThinking === true)
+                        ? I18n.t("检测到思考输出 · 去配置") : I18n.t("未识别思考参数 · 去配置")
+                    textFormat: Text.PlainText
                     color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
                     elide: Text.ElideRight
                 }
