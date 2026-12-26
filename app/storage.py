@@ -12,6 +12,7 @@ import math
 import os
 import shutil
 import hashlib
+import time
 import uuid
 from pathlib import Path
 from ctypes import wintypes
@@ -73,6 +74,7 @@ def keyring_protect(value, decrypt=False, account=""):
 
 LOG = logging.getLogger("umeko.settings")
 _MISSING = object()
+REASONING_MIGRATION_VERSION = 2
 
 
 def merge_external(base, ours, theirs):
@@ -122,6 +124,7 @@ DEFAULTS = {
     "selectedProvider": "", "selectedModel": "", "selectedModelGroup": False,
     "modelGroup": {"enabled": False, "members": [], "routing": "failover"},
     "providers": [],
+    "reasoningMigrationVersion": 2,
     "multimodal": MULTIMODAL_DEFAULTS,
     "auxiliaryVision": VISION_DEFAULTS,
     "desktop": DESKTOP_DEFAULTS,
@@ -160,12 +163,15 @@ class Store:
         # Text last read from or written to disk; save() compares against it to
         # notice edits made by other programs while the app is running.
         self._disk_text = None
+        self._disk_stat = None
         self.external_change = None
         saved = {}
         settings_recovered = False
         if self.path.exists():
             try:
+                st = self.path.stat()
                 self._disk_text = self.path.read_text(encoding="utf-8")
+                self._disk_stat = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
                 loaded = json.loads(self._disk_text)
                 if not isinstance(loaded, dict):
                     raise ValueError("settings.json root must be a JSON object")
@@ -332,8 +338,13 @@ class Store:
         line_spacing_migrated = line_spacing not in ('compact', 'standard', 'relaxed')
         ui['lineSpacing'] = 'standard' if line_spacing_migrated else line_spacing
         projects_migrated = normalize_projects(self.data)
+        reasoning_migrated = saved.get("reasoningMigrationVersion") != REASONING_MIGRATION_VERSION
+        if reasoning_migrated:
+            from .model_reasoning import migrate_reasoning_data
+            migrate_reasoning_data(self.data)
+            self.data["reasoningMigrationVersion"] = REASONING_MIGRATION_VERSION
         saved_server_dict = saved.get("server") if isinstance(saved.get("server"), dict) else {}
-        if not self.path.exists() or settings_recovered or "keys" not in saved_server_dict or output_default_migrated or delete_package_default_migrated or projects_migrated or line_spacing_migrated:
+        if not self.path.exists() or settings_recovered or "keys" not in saved_server_dict or output_default_migrated or delete_package_default_migrated or projects_migrated or line_spacing_migrated or reasoning_migrated:
             self.save()
 
     def _remember_secret(self, name, value, protected):
@@ -361,9 +372,20 @@ class Store:
         read or write into memory. Returns the disk form to write, the changed
         top-level keys and whether an unreadable external copy was set aside."""
         try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return saved, [], False
+        stat_key = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+        # Skip read_text() when (ino, ctime_ns, mtime_ns, size) is unchanged and outside the
+        # 50ms filesystem timestamp granularity window (racy-mtime guard).
+        if (self._disk_text is not None and self._disk_stat == stat_key
+                and abs(time.time_ns() - st.st_mtime_ns) >= 50_000_000):
+            return saved, [], False
+        try:
             current = self.path.read_text(encoding='utf-8')
         except FileNotFoundError:
             return saved, [], False
+        self._disk_stat = stat_key
         if current == getattr(self, '_disk_text', None):
             return saved, [], False
         try:
@@ -431,6 +453,11 @@ class Store:
         temp.replace(self.path)
         self._serialized = text
         self._disk_text = text
+        try:
+            st = self.path.stat()
+            self._disk_stat = (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._disk_stat = None
         if (changed or invalid) and callable(getattr(self, 'external_change', None)):
             self.external_change(changed, invalid)
 

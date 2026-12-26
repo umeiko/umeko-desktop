@@ -5,7 +5,7 @@ def text_of(content):
     return content if isinstance(content, str) else '\n'.join(p.get('text', '') for p in content or [] if p.get('type') == 'text')
 
 
-def responses_request(messages, tools, max_tokens, parameters):
+def responses_request(messages, tools, max_tokens, parameters, *, official_openai=False):
     items = []
     for message in messages:
         role, content = message['role'], message.get('content')
@@ -34,11 +34,17 @@ def responses_request(messages, tools, max_tokens, parameters):
     body.setdefault('stream', True)
     body.setdefault('store', False)
     if not any(name in body for name in ('max_output_tokens', 'max_completion_tokens', 'max_tokens')):
-        body['max_output_tokens'] = max_tokens
+        body['max_output_tokens'] = max(16, max_tokens) if isinstance(max_tokens, int) else max_tokens
+    elif isinstance(body.get('max_output_tokens'), int) and body['max_output_tokens'] < 16:
+        body['max_output_tokens'] = 16
     if tools and 'tools' not in body: body['tools'] = [dict(type='function', name=t['name'], description=t.get('description', ''), parameters=t['parameters'], strict=t.get('strict', False)) for t in tools]
     if isinstance(body.get('tool_choice'), dict) and body['tool_choice'].get('type') == 'function' and 'function' in body['tool_choice']:
         body['tool_choice'] = dict(type='function', name=body['tool_choice']['function']['name'])
-    if parameters.get('reasoning_effort') and 'reasoning' not in body: body['reasoning'] = dict(effort=parameters['reasoning_effort'])
+    if parameters.get('reasoning_effort') and 'reasoning' not in body:
+        reasoning = dict(effort=parameters['reasoning_effort'])
+        if official_openai:
+            reasoning['summary'] = 'auto'
+        body['reasoning'] = reasoning
     return body
 
 

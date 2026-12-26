@@ -37,6 +37,7 @@ let activeModel = null;
 let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
 let thinkingLevel = "off";
+let modelEpoch = 0;
 let sessionInfo = { id: "", file: "", workspace: "", title: "" };
 let pendingRename = null;
 let activeTools = new Map();
@@ -561,30 +562,24 @@ async function ensureStarted(input) {
     title: state?.sessionName || input.initialSessionTitle || "",
   };
 
-  try {
-    const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
-    availableModels = normalizeModelList(modelsData);
-  } catch {
-    availableModels = activeModel ? normalizeModelList([activeModel]) : [];
-  }
-
-  try {
-    const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
-    if (Array.isArray(levelsData) && levelsData.length) {
-      thinkingLevels = levelsData.map(String);
-    } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
-      thinkingLevels = levelsData.levels.map(String);
-    }
-  } catch {}
-
   if (input.externalProvider && input.externalModel) {
-    try {
-      await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
-      const updated = await sendRpc({ type: "get_state" }, 6000);
-      if (updated?.model) activeModel = updated.model;
-    } catch {}
+    const modelMatches = activeModel
+      && activeModel.provider === input.externalProvider
+      && activeModel.id === input.externalModel;
+    if (!modelMatches) {
+      try {
+        const setResult = await sendRpc({ type: "set_model", provider: input.externalProvider, modelId: input.externalModel }, 8000);
+        const nextModel = setResult?.model || (setResult?.id ? setResult : null);
+        if (nextModel) {
+          activeModel = nextModel;
+        } else {
+          const updated = await sendRpc({ type: "get_state" }, 6000);
+          if (updated?.model) activeModel = updated.model;
+        }
+      } catch {}
+    }
   }
-  if (input.reasoningEffort && thinkingLevels.includes(input.reasoningEffort)) {
+  if (input.reasoningEffort && input.reasoningEffort !== thinkingLevel) {
     try {
       await sendRpc({ type: "set_thinking_level", level: input.reasoningEffort }, 6000);
       thinkingLevel = input.reasoningEffort;
@@ -597,8 +592,32 @@ async function ensureStarted(input) {
     await applyRename(target);
   }
 
+  availableModels = activeModel ? normalizeModelList([activeModel]) : [];
   emitExternalInfo();
   emit({ type: "ready", session: sessionInfo });
+
+  // Fetch models and thinking levels in parallel after ready so cold open never
+  // stalls behind metadata RPCs; push an updated external_pi_info when settled.
+  const startupEpoch = modelEpoch;
+  Promise.allSettled([
+    sendRpc({ type: "get_available_models" }, 10000),
+    sendRpc({ type: "get_available_thinking_levels" }, 6000),
+  ]).then(([modelsOutcome, levelsOutcome]) => {
+    if (shuttingDown) return;
+    if (modelsOutcome.status === "fulfilled") {
+      const normalized = normalizeModelList(modelsOutcome.value);
+      if (normalized.length) availableModels = normalized;
+    }
+    if (levelsOutcome.status === "fulfilled" && modelEpoch === startupEpoch) {
+      const levelsData = levelsOutcome.value;
+      if (Array.isArray(levelsData) && levelsData.length) {
+        thinkingLevels = levelsData.map(String);
+      } else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) {
+        thinkingLevels = levelsData.levels.map(String);
+      }
+    }
+    emitExternalInfo();
+  });
 }
 
 async function handleCommand(cmd) {
@@ -678,11 +697,16 @@ async function handleCommand(cmd) {
   }
   if (type === "refresh_external_models") {
     try {
-      const modelsData = await sendRpc({ type: "get_available_models" }, 10000);
-      availableModels = normalizeModelList(modelsData);
-      const state = await sendRpc({ type: "get_state" }, 6000);
-      if (state?.model) activeModel = state.model;
-      if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
+      const [modelsOutcome, stateOutcome] = await Promise.allSettled([
+        sendRpc({ type: "get_available_models" }, 10000),
+        sendRpc({ type: "get_state" }, 6000),
+      ]);
+      if (modelsOutcome.status === "rejected") throw modelsOutcome.reason;
+      availableModels = normalizeModelList(modelsOutcome.value);
+      if (stateOutcome.status === "fulfilled" && stateOutcome.value) {
+        if (stateOutcome.value.model) activeModel = stateOutcome.value.model;
+        if (stateOutcome.value.thinkingLevel) thinkingLevel = stateOutcome.value.thinkingLevel;
+      }
       emitExternalInfo();
     } catch (err) {
       emit({ type: "notice", message: "刷新外部 Pi 模型列表失败：" + String(err?.message || err) });
@@ -690,16 +714,25 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "set_external_model") {
+    modelEpoch += 1;
     try {
-      await sendRpc({ type: "set_model", provider: String(cmd.provider || ""), modelId: String(cmd.modelId || "") }, 10000);
-      const state = await sendRpc({ type: "get_state" }, 6000);
-      if (state?.model) activeModel = state.model;
-      if (state?.thinkingLevel) thinkingLevel = state.thinkingLevel;
-      try {
-        const levelsData = await sendRpc({ type: "get_available_thinking_levels" }, 6000);
+      const setResult = await sendRpc({ type: "set_model", provider: String(cmd.provider || ""), modelId: String(cmd.modelId || "") }, 10000);
+      const nextModel = setResult?.model || (setResult?.id ? setResult : null);
+      if (nextModel) activeModel = nextModel;
+      const hasThinking = typeof setResult?.thinkingLevel === "string" && setResult.thinkingLevel.length > 0;
+      if (hasThinking) thinkingLevel = setResult.thinkingLevel;
+      const tasks = [sendRpc({ type: "get_available_thinking_levels" }, 6000)];
+      if (!nextModel || !hasThinking) tasks.push(sendRpc({ type: "get_state" }, 6000));
+      const [levelsOutcome, stateOutcome] = await Promise.allSettled(tasks);
+      if (stateOutcome && stateOutcome.status === "fulfilled" && stateOutcome.value) {
+        if (stateOutcome.value.model) activeModel = stateOutcome.value.model;
+        if (stateOutcome.value.thinkingLevel) thinkingLevel = stateOutcome.value.thinkingLevel;
+      }
+      if (levelsOutcome.status === "fulfilled") {
+        const levelsData = levelsOutcome.value;
         if (Array.isArray(levelsData) && levelsData.length) thinkingLevels = levelsData.map(String);
         else if (Array.isArray(levelsData?.levels) && levelsData.levels.length) thinkingLevels = levelsData.levels.map(String);
-      } catch {}
+      }
       emitExternalInfo();
     } catch (err) {
       emit({ type: "notice", message: "切换外部 Pi 模型失败：" + String(err?.message || err) });
@@ -707,6 +740,7 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "set_reasoning") {
+    modelEpoch += 1;
     const level = String(cmd.level || cmd.reasoningEffort || "off");
     try {
       await sendRpc({ type: "set_thinking_level", level }, 6000);
@@ -750,9 +784,14 @@ async function handleCommand(cmd) {
     if (cmd.externalProvider && cmd.externalModel &&
         (!activeModel || activeModel.provider !== cmd.externalProvider || activeModel.id !== cmd.externalModel)) {
       try {
-        await sendRpc({ type: "set_model", provider: cmd.externalProvider, modelId: cmd.externalModel }, 10000);
-        const state = await sendRpc({ type: "get_state" }, 6000);
-        if (state?.model) activeModel = state.model;
+        const setResult = await sendRpc({ type: "set_model", provider: cmd.externalProvider, modelId: cmd.externalModel }, 10000);
+        const nextModel = setResult?.model || (setResult?.id ? setResult : null);
+        if (nextModel) {
+          activeModel = nextModel;
+        } else {
+          const state = await sendRpc({ type: "get_state" }, 6000);
+          if (state?.model) activeModel = state.model;
+        }
       } catch (err) {
         emit({ type: "notice", message: "切换外部 Pi 模型失败：" + String(err?.message || err) });
       }

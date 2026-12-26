@@ -138,7 +138,10 @@ class CommonProvidersMixin:
                 if discovered:
                     provider['modelCatalogCheckedAt'] = int(time.time())
                     provider['knownModelIds'] = [m['upstream'] for m in models]
-            if preset.get('wireApi'): provider['wireApi'] = preset['wireApi']
+            if preset.get('wireApi'):
+                provider['wireApi'] = preset['wireApi']
+                if hasattr(self, '_reasoning_discovery'):
+                    self._reasoning_discovery.resolve_provider(identifier)
             self.store.save()
             self.changed.emit()
             if not self.busy: self.selectModel(identifier, models[0]['alias'])
@@ -241,7 +244,7 @@ class CommonProvidersMixin:
         pending = [m for m in _merge_models(preset, rows) if m['upstream'] not in existing | seen]
         _assign_aliases(pending, self.store.data['providers'])
         try:
-            added = self._validate_model_mappings(pending, [], set())
+            added = self._validate_model_mappings(pending, [], set(), provider=current)
         except (ValueError, KeyError, TypeError):
             return
         current['models'].extend(added)

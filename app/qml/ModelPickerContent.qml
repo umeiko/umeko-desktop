@@ -12,9 +12,15 @@ Item {
     property var scopedModel: null
     property bool compactionMode: false
     property bool allowModelGroup: true
+    property bool showUnknownConfigHint: true
     signal modelRequested(string provider, string alias)
     signal effortRequested(string effort)
     signal groupRequested()
+    signal configure()
+    signal configureReasoning(string provider, string alias)
+    // Gate heavy provider/reasoning bindings when the popup is closed so
+    // session switches do zero work for hidden popups in Main/Side/Subagent.
+    readonly property bool active: root.popup.visible || root.popup.desiredOpen
     readonly property bool externalPiMode: !root.sideChat && root.scopedModel === null && backend.activeExternalPi === true
     readonly property var selection: sideChat ? sideChat.state.model : scopedModel
     readonly property string selectedProvider: selection ? selection.provider : backend.modelSelection.provider
@@ -26,45 +32,48 @@ Item {
         else (sideChat || backend).setReasoningEffort(value)
     }
     readonly property var reasoningSettings: {
-        if (root.compactionMode) return ({})
+        if (!root.active || root.compactionMode) return ({})
         backend.reasoningDetectionState
         return typeof backend.modelReasoningSettings === "function"
             ? backend.modelReasoningSettings(root.selectedProvider || "", root.selectedModel || "") || ({}) : ({})
     }
     readonly property var formatDetection: reasoningSettings.reasoningFormatDetection || ({})
     readonly property bool offUnsupported: (selection ? formatDetection.offSupported : backend.reasoningOffSupported) === false
-        && formatDetection.onObserved === true
     readonly property bool defaultReasoning: reasoningSettings.reasoningFormatAuto !== false
-        && !offUnsupported && formatDetection.offVerified !== true
+        && !offUnsupported && reasoningSettings.reasoningFormat === "openai"
     readonly property bool switchOnly: Reasoning.isSwitchOnly(reasoningSettings.reasoningFormat)
+    readonly property bool unknownReasoning: root.showUnknownConfigHint && root.active && !root.externalPiMode && !root.groupSelected && !root.compactionMode
+        && root.selectedProvider !== "" && root.selectedModel !== ""
+        && reasoningControls.levels.length === 1
+        && (reasoningSettings.states ? reasoningSettings.states.levels === "unknown"
+            : (!root.selection && backend.reasoningDetectionState === "unknown"))
     function effortLabel(value) {
         if (value === "off") return defaultReasoning ? I18n.t("默认") : I18n.reasoningLabel("关闭")
         return switchOnly ? I18n.reasoningLabel("开启") : Reasoning.label(value)
     }
     readonly property string reasoningEffectHint: {
+        if (!root.active) return ""
         const row = reasoningSettings
         if (!row.states) return ""
+        if (root.unknownReasoning) return ""
         const levels = row.reasoningDetection || {}, format = formatDetection
         const levelText = row.reasoningLevelsAuto === false ? I18n.t("档位手动设置")
-            : levels.state === "probing" ? I18n.t("档位检测中…")
             : I18n.t(Reasoning.detectedStatus(levels, format))
         const formatText = row.reasoningFormatAuto === false ? I18n.t("开关手动设置")
-            : format.state === "probing" ? I18n.t("开关检测中…")
-            : format.verified === true ? I18n.t("开关已确认") : I18n.t("开关效果未能确认")
+            : format.state === "known" ? I18n.t("开关已识别") : I18n.t("开关未识别")
         return levelText + " · " + formatText
     }
     implicitHeight: Math.max(220, Math.min(470, heightLimit, modelList.contentHeight
         + (root.compactionMode ? 137 + inheritChoice.height + compactionHint.implicitHeight + 2 * popupLayout.spacing : root.groupSelected ? 137 : 222)
+        + (unknownConfigHint.visible ? unknownConfigHint.implicitHeight + reasoningControls.spacing + 3 : 0)
         + (effectHint.visible ? effectHint.implicitHeight + reasoningControls.spacing + 3 : 0)
         + (offNote.visible ? offNote.implicitHeight + reasoningControls.spacing + 3 : 0)))
-    signal configure()
     function resetSearch() {
         modelSearch.clear()
         if (compactionMode) modelList.positionViewAtBeginning()
     }
     function focusSearch() {
         modelSearch.forceActiveFocus()
-        if (!selection && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
     }
     component ModelChoice: Rectangle {
         id: choice
@@ -117,12 +126,13 @@ Item {
         }
         ListView {
             id: modelList; objectName: "modelOptionsList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
-            model: root.externalPiMode
-                ? backend.activeExternalPiModels
-                : (backend.modelPickerProviders || backend.config.providers).filter(p =>
-                    !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
-                    .map(p => ({id: p.id, name: p.name, models: p.models.filter(m => m.hidden !== true)}))
-                    .filter(p => p.models.length > 0)
+            model: !root.active ? []
+                : root.externalPiMode
+                    ? backend.activeExternalPiModels
+                    : (backend.modelPickerProviders || backend.config.providers).filter(p =>
+                        !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
+                        .map(p => ({id: p.id, name: p.name, models: p.models.filter(m => m.hidden !== true)}))
+                        .filter(p => p.models.length > 0)
             ScrollBar.vertical: ScrollBar {}
             delegate: Column {
                 required property var modelData
@@ -178,7 +188,6 @@ Item {
             objectName: "reasoningControls"
             visible: !root.groupSelected && !root.compactionMode
             Layout.fillWidth: true; spacing: 3
-            // Effective levels; detection results can replace them while the popup is open.
             readonly property var levels: ["off", ...(root.selection ? root.selection.levels || [] : backend.reasoningLevels)]
             RowLayout {
                 Layout.fillWidth: true
@@ -254,6 +263,36 @@ Item {
                 Text { text: root.effortLabel("off"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                 Item { Layout.fillWidth: true }
                 Text { text: reasoningControls.levels.length > 1 ? root.effortLabel(reasoningControls.levels[reasoningControls.levels.length - 1]) : ""; textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.maximumWidth: reasoningControls.width * 0.6; elide: Text.ElideRight }
+            }
+            Rectangle {
+                id: unknownConfigHint; objectName: "reasoningUnknownConfigHint"
+                visible: root.unknownReasoning
+                Layout.fillWidth: true; Layout.topMargin: 3
+                implicitHeight: unknownHintText.implicitHeight + 8; radius: 6
+                color: unknownHintMouse.containsMouse ? Theme.hover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: unknownHintText.text
+                Accessible.onPressAction: {
+                    root.popup.close()
+                    root.configureReasoning(root.selectedProvider, root.selectedModel)
+                }
+                Text {
+                    id: unknownHintText
+                    anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.right: parent.right
+                    anchors.leftMargin: 4; anchors.rightMargin: 4
+                    text: (root.reasoningSettings.reasoningDetection && root.reasoningSettings.reasoningDetection.observedThinking === true)
+                        ? I18n.t("检测到思考输出 · 去配置") : I18n.t("未识别思考参数 · 去配置")
+                    textFormat: Text.PlainText
+                    color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
+                    elide: Text.ElideRight
+                }
+                MouseArea {
+                    id: unknownHintMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.popup.close()
+                        root.configureReasoning(root.selectedProvider, root.selectedModel)
+                    }
+                }
             }
             Text {
                 id: effectHint; objectName: "reasoningEffectHint"

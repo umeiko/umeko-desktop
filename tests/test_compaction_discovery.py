@@ -72,15 +72,12 @@ class ModelWindowDiscoveryTests(unittest.TestCase):
             thread.join()
 
     def test_refresh_save_cap_restart_and_unknown_default(self):
-        result = {'levels': {'state': 'known', 'levels': [], 'source': 'probe', 'verified': True},
-                  'format': {'state': 'known', 'format': 'openai', 'source': 'probe', 'verified': True}}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": temp}), \
                 patch('app.provider_plugins.BundledProviders.sync', return_value=[]), \
                 patch('app.controller.LocalServer'), \
                 patch('app.controller.Controller._restart_pi', new=lambda self: None), \
                 patch('app.controller.Controller._write_pi', new=lambda self, payload, record=None: None), \
-                patch('app.controller_reasoning.fetch_model_windows', return_value={'known': 64000, 'unknown': None}), \
-                patch('app.gateway.Gateway.detect_reasoning', return_value=result):
+                patch('app.controller_reasoning.fetch_model_windows', return_value={'known': 64000, 'unknown': None}):
             controller = Controller(ROOT)
             messages = []
             controller.toast.connect(messages.append)
@@ -117,13 +114,12 @@ class ModelWindowDiscoveryTests(unittest.TestCase):
                 patch('app.controller.LocalServer'), \
                 patch('app.controller.Controller._restart_pi', new=lambda self: None), \
                 patch('app.controller.Controller._write_pi', new=lambda self, payload, record=None: None), \
-                patch('app.controller_reasoning.fetch_model_windows', side_effect=ValueError('fixture catalog unavailable')) as catalog, \
-                patch('app.gateway.Gateway.detect_reasoning', side_effect=ValueError('fixture probe unavailable')) as probe:
+                patch('app.controller_reasoning.fetch_model_windows', side_effect=ValueError('fixture catalog unavailable')) as catalog:
             controller = Controller(ROOT)
             messages = []
             controller.toast.connect(messages.append)
             try:
-                known = {'state': 'known', 'verified': True, 'source': 'probe'}
+                known = {'state': 'known', 'source': 'metadata'}
                 self.assertTrue(controller.saveProvider('', 'Fixture', 'openai', 'https://fixture.invalid/v1', 'fixture', json.dumps([
                     {'upstream': 'model', 'alias': 'model', 'contextWindow': 64000, 'contextWindowAuto': False,
                      'reasoningLevels': ['vendor-level'], 'reasoningLevelsAuto': True,
@@ -135,12 +131,11 @@ class ModelWindowDiscoveryTests(unittest.TestCase):
                 self.wait_discovery(controller)
                 row = provider['models'][0]
                 self.assertTrue(catalog.called)
-                self.assertTrue(probe.called)
                 self.assertEqual(row['contextWindow'], 64000)
                 self.assertEqual(row['reasoningLevels'], ['vendor-level'])
                 self.assertEqual(row['reasoningFormat'], 'qwen')
-                self.assertEqual(row['reasoningDetection']['state'], 'failed')
-                self.assertEqual(row['reasoningFormatDetection']['state'], 'failed')
-                self.assertEqual(row['reasoningDetection']['error'], '[redacted] probe unavailable')
+                self.assertEqual(row['reasoningDetection']['state'], 'known')
+                self.assertEqual(row['reasoningFormatDetection']['state'], 'known')
+                self.assertTrue(any('[redacted] catalog unavailable' in msg for msg in messages), messages)
             finally:
                 controller.close()

@@ -12,7 +12,7 @@ Rectangle {
     property var state: ({agents:[],appearances:[],models:[],messages:[],queue:[]})
     property string selected: ""
     readonly property var chatModel: state.selectedId === selected && state.modelSelection
-        ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[]})
+        ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[], format:"openai"})
     property string formModelAlias: ""
     property string formEffort: "off"
     readonly property var formRoute: state.models.find(row => row.id === formModelAlias)
@@ -454,6 +454,7 @@ Rectangle {
         parent: input.modelAnchor
         scopedModel: root.chatModel
         alignRight: true
+        showUnknownConfigHint: false
         onModelRequested: (provider, alias) => {
             const route = root.state.models.find(row => row.id === alias && row.providerID === provider)
             if (route) root.setChatModel(alias, route.reasoningLevels.includes(root.chatModel.effort) ? root.chatModel.effort : "off")
@@ -546,6 +547,7 @@ Rectangle {
                 objectName: "globalAgentSettingsModelPopup"
                 parent: formModelButton
                 scopedModel: root.formModel
+                showUnknownConfigHint: false
                 openBelow: anchorPosition.y < (anchorWindow?.height || 0) / 2
                 onModelRequested: (provider, alias) => {
                     const route = root.state.models.find(row => row.id === alias && row.providerID === provider)

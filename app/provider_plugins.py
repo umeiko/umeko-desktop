@@ -1202,16 +1202,14 @@ class ProviderPlugins(QObject):
                 if old.get(automatic) is False and old.get(key + "Source") != "provider":
                     metadata.update({key: old[key], automatic: False})
                     sources[key + "Source"] = "custom"
-            reasoning = normalize_reasoning({}, old)
+            reasoning = normalize_reasoning({"upstream": upstream}, old, provider=record)
             declared = metadata_levels(row)
             if declared is not None:
-                reasoning['reasoningDetection'] = {'state': 'known', 'source': 'metadata', 'levels': list(declared), 'verified': True}
+                reasoning['reasoningDetection'] = {'state': 'known', 'source': 'metadata', 'levels': list(declared)}
                 if reasoning['reasoningLevelsAuto']:
                     reasoning['reasoningLevels'] = list(declared)
-            elif reasoning['reasoningLevelsAuto']:
-                reasoning['reasoningDetection']['state'] = 'unknown'
             metadata.update(reasoning)
-            models.append({"upstream": upstream, "alias": alias, **normalize_model(metadata), **sources})
+            models.append({"upstream": upstream, "alias": alias, **normalize_model(metadata, provider=record), **sources})
         return models
 
     @staticmethod
@@ -1259,9 +1257,6 @@ class ProviderPlugins(QObject):
             if "models" in result:
                 self.repair_selection(provider_id)
                 self._notify(restart=not background)
-                if (not is_generation_plugin(record) and self.c.store.data.get("selectedProvider") == provider_id
-                        and hasattr(self.c, '_reasoning_discovery')):
-                    self.c._reasoning_discovery.ensure(provider_id, self.c.store.data["selectedModel"])
             else: self.changed.emit()
             if result.get("url"): QDesktopServices.openUrl(QUrl(self._public_url(provider_id, result["url"])))
             if not background:

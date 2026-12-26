@@ -7,7 +7,7 @@ Popup {
     id: root
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.control(440), parent.width - 40)
+    width: Math.min(Theme.control(460), parent.width - 40)
     height: Math.min(content.implicitHeight + padding * 2, parent.height - 40)
     padding: 24; modal: true; focus: true
     closePolicy: Popup.CloseOnEscape
@@ -18,15 +18,23 @@ Popup {
     property bool levelsAuto: false
     property bool formatAuto: true
     property string formatValue: "openai"
-    // Saved model used to read detection results; empty for unsaved rows.
+    // Saved model used to read resolved settings; empty for unsaved rows.
     property string providerId: ""
     property string lookupAlias: ""
     property string api: ""
     property var settings: ({})
-    onOpened: {
-        if (providerId && lookupAlias && typeof backend.ensureModelReasoningDetection === "function")
-            backend.ensureModelReasoningDetection(providerId, lookupAlias)
-        refreshDetection()
+    // Ephemeral manual diagnostic test state (never persisted).
+    property string activeTestToken: ""
+    property bool testing: activeTestToken !== ""
+    property string testSummary: ""
+    property bool testOk: false
+    onOpened: refreshDetection()
+    onClosed: {
+        if (testing && typeof backend.cancelModelReasoningTest === "function")
+            backend.cancelModelReasoningTest()
+        activeTestToken = ""
+        testSummary = ""
+        testOk = false
     }
     readonly property bool saved: !!settings && settings.states !== undefined
     readonly property var levelsDetection: saved && settings.reasoningDetection ? settings.reasoningDetection : ({})
@@ -34,16 +42,41 @@ Popup {
     readonly property string levelsState: saved ? (levelsDetection.state || "unknown") : "unknown"
     readonly property string formatState: saved ? (formatDetection.state || "unknown") : "unknown"
     readonly property var detectedLevels: levelsDetection.levels && levelsDetection.levels.length !== undefined ? Array.from(levelsDetection.levels, String) : []
-    readonly property bool detectedSwitchOnly: levelsDetection.verified === true && Reasoning.isSwitchOnly(formatDetection.format)
-    readonly property bool alwaysThinks: formatAuto && formatState === "known" && formatDetection.onObserved === true && formatDetection.offSupported === false
+    readonly property bool detectedSwitchOnly: Reasoning.isSwitchOnly(formatDetection.format || formatValue)
+    readonly property bool alwaysThinks: formatAuto && formatState === "known" && formatDetection.offSupported === false
     readonly property var formatIds: {
         let values = []
         const options = backend.reasoningFormatOptions
         if (options && options.length) { for (const option of options) values.push(option.value) }
-        else values = ["openai", "openai-none", "chat-template", "qwen", "deepseek", "anthropic-adaptive"]
-        if (api === "openai") values = values.filter(value => value !== "anthropic-adaptive")
+        else values = ["openai", "openai-none", "chat-template", "qwen", "deepseek", "openrouter", "gemini", "anthropic-adaptive", "anthropic-budget"]
+        if (api === "openai") values = values.filter(value => value !== "anthropic-adaptive" && value !== "anthropic-budget")
         if (values.indexOf(formatValue) < 0) values.push(formatValue)
         return values
+    }
+    function claudePreset() {
+        const name = String(root.modelName || "").trim().toLowerCase().split("/").pop()
+        const isHaiku5 = /^claude-haiku-5(?:[.-]|$)/.test(name)
+        const isAdaptive = /^claude-(?:(?:opus|sonnet|haiku)-)?5(?:[.-]|$)/.test(name)
+            || /^claude-(?:(?:opus|sonnet)-4[.-]6|4[.-]6-(?:opus|sonnet))(?:$|-)/.test(name)
+        const isBudget = !isAdaptive && (/^claude-3[.-]7(?:$|-)/.test(name)
+            || /^claude-(?:(?:opus|sonnet|haiku)-4(?:[.-][0-5])?|4(?:[.-][0-5])?-(?:opus|sonnet|haiku)|4(?:[.-][0-5])?)(?:$|-)/.test(name))
+        if (isBudget)
+            return { id: "claude", label: "Claude (adaptive / budget)", format: "anthropic-budget", levels: ["low", "medium", "high"] }
+        return { id: "claude", label: "Claude (adaptive / budget)", format: "anthropic-adaptive", levels: isHaiku5 ? ["low", "medium", "high"] : ["low", "medium", "high", "max"] }
+    }
+    readonly property var quickPresets: {
+        const list = [
+            { id: "openai", label: "OpenAI (reasoning_effort)", format: "openai", levels: ["low", "medium", "high"] },
+            { id: "deepseek", label: "DeepSeek / 火山方舟 / GLM (thinking.type)", format: "deepseek", levels: ["low", "medium", "high"] },
+            { id: "qwen", label: "Qwen / 通义 (enable_thinking)", format: "qwen", levels: ["low", "medium", "high"] },
+            { id: "vllm", label: "vLLM / SGLang (chat_template_kwargs)", format: "chat-template", levels: ["low", "medium", "high"] }
+        ]
+        if (root.api !== "openai") list.push(root.claudePreset())
+        list.push(
+            { id: "openrouter", label: "OpenRouter", format: "openrouter", levels: ["low", "medium", "high"] },
+            { id: "none", label: "无思考", format: "openai", levels: [] }
+        )
+        return list
     }
     signal confirmed(int rowIndex, string levelsJson, bool levelsAuto, string format, bool formatAuto)
 
@@ -58,7 +91,10 @@ Popup {
         case "template-thinking": return I18n.t("通过 chat_template_kwargs 里的 thinking 开关")
         case "deepseek": return I18n.t("通过 thinking.type 开关")
         case "deepseek-switch": return I18n.t("通过 thinking.type 开关")
+        case "openrouter": return I18n.t("通过 OpenRouter reasoning 参数设置")
+        case "gemini": return I18n.t("通过 Gemini thinking_config 参数设置")
         case "anthropic-adaptive": return I18n.t("通过 Anthropic 自适应思考开关")
+        case "anthropic-budget": return I18n.t("通过 Anthropic 思考预算 (budget_tokens) 设置")
         case "anthropic": return I18n.t("使用 Anthropic 原生思考参数")
         case "responses": return I18n.t("使用 Responses 原生思考参数")
         default: return I18n.t("其他方式")
@@ -66,61 +102,25 @@ Popup {
     }
     function stateText(state) {
         switch (state) {
-        case "probing": return I18n.t("检测中…")
-        case "known": return I18n.t("已检测")
-        case "failed": return I18n.t("检测失败")
-        default: return I18n.t("尚未检测，保存后会在后台自动检测")
+        case "probing": return I18n.t("获取中…")
+        case "known": return I18n.t("已识别")
+        case "failed": return I18n.t("识别失败")
+        default: return I18n.t("未识别（默认透传，可选择快捷预设或手动配置）")
         }
     }
     function failureText(detection) {
         const reason = String(detection.error || "").trim()
-        return reason ? I18n.t("原因：") + reason : I18n.t("原因未知，可以稍后重新检测")
+        return reason ? I18n.t("原因：") + reason : I18n.t("可选择快捷预设或手动配置。")
     }
-    function switchText() {
+    function formatSourceText() {
         if (formatState !== "known") return ""
-        if (formatDetection.verified !== true) return I18n.t("可手动选择方式后重试。")
-        if (formatDetection.offVerified === true && formatDetection.offSupported === true)
-            return I18n.t("已观察到开启和关闭时的思考变化")
-        return I18n.t("已观察到思考变化；关闭效果未能确认")
+        const src = formatDetection.source || ""
+        if (src === "host") return I18n.t("按供应商接口规则离线匹配")
+        if (src === "preset" || src === "catalog") return I18n.t("按内置模型库离线匹配")
+        return I18n.t("可点击下方「测试当前配置」验证")
     }
     function detectedLabel(level) {
         return detectedSwitchOnly ? I18n.reasoningLabel("开启") : Reasoning.label(level)
-    }
-    function evidenceText() {
-        const rows = levelsDetection.evidence || [], values = []
-        const seen = []
-        for (const row of rows) {
-            if (row.reasoningAmount === undefined || row.reasoningAmount === null || row.correct === false) continue
-            if (seen.indexOf(row.level) >= 0) continue
-            if (levelsDetection.verified === true && detectedLevels.indexOf(row.level) < 0) continue
-            const metric = String(row.metric || "").toLowerCase()
-            const unit = metric.indexOf("token") >= 0 ? I18n.t("思考 token") : metric.indexOf("char") >= 0 ? I18n.t("思考字符") : I18n.t("思考量")
-            const label = row.level === "off"
-                ? (Object.keys(row.parameters || {}).length ? I18n.reasoningLabel("关闭") : I18n.t("默认"))
-                : detectedLabel(String(row.level || ""))
-            values.push(label + " " + row.reasoningAmount + " " + unit)
-            seen.push(row.level)
-            if (values.length >= 5) break
-        }
-        return values.length ? I18n.t("观察结果：") + values.join(" · ") : ""
-    }
-    function aliasesText() {
-        const aliases = levelsDetection.aliases || {}, values = []
-        for (const name of Object.keys(aliases)) {
-            const target = String(aliases[name])
-            if (name !== target) values.push(Reasoning.label(name) + " → " + Reasoning.label(target))
-            if (values.length >= 4) break
-        }
-        return values.length ? I18n.t("相近档位合并：") + values.join(" · ") : ""
-    }
-    function degradingText() {
-        const styles = formatDetection.degradingStyles || [], values = []
-        for (const style of styles) {
-            const detail = String(style.reason || "").includes("reasoning")
-                ? I18n.t("（思考消失）") : I18n.t("（答题质量下降）")
-            values.push(formatLabel(style.format) + detail)
-        }
-        return values.length ? I18n.t("已排除：") + values.join("；") : ""
     }
     function refreshDetection() {
         settings = providerId && lookupAlias && typeof backend.modelReasoningSettings === "function"
@@ -133,6 +133,7 @@ Popup {
     }
     function edit(index, name, raw, row, provider, protocol) {
         rowIndex = index; modelName = name; error = ""
+        activeTestToken = ""; testSummary = ""; testOk = false
         row = row || {}
         providerId = provider || ""; api = protocol || ""
         lookupAlias = row.savedAlias || ""
@@ -151,9 +152,38 @@ Popup {
         if (index <= 0) { formatAuto = true; return }
         formatAuto = false; formatValue = formatIds[index - 1]
     }
-    function redetect() {
-        if (saved && typeof backend.redetectModelReasoning === "function") backend.redetectModelReasoning(providerId, lookupAlias)
-        refreshDetection()
+    function applyPreset(preset) {
+        levelsAuto = false
+        formatAuto = false
+        formatValue = preset.format
+        loadNames(preset.levels)
+        error = ""
+        testSummary = ""
+    }
+    function testCurrentConfig() {
+        if (!saved) return
+        if (testing) {
+            if (typeof backend.cancelModelReasoningTest === "function")
+                backend.cancelModelReasoningTest()
+            activeTestToken = ""
+            return
+        }
+        if (typeof backend.testModelReasoning !== "function") return
+        let effort = "off"
+        if (levelsAuto) {
+            if (detectedLevels.length > 0) effort = detectedLevels[detectedLevels.length - 1]
+        } else {
+            const manual = []
+            for (let i = 0; i < names.count; ++i) {
+                const v = names.get(i).value.trim()
+                if (v) manual.push(v)
+            }
+            if (manual.length > 0) effort = manual[manual.length - 1]
+        }
+        const effectiveFormat = formatAuto ? (formatDetection.format || formatValue || "openai") : formatValue
+        testSummary = ""
+        testOk = false
+        activeTestToken = backend.testModelReasoning(providerId, lookupAlias, effort, effectiveFormat) || ""
     }
     function resize(count) {
         while (names.count < count) names.append({value: ""})
@@ -179,9 +209,39 @@ Popup {
         }
         confirmed(rowIndex, JSON.stringify(values), false, formatValue, formatAuto); close()
     }
+    function formatTestSummary(result) {
+        if (!result) return ""
+        const key = result.summaryKey ? String(result.summaryKey) : ""
+        if (!key) return result.summary ? I18n.t(String(result.summary)) : ""
+        if (result.cancelled) return I18n.t(key)
+        const status = Number(result.status || 0)
+        if (!result.ok) {
+            const prefix = status > 0 ? ("HTTP " + status) : I18n.t(key)
+            const err = result.error ? String(result.error) : ""
+            return err ? (prefix + " · " + err) : prefix
+        }
+        const detail = result.detail ? String(result.detail) : ""
+        let text = "HTTP " + (status || 200) + " · " + I18n.t(key) + detail
+        const offKey = result.offSummaryKey ? String(result.offSummaryKey) : ""
+        if (offKey) {
+            if (offKey === "关闭档失败") {
+                const offStatus = Number(result.offStatus || 0)
+                text += offStatus > 0 ? (I18n.t("；关闭档 ") + "HTTP " + offStatus) : (I18n.t("；") + I18n.t("关闭档失败"))
+            } else {
+                text += I18n.t("；") + I18n.t(offKey)
+            }
+        }
+        return text
+    }
     Connections {
         target: backend; ignoreUnknownSignals: true; enabled: root.visible
         function onReasoningDetectionChanged() { root.refreshDetection() }
+        function onReasoningTestFinished(token, result) {
+            if (token !== root.activeTestToken) return
+            root.activeTestToken = ""
+            root.testOk = !!(result && result.ok)
+            root.testSummary = root.formatTestSummary(result)
+        }
     }
     ListModel { id: names }
     background: Rectangle { color: Theme.surface; radius: 14; border.color: Theme.line }
@@ -200,21 +260,57 @@ Popup {
             clip: true; contentWidth: availableWidth
             ColumnLayout {
                 id: body; width: bodyScroll.availableWidth; spacing: 14
+                // 1-click Quick Presets for relays and custom aliases.
+                ColumnLayout {
+                    objectName: root.objectName + "_presetsSection"
+                    Layout.fillWidth: true; spacing: 6
+                    Text { text: I18n.t("快捷预设"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+                    Flow {
+                        Layout.fillWidth: true; spacing: 6
+                        Repeater {
+                            model: root.quickPresets
+                            Rectangle {
+                                id: presetChip
+                                required property var modelData
+                                objectName: root.objectName + "_preset_" + modelData.id
+                                height: Theme.control(26); radius: 6
+                                width: Math.min(presetLabel.implicitWidth + 16, body.width)
+                                color: presetMouse.containsMouse ? Theme.hover : Theme.sidebar
+                                border.color: Theme.line
+                                Accessible.role: Accessible.Button
+                                Accessible.name: I18n.t(modelData.label)
+                                Accessible.onPressAction: root.applyPreset(modelData)
+                                Text {
+                                    id: presetLabel
+                                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                    text: I18n.t(presetChip.modelData.label); textFormat: Text.PlainText
+                                    verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                }
+                                MouseArea {
+                                    id: presetMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.applyPreset(presetChip.modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 6
                     Text { text: I18n.t("档位来源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
-                    HelpButton { help: I18n.t("自动检测会向供应商发送很短的请求，读出模型支持的档位。手动设置后以手动填写的为准，重新检测不会改动。") }
+                    HelpButton { help: I18n.t("自动识别会优先根据内置模型库、供应商目录和历史请求信息离线匹配档位，不会在后台自动发送探测请求。手动设置后以手动填写的为准。") }
                     Item { Layout.fillWidth: true }
                     Picker {
                         id: levelsMode; objectName: root.objectName + "_levelsMode"
                         Layout.preferredWidth: Theme.control(190)
-                        model: [I18n.t("自动检测"), I18n.t("手动设置")]
+                        model: [I18n.t("自动识别"), I18n.t("手动设置")]
                         currentIndex: root.levelsAuto ? 0 : 1
                         Accessible.name: I18n.t("档位来源")
                         onActivated: index => root.setLevelsAuto(index === 0)
                     }
                 }
-                // Automatic levels: read-only detection result.
+                // Automatic levels: read-only offline resolution result.
                 ColumnLayout {
                     objectName: root.objectName + "_autoLevels"
                     visible: root.levelsAuto
@@ -225,7 +321,9 @@ Popup {
                         Text {
                             objectName: root.objectName + "_levelsState"
                             Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: root.levelsState === "known" ? I18n.t(Reasoning.detectedStatus(root.levelsDetection, root.formatDetection)) : root.stateText(root.levelsState)
+                            text: root.levelsState === "known" ? I18n.t(Reasoning.detectedStatus(root.levelsDetection, root.formatDetection))
+                                : (root.levelsState === "unknown" && root.levelsDetection.observedThinking === true) ? I18n.t("已观察到思考输出，未识别控制参数")
+                                : root.stateText(root.levelsState)
                             color: root.levelsState === "failed" ? Theme.danger : Theme.ink
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                         }
@@ -235,15 +333,9 @@ Popup {
                         visible: text !== ""
                         Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; textFormat: Text.PlainText
                         text: root.levelsState === "failed" ? root.failureText(root.levelsDetection)
-                            : root.levelsState === "known" && root.levelsDetection.verified !== true
-                                ? (root.detectedLevels.length ? I18n.t("暂用常用档位。可手动填写供应商支持的名称，或重新检测。") : I18n.t("可手动填写供应商支持的名称或重新检测。"))
+                            : root.levelsState === "unknown" ? I18n.t("可选择上方快捷预设，或切换手动设置填写档位。")
                             : ""
                         color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                    }
-                    Text {
-                        visible: root.detectedLevels.length > (root.levelsDetection.verified === true ? 1 : 0)
-                        text: (root.levelsDetection.verified === true ? I18n.t("已观察到 %1 个代表档位，按思考量排序") : I18n.t("常用档位：%1 档")).arg(root.detectedLevels.length)
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                     }
                     Flow {
                         objectName: root.objectName + "_detectedLevels"
@@ -267,20 +359,8 @@ Popup {
                             }
                         }
                     }
-                    Text {
-                        objectName: root.objectName + "_levelEvidence"
-                        text: root.evidenceText(); visible: text !== ""
-                        Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
-                    }
-                    Text {
-                        objectName: root.objectName + "_levelAliases"
-                        text: root.aliasesText(); visible: text !== ""
-                        Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
-                    }
                 }
-                // Manual levels: the #88 editor, unchanged.
+                // Manual levels editor.
                 ColumnLayout {
                     objectName: root.objectName + "_manualLevels"
                     visible: !root.levelsAuto
@@ -359,13 +439,13 @@ Popup {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 6
                         Text { text: I18n.t("思考开关方式"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
-                        HelpButton { help: I18n.t("不同服务开关思考的参数不同。自动检测会看回复里有没有思考内容来判断；手动选择后按所选方式发送，重新检测不会改动。") }
+                        HelpButton { help: I18n.t("不同服务开关思考的参数不同。自动识别会按供应商地址与模型族离线选择参数格式；手动选择后始终按所选方式发送。") }
                         Item { Layout.fillWidth: true }
                     }
                     Picker {
                         id: formatPicker; objectName: root.objectName + "_format"
                         Layout.fillWidth: true
-                        model: [I18n.t("自动检测")].concat(root.formatIds.map(value => root.formatLabel(value)))
+                        model: [I18n.t("自动识别")].concat(root.formatIds.map(value => root.formatLabel(value)))
                         currentIndex: root.formatAuto ? 0 : root.formatIds.indexOf(root.formatValue) + 1
                         Accessible.name: I18n.t("思考开关方式")
                         onActivated: index => root.setFormat(index)
@@ -377,7 +457,7 @@ Popup {
                         Text {
                             objectName: root.objectName + "_formatState"
                             Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: root.formatState === "known" ? (root.formatDetection.verified === true ? I18n.t("已检测：") + root.formatLabel(root.formatDetection.format || root.formatValue) : I18n.t("开关效果未能确认")) : root.stateText(root.formatState)
+                            text: root.formatState === "known" ? I18n.t("已识别：") + root.formatLabel(root.formatDetection.format || root.formatValue) : root.stateText(root.formatState)
                             color: root.formatState === "failed" ? Theme.danger : Theme.ink
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                         }
@@ -386,15 +466,9 @@ Popup {
                         objectName: root.objectName + "_formatNote"
                         visible: text !== ""
                         Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; textFormat: Text.PlainText
-                        text: !root.formatAuto ? I18n.t("按所选方式发送，自动检测结果不会覆盖。")
-                            : root.formatState === "failed" ? root.failureText(root.formatDetection) : root.switchText()
+                        text: !root.formatAuto ? I18n.t("按所选方式发送，自动识别结果不会覆盖。")
+                            : root.formatState === "failed" ? root.failureText(root.formatDetection) : root.formatSourceText()
                         color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                    }
-                    Text {
-                        objectName: root.objectName + "_degradingStyles"
-                        text: root.degradingText(); visible: root.formatAuto && text !== ""
-                        Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                     }
                     Rectangle {
                         objectName: root.objectName + "_alwaysThinks"
@@ -408,6 +482,22 @@ Popup {
                             color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                         }
                     }
+                    // Ephemeral manual diagnostic result (never persisted).
+                    Rectangle {
+                        objectName: root.objectName + "_testResult"
+                        visible: root.testing || root.testSummary !== ""
+                        Layout.fillWidth: true; implicitHeight: testResultText.implicitHeight + 14; radius: 8
+                        color: root.testing ? Theme.sidebar : (root.testOk ? Theme.accentBg : Theme.sidebar)
+                        border.color: root.testing ? Theme.line : (root.testOk ? Theme.accent : Theme.danger)
+                        Text {
+                            id: testResultText
+                            objectName: root.objectName + "_testResultText"
+                            anchors.fill: parent; anchors.margins: 7; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                            text: root.testing ? I18n.t("正在测试当前配置（最多 2 次短请求）…") : root.testSummary
+                            color: root.testing ? Theme.muted : (root.testOk ? Theme.ink : Theme.danger)
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                        }
+                    }
                 }
             }
         }
@@ -415,9 +505,11 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             ActionButton {
-                objectName: root.objectName + "_redetect"; text: I18n.t("重新检测"); glyph: "refresh"; quiet: true
-                enabled: root.saved && (root.levelsAuto || root.formatAuto)
-                onClicked: root.redetect()
+                objectName: root.objectName + "_testConfig"
+                text: root.testing ? I18n.t("取消测试") : I18n.t("测试当前配置")
+                glyph: root.testing ? "x" : "refresh"; quiet: true
+                enabled: root.saved
+                onClicked: root.testCurrentConfig()
             }
             ActionButton { objectName: root.objectName + "_reset"; visible: !root.levelsAuto; text: I18n.t("恢复默认"); quiet: true; onClicked: { names.clear(); Reasoning.defaults.forEach(value => names.append({value:value})); count.value = 3; root.error = "" } }
             Item { Layout.fillWidth: true }

@@ -187,6 +187,24 @@ Item {
             flick.contentY = Math.max(0, Math.min(top, flick.contentHeight - flick.height))
         })
     }
+    function openModelReasoning(providerId, alias) {
+        openMappingProvider(providerId)
+        Qt.callLater(() => {
+            reloadMappings()
+            for (let i = 0; i < mappingRows.count; ++i) {
+                const row = mappingRows.get(i)
+                if (row.provider === providerId && (row.alias === alias || row.upstream === alias)) {
+                    mappingReasoning.edit(i, row.alias || row.upstream, row.reasoningLevelsJson, {
+                        savedAlias: row.alias,
+                        reasoningLevelsAuto: row.reasoningLevelsAuto,
+                        reasoningFormat: row.reasoningFormat,
+                        reasoningFormatAuto: row.reasoningFormatAuto,
+                    }, providerId, row.api)
+                    return
+                }
+            }
+        })
+    }
     function mappingSnapshot() {
         const rows = []
         for (let i = 0; i < mappingRows.count; ++i) {

@@ -50,7 +50,7 @@ def _version_sort_key(model_id: str):
     return [(1, int(p), "") if p.isdigit() else (0, 0, p) for p in parts]
 
 
-def fetch_model_windows(provider, request_headers=None, timeout=15):
+def fetch_model_windows(provider, request_headers=None, timeout=15, *, max_pages=10):
     base = validate_base_url(provider["baseUrl"])
     if provider["api"] == "anthropic":
         url = base + ("/models" if base.endswith("/v1") else "/v1/models")
@@ -63,8 +63,9 @@ def fetch_model_windows(provider, request_headers=None, timeout=15):
     opener = urllib.request.build_opener(proxy_handler(provider.get("proxy")),
                                         urllib.request.HTTPSHandler(context=tls_context(provider.get("proxy"))), NoRedirect(), OmitHeaders(omitted))
     windows = ModelWindows()
+    seen_cursors = set()
     # Anthropic and compatible services may paginate their model catalog.
-    for _ in range(100):
+    for _ in range(max(1, int(max_pages))):
         try:
             with compatible_open(opener, urllib.request.Request(url, headers=headers),
                                  timeout=timeout, records=trace.get()) as response:
@@ -93,22 +94,30 @@ def fetch_model_windows(provider, request_headers=None, timeout=15):
         if not isinstance(payload, dict) or not payload.get("has_more"):
             return windows
         last = payload.get("last_id")
-        if not isinstance(last, str) or not last:
-            raise ValueError("模型列表缺少分页游标 / Model list has no pagination cursor")
+        if not isinstance(last, str) or not last or last in seen_cursors:
+            return windows
+        seen_cursors.add(last)
         from urllib.parse import urlencode
         url = base + ("/models" if base.endswith("/v1") or provider["api"] != "anthropic" else "/v1/models") + "?" + urlencode({"after_id": last})
-    raise ValueError("供应商模型列表页数过多 / Too many provider model pages")
+    return windows
 
 
-def fetch_available_models(provider, *, kind='chat', request_headers=None, timeout=8, preset_order=None):
-    windows = fetch_model_windows(provider, request_headers=request_headers, timeout=timeout)
+def fetch_available_models(provider, *, kind='chat', request_headers=None, timeout=8, preset_order=None, max_pages=None):
+    if max_pages is None:
+        windows = fetch_model_windows(provider, request_headers=request_headers, timeout=timeout)
+    else:
+        windows = fetch_model_windows(provider, request_headers=request_headers, timeout=timeout, max_pages=max_pages)
     deduped = {}
+    reasoning_meta = {}
+    raw_reasoning = getattr(windows, "reasoning", {}) or {}
     for raw_id, window in windows.items():
         model_id = _strip_models_prefix(raw_id)
         if not model_id:
             continue
         if model_id not in deduped or (deduped[model_id] is None and window is not None):
             deduped[model_id] = window
+        if raw_id in raw_reasoning and model_id not in reasoning_meta:
+            reasoning_meta[model_id] = list(raw_reasoning[raw_id])
 
     filtered = []
     for model_id in deduped:
@@ -130,7 +139,7 @@ def fetch_available_models(provider, *, kind='chat', request_headers=None, timeo
         model_kind = classify_model_kind(model_id)
         if model_kind == 'chat':
             window = deduped[model_id]
-            results.append({
+            entry = {
                 "upstream": model_id,
                 "contextWindow": window if window is not None else context_suggestion(model_id)["tokens"],
                 "contextWindowAuto": not bool(window),
@@ -140,7 +149,16 @@ def fetch_available_models(provider, *, kind='chat', request_headers=None, timeo
                 "audioInputAuto": True,
                 "videoInput": video_input_suggestion(model_id)["videoInput"],
                 "videoInputAuto": True,
-            })
+            }
+            if model_id in reasoning_meta:
+                entry["reasoningLevels"] = reasoning_meta[model_id]
+                entry["reasoningLevelsAuto"] = True
+                entry["reasoningDetection"] = {
+                    "state": "known",
+                    "source": "metadata",
+                    "levels": list(reasoning_meta[model_id]),
+                }
+            results.append(entry)
         else:
             results.append({"id": model_id, "upstream": model_id})
     return results

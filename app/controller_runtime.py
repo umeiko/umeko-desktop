@@ -573,6 +573,13 @@ class PiControllerMixin:
         if self._pool.retiring:
             self._pi_warmup.start()
             return
+        if record.external_pi:
+            custom_path = self.store.data.get("desktop", {}).get("externalPiPath", "")
+            status = getattr(self, "_external_pi_status", None) or {}
+            if not status.get("installed") or status.get("customPath", "") != custom_path:
+                if not status.get("checking") and hasattr(self, "refreshExternalPi"):
+                    self.refreshExternalPi()
+                return
         payload = self._pi_command_payload(record, 'warm')
         record.prewarming, record.speculative = True, True
         try:
@@ -620,6 +627,11 @@ class PiControllerMixin:
             custom_path = desktop.get("externalPiPath", "")
             status = getattr(self, "_external_pi_status", None) or {}
             if not status.get("installed") or status.get("customPath", "") != custom_path:
+                if payload.get("type") == "warm":
+                    if not status.get("checking") and hasattr(self, "refreshExternalPi"):
+                        self.refreshExternalPi()
+                    record.prewarming, record.speculative = False, False
+                    return
                 from .external_pi import detect_external_pi
                 status = detect_external_pi(custom_path)
                 self._external_pi_status = {**status, "checking": False}
@@ -825,8 +837,6 @@ class PiControllerMixin:
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
         record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
-        if getattr(self, '_reasoning_discovery', None):
-            self._reasoning_discovery.update_activity()
         record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
         payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
         if plugin_policy:

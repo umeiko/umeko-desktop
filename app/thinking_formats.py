@@ -26,6 +26,8 @@ SOFTWARE.
 """
 from __future__ import annotations
 
+import re
+
 FORMAT_OPTIONS = [
     {"value": "openai", "label": "OpenAI (off: omit effort)"},
     {"value": "openai-none", "label": "OpenAI (off: none)"},
@@ -36,11 +38,36 @@ FORMAT_OPTIONS = [
     {"value": "reasoning-switch", "label": "enable_reasoning only"},
     {"value": "deepseek-switch", "label": "thinking.type only"},
     {"value": "template-thinking", "label": "chat_template_kwargs.thinking only"},
+    {"value": "openrouter", "label": "OpenRouter (reasoning.effort)"},
+    {"value": "gemini", "label": "Gemini (thinking_config)"},
     {"value": "anthropic-adaptive", "label": "Anthropic adaptive/disabled"},
+    {"value": "anthropic-budget", "label": "Anthropic budget_tokens"},
 ]
+ANTHROPIC_ONLY_FORMATS = ("anthropic-adaptive", "anthropic-budget")
 OPENAI_FORMATS = tuple(option["value"] for option in FORMAT_OPTIONS
-                       if option["value"] != "anthropic-adaptive")
-_FORMATS = {*OPENAI_FORMATS, "anthropic-adaptive", "anthropic", "responses"}
+                       if option["value"] not in ANTHROPIC_ONLY_FORMATS)
+_FORMATS = {*OPENAI_FORMATS, *ANTHROPIC_ONLY_FORMATS, "anthropic", "responses"}
+
+ANTHROPIC_BUDGETS = {
+    "minimal": 1024,
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+    "xhigh": 24576,
+    "max": 32768,
+    "ultra": 32768,
+}
+
+GEMINI_25_BUDGETS = {
+    "none": 0,
+    "minimal": 1024,
+    "low": 1024,
+    "medium": 8192,
+    "high": 24576,
+    "xhigh": 24576,
+    "max": 24576,
+    "ultra": 24576,
+}
 
 
 def valid_format(value: object) -> bool:
@@ -50,7 +77,30 @@ def valid_format(value: object) -> bool:
 validformat = valid_format
 
 
-def format_parameters(format: str, effort: str) -> dict:
+def anthropic_budget_tokens(effort: str) -> int:
+    return ANTHROPIC_BUDGETS.get(effort, 8192)
+
+
+def gemini_thinking_config(model: str, effort: str) -> dict:
+    """Build Google OpenAI-compat extra_body.google.thinking_config."""
+    bare = str(model or "").strip().rsplit("/", 1)[-1].lower()
+    if effort == "off":
+        return {"thinking_budget": 0}
+    if bare.startswith("gemini-2.5-"):
+        if effort == "none":
+            return {"thinking_budget": 0}
+        budget = GEMINI_25_BUDGETS.get(effort, 8192)
+        return {"thinking_budget": budget, "include_thoughts": True}
+    if effort == "none":
+        return {"thinking_budget": 0}
+    if not bare or re.match(r"^gemini-(?:[34](?:[.-]|$)|helium(?:[.-]|$))", bare):
+        level = "high" if effort == "ultra" else effort
+        return {"thinking_level": level, "include_thoughts": True}
+    budget = GEMINI_25_BUDGETS.get(effort, 8192)
+    return {"thinking_budget": budget, "include_thoughts": True}
+
+
+def format_parameters(format: str, effort: str, *, model: str = "") -> dict:
     """Map the exact effort string; off is a separate action, not a rank."""
     if not valid_format(format):
         raise ValueError("Unknown thinking format")
@@ -67,6 +117,14 @@ def format_parameters(format: str, effort: str) -> dict:
         return {"reasoning_effort": effort if on else "none"}
     if format in ("openai", "anthropic", "responses"):
         return {"reasoning_effort": effort} if on else {}
+    if format == "openrouter":
+        return {"reasoning": {"effort": effort}} if on else {"reasoning": {"enabled": False}}
+    if format == "gemini":
+        return {"extra_body": {"google": {"thinking_config": gemini_thinking_config(model, effort)}}}
+    if format == "anthropic-budget":
+        if not on or effort == "none":
+            return {"thinking": {"type": "disabled"}}
+        return {"thinking": {"type": "enabled", "budget_tokens": anthropic_budget_tokens(effort)}}
     if format == "chat-template":
         values = {"enable_thinking": on}
         if on:

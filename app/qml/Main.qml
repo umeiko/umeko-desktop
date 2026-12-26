@@ -414,6 +414,10 @@ ApplicationWindow {
     }
     function openVoiceInputSettings() { settings(13); runSettingsAction(page => page.openTranscriptionSettings()) }
     function openSpeechSettings() { settings(13); runSettingsAction(page => page.openSpeechSettings()) }
+    function openModelReasoningSettings(providerId, alias) {
+        settings(1)
+        runSettingsAction(page => page.openModelReasoning(providerId, alias))
+    }
     function openDatabaseChat() {
         // groupPageOpen is derived from page.
         window.page = "chat"
@@ -2595,6 +2599,7 @@ ApplicationWindow {
         WebPane {
             id: webPane
             onSideConfigureProvider: window.settings(0)
+            onSideConfigureReasoning: (providerId, alias) => window.openModelReasoningSettings(providerId, alias)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
@@ -2765,6 +2770,7 @@ ApplicationWindow {
         parent: composer.modelAnchor
         heightLimit: window.height - 128
         onConfigure: { window.settings(0) }
+        onConfigureReasoning: (providerId, alias) => window.openModelReasoningSettings(providerId, alias)
         onDismissed: Qt.callLater(function() { if (window.page === "chat" && !modelPopup.desiredOpen && !window.mediaOverlayActive) composer.focusInput() })
     }
     SubagentMatrix { id: subagentMatrix; parent: Overlay.overlay }
