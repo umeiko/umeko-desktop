@@ -183,6 +183,7 @@ def main():
         assert '请检查地址、密钥和模型名称' not in rendered
         button = wait(lambda: find('requestDetails_0'), 'Failed chat has no request-details entry')
         assert button.isVisible()
+        assert find('attemptRepair_0').isVisible()
         backend.setLanguage('en')
         rendered = wait(lambda: 'Provider returned HTTP 400' in chat_text() and chat_text(),
                         'Visible chat did not translate the provider HTTP prefix')

@@ -997,10 +997,7 @@ ApplicationWindow {
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                readonly property real availableTitleSpace: Math.max(0, rightEdge - headerTitleRow.x - prefixWidth)
-                readonly property bool showHeaderRenameButton: window.canRenameActiveSession && availableTitleSpace >= 76
-                readonly property real renameReserve: showHeaderRenameButton ? headerRenameButton.width + headerTitleRow.spacing : 0
-                readonly property real maxTitleWidth: Math.max(0, Math.min(320, availableTitleSpace - renameReserve))
+                readonly property real maxTitleWidth: Math.max(0, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
                 width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(Math.min(40, maxTitleWidth), Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
                 MouseArea {
@@ -1017,21 +1014,6 @@ ApplicationWindow {
                     active: headerTitleMouse.containsMouse && window.canRenameActiveSession
                     text: I18n.t("双击重命名会话（F2）")
                 }
-            }
-            ActionButton {
-                id: headerRenameButton
-                objectName: "headerRenameSessionButton"
-                visible: workspacePageTitleText.showHeaderRenameButton
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.control(26); height: Theme.control(26)
-                implicitWidth: width; implicitHeight: height
-                quiet: true
-                glyph: "edit"
-                hint: I18n.t("重命名会话（F2）")
-                Accessible.name: I18n.t("重命名会话")
-                opacity: (headerTitleMouse.containsMouse || hovered || activeFocus) ? 1.0 : 0.45
-                Behavior on opacity { NumberAnimation { duration: 120 } }
-                onClicked: window.openActiveSessionRename()
             }
         }
 

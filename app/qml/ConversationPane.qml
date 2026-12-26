@@ -31,6 +31,62 @@ Item {
         && viewKey === backend.conversationToken ? backend.quoteMem.injectionKeys : null
     readonly property string memorySession: memoryKeys ? backend.activeSession : ""
     property string expandedMemory: ""
+    Component {
+        id: repairDialog
+        Popup {
+            id: confirmRepair
+            objectName: "repairDialog"
+            required property string sourceView
+            required property int sourceRow
+            required property string failureKey
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            focus: true
+            padding: 22
+            width: Math.min(440, parent.width - 32)
+            onClosed: destroy()
+            background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+            contentItem: Column {
+                spacing: 14
+                Row {
+                    spacing: 10
+                    Rectangle {
+                        width: Theme.control(32); height: width; radius: 9; color: Theme.accentBg
+                        Glyph { anchors.centerIn: parent; name: "tool-auto-repair"; color: Theme.accent }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: I18n.t("让 Umeko 尝试解决这个问题？")
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(15, visible)
+                        font.weight: Font.DemiBold; color: Theme.ink
+                    }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.25
+                    text: I18n.t("将在同一目录新建普通会话，把报错信息和原会话节点 ID 发给 Umeko，由它排查并尝试修复。")
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); color: Theme.muted
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    ActionButton {
+                        objectName: "cancelRepair"
+                        quiet: true; text: I18n.t("取消")
+                        onClicked: confirmRepair.close()
+                    }
+                    ActionButton {
+                        objectName: "startRepair"
+                        primary: true; text: I18n.t("尝试自动修复")
+                        onClicked: {
+                            confirmRepair.close()
+                            backend.attemptRepair(confirmRepair.sourceView, confirmRepair.sourceRow, confirmRepair.failureKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
     onMemoryKeysChanged: if (expandedMemory && !memoryKeys?.[expandedMemory]) expandedMemory = ""
     property var turnStatus: ({})
     property var turnStatusOverride: null
@@ -1341,21 +1397,40 @@ Item {
                         }
                     }
                     Loader {
+                        id: errorActions
                         readonly property bool showDetails: (modelData.diagnosticId || "").length > 0
+                        readonly property string repairKey: modelData.error && !modelData._loading
+                            && pane.current && pane.controller === backend && !pane.messagePrefix && !pane.officeMode
+                            && pane.viewKey === backend.conversationToken && !backend.historyOnly
+                            ? backend.repairFailureKey(pane.viewKey, messageRow.index) : ""
                         readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
-                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue)
+                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue || repairKey.length > 0)
                         visible: active
                         x: 33
-                        sourceComponent: Row {
+                        width: Math.max(1, parent.width - x - 8)
+                        sourceComponent: Flow {
                             spacing: 8
                             ActionButton {
                                 objectName: (pane.messagePrefix ? pane.messagePrefix + "RequestDetails_" : "requestDetails_") + messageRow.index
                                 visible: (modelData.diagnosticId || "").length > 0
                                 selectionController: chatSelection
                                 text: I18n.t("查看请求与返回")
-                                glyph: "code"
+                                glyph: "tool-request-details"
                                 quiet: true
                                 onClicked: backend.showRequestDetails(modelData.diagnosticId)
+                            }
+                            ActionButton {
+                                objectName: "attemptRepair_" + messageRow.index
+                                visible: errorActions.repairKey.length > 0
+                                enabled: !pane.busy && !backend.asyncCompacting
+                                selectionController: chatSelection
+                                text: I18n.t("尝试自动修复")
+                                glyph: "tool-auto-repair"
+                                quiet: true
+                                onClicked: repairDialog.createObject(pane, {
+                                    sourceView: pane.viewKey, sourceRow: messageRow.index,
+                                    failureKey: errorActions.repairKey
+                                }).open()
                             }
                             ActionButton {
                                 objectName: "stagedContinue_" + messageRow.index

@@ -279,6 +279,14 @@ def present(entries, cwd, active_compactions=()):
         e["targetId"] for e in valid_entries
         if e.get("type") == "context_edit" and e.get("replacement") is None and isinstance(e.get("targetId"), str)
     }
+    # Pi can omit a failed attempt and then find nothing to compact. Mirror
+    # bridge.state() for that terminal edit only, never for a recovered turn.
+    if len(valid_entries) >= 2 and valid_entries[-1].get('type') == 'context_edit':
+        previous, edit = valid_entries[-2:]
+        message = previous.get('message')
+        if (edit.get('targetId') == previous['id'] and isinstance(message, dict)
+                and message.get('role') == 'assistant' and message.get('stopReason') == 'error'):
+            omissions.discard(previous['id'])
     results = {
         msg.get("toolCallId"): msg
         for e in valid_entries

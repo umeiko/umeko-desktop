@@ -68,7 +68,7 @@ Column {
         objectName: "widgetRequestDetails_" + root.messageIndex
         x: 33
         visible: !root.user && !!root.message.error && (root.message.diagnosticId || "").length > 0
-        text: I18n.t("查看请求与返回"); glyph: "code"; quiet: true
+        text: I18n.t("查看请求与返回"); glyph: "tool-request-details"; quiet: true
         onClicked: backend.showRequestDetails(root.message.diagnosticId)
     }
     ActionButton {

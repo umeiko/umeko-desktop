@@ -1321,7 +1321,8 @@ class TranscriptRepository:
                 new = list(db.execute('''WITH RECURSIVE path(id) AS (
                     SELECT ? UNION SELECT e.parent FROM entries e JOIN path p ON e.id=p.id WHERE e.id!=? AND e.parent IS NOT NULL)
                     SELECT e.id,e.omitted FROM entries e JOIN path p ON p.id=e.id WHERE e.id!=? ORDER BY e.num''', (leaf, old_leaf, old_leaf)))
-                if any(row['omitted'] for row in new):
+                if any(row['omitted'] for row in new) or db.execute(
+                        "SELECT 1 FROM entries WHERE id=? AND omitted!=''", (old_leaf,)).fetchone():
                     append = False
             if append:
                 db.executemany('INSERT OR IGNORE INTO branch(id) VALUES(?)', ((row['id'],) for row in new))
@@ -1359,12 +1360,20 @@ class TranscriptRepository:
                     SELECT ? UNION SELECT e.parent FROM entries e JOIN path p ON e.id=p.id WHERE e.parent IS NOT NULL)
                     INSERT INTO branch SELECT e.id FROM entries e JOIN path p ON e.id=p.id''', (leaf,))
                 db.execute('DELETE FROM native')
+                # Only inspect the failed parent of a terminal context edit.
+                # Re-evaluate on the next append, when a retry may have won.
+                restored = ''
+                omitted = db.execute("""SELECT 1 FROM entries edit
+                    JOIN entries e ON e.id=edit.parent AND e.id=edit.omitted
+                    WHERE edit.id=? AND e.role='assistant' AND e.stop='error'""", (leaf,)).fetchone()
+                if omitted:
+                    restored = leaf
                 cursor = db.execute('''SELECT e.id FROM entries e JOIN branch b ON e.id=b.id WHERE e.eligible=1
                     AND NOT(e.tool LIKE 'umeko-compaction:%' AND EXISTS(
                         SELECT 1 FROM entries prior JOIN branch pb ON pb.id=prior.id WHERE prior.tool=e.tool AND prior.num<e.num))
                     AND NOT(e.stop='error' AND e.id IN (
                         SELECT edit.omitted FROM entries edit JOIN branch eb ON edit.id=eb.id
-                        WHERE edit.omitted!='')) ORDER BY e.num''')
+                        WHERE edit.omitted!='' AND edit.id!=?)) ORDER BY e.num''', (restored,))
                 db.executemany('INSERT INTO native(pos,id) VALUES(?,?)', enumerate(row[0] for row in cursor))
                 rebuild = 0
             stable_rows = db.execute('SELECT COUNT(*) FROM display WHERE last_native<?', (rebuild,)).fetchone()[0] if append else 0

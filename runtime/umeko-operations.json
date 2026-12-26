@@ -91,6 +91,7 @@
     "sessions.open": {"target":"backend","method":"openSession","exists":"session","args":[["id","string"]]},
     "sessions.new": {"target":"backend","method":"newSession","args":[]},
     "sessions.send": {"target":"session","editions":["python"],"async":true,"description":"向其他普通桌面会话发送问题，返回 requestId。","args":[["id","string"],["text","string"]]},
+    "sessions.recover": {"target":"session","editions":["python"],"async":true,"description":"分段恢复另一空闲会话的上下文并验证，保留历史，不重放任务。contextWindow 可下调目标会话预算。saveAutomaticLimit 仅在原始报错明确印证且验证成功后更新偏高的自动上限。返回 requestId。","args":[["id","string"],["contextWindow","integer",0],["saveAutomaticLimit","boolean",false]]},
     "sessions.status": {"target":"session","editions":["python"],"read":true,"description":"按 id 查看会话状态，或按 requestId 查看自己发起的请求。","args":[["id","string",""],["requestId","string",""]]},
     "sessions.result": {"target":"session","editions":["python"],"read":true,"description":"获取自己发起的请求的最终答复，可等待 0–60 秒。","args":[["requestId","string"],["waitSeconds","integer",0]]},
     "sessions.rename": {"target":"backend","method":"renameSession","exists":"session","async":true,"args":[["id","string"],["title","string"]]},

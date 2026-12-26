@@ -514,7 +514,7 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     const projection=manager.buildSessionProjection().messages;
     lastOutput=messagesTokens(projection);
     lastUsage=undefined;
-    if (!last || settings().restoreWorkingState===false || emergency) {refresh();return;}
+    if (!last || last.details?.recovery || settings().restoreWorkingState===false || emergency) {refresh();return;}
     const limit=session.model?.contextWindow ?? 128000;
     const reserve=session.settingsManager.getCompactionSettings(session.model).reserveTokens;
     const budget=Math.min(50000,onset(limit,settings(),reserve)-lastOutput);

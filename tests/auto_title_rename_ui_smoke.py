@@ -81,8 +81,8 @@ try:
     comp_toggle = find('desktopComposerSuggestions')
     assert auto_toggle.property('checked') is True
     assert comp_toggle.property('checked') is True
-    # Header rename affordance must be hidden on Settings page.
-    assert not find('headerRenameSessionButton').isVisible()
+    # Header rename must be disabled on Settings page.
+    assert find('headerTitleRenameArea').property('enabled') is False
 
     # Turn off composerSuggestions -> autoTitleEnabled must stay True!
     click('desktopComposerSuggestions')
@@ -104,13 +104,13 @@ try:
     backend.setLanguage('zh')
     QTest.qWait(100)
 
-    # 2. Switch back to chat; on empty draft header rename must stay hidden.
+    # 2. Switch back to chat; on empty draft header rename must stay disabled.
     window.setProperty('page', 'chat')
     QTest.qWait(100)
     assert backend.activeSession == ''
-    assert not find('headerRenameSessionButton').isVisible()
+    assert find('headerTitleRenameArea').property('enabled') is False
 
-    # 3. Create an active RUNNING session and test double-click header rename, button + Esc cancel, F2, and sidebar right-click!
+    # 3. Create an active RUNNING session and test double-click header rename, Esc cancel, F2, and sidebar right-click!
     workspace = base / 'workspace'
     workspace.mkdir()
     backend._ensure_project(workspace)
@@ -125,7 +125,7 @@ try:
     backend._index_record(record)
     backend._activate(record)
     wait(lambda: find('sidebarRow_running-session-ui') is not None, 'sidebar row did not appear')
-    assert find('headerRenameSessionButton').isVisible()
+    assert find('headerRenameSessionButton') is None
     assert find('workspacePageTitle').property('text') == 'Initial raw 28-char prefix'
 
     writes = []
@@ -148,9 +148,9 @@ try:
         assert Store(backend.store.directory).data['sessionMeta']['running-session-ui']['titleManual'] is True
         assert writes[-1]['type'] == 'rename' and writes[-1]['title'] == 'Header Double Click Title'
 
-        # 3b. Click header rename button and cancel with Esc -> title unchanged!
-        click('headerRenameSessionButton')
-        wait(lambda: popup.property('visible') is True, 'header rename button did not open renamePopup')
+        # 3b. Reopen from the title and cancel with Esc.
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, title_center)
+        wait(lambda: popup.property('visible') is True, 'header double-click did not reopen renamePopup')
         rename_input.setProperty('text', 'Should Be Cancelled')
         QTest.keyClick(window, Qt.Key_Escape)
         wait(lambda: popup.property('visible') is False, 'Esc did not close renamePopup')
@@ -235,7 +235,7 @@ try:
     assert 'F2' in shortcut_texts and '重命名会话' in shortcut_texts, shortcut_texts
 
     assert not warnings, 'Unexpected QML warnings:\n' + '\n'.join(warnings)
-    print('AUTO_TITLE_RENAME_UI_OK: independent autoTitleEnabled toggle, header double-click/button/F2/PlainText/modal-guards/narrow-layout and sidebar rename while running, zero warnings')
+    print('AUTO_TITLE_RENAME_UI_OK: independent autoTitleEnabled toggle, header double-click/Esc/F2/PlainText/modal-guards/narrow-layout and sidebar rename while running, zero warnings')
 finally:
     if 'record' in locals():
         record.process = None

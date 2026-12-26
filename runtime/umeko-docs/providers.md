@@ -1,5 +1,7 @@
 # 供应商、模型和网络
 
+遇到连接失败、超时或上下文超限，请见[报错排查与会话恢复](sessions.md)（`help` 的 `troubleshooting` 主题）。
+
 Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers.*` 操作或设置界面添加（Pi 的 `/login`、`models.json` 和 provider 注册用不到）。
 
 先用 `providers.list` 查询实际供应商和常见供应商预设。普通 OpenAI/Anthropic 兼容接口使用 `providers.save`：

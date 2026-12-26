@@ -34,6 +34,21 @@ class SessionRequestsTests(unittest.TestCase):
     def send(self, text='hello'):
         return self.call('send', id='b', text=text)['requestId']
 
+    def test_busy_or_read_only_target_is_not_recovered(self):
+        self.b.busy = True
+        with self.assertRaises(ValueError):
+            self.call('recover', id='b')
+        self.b.busy = False
+        self.b.agent_task_read_only = True
+        with self.assertRaises(ValueError):
+            self.call('recover', id='b')
+        self.host._command_pi.assert_not_called()
+
+    def test_automatic_limit_update_requires_explicit_budget(self):
+        with self.assertRaises(ValueError):
+            self.call('recover', id='b', saveAutomaticLimit=True)
+        self.host._command_pi.assert_not_called()
+
     def emit(self, kind, **kwargs):
         self.host._pool.event.emit(self.b, dict(type=kind, **kwargs))
 
@@ -131,3 +146,40 @@ class SessionRequestsTests(unittest.TestCase):
         self.emit('message', role='assistant', text='done', stopReason='stop')
         self.emit('done')
         self.assertEqual(self.call('result', requestId=request)['result'], 'done')
+
+    def test_other_ordinary_chat_can_recover_a_cold_node_without_diagnostic_grant(self):
+        self.host._pool.records.pop(self.b.key)
+        self.host._saved_pi_record = Mock(return_value=self.b)
+        token = self.call('recover', id='b', contextWindow=16384)['requestId']
+        self.host._saved_pi_record.assert_called_once_with(self.sessions['b'], read_transcript=False)
+        self.host._command_pi.assert_called_once_with('compact', self.b, recovery={
+            'id': 'b', 'window': 16384})
+        self.emit('compaction_event', state='success', window=16384, verified=True)
+        self.emit('done', action='compact')
+        self.assertIn('通过原模型验证', self.call('result', requestId=token)['result'])
+        self.assertFalse(self.api.pending_limits)
+
+    def test_unverified_receipt_cannot_report_recovery(self):
+        token = self.call('recover', id='b')['requestId']
+        self.emit('compaction_event', state='success')
+        self.emit('done', action='compact')
+        self.assertEqual('failed', self.call('result', requestId=token)['status'])
+
+    def test_recovery_limits_apply_after_idle_without_overwriting_manual_edits(self):
+        for manual in [False, True]:
+            model = dict(alias=self.b.model, contextWindowAuto=True, contextWindow=128000)
+            self.host.store.data['providers'] = [dict(id=self.b.provider, models=[model])]
+            self.host.store.save = Mock()
+            self.host.changed = Mock()
+            self.host._models_busy = Mock(return_value=True)
+            self.call('recover', id='b', contextWindow=16384, saveAutomaticLimit=True)
+            self.emit('compaction_event', state='success', window=16384, verified=True, confirmedLimit=True)
+            self.emit('done', action='compact')
+            self.api.drain()
+            self.assertEqual(model['contextWindow'], 128000)
+            if manual:
+                model.update(contextWindowAuto=False, contextWindow=64000)
+            self.host._models_busy.return_value = False
+            self.api.drain()
+            self.assertEqual(model['contextWindow'], 64000 if manual else 16384)
+            self.assertEqual(self.host.store.save.call_count, 0 if manual else 1)

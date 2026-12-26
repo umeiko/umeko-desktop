@@ -335,6 +335,20 @@ class TranscriptIndexTests(unittest.TestCase):
         snapshot = self.repo.open(self.file)
         self.assertEqual(self.rows(snapshot), ChatModel.project(preview(self.file)[0]))
 
+    def test_unresolved_context_edit_visible_only_until_recovery(self):
+        entries = [self.message('u', None, 'user', 'first'),
+                   self.message('a', 'u', 'assistant', '', stopReason='error', errorMessage='context_length_exceeded'),
+                   {'type': 'context_edit', 'id': 'edit', 'parentId': 'a', 'targetId': 'a', 'replacement': None}]
+        self.write(entries)
+        rows = self.rows(self.repo.open(self.file))
+        self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
+        self.assertTrue(rows[-1]['error'])
+        with self.file.open('a', encoding='utf-8') as output:
+            output.write(json.dumps(self.message('ok', 'edit', 'assistant', 'recovered')) + '\n')
+        rows = self.rows(self.repo.open(self.file))
+        self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
+        self.assertEqual([m['text'] for m in rows], ['first', 'recovered'])
+
     def test_large_single_reply_is_bounded_and_copy_recovers_original_markdown(self):
         text = '```rust\n' + 'println!("a long code line");\n' * 4000 + '```\n\n| key | value |\n| --- | --- |\n' + '| item | data |\n' * 3000
         self.write([self.message('u',None,'user','code'),self.message('a','u','assistant',text)])

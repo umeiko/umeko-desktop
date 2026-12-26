@@ -32,7 +32,7 @@ runtime_files = (
     'update-cleanup.mjs',
     'widget-market.mjs',
     'async-compaction.mjs',
-    'compaction-policy.mjs',
+    'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
     'desktop-output.mjs',
     'input-queue.mjs',

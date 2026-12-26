@@ -18,6 +18,7 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 - [动画形象、角色资源和第三方形象包](characters.md)
 - [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)
+- [报错排查、SSL 断连与上下文恢复 sessions.recover](sessions.md)（`help` 的 `troubleshooting` 主题）
 - [项目、跨会话提问、执行状态、最终回复、归档与分支](sessions.md)（`help` 的 `sessions` 主题）
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
 - [在远程环境运行命令与传输文件](remote-environments.md)

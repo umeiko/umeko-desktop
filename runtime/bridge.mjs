@@ -53,6 +53,7 @@ import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
+import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
 import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
@@ -107,6 +108,8 @@ const { resolvePath: resolvePiPath } = await import(new URL("./utils/paths.js", 
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
 const compactionModule = await import(new URL("./core/compaction/index.js", entry));
 const compactionApi = compactionModule;
+const messagesApi = await import(new URL("./core/messages.js", entry));
+const recoveryHandlers = new WeakMap();
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -848,6 +851,23 @@ async function bindSession(session) {
     return configured;
   };
   session.agent.onPayload = configurePayload;
+  recoveryHandlers.set(session, async (request, signal) => {
+    startCompaction("manual");
+    try {
+      const data = await recoverContext({session,request,signal,messagesApi,
+        route:config.models.find(m=>m.id===session.model.id),archive:archiveToolsActive(session),
+        before:activeCompaction.before ?? 0,configurePayload});
+      await policy.committed();
+      publishCompaction({...activeCompaction,...data,state:"success"});
+      publishContext();
+    } catch (error) {
+      const message = signal.aborted ? "已停止恢复" : error.recoveryError ? error.message : "会话恢复失败，请检查模型连接和会话状态。";
+      publishCompaction({...activeCompaction,state:"failure",error:message,recoveryError:error.recoveryError});
+      throw Error(message);
+    } finally {
+      activeCompaction = undefined;
+    }
+  });
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
     archiveAvailable: () => archiveToolsActive(session),
@@ -1070,6 +1090,7 @@ async function bindSession(session) {
       reload: () => reloadSession(session),
     },
   });
+  applyRecoveryBudget(session,config.models.find(m=>m.id===session.model?.id));
   exposeNativeTools(session);
   publishContext();
 }
@@ -1796,6 +1817,13 @@ async function state() {
   const session = runtime.session, manager = session.sessionManager;
   const branch = manager.getBranch();
   const omittedRetries = retryOmissions(branch);
+  // Pi omits an overflowing turn before attempting recovery. If it cannot
+  // even start compaction, the edit itself is the leaf. Keep the error
+  // visible in the desktop, without putting it back in the model context.
+  const leaf = branch.at(-1), prior = branch.at(-2);
+  if (leaf?.type === "context_edit" && leaf.targetId === prior?.id &&
+      omittedRetries.has(leaf.targetId) && prior.message?.role === "assistant" && prior.message.stopReason === "error")
+    omittedRetries.delete(leaf.targetId);
   const results = new Map(branch.filter(e => e.type === "message" && e.message.role === "toolResult").map(e => [e.message.toolCallId, e.message]));
   const deliveries = branch.filter(e => e.type === "custom" && e.customType === "umeko-chatbox" && e.data?.version === 1 && typeof e.data.toolCallId === "string" && Array.isArray(e.data.items)).map(e => e.data);
   const compactions = new Map();
@@ -1939,6 +1967,7 @@ async function selectModel(alias) {
   if (!model) throw new Error("模型未配置");
   activeAsyncCompaction?.cancel("cancelled");
   await runtime.session.setModel(model);
+  applyRecoveryBudget(runtime.session,config.models.find(m=>m.id===alias));
   selectedModel = model;
   runtime.session.settingsManager?.applyOverrides?.({ retry: { ...NETWORK_RETRY, maxRetries, provider: { maxRetries: 0 } } });
   exposeNativeTools(runtime.session);
@@ -2136,6 +2165,7 @@ function stopRun() {
   if (currentRun) currentRun.cancelled = true;
   remoteWaitStop.abort();
   currentRun?.ocr?.abort();
+  currentRun?.recovery?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
@@ -2550,7 +2580,13 @@ async function execute(input) {
     }
     else if (input.type === "fork") await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
     else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
-    else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
+    else if (input.type === "compact") {
+      activeAsyncCompaction?.cancel("cancelled");
+      if (input.recovery) {
+        run.recovery = new AbortController();
+        await recoveryHandlers.get(runtime.session)(input.recovery,run.recovery.signal);
+      } else await runtime.session.compact(input.customInstructions);
+    }
     else if (input.type === "reload") await reloadSession(runtime.session);
     else if (input.type === "rename") {
       const nextTitle = cleanSessionRenameTitle(input.title);

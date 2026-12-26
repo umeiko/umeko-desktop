@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const release = join(root,"runtime/releases/coding-1.5.2");
 const profile = process.env.UMEKO_COMPACTION_TEST_ROOT || "C:/UmekoTests/pr3-direction-20261029";
 
-async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false}={}) {
+async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, limits=null}={}) {
   mkdirSync(profile,{recursive:true});
   const temp = mkdtempSync(join(profile,"bridge-"));
   const agentDir = join(temp,"agent");
@@ -39,6 +39,15 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
     let raw=""; for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw); calls.push(body);
     const summary = !body.tools?.length;
+    if (limits) {
+      const used = Math.ceil(Buffer.byteLength(JSON.stringify(body.messages))/4);
+      if (used>limits.cap || (limits.rejectProbe && !summary)) {
+        res.writeHead(400,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({error:{code:"context_length_exceeded",type:"invalid_request_error",
+          message:"This model's maximum context length is "+limits.cap+" tokens. You requested "+used+" tokens."}}));
+        return;
+      }
+    }
     if(summary&&summaryError){res.writeHead(400,{"Content-Type":"application/json"});res.end(JSON.stringify({error:{message:"fixture compaction failure",type:"invalid_request_error"}}));return;}
     const content = summary ? "NATIVE_SUMMARY_FIXTURE" : "fixture answer";
     const input = summary ? 100 : body.model === "small" ? 50000 : 1800;
@@ -234,4 +243,52 @@ test("a wide session starts a real checkpoint at settlement with async disabled"
   assert.ok(answer>=0 && start>answer,JSON.stringify(events.map(e=>[e.type,e.state,e.role])));
   assert.equal(events[start].threshold,47000);
   assert.equal(events[start].contextWindow,1048576);
+});
+
+for (const single of [true,false]) test("emergency recovery verifies and resumes "+(single?"one huge input":"history after a gateway limit decrease"),async t=>{
+  const limits={cap:128000};
+  const f=await fixture(t,{limits});
+  await f.command(f.init);
+  if (!single) for (let i=0;i<8;i++) await f.command({type:"prompt",text:"history"+i+"a".repeat(21700)});
+  limits.cap=single?32768:16384;
+  const failed=await f.command({type:"prompt",text:"original-intent-"+ "z".repeat(single?152000:1600)},{errors:true});
+  const {id,file}=failed.find(e=>e.type==="state").session;
+  const original=readFileSync(file,"utf8");
+  const n=f.calls.length;
+  const events=await f.command({type:"compact",recovery:{id,window:0}},{errors:true});
+  const receipt=events.filter(e=>e.type==="compaction_event").at(-1);
+  assert.equal(receipt.state,"success",JSON.stringify(receipt));
+  assert.equal(receipt.window,limits.cap);
+  assert.equal(receipt.verified,true);
+  const summaries=f.calls.slice(n,-1);
+  assert.ok(summaries.length>2);
+  assert.ok(summaries.every(c=>!c.tools?.length && c.messages[0].role==="system" && c.messages[0].content.includes("checkpoint")));
+  const probe=f.calls.at(-1);
+  assert.ok(probe.tools?.length && probe.messages[0].role==="system");
+  assert.match(JSON.stringify(probe.messages),/Connectivity check only/);
+  assert.doesNotMatch(JSON.stringify(probe.messages),/original-intent-/);
+  assert.ok(readFileSync(file,"utf8").startsWith(original));
+  await f.restart();
+  await f.command({...f.init,sessionFile:file});
+  const resumed=await f.command({type:"prompt",text:"Can this session continue?"});
+  assert.equal(resumed.find(e=>e.type==="state").session.id,id);
+  assert.ok(f.calls.at(-1).max_tokens<=limits.cap/5,"restored output budget");
+  assert.ok(resumed.some(e=>e.type==="message" && e.text==="fixture answer"));
+  assert.match(JSON.stringify(f.calls.at(-1).messages),/NATIVE_SUMMARY_FIXTURE/);
+  assert.doesNotMatch(JSON.stringify(f.calls.at(-1).messages),/original-intent-/);
+});
+
+test("emergency recovery leaves original projection intact if verification fails", async t=>{
+  const limits={cap:32768};
+  const f=await fixture(t,{limits});
+  await f.command(f.init);
+  const saved=await f.command({type:"prompt",text:"remember-original-history"});
+  const {id,file}=saved.find(e=>e.type==="state").session;
+  limits.rejectProbe=true;
+  const events=await f.command({type:"compact",recovery:{id,window:16384}},{errors:true});
+  assert.equal(lifecycle(events,"manual","failure")[1].recoveryError,"verify");
+  assert.ok(!readFileSync(file,"utf8").split("\n").filter(Boolean).some(line=>JSON.parse(line).type==="compaction"));
+  limits.rejectProbe=false;
+  await f.command({type:"prompt",text:"still here?"});
+  assert.match(JSON.stringify(f.calls.at(-1).messages),/remember-original-history/);
 });

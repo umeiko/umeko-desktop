@@ -4599,6 +4599,61 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         return self._command_pi("staged-continue", record=record)
 
+    def _repair_source(self, view_key, row):
+        from .context_diagnosis import failure_evidence
+        source = self._view
+        if (source.key != view_key or not source.id or source.id.startswith('pending-')
+                or source.external_pi or source.agent_task_read_only or self._cowork.active
+                or not self._umeko_control.session_requests.ordinary(source)):
+            return '', None
+        return failure_evidence(self._chat_model.message(row))
+
+    @Slot(str, int, result=str)
+    def repairFailureKey(self, view_key, row):
+        return self._repair_source(view_key, row)[0]
+
+    @Slot(str, int, str, result=bool)
+    def attemptRepair(self, view_key, row, expected):
+        key, info = self._repair_source(view_key, row)
+        if not key or expected != key:
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        if getattr(self, '_pending_repair', None):
+            return False
+        source = self._view
+        if source.busy or source.approval or source.async_compaction_running or self._kernel_busy:
+            self.toast.emit('请等待当前任务结束后再尝试修复。')
+            return False
+        request = (view_key, row, expected)
+        identifier = info.get('诊断记录 ID')
+        if identifier:
+            from .context_diagnosis import report_evidence
+            self._pending_repair = request
+            diagnostics = self.gateway.diagnostics
+            self._job('repair-evidence', lambda: report_evidence(diagnostics.read(identifier)))
+            return True
+        return self._start_repair(request, {})
+
+    def _start_repair(self, request, report):
+        from .context_diagnosis import repair_prompt
+        view_key, row, expected = request
+        key, info = self._repair_source(view_key, row)
+        source = self._view
+        if (not key or key != expected or source.busy or source.approval
+                or source.async_compaction_running or self._kernel_busy):
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        secrets = [p.get('key') for p in self.store.data['providers']]
+        prompt = repair_prompt(source, info, report, secrets)
+        # Use normal new-chat defaults, including the selected model and tool profile.
+        target = self._new_view(source.workspace)
+        self._activate(target)
+        if self._send(prompt, use_composer=False):
+            return True
+        self._activate(source)
+        self.toast.emit(self._last_send_error or '无法启动修复会话，请稍后重试。')
+        return False
+
     def _job(self, name, fn):
         self.jobStarted.emit(name)
         def run():
@@ -4610,6 +4665,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name == 'repair-evidence':
+            request, self._pending_repair = self._pending_repair, None
+            self._start_repair(request, result['value'] if result['ok'] else {})
             return
         if name.startswith('common-catalog:'):
             return self._finish_catalog(name.split(':', 1)[1], result)
