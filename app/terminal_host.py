@@ -544,6 +544,8 @@ class TerminalHost(QObject):
         if operation == "answer":
             if not record.approval or record.approval["id"] != request.get("approval"):
                 raise ValueError("This request has already been answered")
+            if record.approval.get("desktopOnly"):
+                raise ValueError("Review this request in the Umeko desktop application.")
             c._write_pi({"type": "ui_response", "id": record.approval["id"], "value": request.get("value")}, record)
             record.approval = {}
             if c._view is record:

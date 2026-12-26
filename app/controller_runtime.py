@@ -716,6 +716,7 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
@@ -1000,6 +1001,7 @@ class PiControllerMixin:
                 _database_documents_ready=True,
                 _attachments=entry.get('attachments') or [],
                 _target_record=record,
+                _desktop_composer=bool(entry.get('desktop_composer')),
             )
             if not ok:
                 failed.append(entry)
@@ -1034,6 +1036,7 @@ class PiControllerMixin:
                 _database_documents_ready=True,
                 _attachments=entry.get('attachments') or [],
                 _target_record=record,
+                _desktop_composer=bool(entry.get('desktop_composer')),
             )
             if not ok:
                 remaining = [entry, *pending]
@@ -1049,7 +1052,7 @@ class PiControllerMixin:
                 self.chatChanged.emit()
         QTimer.singleShot(0, self, dispatch)
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None):
+    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None, _desktop_composer=False):
         targeted = terminal_record or workflow_record
         record = targeted or _target_record or self._view
         if targeted is None and _target_record is None and self._cowork.active and not self._cowork.activeRole:
@@ -1151,6 +1154,7 @@ class PiControllerMixin:
                 'native_steer': bool(native_steer),
                 'mode': 'steering' if (steering or native_steer) else 'followUp',
                 'deferred': True,
+                'desktop_composer': bool((use_composer or _desktop_composer) and not _auto_resume and not record.task_attempt),
                 'database_fields': dict(pending_fields) if has_db_fields else None,
             }
             _record_list(record, 'pending_prompts').append(entry)
@@ -1214,6 +1218,10 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
+        # A workflow, terminal client or automatic recovery can also submit a
+        # prompt. Only a local composer turn may use the interactive desktop.
+        if (use_composer or _desktop_composer) and not _auto_resume and not record.task_attempt:
+            turn_input["desktopComposer"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)

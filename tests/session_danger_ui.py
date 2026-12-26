@@ -87,12 +87,26 @@ with patch("app.provider_plugins.BundledProviders.sync", return_value=[]), \
             app.processEvents()
             assert window.grabWindow().save(str(output / f"{language}-{name}.png"))
 
-    def approval(category=1):
+    def approval(category=1, command="rm -rf ~/.umeko"):
         backend._handle_pi_event(backend._view, {"type": "ui_request", "id": "demo-approval", "method": "confirm",
             "dangerCategory": category, "title": "批准工具操作" if language == "zh" else "Approve tool operation",
-            "detail": ("原因：递归删除的目标是 Umeko 数据。\n\n原始命令：\nrm -rf ~/.umeko" if language == "zh" else
-                       "Reason: Recursive deletion targets Umeko data.\n\nOriginal command:\nrm -rf ~/.umeko")})
+            "detail": ("原因：递归删除的目标是 Umeko 数据。\n\n原始命令：\n" if language == "zh" else
+                       "Reason: Recursive deletion targets Umeko data.\n\nOriginal command:\n") + command})
         settle(lambda: find("denyToolButton") is not None and find("denyToolButton").hasActiveFocus())
+
+    def check_approval_layout():
+        popup = find("toolApproval")
+        assert popup.property("modal") and popup.property("dim")
+        backdrop = find("approvalBackdrop")
+        assert backdrop.isVisible() and backdrop.property("color").alphaF() > 0.2
+        assert backdrop.width() >= window.width() and backdrop.height() >= window.height()
+        for name in ("grantDangerousToolButton", "allowToolButton", "denyToolButton", "closeApprovalButton"):
+            item = find(name)
+            top = item.mapToScene(item.boundingRect().topLeft())
+            bottom = item.mapToScene(item.boundingRect().bottomRight())
+            assert top.x() >= popup.property("x") and top.y() >= popup.property("y"), name
+            assert bottom.x() <= popup.property("x") + popup.property("width"), name
+            assert bottom.y() <= popup.property("y") + popup.property("height"), name
 
     try:
         record = backend._view
@@ -102,11 +116,46 @@ with patch("app.provider_plugins.BundledProviders.sync", return_value=[]), \
         backend._index_record(record)
         backend.changed.emit()
         backend.chatChanged.emit()
+        window.resize(1060, 700)
+        backend.setTheme("dark")
+        backend.setFontScale(2.0)
+        command = "rm -rf ~/.umeko/" + "example/" * 140 + "<test>"
+        approval(command=command)
+        settle(lambda: find("approvalDetailsScroll").property("contentHeight") > find("approvalDetailsScroll").height())
+        check_approval_layout()
+        assert find("approvalSectionText_1").property("text") == command
+        capture("dark-long")
+        with patch.object(backend, "_write_pi") as reply:
+            find("closeApprovalButton").clicked.emit()
+            reply.assert_called_once_with({"type": "ui_response", "id": "demo-approval", "value": False})
+        assert not backend.pendingApproval and not backend.dangerousAllowed
+        backend.setFontScale(1.0)
+        backend.setTheme("white")
+        window.resize(1440, 960)
+        approval()
+        check_approval_layout()
+        # Clicking the dimmed composer cannot change permissions or dismiss the dialog.
+        status = find("composerPermissionStatus")
+        point = status.mapToScene(status.boundingRect().center()).toPoint()
+        popup = find("toolApproval")
+        assert point.y() > popup.property("y") + popup.property("height")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+        assert backend.pendingApproval and not backend.dangerousAllowed
+        assert not find("composerPermissionMenu").property("visible")
+        with patch.object(backend, "_write_pi") as reply:
+            QTest.keyClick(window, Qt.Key_Escape)
+            settle(lambda: not backend.pendingApproval)
+            reply.assert_called_once_with({"type": "ui_response", "id": "demo-approval", "value": False})
+        approval()
+        with patch.object(backend, "_write_pi") as reply:
+            find("allowToolButton").clicked.emit()
+            reply.assert_called_once_with({"type": "ui_response", "id": "demo-approval", "value": True})
+        assert not backend.pendingApproval and not backend.dangerousAllowed
         approval()
         button = find("grantDangerousToolButton")
         assert button.isVisible() and not button.hasActiveFocus()
-        assert button.property("text") == ("确认，并且本会话不再询问危险操作" if language == "zh" else
-                                           "Confirm and don't ask again for dangerous operations in this chat")
+        assert button.property("text") == ("允许本会话的所有危险操作" if language == "zh" else
+                                           "Allow all high-risk actions in this chat")
         label = button.property("contentItem")
         assert label.property("paintedWidth") <= label.width() + 1
         assert label.property("paintedHeight") <= label.height() + 1
@@ -152,7 +201,7 @@ with patch("app.provider_plugins.BundledProviders.sync", return_value=[]), \
         assert find("revokeDangerousApproval").property("text") == ("撤销本会话授权" if language == "zh" else "Revoke chat authorization")
         find("revokeDangerousApproval").triggered.emit()
         assert not backend.dangerousAllowed
-        relevant = [warning for warning in warnings if "dangerous" in warning.lower() or "Composer.qml" in warning or "ApprovalDialog.qml" in warning]
+        relevant = [warning for warning in warnings if "dangerous" in warning.lower() or "Composer.qml" in warning or "ApprovalDialog.qml" in warning or "ApprovalDetails.qml" in warning]
         assert not relevant, relevant
         print(f"SESSION_DANGER_UI_OK {language}: safe focus, Enter, explicit grant, status, menu, revoke, chat switch", flush=True)
     finally:

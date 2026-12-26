@@ -366,7 +366,7 @@ class UmekoControl(QObject):
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
                     'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md',
-                    'local-capabilities':'local-capabilities.md', 'database':'database.md', 'cowork':'cowork.md'}
+                    'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
             topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -374,7 +374,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):

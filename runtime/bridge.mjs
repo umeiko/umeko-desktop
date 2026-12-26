@@ -43,6 +43,7 @@ import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
+import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
@@ -631,6 +632,10 @@ globalThis[Symbol.for("umeko:compaction")] = {
 };
 
 const dialogs = new Map();
+const computerUseStops = new WeakMap();
+function stopComputerUse() {
+  computerUseStops.get(runtime?.session.sessionManager)?.();
+}
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
@@ -657,14 +662,23 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly} = {}) {
+  if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (desktopOnly) event.desktopOnly = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
-    dialogs.set(id, { resolve, event });
+    function abort() {
+      const visible = dialogs.keys().next().value === id;
+      if (!dialogs.delete(id)) return;
+      resolve(undefined);
+      if (visible) emit(dialogs.values().next().value?.event || {type:"ui_request_cleared", id});
+    }
+    signal?.addEventListener("abort", abort, {once:true});
+    dialogs.set(id, { resolve(value) { signal?.removeEventListener("abort", abort); resolve(value); }, event });
     if (dialogs.size === 1) emit(event);
   });
 }
@@ -690,7 +704,7 @@ function canonicalPath(path) {
 }
 const dialogActions = subagent => ({
   select: (title, options) => ask(subagent, "select", title, "", options),
-  confirm: async (title, detail) => (await ask(subagent, "confirm", title, detail)) === true,
+  confirm: async (title, detail, opts) => (await ask(subagent, "confirm", title, detail, [], undefined, undefined, opts)) === true,
   confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
   confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
   input: (title, placeholder) => ask(subagent, "input", title, placeholder),
@@ -1183,7 +1197,7 @@ function exposeNativeTools(session) {
     blocked.add(ARCHIVE_EXPAND);
   }
   if (isExternalImTurn()) {
-    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER]) blocked.add(name);
+    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, COMPUTER_USE]) blocked.add(name);
     for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
   }
   if (sideWorker) {
@@ -1211,6 +1225,7 @@ function exposeNativeTools(session) {
   }
   const declared = session.getAllTools().filter(tool =>
     !quoteMemory.owns(tool.name) && ["direct", "model-only"].includes(tool.exposure));
+  if (windowsSandbox?.enabled) blocked.add(COMPUTER_USE);
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))
@@ -1668,6 +1683,15 @@ async function init(input, testExtensions = []) {
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
+            const computerUseEntry = resolveComputerUseEntry(input.computerUseEntry) ?? previewComputerUseEntry;
+            if (computerUseEntry && localComputerUseSession(input, sideWorker)) {
+              computerUseStops.set(sessionManager, registerComputerUse(pi, {
+                entry: computerUseEntry,
+                language: () => permissionPolicy.language,
+                canRun: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.cancelled &&
+                  !isExternalImTurn() && !windowsSandbox?.enabled && runtime?.session === boundSession,
+              }));
+            }
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
@@ -2226,6 +2250,7 @@ function adoptAgentRun(session) {
 function stopRun() {
   if (stopWork) return stopWork;
   const session = runtime?.session;
+  stopComputerUse();
   activeAsyncCompaction?.cancel("cancelled");
   policyFor(session)?.cancel();
   session?.abortBash();
@@ -2423,6 +2448,10 @@ async function execute(input) {
     return;
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+    if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
+      currentRun.desktopPrompt = false;
+      stopComputerUse();
+    }
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",messageId:input.messageId,...databaseQueueFields(input)});
       return;
@@ -2469,7 +2498,9 @@ async function execute(input) {
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
     sandboxPreparation.changed();
-    if (runtime && windowsPowerShellEnabled(previous) && !powerShellEnabled()) exposeNativeTools(runtime.session);
+    if (windowsSandbox?.enabled) stopComputerUse();
+    if (runtime && ((windowsPowerShellEnabled(previous) && !powerShellEnabled()) ||
+        ((config?.computerUseEntry || previewComputerUseEntry) && previous?.enabled !== windowsSandbox?.enabled))) exposeNativeTools(runtime.session);
     if (["enabled", "allowNetwork", "elevated", "gitRoot", "preferGitBash", "ordinaryBash"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
       shellSnapshots.invalidate();
     }
@@ -2565,6 +2596,7 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,interrupted:false,cleanupFailures:[],
+    desktopPrompt: input.type === "prompt" && input.desktopComposer === true && !input.imTurn && !input.imInteractive && !input.imExternal,
     imExternal: Boolean(input.imExternal), imInteractive: Boolean(input.imInteractive),
     imWidget: input.imWidget || "", imDirectReply: Boolean(input.imDirectReply),
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
@@ -2737,6 +2769,7 @@ let rl;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  stopComputerUse();
   activeAsyncCompaction?.dispose();
   activeAsyncCompaction = null;
   sandboxPreparation.close();
