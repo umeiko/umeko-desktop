@@ -1219,6 +1219,7 @@ Item {
                         const key = pane.memorySession + "/" + modelData.timestamp;
                         return pane.memoryKeys[key] ? key : "";
                     }
+                    readonly property bool forgetReceipt: !!memoryKey && pane.memoryKeys[memoryKey] === "forget"
                     function toggleMemory() {
                         conversation.resetScrollDemand();
                         conversation.beginBrowsing();
@@ -1683,7 +1684,8 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                hint: memoryDetails.active ? I18n.t("收起本轮记忆") : I18n.t("查看本轮注入的记忆")
+                                hint: memoryDetails.active ? I18n.t("收起本轮记忆")
+                                    : messageRow.forgetReceipt ? I18n.t("查看遗忘回执") : I18n.t("查看本轮注入的记忆")
                                 Accessible.name: hint
                                 onClicked: messageRow.toggleMemory()
                             }
@@ -1697,6 +1699,7 @@ Item {
                         visible: active
                         sourceComponent: QuoteMemInjection {
                             memoryKey: messageRow.memoryKey
+                            forgetReceipt: messageRow.forgetReceipt
                             messageIndex: messageRow.index
                             selectionController: chatSelection
                             onToggling: messageRow.toggleMemory()

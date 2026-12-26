@@ -1186,7 +1186,8 @@ function exposeNativeTools(session) {
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
-  const declared = session.getAllTools().filter(tool => ["direct", "model-only"].includes(tool.exposure));
+  const declared = session.getAllTools().filter(tool =>
+    !quoteMemory.owns(tool.name) && ["direct", "model-only"].includes(tool.exposure));
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))
@@ -1978,6 +1979,7 @@ function clearOcrRequest() {
 }
 
 const quoteMemory = createQuoteMemory({
+  language: () => permissionPolicy.language,
   onInjection: detail => emit({ type: "quotemem_injected", ...detail }),
   warn: () => emit({ type: "notice", message: "长期记忆暂时不可用，本轮聊天继续。" }),
 });

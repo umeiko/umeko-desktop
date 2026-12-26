@@ -136,6 +136,27 @@ try:
     assert find('quoteMemContext_0').property('text') == '杭州 & <上海>'
     click('quoteMemOriginal_0')
     assert find('quoteMemContext_0').property('text') == context
+    memory.clear_injections()
+    QTest.qWait(100)
+    receipt = 'Which memory should I forget?'
+    backend._handle_pi_event(record, dict(type='quotemem_injected', sessionId=record.id,
+        timestamp=record.messages[0]['timestamp'], kind='forget', context=receipt, url=memory._client['url'],
+        receipts=[dict(status='nothing', earlier=True, reason='held'),
+                  dict(status='failed', earlier=True, reason='delivery_busy'),
+                  dict(status='choose', choices=[dict(n=1, statement='杭州', takes='whole')])]))
+    QTest.qWait(100)
+    assert find('quoteMemInjection_0').property('hint') == '查看遗忘回执'
+    click('quoteMemInjection_0')
+    summary = find('quoteMemContext_0').property('text')
+    assert '回复编号' in summary and '1. 遗忘整条记忆 · 杭州' in summary and receipt not in summary
+    assert '无法单独移除' in summary and '服务繁忙' in summary and '没有找到' not in summary
+    backend.setLanguage('en')
+    QTest.qWait(150)
+    summary = find('quoteMemContext_0').property('text')
+    assert 'could not isolate' in summary and 'service was busy' in summary
+    assert '1. Forget the entire memory · 杭州' in summary
+    click('quoteMemOriginal_0')
+    assert find('quoteMemContext_0').property('text') == receipt
     assert memory.save(dict(enabled=False))
     QTest.qWait(150)
     assert not memory.injectionKeys
