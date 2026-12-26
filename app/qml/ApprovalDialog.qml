@@ -7,79 +7,164 @@ Popup {
     id: root
     property var approvalBackend: backend
     property string actionPrefix: ""
-    readonly property var view: ApprovalView.present(root.approvalBackend.pendingApproval)
+    readonly property var request: approvalBackend.pendingApproval
+    readonly property var view: ApprovalView.present(request)
+    readonly property bool confirming: request.method === "confirm"
+    readonly property bool dangerous: confirming && request.dangerCategory >= 1 && request.dangerCategory <= 7
+    readonly property bool canGrant: actionPrefix === "" && confirming && approvalBackend.canGrantDangerousApproval
+    readonly property bool canRemember: actionPrefix === "" && confirming && ApprovalView.isRememberablePrefix(request.rememberPrefix)
     objectName: "toolApproval"
-    modal: false; focus: true; padding: 24
-    width: Math.min(650, parent.width - 60)
-    // Readable requests size to their content; free-form ones keep the old box.
-    height: root.view.structured ? Math.min(implicitHeight, 560, parent.height - 80) : Math.min(490, parent.height - 80)
-    visible: root.approvalBackend.pendingApproval.id !== undefined
-    x: (parent.width - width) / 2; y: (parent.height - height) / 2
+    modal: confirming
+    focus: true
+    padding: 24
+    width: Math.min(confirming ? Theme.control(556) : 650, parent.width - 48)
+    height: Math.min(confirming || request.method === "select" ? implicitHeight : 490, parent.height - 64)
+    visible: request.id !== undefined
+    anchors.centerIn: parent
     closePolicy: Popup.NoAutoClose
     onVisibleChanged: if (visible) {
-        dialogInput.text = root.approvalBackend.pendingApproval.method === "editor" ? root.approvalBackend.pendingApproval.detail || "" : ""
-        if (root.approvalBackend.pendingApproval.method === "confirm") Qt.callLater(() => denyButton.forceActiveFocus())
+        dialogInput.text = request.method === "editor" ? request.detail || "" : ""
+        Qt.callLater(() => { if (root.visible && root.confirming) denyButton.forceActiveFocus() })
     }
-    background: Rectangle { color: Theme.surface; radius: 13; border.color: Theme.line }
-    Overlay.modal: Rectangle { color: "#60000000" }
+    background: Rectangle {
+        color: Theme.surface
+        radius: 18
+        border.color: Theme.line
+    }
+    Overlay.modal: Rectangle {
+        objectName: root.actionPrefix + "approvalBackdrop"
+        color: Theme.dark ? "#9904070d" : "#5810213c"
+    }
     Shortcut { sequence: "Escape"; enabled: root.visible; onActivated: root.approvalBackend.respondApproval(false) }
-    ColumnLayout {
-        anchors.fill: parent; spacing: 19
+
+    contentItem: ColumnLayout {
+        spacing: 16
         RowLayout {
-            Glyph { name: "lock"; width: Theme.icon(20); height: Theme.icon(20) }
-            Text { font.family: Theme.fontFamily; text: I18n.t(root.approvalBackend.pendingApproval.title || "操作确认"); color: Theme.ink; font.pixelSize: Theme.font(17, visible); font.weight: Font.Medium }
+            Layout.fillWidth: true
+            spacing: 12
+            Rectangle {
+                implicitWidth: Theme.control(38)
+                implicitHeight: implicitWidth
+                radius: width / 2
+                color: root.dangerous ? (Theme.dark ? "#49361f" : "#fff2dc") : Theme.accentBg
+                Glyph {
+                    anchors.centerIn: parent
+                    name: root.dangerous ? "alert-triangle" : "lock"
+                    color: root.dangerous ? (Theme.dark ? "#ffc56d" : "#b75a06") : Theme.accent
+                    width: Theme.icon(21); height: width
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.dangerous && ["批准工具操作", "Approve tool operation"].includes(root.request.title)
+                    ? I18n.t("确认危险操作") : I18n.t(root.request.title || "操作确认")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(18, visible)
+                font.weight: Font.DemiBold
+            }
+            ActionButton {
+                visible: root.confirming
+                objectName: root.actionPrefix + "closeApprovalButton"
+                glyph: "x"; quiet: true
+                implicitWidth: Theme.control(32); implicitHeight: implicitWidth
+                hint: I18n.t("拒绝") + " (Esc)"
+                Accessible.name: hint
+                onClicked: root.approvalBackend.respondApproval(false)
+            }
         }
         ScrollView {
             id: detailsScroll
             objectName: "approvalDetailsScroll"
-            visible: root.view.structured === true
-            Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+            visible: root.confirming
+            Layout.fillWidth: true; Layout.fillHeight: true
             Layout.preferredHeight: details.implicitHeight
+            Layout.minimumHeight: 0
+            clip: true
             contentWidth: availableWidth
-            ApprovalDetails { id: details; width: detailsScroll.availableWidth; view: root.view }
-        }
-        ScrollView {
-            visible: root.approvalBackend.pendingApproval.method === "confirm" && root.view.structured !== true
-            Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-            TextArea { text: root.approvalBackend.pendingApproval.detail || ""; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: "Consolas"; readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap; padding: 14
-                background: Rectangle { color: Theme.bg; radius: 7; border.color: Theme.line }
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ApprovalDetails {
+                id: details
+                width: detailsScroll.availableWidth
+                sections: root.view.structured ? root.view.sections
+                    : root.confirming && root.request.detail ? [{text: root.request.detail, mono: false}] : []
             }
         }
-        Picker { id: choice; Layout.fillWidth: true; visible: root.approvalBackend.pendingApproval.method === "select"; model: root.approvalBackend.pendingApproval.options || [] }
+        Picker { id: choice; Layout.fillWidth: true; visible: root.request.method === "select"; model: root.request.options || [] }
         ScrollView {
-            visible: root.approvalBackend.pendingApproval.method === "input" || root.approvalBackend.pendingApproval.method === "editor"
+            visible: root.request.method === "input" || root.request.method === "editor"
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-            TextArea { font.family: Theme.fontFamily; id: dialogInput; color: Theme.ink; font.pixelSize: Theme.font(12, visible); selectByMouse: true; wrapMode: TextArea.Wrap; placeholderText: root.approvalBackend.pendingApproval.method === "input" ? root.approvalBackend.pendingApproval.detail || "" : "" }
-        }
-        ActionButton {
-            objectName: "alwaysAllowToolButton"
-            visible: root.actionPrefix === "" && root.approvalBackend.pendingApproval.method === "confirm"
-                     && ApprovalView.isRememberablePrefix(root.approvalBackend.pendingApproval.rememberPrefix)
-            Layout.fillWidth: true
-            text: I18n.t("以后都允许这类命令")
-            onClicked: root.approvalBackend.respondPiDialog("alwaysAllow")
-        }
-        ActionButton {
-            objectName: root.actionPrefix + "grantDangerousToolButton"
-            visible: root.actionPrefix === "" && root.approvalBackend.canGrantDangerousApproval
-            Layout.fillWidth: true
-            text: I18n.t("确认，并且本会话不再询问危险操作")
-            implicitHeight: Math.max(38, grantLabel.implicitHeight + 16)
-            contentItem: Text {
-                id: grantLabel
-                text: parent.text; textFormat: Text.PlainText
-                wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.ink
+            TextArea {
+                id: dialogInput
+                font.family: Theme.fontFamily; color: Theme.ink; font.pixelSize: Theme.font(13, visible)
+                selectByMouse: true; wrapMode: TextArea.Wrap
+                placeholderText: root.request.method === "input" ? root.request.detail || "" : ""
             }
-            Keys.onReturnPressed: event => { event.accepted = true }
-            Keys.onEnterPressed: event => { event.accepted = true }
-            onClicked: backend.grantDangerousApproval()
         }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
         RowLayout {
             Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            ActionButton { id: denyButton; objectName: root.actionPrefix + "denyToolButton"; text: I18n.t("拒绝"); onClicked: root.approvalBackend.respondApproval(false) }
-            ActionButton { objectName: root.actionPrefix + "allowToolButton"; text: I18n.t("确认"); primary: true; onClicked: { if (root.approvalBackend.pendingApproval.method === "confirm") root.approvalBackend.respondApproval(true); else root.approvalBackend.respondPiDialog(root.approvalBackend.pendingApproval.method === "select" ? choice.currentText : dialogInput.text) } }
+            spacing: 10
+            ActionButton {
+                id: grantButton
+                objectName: root.canGrant ? "grantDangerousToolButton" : "alwaysAllowToolButton"
+                visible: root.canGrant || root.canRemember
+                quiet: true
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: implicitWidth
+                implicitWidth: grantLabel.implicitWidth + 10
+                implicitHeight: Math.max(38, grantLabel.implicitHeight + 12)
+                text: root.canGrant ? I18n.t("允许本会话的所有危险操作") : I18n.t("以后都允许这类命令")
+                contentItem: Text {
+                    id: grantLabel
+                    text: grantButton.text
+                    textFormat: Text.PlainText
+                    leftPadding: grantIcon.width + 10
+                    rightPadding: 5
+                    wrapMode: Text.Wrap
+                    verticalAlignment: Text.AlignVCenter
+                    color: grantButton.hovered ? Theme.ink : Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible)
+                    Glyph {
+                        id: grantIcon
+                        anchors.left: parent.left; anchors.leftMargin: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "lock"; color: grantLabel.color
+                        width: Theme.icon(15); height: width
+                    }
+                }
+                Keys.onReturnPressed: event => { event.accepted = true }
+                Keys.onEnterPressed: event => { event.accepted = true }
+                onClicked: {
+                    if (root.canGrant) root.approvalBackend.grantDangerousApproval()
+                    else if (root.canRemember) root.approvalBackend.respondPiDialog("alwaysAllow")
+                }
+            }
+            Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
+            ActionButton {
+                id: denyButton
+                objectName: root.actionPrefix + "denyToolButton"
+                Layout.minimumWidth: Math.max(74, implicitWidth)
+                text: I18n.t("拒绝")
+                onClicked: root.approvalBackend.respondApproval(false)
+            }
+            ActionButton {
+                objectName: root.actionPrefix + "allowToolButton"
+                Layout.minimumWidth: Math.max(84, implicitWidth)
+                text: root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
+                primary: true
+                onClicked: {
+                    if (root.confirming) root.approvalBackend.respondApproval(true)
+                    else root.approvalBackend.respondPiDialog(root.request.method === "select" ? choice.currentText : dialogInput.text)
+                }
+            }
         }
     }
 }
