@@ -363,6 +363,79 @@ export default function(pi) {{
         self.assertEqual(final_src_state["messages"][-1]["text"], "Turn 2 finished cleanly")
         self.assertIn(turn2_user_entry_id, [m.get("entryId") for m in final_src_state["messages"]])
 
+    def test_warm_runtime_snapshot_fork_preserves_source_file_and_unreferenced_spills(self):
+        # Register a fixture tool that produces an archive spill on Turn 1.
+        ext_dir = self.agent / "extensions"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        (ext_dir / "warm-spill.js").write_text(
+            """export default function(pi) {
+  pi.registerTool({
+    name: "warm_big_tool",
+    label: "Warm big tool",
+    description: "Returns large text for spill test",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      return { content: [{ type: "text", text: "WARM_SPILL_MARKER\\n" + "0123456789abcdef\\n".repeat(4000) }] };
+    },
+  });
+}
+""",
+            encoding="utf-8",
+        )
+
+        def responder(model, messages, tools, _max_tokens):
+            if messages[-1]["role"] != "tool" and any("Warm Turn 1" in str(m.get("content", "")) for m in messages if m["role"] == "user") and not any("Warm follow-up" in str(m.get("content", "")) for m in messages if m["role"] == "user"):
+                return Completion(tool_calls=[{"id": "warm-c1", "name": "warm_big_tool", "arguments": {}}])
+            if any("Warm follow-up" in str(m.get("content", "")) for m in messages if m["role"] == "user"):
+                return Completion("Warm fork reply on " + model, input_tokens=10, output_tokens=5)
+            return Completion("Warm Turn 1 done", input_tokens=10, output_tokens=5)
+
+        self.response_fn = responder
+
+        # 1. Create a persisted session with a spill, then close it cleanly.
+        creator = self.spawn_bridge()
+        turn1 = creator.command(self.base_payload(type="prompt", text="Warm Turn 1"))
+        turn1_state = next(e for e in turn1 if e["type"] == "state")
+        source_id = turn1_state["session"]["id"]
+        source_file = Path(turn1_state["session"]["file"])
+        creator.stop()
+
+        spills_dir = Path(str(source_file) + ".spills")
+        self.assertTrue(spills_dir.is_dir())
+        turn1_spills = sorted(p.name for p in spills_dir.iterdir() if p.is_file())
+        self.assertEqual(len(turn1_spills), 1)
+        # Plant an active unreferenced spill on source_file.spills/.
+        active_spill = spills_dir / ("sp_" + "c" * 32 + ".txt")
+        active_spill.write_text("WARM_ACTIVE_UNREFERENCED", encoding="utf-8")
+
+        # 2. Boot a warm bridge on source_file (type="warm"), wait for warm ready.
+        warm_proc = self.spawn_bridge()
+        warm_proc.send(self.base_payload(type="warm", sessionFile=str(source_file)))
+        warm_events = warm_proc.collect_until(lambda e: e.get("type") == "ready" and e.get("warm") is True, timeout=20.0)
+        self.assertTrue(any(e.get("type") == "ready" and e.get("warm") is True for e in warm_events))
+
+        source_bytes_after_warm = source_file.read_bytes()
+        source_mtime_after_warm = source_file.stat().st_mtime_ns
+
+        # 3. Execute snapshot fork on the warm runtime (with different model "umeko-alt").
+        fork_events = warm_proc.command({"type": "fork", "targetFile": str(source_file), "model": "umeko-alt"})
+        fork_state = next(e for e in fork_events if e["type"] == "state")
+        self.assertNotEqual(fork_state["session"]["id"], source_id)
+        self.assertNotEqual(Path(fork_state["session"]["file"]).resolve(), source_file.resolve())
+
+        # Source file bytes/mtime AND active unreferenced spill MUST NOT be touched or pruned!
+        self.assertEqual(source_file.read_bytes(), source_bytes_after_warm)
+        self.assertEqual(source_file.stat().st_mtime_ns, source_mtime_after_warm)
+        self.assertTrue(active_spill.is_file(), "Warm runtime fork teardown pruned source active spill!")
+        self.assertEqual(active_spill.read_text(encoding="utf-8"), "WARM_ACTIVE_UNREFERENCED")
+
+        # Forked session copied only branch spill and works independently on umeko-alt ("alt").
+        fork_spills_dir = Path(str(fork_state["session"]["file"]) + ".spills")
+        self.assertEqual(sorted(p.name for p in fork_spills_dir.iterdir() if p.is_file()), turn1_spills)
+        followup = warm_proc.command({"type": "prompt", "text": "Warm follow-up"})
+        followup_state = next(e for e in followup if e["type"] == "state")
+        self.assertEqual(followup_state["messages"][-1]["text"], "Warm fork reply on alt")
+
 
 class LiveForkControllerAndDefenseTests(unittest.TestCase):
     """Controller-level tests: _record_info defense-in-depth, native_entry -> ChatModel, canFork, guards, umeko_control."""
@@ -413,7 +486,8 @@ class LiveForkControllerAndDefenseTests(unittest.TestCase):
         backend._task_recovery = TaskRecoveryStore(self.base)
         backend._chat_model = ChatModel()
         self.addCleanup(backend._chat_model.close)
-        backend.transcriptChanged.connect(backend._update_chat_model)
+        # Mirror production Controller.__init__ wiring: ONLY chatChanged connects to _update_chat_model.
+        backend.chatChanged.connect(backend._update_chat_model)
         backend._conversation_views = SimpleNamespace(discard=Mock())
         backend._chat_visible = True
         return backend
@@ -561,11 +635,27 @@ class LiveForkControllerAndDefenseTests(unittest.TestCase):
         self.assertFalse(b.forkSessionById("ext-1"))
         self.assertTrue(toasts and "外部 Pi" in toasts[-1])
 
-        # 7. Legacy idle session["history"] without file -> canFork=True, works when idle.
+        # 7. Idle session with neither file nor legacy history -> canFork=False, rejected cleanly.
+        toasts.clear()
+        b._sessions.append({"id": "empty-idle-1", "title": "Empty Idle", "file": "", "workspace": str(self.base)})
+        self.assertFalse(b._session_flags("empty-idle-1")["canFork"])
+        self.assertFalse(b.forkSessionById("empty-idle-1"))
+        self.assertTrue(toasts and "落盘" in toasts[-1])
+        b._command_pi.assert_not_called()
+
+        # 8. Legacy idle session["history"] without file -> canFork=True, works when idle.
         b._sessions.append({"id": "legacy-1", "title": "Legacy", "file": "", "workspace": str(self.base), "history": [{"role": "user", "content": "hi"}]})
         self.assertTrue(b._session_flags("legacy-1")["canFork"])
         self.assertTrue(b.forkSessionById("legacy-1"))
         b._command_pi.assert_called_once_with("fork", targetFile="")
+
+        # 9. If _command_pi("fork", ...) fails to start, fork_source_id is cleared on the record.
+        b._command_pi.reset_mock()
+        b._command_pi.return_value = False
+        created = []
+        b._new_view = Mock(side_effect=lambda *_: (created.append(SessionState(key="failed-fork")) or created[-1]))
+        self.assertFalse(b.forkSessionById("legacy-1"))
+        self.assertEqual(created[-1].fork_source_id, "")
 
     def test_umeko_control_sessions_fork_does_not_queue_when_running(self):
         base = self.base / "ctrl"

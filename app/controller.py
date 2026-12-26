@@ -2286,7 +2286,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("外部 Pi 会话暂不支持创建分支")
             return False
         target_file = session.get("file") or (source.file if source else "")
-        if (source and source.busy and not target_file) or (session_id.startswith("pending-") and not target_file):
+        if not target_file and (bool(source and source.busy) or session_id.startswith("pending-") or not session.get("history")):
             self.toast.emit("首条消息尚未落盘，请等待落盘后再创建分支")
             return False
         record = self._new_view(session.get("workspace") or self.store.data["workspace"])
@@ -2299,7 +2299,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         target = {"targetFile": target_file}
         if entry_id is not None:
             target["entryId"] = entry_id
-        return bool(self._command_pi("fork", **target))
+        started = bool(self._command_pi("fork", **target))
+        if not started:
+            record.fork_source_id = ""
+        return started
 
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)

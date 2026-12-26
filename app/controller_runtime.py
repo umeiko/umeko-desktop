@@ -616,6 +616,8 @@ class PiControllerMixin:
 
     def _pi_start_failed(self, record, error, plugin_policy):
         record.phase, record.failed = "idle", True
+        if record.action == "fork":
+            record.fork_source_id = ""
         if self._tracks_task_recovery(record, record.action, plugin_policy):
             self._task_recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
         self._finish_turn(record, failed=True)
@@ -1498,6 +1500,9 @@ class PiControllerMixin:
                         previous = record.projection_dirty_from
                         record.projection_dirty_from = min(idx, previous) if previous is not None else idx
                         if visible:
+                            update_model = getattr(self, '_update_chat_model', None)
+                            if callable(update_model):
+                                update_model()
                             self.transcriptChanged.emit()
                     break
             return

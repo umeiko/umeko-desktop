@@ -329,11 +329,12 @@ export function resolveCleanSnapshotLeaf(branch, { isRetryableError = defaultIsR
 }
 
 export function computeForkTitle(sourceTitle, existingSessions = []) {
-  const base = String(sourceTitle || "").trim() || "新会话";
+  const base = String(sourceTitle || "").replace(/[\r\n]+/g, " ").trim() || "新会话";
   const stripped = base.replace(/^(?:\(Fork\d+\)\s*)+/i, "").trim() || "新会话";
   let number = 1;
   for (const session of existingSessions || []) {
-    const match = /^\(Fork(\d+)\)\s+(.*)$/i.exec(session?.name || "");
+    const name = String(session?.name || "").replace(/[\r\n]+/g, " ").trim();
+    const match = /^\(Fork(\d+)\)\s+(.*)$/i.exec(name);
     if (match && match[2] === stripped) {
       number = Math.max(number, Number(match[1]) + 1);
     }
@@ -450,12 +451,13 @@ export async function createReadOnlySnapshotFork({
 
   // Recreate resolved labels for entries retained on this branch.
   const pathEntryIds = new Set(pathWithoutLabels.map(e => e.id));
+  const usedIds = new Set(pathEntryIds);
   let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id ?? null;
   const labelEntries = [];
   for (const [targetId, label] of snapshot.labelsById) {
     if (!pathEntryIds.has(targetId)) continue;
-    const id = generateShortId(pathEntryIds);
-    pathEntryIds.add(id);
+    const id = generateShortId(usedIds);
+    usedIds.add(id);
     labelEntries.push({
       type: "label",
       id,
@@ -470,12 +472,12 @@ export async function createReadOnlySnapshotFork({
   const sanitizedName = forkTitle.replace(/[\r\n]+/g, " ").trim();
   const sessionInfoEntry = {
     type: "session_info",
-    id: generateShortId(pathEntryIds),
+    id: generateShortId(usedIds),
     parentId,
     timestamp: new Date().toISOString(),
     name: sanitizedName,
   };
-  pathEntryIds.add(sessionInfoEntry.id);
+  usedIds.add(sessionInfoEntry.id);
 
   const outputEntries = [newHeader, ...pathWithoutLabels, ...labelEntries, sessionInfoEntry];
   const serialized = outputEntries.map(entry => JSON.stringify(entry)).join("\n") + "\n";
@@ -483,23 +485,26 @@ export async function createReadOnlySnapshotFork({
   const tempFile = join(resolvedSessionDir, `.fork-${newSessionId}-${randomUUID().slice(0, 8)}.tmp`);
   let fd;
   let renamed = false;
+  let spillsCopied = false;
   try {
     fd = openSync(tempFile, "wx", 0o600);
     writeFileSync(fd, serialized, "utf8");
     closeSync(fd);
     fd = undefined;
-    renameSync(tempFile, newSessionFile);
-    renamed = true;
 
     const spillIds = collectReferencedSpillIds(pathWithoutLabels);
     let copiedSpills = [];
     if (spillIds.size > 0) {
+      spillsCopied = true;
       const copied = await copyReferencedSpills(resolvedTargetFile, newSessionFile, spillIds);
       if (copied.missing.length) {
         throw new Error("分支归档文件缺失：" + copied.missing.join(", "));
       }
       copiedSpills = copied.copied;
     }
+
+    renameSync(tempFile, newSessionFile);
+    renamed = true;
 
     return {
       id: newSessionId,
@@ -515,8 +520,10 @@ export async function createReadOnlySnapshotFork({
       try { closeSync(fd); } catch {}
     }
     try { rmSync(tempFile, { force: true }); } catch {}
-    if (renamed) {
+    if (spillsCopied || renamed) {
       await removeOwnedSpills(newSessionFile).catch(() => {});
+    }
+    if (renamed) {
       try { rmSync(newSessionFile, { force: true }); } catch {}
     }
     throw error;

@@ -218,7 +218,13 @@ class SessionDangerGrantTests(unittest.TestCase):
         backend._new_view = Mock(side_effect=lambda *_: SessionState(key="fork"))
         backend._activate = Mock()
         backend._command_pi = Mock(return_value=True)
-        backend.forkSessionById("chat-a")
+        # Idle session with neither file nor legacy history cannot fork yet.
+        self.assertFalse(backend.forkSessionById("chat-a"))
+        backend._activate.assert_not_called()
+        backend._command_pi.assert_not_called()
+        # Legacy idle session with history forks cleanly without copying grants.
+        backend._sessions[0]["history"] = [{"role": "user", "content": "hi"}]
+        self.assertTrue(backend.forkSessionById("chat-a"))
         fork = backend._activate.call_args.args[0]
         self.assertEqual(fork.fork_source_id, "chat-a")
         self.assertFalse(backend._dangerous_allowed(fork))
@@ -230,7 +236,7 @@ class SessionDangerGrantTests(unittest.TestCase):
         backend._sessions[0]["file"] = "live.jsonl"
         backend._view.file = "live.jsonl"
         backend._view.phase = "running"
-        backend.forkSessionById("chat-a")
+        self.assertTrue(backend.forkSessionById("chat-a"))
         live_fork = backend._activate.call_args.args[0]
         self.assertEqual(live_fork.fork_source_id, "chat-a")
         self.assertFalse(backend._dangerous_allowed(live_fork))

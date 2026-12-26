@@ -1762,7 +1762,7 @@ async function init(input, testExtensions = []) {
       manager = Pi.SessionManager.open(forked.file, input.sessionDir, input.cowork ? cwd : undefined);
     } catch (error) {
       await removeOwnedSpills(forked.file).catch(() => {});
-      rmSync(forked.file, { force: true });
+      try { rmSync(forked.file, { force: true }); } catch {}
       throw error;
     }
     sessionStartEvent = { type: "session_start", reason: "fork", previousSessionFile: forked.sourceFile };
@@ -1787,7 +1787,7 @@ async function init(input, testExtensions = []) {
   } catch (error) {
     if (snapshotForked && forkedFile) {
       await removeOwnedSpills(forkedFile).catch(() => {});
-      rmSync(forkedFile, { force: true });
+      try { rmSync(forkedFile, { force: true }); } catch {}
     }
     throw error;
   }
@@ -1857,13 +1857,20 @@ async function snapshotForkInRuntime(input) {
   let newManager;
   try {
     newManager = Pi.SessionManager.open(forked.file, config.sessionDir, config.cowork ? cwd : undefined);
+    if (!existsSync(newManager.getCwd())) throw new Error("工作目录不存在");
   } catch (error) {
     await removeOwnedSpills(forked.file).catch(() => {});
-    rmSync(forked.file, { force: true });
+    try { rmSync(forked.file, { force: true }); } catch {}
     throw error;
   }
-  const oldId = runtime.session.sessionManager.getSessionId();
+  const oldManager = runtime.session.sessionManager;
+  const oldId = oldManager.getSessionId();
+  const oldFile = oldManager.getSessionFile();
+  activeAsyncCompaction?.cancel("cancelled");
   clearDangerousApproval();
+  if (oldFile && relative(canonicalPath(oldFile), canonicalPath(forked.sourceFile)) === "") {
+    getSessionArchive(oldManager)?.skipPruneOnClose?.();
+  }
   try {
     await runtime.teardownCurrent("fork", newManager.getSessionFile());
     runtime.apply(await runtime.createRuntime({
@@ -1875,7 +1882,7 @@ async function snapshotForkInRuntime(input) {
     await runtime.finishSessionReplacement();
   } catch (error) {
     await removeOwnedSpills(forked.file).catch(() => {});
-    rmSync(forked.file, { force: true });
+    try { rmSync(forked.file, { force: true }); } catch {}
     throw error;
   }
   const newId = runtime.session.sessionManager.getSessionId();

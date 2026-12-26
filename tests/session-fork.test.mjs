@@ -297,7 +297,8 @@ test('missing explicit entryId or missing branch spill fails cleanly with zero s
   assert.deepEqual(remaining, ['err-case.jsonl']);
 });
 
-test('computeForkTitle strips repeated Fork prefixes and increments cleanly', () => {
+test('computeForkTitle strips repeated Fork prefixes, normalizes newlines, and increments cleanly', () => {
   assert.equal(computeForkTitle('My Chat', []), '(Fork1) My Chat');
   assert.equal(computeForkTitle('(Fork1) (Fork2) My Chat', [{ name: '(Fork1) My Chat' }, { name: '(Fork3) My Chat' }]), '(Fork4) My Chat');
+  assert.equal(computeForkTitle('Line 1\nLine 2', [{ name: '(Fork1) Line 1 Line 2' }]), '(Fork2) Line 1 Line 2');
 });

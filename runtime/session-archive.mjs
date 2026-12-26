@@ -52,7 +52,7 @@ export function createSessionArchive({config, sessionManager, getSession = () =>
   if (freshQuota || !marker) sessionManager.appendCustomEntry(QUOTA_TYPE, {version:1, baselineCalls, sessionId});
   let used = Math.max(0, count - baselineCalls);
   const activeSpillIds = new Set();
-  let index, closed = false, inFlight = 0;
+  let index, closed = false, inFlight = 0, pruneOnClose = true;
   const available = () => !closed && sessionManager.getSessionFile() === sessionFile &&
     isArchiveEnabled({config, session:getSession(), currentRun:getCurrentRun()});
   const getIndex = () => index ??= createSessionArchiveIndex({dataDir:config.dataDir});
@@ -63,7 +63,7 @@ export function createSessionArchive({config, sessionManager, getSession = () =>
   async function close(permanent = true) {
     if (permanent) closed = true;
     invalidate();
-    if (sessionFile && sessionManager.getSessionFile() === sessionFile && !inFlight && !activeSpillIds.size) {
+    if (pruneOnClose && sessionFile && sessionManager.getSessionFile() === sessionFile && !inFlight && !activeSpillIds.size) {
       try { await pruneOrphanSpills(sessionFile, sessionManager.getEntries(), activeSpillIds); }
       catch { /* Idle cleanup must not block session switching. */ }
     }
@@ -87,6 +87,7 @@ export function createSessionArchive({config, sessionManager, getSession = () =>
   }
   const service = {
     available, close, invalidate,
+    skipPruneOnClose() { pruneOnClose = false; },
     resolveArchiveRef(message) {
       if (!message || names.includes(message.toolName)) return;
       const id = message.toolCallId ?? message.tool_call_id;

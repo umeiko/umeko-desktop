@@ -3757,5 +3757,12 @@ var strings = {
   "不允许使用本机、链路本地、保留或元数据 IP 作为自定义 Widget 仓库": "Loopback, link-local, reserved, or metadata IPs are not allowed as custom Widget repositories",
   "无法解析自定义 Widget 仓库域名": "Could not resolve custom Widget repository hostname",
   "界面已热重载": "UI hot-reloaded",
-  "已热重载": "Hot-reloaded"
+  "已热重载": "Hot-reloaded",
+  "会话数据正在处理中，暂时无法创建分支，请稍后再试": "Conversation files are being updated. Cannot branch right now; please try again shortly.",
+  "当前会话正在执行管理操作，请等待完成后再创建分支": "A management action is in progress for this conversation. Wait for it to finish before branching.",
+  "外部 Pi 会话暂不支持创建分支": "External Pi conversations do not support branching yet.",
+  "首条消息尚未落盘，请等待落盘后再创建分支": "The first message has not been saved to disk yet. Wait a moment before branching.",
+  "缺少源会话文件路径": "Missing source conversation file path.",
+  "会话内容尚未落盘，请稍候再试": "Conversation content has not been saved to disk yet. Please try again shortly.",
+  "当前会话尚无稳定的已落盘记录，请稍候再试": "This conversation has no clean persisted boundary yet. Please try again shortly."
 }
