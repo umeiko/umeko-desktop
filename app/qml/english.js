@@ -684,6 +684,8 @@ var strings = {
   "需要修复": "Needs repair",
   "当前平台不支持": "Unsupported on this platform",
   "随应用提供": "Bundled with Umeko",
+  "桌面控制": "Desktop control",
+  "在本机聊天中查看和操作桌面应用，首次使用时确认": "Read and control local apps after confirming once per chat",
   "下载": "Download",
   "校验": "Verify",
   "正在处理本地资产…": "Preparing local assets\u2026",

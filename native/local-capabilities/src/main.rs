@@ -538,7 +538,19 @@ impl Store<'_> {
             migrated_base = Some(base);
             files
         } else {
-            let found = if downloading {
+            let found = if downloading
+                && source.url == "bundle://local-capabilities/umeko-cua-win-x64.zip"
+            {
+                checked_path(self.root, &archive)?;
+                let path = Path::new("local-capabilities").join(source.filename());
+                let package = self.resources.join(&path);
+                let file = if package.is_file() {
+                    package
+                } else {
+                    self.resources.join("build").join(path)
+                };
+                copy_hashed(File::open(file)?, File::create(&archive)?, source.bytes)?
+            } else if downloading {
                 checked_path(self.root, &archive)?;
                 let urls = std::iter::once(&source.url)
                     .chain(&source.mirrors)
@@ -1134,6 +1146,12 @@ fn run(request: Request) -> Result<Value> {
         resources: &request.resources,
         platform: platform(),
     };
+    // Only builds with a pinned offline package advertise this optional engine.
+    if store.platform == "windows-x64" {
+        if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
+            catalog.assets.push(serde_json::from_str(entry)?);
+        }
+    }
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
         "check-updates" => updates::check(&request, &store, &catalog),

@@ -29,6 +29,7 @@ PidPopup {
         "data-qa": I18n.t("数据库"),
         "quotemem": I18n.t("QuoteMem 长期记忆服务"),
         "quotemem-embedding": I18n.t("Haidass 本地向量"),
+        "computer-use": "Umeko CUA · " + I18n.t("桌面控制"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -671,7 +672,8 @@ PidPopup {
             }
             ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
-                text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
+                text: I18n.t(root.packageId === "computer-use" ? "安装"
+                    : root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
                     : root.packageId === "remote-engine" ? "下载全部组件" : "下载必需组件")
                 visible: !!root.currentPackage && !root.canUpdate
                     && root.currentPackage.required.some(asset => !!asset.source && !root.ready(asset))
@@ -962,7 +964,7 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "openAssetDownload_" + row.asset.id
-                            visible: !!row.asset.source?.url
+                            visible: !!row.asset.source?.url && !row.asset.source.url.startsWith("bundle:")
                             glyph: "external-link"
                             hint: I18n.t("打开下载链接")
                             Accessible.name: hint
@@ -1012,7 +1014,8 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "downloadAsset_" + row.asset.id
-                            text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
+                            text: I18n.t(row.asset.source?.url?.startsWith("bundle:") ? "安装"
+                                : row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
                             visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine"
                                 || row.asset.capability === "presentation-video" || !!row.asset.legacyPaths)
