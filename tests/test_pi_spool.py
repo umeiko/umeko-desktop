@@ -132,3 +132,19 @@ try {
         self.wait_for_exit()
         self.assertFalse(self.pool._spools)
         self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_multi_megabyte_state_and_done_drain_promptly(self):
+        output = self.setup_output()
+        # A ~4 MiB state line followed immediately by done should drain in milliseconds,
+        # not stall behind 32 KiB chunks across 120+ timer ticks.
+        big_state = json.dumps({"type": "state", "payload": "x" * (4 * 1024 * 1024)}).encode("utf-8")
+        (output.path / '0').write_bytes(big_state + b'\n{"type":"done","action":"prompt"}\n')
+        start = time.monotonic()
+        ticks = 0
+        while not any(event.get("type") == "done" for event in self.received) and ticks < 10:
+            self.pool._pump_spools()
+            ticks += 1
+        elapsed = time.monotonic() - start
+        self.assertEqual([event["type"] for event in self.received], ["state", "done"])
+        self.assertLessEqual(ticks, 3, f"expected multi-MB state+done to drain in <=3 ticks, took {ticks}")
+        self.assertLess(elapsed, 1.0, f"multi-MB state+done drain took {elapsed:.3f}s")

@@ -40,16 +40,19 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
   // so the request snapshot and FIFO order hold.
   async function enqueue(queued,mode=queued.mode || "followUp") {
     const {deferred:_shown,...item}=queued;
-    const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
+    const session=getSession();
+    const nextModel=interrupts.at(-1)?.model || session.model?.id;
     // Desktop chat needs its own prompt boundary to route the reply.
-    if (deferred.length || preparingPrompt() || !canQueueNative(item) || item.fromPet || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
+    // When the session is temporarily idle inside a running bridge turn (pre-prompt
+    // setup, post-prompt teardown, or compaction), defer to the next prompt boundary.
+    if (deferred.length || session.isIdle || preparingPrompt() || !canQueueNative(item) || item.fromPet || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
         item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
       deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
     }
     adding={...item,id:item.id || crypto.randomUUID(),mode};
-    try { await getSession()[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
+    try { await session[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
     finally { adding=undefined; }
   }
   function take() {
@@ -71,7 +74,7 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
       const session=getSession();
       if (!session) throw new Error("Pi 尚未就绪");
       if (input.type === "terminal-steer") {
-        if (!isRunning() || session.isIdle) throw new Error("当前回合已结束，请重新发送这条消息");
+        if (!isRunning()) throw new Error("当前回合已结束，请重新发送这条消息");
         const draft = input.text && !terminalCommand(input.text) ? input : null;
         const selected = [];
         const target = items[0] || draft;
@@ -121,7 +124,7 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
         if (input.type==="edit-queue") onEdited(selected);
         for (const item of pending) if (item!==selected) await enqueue(item);
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
-        if (!isRunning() || (session.isIdle && !preparingPrompt())) throw new Error("当前任务已结束，请重新发送这条消息");
+        if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
         await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,quoteMem:input.quoteMem,
           ...(input.fromPet === true ? {fromPet:true} : {}),
           databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,

@@ -110,8 +110,9 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
 
 // Await Pi's native run boundary before any model request/tool can mutate files.
 // The desktop acknowledges immediately while the optional Widget is disabled.
-export function createLoopReview({emit,timeoutMs=12000}) {
+export function createLoopReview({emit,timeoutMs=12000,finishTimeoutMs}) {
   const pending=new Map();
+  const resolveTimeout=phase=>phase==='finish' ? (finishTimeoutMs ?? Math.min(timeoutMs,1500)) : timeoutMs;
   function response(event) {
     const item=pending.get(event.id);
     if(item){pending.delete(event.id);clearTimeout(item.timer);item.resolve();}
@@ -119,7 +120,8 @@ export function createLoopReview({emit,timeoutMs=12000}) {
   function request(phase,loopId,reason,title='') {
     const id=crypto.randomUUID();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{pending.delete(id);resolve();},timeoutMs);
+      const timer=setTimeout(()=>{pending.delete(id);resolve();},resolveTimeout(phase));
+      timer.unref?.();
       pending.set(id,{resolve,timer});
       emit({type:'loop_review',id,phase,loopId,reason,...(title?{title}:{})});
     });

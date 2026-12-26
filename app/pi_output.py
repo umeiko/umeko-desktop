@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-READ_BYTES = 32 * 1024
+READ_BYTES = 512 * 1024
 EVENTS_PER_TICK = 96
 OUTPUT_FAILURE = 74
 

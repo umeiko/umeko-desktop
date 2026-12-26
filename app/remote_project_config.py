@@ -288,6 +288,8 @@ class RemoteProjectConfig(QObject):
             record = next((r for r in [self.b._view, *self.b._pool.records.values()] if r.key == session_key), None)
             if record is not None:
                 record.operation = False
+                if not record.busy and getattr(record, "pending_prompts", None):
+                    self.b._schedule_pending_prompts(record)
                 self.b.chatChanged.emit()
             self.mcpSaved.emit(request_id, session_key, dict(result))
             english = self.b.language == 'en'

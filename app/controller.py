@@ -1225,6 +1225,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         for row in self._view.queue:
             text, attachments = split_attachments(row["text"])
             result.append({**row, "text": text, "attachments": attachments})
+        for row in getattr(self._view, "pending_prompts", ()):
+            display = row.get("displayText") or row.get("text", "")
+            text, attachments = split_attachments(display)
+            if not attachments and row.get("attachments"):
+                attachments = list(row["attachments"])
+            result.append({
+                "id": row["id"],
+                "text": text,
+                "attachments": attachments,
+                "mode": row.get("mode", "followUp"),
+                "deferred": True,
+                "pendingLocal": True,
+            })
         return result
 
     @Property(bool, notify=chatChanged)
@@ -1233,7 +1246,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=chatChanged)
     def running(self):
-        return self._view.phase == "running" or (self._view.busy and self._view.action in ('prompt', 'widget-notify') and self._view.prompt_started is not None)
+        return self._view.phase == "running" or (self._view.busy and self._view.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and self._view.prompt_started is not None)
 
     @Property("QVariantMap", notify=chatChanged)
     def turnStatus(self):
@@ -3066,12 +3079,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
         if service and service.desktop_answer(self._view, self._view.approval.get('id'), value):
+            self.chatChanged.emit()
             return
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
         self._view.approval = {}
         if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
             self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
         self.approvalChanged.emit()
+        self.chatChanged.emit()
 
     @Slot(str)
     def respondPiDialog(self, value):
@@ -3080,6 +3095,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
             self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
         self.approvalChanged.emit()
+        self.chatChanged.emit()
 
     @Slot(str)
     def setToolPermissionMode(self, mode):
@@ -3372,7 +3388,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def refreshAgent(self):
         if not self._view.busy:
-            if self._view.background_jobs_active:
+            if self._view.background_jobs_active or self._view.subagents_active:
                 self._view.stale = True
                 return self._command_pi("inspect")
             self._pool.retire(self._view)
@@ -4568,21 +4584,56 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if self._view.phase == "running" and self._view.queue:
                 self._write_pi({"type": "promote-queue"})
                 return True
+            pending = getattr(self._view, "pending_prompts", None)
+            if pending:
+                self.steerQueued(pending[0]["id"])
+                return True
             return False
         return self._send(text, steering=True)
 
     @Slot(str)
     def editQueued(self, item_id):
+        pending = getattr(self._view, "pending_prompts", None)
+        if pending:
+            index = next((i for i, row in enumerate(pending) if row.get("id") == item_id), None)
+            if index is not None:
+                entry = pending.pop(index)
+                self._sync_legacy_prompt_after_stop(self._view)
+                self._restore_pending_prompts(self._view, [entry])
+                self.chatChanged.emit()
+                return
         if any(row.get("id") == item_id for row in self._view.queue):
             self._write_pi({"type": "edit-queue", "id": item_id})
 
     @Slot(str)
     def steerQueued(self, item_id):
+        pending = getattr(self._view, "pending_prompts", None)
+        if pending:
+            index = next((i for i, row in enumerate(pending) if row.get("id") == item_id), None)
+            if index is not None:
+                entry = pending.pop(index)
+                entry["steering"] = True
+                entry["mode"] = "steering"
+                pending.insert(0, entry)
+                self._sync_legacy_prompt_after_stop(self._view)
+                if self._view.phase == "running" and self._view.ready and not getattr(self._view, "stop_token", ""):
+                    self._flush_pending_prompts(self._view)
+                else:
+                    self.chatChanged.emit()
+                return
         if any(row.get("id") == item_id for row in self._view.queue):
             self._write_pi({"type": "steer-queued", "id": item_id})
 
     @Slot(str)
     def removeQueued(self, item_id):
+        pending = getattr(self._view, "pending_prompts", None)
+        if pending:
+            index = next((i for i, row in enumerate(pending) if row.get("id") == item_id), None)
+            if index is not None:
+                pending.pop(index)
+                self._sync_legacy_prompt_after_stop(self._view)
+                self.chatChanged.emit()
+                return
         if any(row.get("id") == item_id for row in self._view.queue):
             self._write_pi({"type": "delete-queue", "id": item_id})
 
@@ -4593,7 +4644,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(result=bool)
     def continueInStages(self):
         record = self._view
-        if record.history_only or record.busy or record.approval or self._kernel_busy:
+        if record.history_only or record.busy or (record.approval and not record.approval.get("subagent")) or self._kernel_busy:
             return False
         if not record.messages and not record.file:
             return False
@@ -4786,6 +4837,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
+            if not record.busy and getattr(record, "pending_prompts", None):
+                self._schedule_pending_prompts(record)
             self.chatChanged.emit()
         elif name.startswith("session-action:"):
             self._management_jobs.discard(name.split(":", 1)[1])

@@ -33,6 +33,11 @@ let initialized = false;
 let shuttingDown = false;
 let activeAction = "";
 let currentTurnId = 0;
+let agentRunning = false;
+let suppressAbortAgentEnd = false;
+let queuedItems = [];
+let inflightQueued = [];
+let queueChain = Promise.resolve();
 let activeModel = null;
 let availableModels = [];
 let thinkingLevels = ["off", "minimal", "low", "medium", "high"];
@@ -255,9 +260,70 @@ function updateContextUsageFromMessage(msg) {
   }
 }
 
-async function syncStateAfterTurn() {
+function emitQueued() {
+  const steering = queuedItems.filter(item => item.mode === "steering").map(item => item.text);
+  const followUp = queuedItems.filter(item => item.mode !== "steering").map(item => item.text);
+  emit({
+    type: "queue",
+    steering,
+    followUp,
+    items: queuedItems.map(({ id, text, mode }) => ({ id, text, mode })),
+  });
+}
+
+function returnExternalQueue(items) {
+  if (!items.length) return;
+  emit({
+    type: "queue_returned",
+    steering: [],
+    followUp: items.map(item => item.text),
+    imagesByMessage: items.map(item => item.images || []),
+  });
+}
+
+function serializeQueue(work) {
+  const next = queueChain.then(work, work);
+  queueChain = next.catch(() => {});
+  return next;
+}
+
+async function clearExternalQueue() {
+  try { await sendRpc({ type: "clear_queue" }, 6000); } catch {}
+}
+
+async function requeueExternalItems(items) {
+  const failed = [];
+  for (const item of items) {
+    const behavior = item.mode === "steering" ? "steer" : "followUp";
+    const images = Array.isArray(item.images) && item.images.length ? item.images : undefined;
+    const inflight = { ...item, delivered: false };
+    inflightQueued.push(inflight);
+    try {
+      const res = await sendRpc({
+        type: "prompt",
+        message: item.text,
+        ...(images ? { images } : {}),
+        streamingBehavior: behavior,
+      }, 15000);
+      const pos = inflightQueued.indexOf(inflight);
+      if (pos >= 0) inflightQueued.splice(pos, 1);
+      if (res?.disposition !== "started" && res?.disposition !== "handled" && !inflight.delivered && (agentRunning || Boolean(activeAction))) {
+        queuedItems.push({ id: item.id, text: item.text, mode: item.mode, images: item.images || [] });
+      }
+    } catch {
+      const pos = inflightQueued.indexOf(inflight);
+      if (pos >= 0) inflightQueued.splice(pos, 1);
+      failed.push(item);
+    }
+  }
+  emitQueued();
+  if (failed.length) returnExternalQueue(failed);
+}
+
+async function syncStateAfterTurn(expectedTurnId) {
   try {
     const state = await sendRpc({ type: "get_state" }, 8000);
+    if (expectedTurnId !== undefined && expectedTurnId !== currentTurnId) return;
     if (state) {
       if (state.model) activeModel = state.model;
       if (state.thinkingLevel) thinkingLevel = state.thinkingLevel;
@@ -287,6 +353,8 @@ function handleRpcEvent(evt) {
 
   switch (evt.type) {
     case "agent_start": {
+      agentRunning = true;
+      suppressAbortAgentEnd = false;
       lastAssistantText = "";
       lastAssistantThinking = "";
       emit({ type: "agent_run" });
@@ -295,7 +363,21 @@ function handleRpcEvent(evt) {
     case "message_start": {
       const msg = evt.message || {};
       if (msg.role === "user") {
-        emit({ type: "user_start", text: extractText(msg.content), timestamp: msg.timestamp || Date.now() });
+        const text = extractText(msg.content);
+        let consumed = false;
+        if (queuedItems.length) {
+          const idx = queuedItems.findIndex(item => item.text === text);
+          if (idx >= 0) {
+            queuedItems.splice(idx, 1);
+            emitQueued();
+            consumed = true;
+          }
+        }
+        if (!consumed && inflightQueued.length) {
+          const pending = inflightQueued.find(item => !item.delivered && item.text === text);
+          if (pending) pending.delivered = true;
+        }
+        emit({ type: "user_start", text, timestamp: msg.timestamp || Date.now() });
       } else if (msg.role === "assistant") {
         lastAssistantText = "";
         lastAssistantThinking = "";
@@ -407,16 +489,21 @@ function handleRpcEvent(evt) {
       break;
     }
     case "agent_end": {
+      agentRunning = false;
       activeTools.clear();
-      syncStateAfterTurn().finally(() => {
-        if (activeAction) {
-          const finished = activeAction;
-          activeAction = "";
-          emit({ type: "done", action: finished });
-        } else {
-          emit({ type: "done", action: "prompt" });
-        }
-      });
+      if (suppressAbortAgentEnd) {
+        suppressAbortAgentEnd = false;
+        break;
+      }
+      if (queuedItems.length) {
+        queuedItems = [];
+        emitQueued();
+      }
+      const endedTurnId = currentTurnId;
+      const finished = activeAction || "prompt";
+      activeAction = "";
+      emit({ type: "done", action: finished });
+      void syncStateAfterTurn(endedTurnId);
       break;
     }
     default:
@@ -641,6 +728,10 @@ async function handleCommand(cmd) {
     process.exit(0);
   }
   if (type === "stop" || type === "abort") {
+    const returned = queuedItems.splice(0);
+    if (returned.length) emitQueued();
+    await clearExternalQueue();
+    if (returned.length) returnExternalQueue(returned);
     try { await sendRpc({ type: "abort" }, 6000); } catch {}
     return;
   }
@@ -729,20 +820,154 @@ async function handleCommand(cmd) {
     }
     return;
   }
+  if (type === "edit-queue" || type === "delete-queue" || type === "steer-queued" || type === "promote-queue") {
+    return serializeQueue(async () => {
+      const selected = type === "promote-queue"
+        ? queuedItems[0]
+        : queuedItems.find(item => item.id === cmd.id);
+      if (!selected) return;
+      const remaining = queuedItems.filter(item => item !== selected);
+      queuedItems = [];
+      emitQueued();
+      await clearExternalQueue();
+      if (type === "edit-queue") {
+        emit({ type: "queue_edited", text: selected.text, images: selected.images || [] });
+        await requeueExternalItems(remaining);
+        return;
+      }
+      if (type === "delete-queue") {
+        await requeueExternalItems(remaining);
+        return;
+      }
+      // steer-queued / promote-queue: interrupt current run with selected item, then re-queue remaining.
+      const hadRunning = agentRunning || Boolean(activeAction);
+      currentTurnId += 1;
+      activeAction = "prompt";
+      if (agentRunning) suppressAbortAgentEnd = true;
+      try {
+        if (hadRunning) {
+          try { await sendRpc({ type: "abort" }, 6000); } catch {}
+        }
+        const images = Array.isArray(selected.images) && selected.images.length ? selected.images : undefined;
+        const res = await sendRpc({
+          type: "prompt",
+          message: selected.text,
+          ...(images ? { images } : {}),
+        }, 15000);
+        if (res?.disposition === "handled") {
+          activeAction = "";
+          suppressAbortAgentEnd = false;
+          returnExternalQueue(remaining);
+          emit({ type: "done", action: "prompt" });
+          return;
+        }
+        await requeueExternalItems(remaining);
+      } catch (err) {
+        suppressAbortAgentEnd = false;
+        returnExternalQueue([selected, ...remaining]);
+        emit({ type: "notice", message: String(err?.message || err) });
+        if (!agentRunning && activeAction) {
+          activeAction = "";
+          emit({ type: "done", action: "prompt" });
+        }
+      }
+    });
+  }
   if (type === "steer" || type === "native-steer" || type === "follow-up") {
-    const behavior = type === "follow-up" ? "followUp" : "steer";
-    const images = Array.isArray(cmd.images) && cmd.images.length ? cmd.images : undefined;
-    try {
-      await sendRpc({
-        type: "prompt",
-        message: String(cmd.text || ""),
-        ...(images ? { images } : {}),
-        streamingBehavior: behavior,
-      }, 15000);
-    } catch (err) {
-      emit({ type: "notice", message: String(err?.message || err) });
-    }
-    return;
+    return serializeQueue(async () => {
+      const text = String(cmd.text || "");
+      const images = Array.isArray(cmd.images) && cmd.images.length ? cmd.images : undefined;
+      const messageId = cmd.messageId || randomUUID();
+      if (type === "steer") {
+        const remaining = queuedItems.splice(0);
+        if (remaining.length) emitQueued();
+        const hadRunning = agentRunning || Boolean(activeAction);
+        currentTurnId += 1;
+        activeAction = "prompt";
+        if (agentRunning) suppressAbortAgentEnd = true;
+        try {
+          if (remaining.length || hadRunning) await clearExternalQueue();
+          if (hadRunning) {
+            try { await sendRpc({ type: "abort" }, 6000); } catch {}
+          }
+          const res = await sendRpc({
+            type: "prompt",
+            message: text,
+            ...(images ? { images } : {}),
+          }, 15000);
+          if (res?.disposition === "handled") {
+            activeAction = "";
+            suppressAbortAgentEnd = false;
+            returnExternalQueue(remaining);
+            emit({ type: "done", action: "prompt" });
+            return;
+          }
+          if (remaining.length) await requeueExternalItems(remaining);
+        } catch (err) {
+          suppressAbortAgentEnd = false;
+          returnExternalQueue(remaining);
+          emit({ type: "queue_rejected", text, message: String(err?.message || err), messageId });
+          if (!agentRunning && activeAction) {
+            activeAction = "";
+            emit({ type: "done", action: "prompt" });
+          }
+        }
+        return;
+      }
+      const behavior = type === "follow-up" ? "followUp" : "steer";
+      const mode = type === "follow-up" ? "followUp" : "steering";
+      if (!agentRunning && !activeAction) {
+        currentTurnId += 1;
+        activeAction = "prompt";
+        try {
+          const res = await sendRpc({
+            type: "prompt",
+            message: text,
+            ...(images ? { images } : {}),
+          }, 30000);
+          if (res?.disposition === "handled") {
+            activeAction = "";
+            emit({ type: "done", action: "prompt" });
+          }
+        } catch (err) {
+          activeAction = "";
+          emit({ type: "queue_rejected", text, message: String(err?.message || err), messageId });
+          emit({ type: "done", action: "prompt" });
+        }
+        return;
+      }
+      const inflight = { id: messageId, text, mode, images: images || [], delivered: false };
+      inflightQueued.push(inflight);
+      try {
+        const res = await sendRpc({
+          type: "prompt",
+          message: text,
+          ...(images ? { images } : {}),
+          streamingBehavior: behavior,
+        }, 15000);
+        const pos = inflightQueued.indexOf(inflight);
+        if (pos >= 0) inflightQueued.splice(pos, 1);
+        if (res?.disposition === "handled") {
+          if (!agentRunning && activeAction) {
+            activeAction = "";
+            emit({ type: "done", action: "prompt" });
+          }
+          return;
+        }
+        if (res?.disposition === "started") {
+          if (!activeAction) activeAction = "prompt";
+          return;
+        }
+        if (!inflight.delivered && agentRunning) {
+          queuedItems.push({ id: messageId, text, mode, images: images || [] });
+          emitQueued();
+        }
+      } catch (err) {
+        const pos = inflightQueued.indexOf(inflight);
+        if (pos >= 0) inflightQueued.splice(pos, 1);
+        emit({ type: "queue_rejected", text, message: String(err?.message || err), messageId });
+      }
+    });
   }
   if (type === "prompt") {
     currentTurnId += 1;
@@ -765,11 +990,16 @@ async function handleCommand(cmd) {
     }
     const images = Array.isArray(cmd.images) && cmd.images.length ? cmd.images : undefined;
     try {
-      await sendRpc({
+      const res = await sendRpc({
         type: "prompt",
         message: String(cmd.text || ""),
         ...(images ? { images } : {}),
       }, 30000);
+      if (res?.disposition === "handled") {
+        activeAction = "";
+        suppressAbortAgentEnd = false;
+        emit({ type: "done", action: "prompt" });
+      }
     } catch (err) {
       activeAction = "";
       emit({ type: "error", message: String(err?.message || err) });

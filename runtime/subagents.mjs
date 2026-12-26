@@ -184,17 +184,25 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
 }
 
 // Foreground delegation normally passes the tool's cancellation signal to the
-// child. On desktop Stop, release only the parent's wait. Native child events
-// still update the panel and transcript, but the old tool call is finished.
-async function waitForChild(parent, signal, onUpdate, start) {
+// child. On desktop Stop or priority-send interrupt, release only the parent's
+// wait. Native child events still update the panel and transcript, while the
+// old tool call finishes cleanly so the main turn can move on.
+async function waitForChild(parent, signal, onUpdate, start, { getAgentId, onDetachedComplete } = {}) {
   if (!parent || !signal) return start(signal, onUpdate);
   signal.throwIfAborted();
   const child = new AbortController();
   let detach;
+  let detachedReason = "";
   const stopped = new Promise(resolve => { detach = resolve; });
   const cancel = () => {
+    const agentId = getAgentId?.();
+    const idPrefix = agentId ? `Agent ID: ${agentId}\n\n` : "";
     if (parent.cancelled) {
-      detach({content: [{type: "text", text: "Main turn stopped waiting. The subagent continues independently."}]});
+      detachedReason = "cancelled";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn stopped waiting. The subagent continues independently.`}]});
+    } else if (parent.interrupted) {
+      detachedReason = "interrupted";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn moved on to handle a new user message. The subagent continues independently in the background.`}]});
     } else child.abort(signal.reason);
   };
   signal.addEventListener("abort", cancel, {once:true});
@@ -202,6 +210,20 @@ async function waitForChild(parent, signal, onUpdate, start) {
     const work = start(child.signal, onUpdate && (progress => {
       if (!signal.aborted) onUpdate(progress);
     }));
+    // Keep detached child failures from turning into unhandled rejections,
+    // and announce completion when a foreground child was detached by steer.
+    work.then(
+      result => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), result });
+        }
+      },
+      error => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), error });
+        }
+      },
+    );
     return await Promise.race([work, stopped]);
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -870,6 +892,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             const ownerEntryId = ctx.sessionManager?.getBranch().find(entry => entry.type === "message" &&
               Array.isArray(entry.message.content) && entry.message.content.some(block => block.type === "toolCall" && block.id === toolCallId))?.id;
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
+            const token = generation;
             return waitForChild(scope.parentRun, parentSignal, parentUpdate, (signal, onUpdate) => calls.run(scope, async () => {
               try {
                 const stored = args.resume && rows.get(args.resume)?.tool.subagent;
@@ -918,7 +941,30 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                   args, state: "error", result: error.message });
                 throw error;
               }
-            }));
+            }), {
+              getAgentId: () => scope.agentId || args.resume || "",
+              onDetachedComplete: ({ agentId, result, error }) => {
+                if (!agentId || token !== generation || scope.parentRun?.cancelled) return;
+                const rec = getService?.()?.getRecord(agentId) || rows.get(agentId)?.tool.subagent;
+                const status = rec?.status || (error || result?.isError ? "error" : "completed");
+                if (status === "stopped" || status === "aborted") return;
+                const summary = rec?.pendingQuestion || rec?.error || rec?.result
+                  || (error ? String(error.message || error) : textOf(result?.content));
+                api?.sendMessage?.({
+                  customType: "subagent-notification",
+                  content: [
+                    "<task-notification>",
+                    `<task-id>${notificationText(agentId)}</task-id>`,
+                    `<status>${status}</status>`,
+                    `<result>${notificationText(String(summary || "").slice(0, 500))}</result>`,
+                    "</task-notification>",
+                    "Use get_subagent_result to collect this subagent's outcome.",
+                  ].join("\n"),
+                  display: true,
+                  details: { id: agentId },
+                }, { deliverAs: "followUp", triggerTurn: true });
+              },
+            });
           } });
         };
       },

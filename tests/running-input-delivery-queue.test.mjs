@@ -165,3 +165,44 @@ test("stop returns queued rows with their images",async()=>{
       {id:"pic",images:[{type:"image",data:"fixture-image",mimeType:"image/png"}]}]);
   } finally { f.release(); await f.run; }
 });
+
+test("follow-up and native-steer defer cleanly when isRunning is true but session.isIdle is true",async()=>{
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const calls=[],followed=[],steered=[],publications=[];
+  let followUps=[],steering=[],queue;
+  // Simulate pre-prompt setup / post-prompt teardown / manual compaction where bridge is executing but session.isIdle is true.
+  const session={
+    model:{id:"choice-a"},isIdle:true,
+    getSteeringMessages:()=>steering,
+    getFollowUpMessages:()=>followUps,
+    clearQueue(){followUps=[];steering=[];queue.sync(steering,followUps);},
+    async followUp(text){followed.push(text);followUps.push(text);queue.sync(steering,followUps);},
+    async steer(text){steered.push(text);steering.push(text);queue.sync(steering,followUps);},
+    async abort(){release();},
+  };
+  queue=createInputQueue({getSession:()=>session,isRunning:()=>true,
+    onQueue:(_s,_f,items)=>publications.push(items)});
+  const first={id:"first",text:"Initial setup",model:"choice-a",reasoningEffort:"off"};
+  const run=queue.run(first,async input=>{
+    calls.push(input.text);
+    if (input===first) await gate;
+  });
+  try {
+    await queue.submit({...same,type:"follow-up",messageId:"m1",text:"queued during idle boundary"});
+    await queue.submit({...same,type:"native-steer",messageId:"m2",text:"steered during idle boundary"});
+    assert.deepEqual(followed,[]);
+    assert.deepEqual(steered,[]);
+    assert.deepEqual(rows(publications.at(-1)),[
+      {id:"m1",mode:"followUp",deferred:true},
+      {id:"m2",mode:"steering",deferred:true},
+    ]);
+    assert.equal(queue.hasInterrupts,true);
+    release();
+    await run;
+    assert.deepEqual(calls,["Initial setup","queued during idle boundary","steered during idle boundary"]);
+  } finally {
+    release();
+    await run;
+  }
+});

@@ -120,18 +120,50 @@ def main_chat():
         edit.setProperty("text", "继续")
         backend._view.action = "prompt"
         backend._view.prompt_started = 1
-        for phase in ("working", "running"):
-            backend._view.phase = phase
-            backend._kernel_busy = phase == "running"
-            backend.chatChanged.emit()
-            backend.changed.emit()
-            assert backend.running and primary.property("disabled")
-            primary.parentItem().forceLayout()
-            assert secondary.isVisible() and not secondary.isEnabled()
-            click(secondary)
-            invoke(primary)
-            send.assert_not_called()
-            stop.assert_not_called()
+        # During loading/working, a non-empty draft can still be submitted (queued),
+        # while Stop stays disabled and an empty draft keeps Stop disabled.
+        backend._view.phase = "working"
+        backend._kernel_busy = False
+        backend.chatChanged.emit()
+        backend.changed.emit()
+        assert backend.running and backend.loading
+        assert not primary.property("disabled"), "non-empty draft must remain sendable during loading"
+        primary.parentItem().forceLayout()
+        assert secondary.isVisible() and not secondary.isEnabled()
+        click(secondary)
+        stop.assert_not_called()
+        invoke(primary)
+        send.assert_called_once_with("继续")
+        send.reset_mock()
+        edit.setProperty("text", "")
+        primary.parentItem().forceLayout()
+        app.processEvents()
+        assert primary.property("disabled") and glyph.property("name") == "stop"
+        invoke(primary)
+        send.assert_not_called()
+        stop.assert_not_called()
+
+        # Slash commands remain disabled while loading so sendButton matches sendMessage().
+        edit.setProperty("text", "/compact")
+        primary.parentItem().forceLayout()
+        app.processEvents()
+        assert primary.property("disabled"), "slash command must stay disabled during loading"
+        invoke(primary)
+        send.assert_not_called()
+
+        # When kernelBusy is true, both Send and Stop stay disabled.
+        edit.setProperty("text", "继续")
+        backend._view.phase = "running"
+        backend._kernel_busy = True
+        backend.chatChanged.emit()
+        backend.changed.emit()
+        assert backend.running and primary.property("disabled")
+        primary.parentItem().forceLayout()
+        assert secondary.isVisible() and not secondary.isEnabled()
+        click(secondary)
+        invoke(primary)
+        send.assert_not_called()
+        stop.assert_not_called()
         backend._view.phase = "idle"
         backend._kernel_busy = False
         backend.changed.emit()
