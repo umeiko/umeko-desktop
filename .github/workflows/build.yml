@@ -189,6 +189,7 @@ jobs:
             tests/update-download.test.mjs \
             tests/update-network.test.mjs \
             tests/webview.test.mjs \
+            tests/browser-use.test.mjs \
             tests/pi-commands.test.mjs \
             tests/pi-commands-integration.test.mjs \
             tests/umeko-control.test.mjs \

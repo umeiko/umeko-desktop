@@ -35,6 +35,7 @@ runtime_files = (
     'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
     'computer-use.mjs',
+    'browser-use.mjs',
     'desktop-output.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',

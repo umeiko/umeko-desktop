@@ -528,6 +528,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._refresh_direct_im()
         if 'desktop' in keys and (pool := getattr(self, '_pool', None)):
             pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+            self._publish_web_policy()
         self.changed.emit()
         if 'chatWallpaper' in keys:
             self._chat_wallpaper.changed.emit()
@@ -688,6 +689,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
+        from .browser_control import BrowserControl
+        self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
         from .side_chat import SideChat
@@ -726,6 +729,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
+        self._windows_sandbox.changed.connect(self._browser_control.check_policy)
         self._kernel_verify_lock = threading.Lock()
         self._kernel_verify_started = False
         self._kernel_verify_thread = None
@@ -1012,6 +1016,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def chatSearch(self):
         return self._chat_search
+
+    @Property(QObject, constant=True)
+    def browserControl(self):
+        return self._browser_control
 
     @Property(QObject, constant=True)
     def documentPreview(self):
@@ -5351,6 +5359,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._recent_history.close()
         self.conversationViewsClosing.emit()
         self._conversation_views.close()
+        self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
         self._side_chat.close()
