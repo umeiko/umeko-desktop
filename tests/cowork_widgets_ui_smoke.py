@@ -163,7 +163,7 @@ def test():
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Pi resource inventory')
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
-            unavailable = {'analyze_image', 'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
+            unavailable = {'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
             active = set(record.resources['tools'])
             assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
             assert active - {'powershell'} == (

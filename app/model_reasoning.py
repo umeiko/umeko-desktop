@@ -21,7 +21,6 @@ BLOAT_KEYS = (
     "levelStatus",
     "outputCap",
     "onEffort",
-    "offFormat",
 )
 
 
@@ -30,6 +29,8 @@ def strip_reasoning_bloat(detection: object) -> dict:
     if not isinstance(detection, dict):
         return {"state": "unknown"}
     cleaned = {k: v for k, v in detection.items() if k not in BLOAT_KEYS}
+    if cleaned.get("offVerified") is not True or not valid_format(cleaned.get("offFormat")):
+        cleaned.pop("offFormat", None)
     if cleaned.get("state") not in ("unknown", "probing", "known", "failed"):
         cleaned["state"] = "unknown"
     return cleaned
@@ -291,4 +292,6 @@ def migrate_reasoning_data(data: dict) -> bool:
                     else:
                         model["reasoningFormat"] = default_fmt
                         model["reasoningFormatDetection"] = {"state": "unknown"}
+                if old_fdet.get("state") == "known" and old_fdet.get("offFormat"):
+                    model["reasoningFormatDetection"].update(offFormat=old_fdet["offFormat"], offVerified=True)
     return True

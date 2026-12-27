@@ -709,6 +709,12 @@ class Gateway:
             configured = next(m for m in p["models"] if m["alias"] == alias)
             format = format_override or configured.get("reasoningFormat") or (
                 "anthropic" if p["api"] == "anthropic" else "responses" if p.get("wireApi") == "responses" else "openai")
+            detection = configured.get("reasoningFormatDetection", {})
+            if (not probe_override and private_intent and intent == "off"
+                    and configured.get("reasoningFormatAuto", True) is not False
+                    and isinstance(detection, dict) and detection.get("state") == "known"
+                    and detection.get("offVerified") is True and valid_format(detection.get("offFormat"))):
+                format = detection["offFormat"]
             for key in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"):
                 parameters.pop(key, None)
             if optional_off is None or valid_format(format):
