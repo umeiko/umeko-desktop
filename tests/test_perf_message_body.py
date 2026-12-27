@@ -47,11 +47,16 @@ class MessageBodyTests(unittest.TestCase):
                 property string iconStyle: "line"
                 property string lineSpacing: "standard"
                 property bool busy: true
+                property bool nativeRendering: false
                 property string copied
                 signal rendered()
+                signal viewChanged()
                 signal ready(string key)
                 function copy(text) { copied = text }
-                function renderMarkdownHtml(text, dark, pixels) { rendered(); return "" }
+                function renderMarkdownHtml(text, dark, pixels) {
+                    rendered()
+                    return nativeRendering ? "<p>" + text + "</p>" : ""
+                }
             }
         """, QUrl())
         self.backend = backend.create()
@@ -135,6 +140,43 @@ class MessageBodyTests(unittest.TestCase):
         self.assertEqual(self.item("selectText_3_11").property("textDocument").textDocument().toPlainText(), "next")
         self.assertEqual(self.created, 1)
 
+    def test_copy_feedback_tracks_the_copied_text(self):
+        self.show(FENCE)
+        button = self.item("copyCode_0")
+        QMetaObject.invokeMethod(button, "clicked")
+        self.show(FENCE + "\ntail")
+        self.assertTrue(button.property("copied"))
+        self.show(FENCE.replace("42", "43") + "\ntail\n" + FENCE)
+        self.assertIs(self.item("copyCode_0"), button)
+        self.assertFalse(button.property("copied"))
+        QMetaObject.invokeMethod(button, "clicked")
+        self.assertEqual(self.backend.property("copied"), "return 43")
+
+    def test_session_model_change_resets_equal_blocks_at_the_same_index(self):
+        component = QQmlComponent(self.engine, self.engine)
+        component.setData(b"""
+            import QtQuick
+            import "."
+            ChatSelection {
+                view: ListView { model: ListModel {} }
+                function switchModel() { view.model = other }
+                property ListModel other: ListModel {}
+            }
+        """, QUrl.fromLocalFile(str(QML / "SessionFixture.qml")))
+        selection = component.create()
+        self.assertIsNotNone(selection, component.errorString())
+        selection.setParent(self.engine)
+        self.body.setProperty("selectionController", selection)
+        self.show(FENCE)
+        button = self.item("wrapCode_0")
+        initial = button.property("text")
+        QMetaObject.invokeMethod(button, "clicked")
+        QMetaObject.invokeMethod(self.item("copyCode_0"), "clicked")
+        QMetaObject.invokeMethod(selection, "switchModel")
+        self.assertEqual(self.item("wrapCode_0").property("text"), initial)
+        self.assertFalse(self.item("copyCode_0").property("copied"))
+        self.assertEqual(self.created, 2)
+
     def test_theme_and_scale_update_the_existing_document(self):
         self.show(FENCE)
         editor = self.item("codeBlock_0")
@@ -177,6 +219,27 @@ class MessageBodyTests(unittest.TestCase):
         self.assertEqual(self.item("selectText_3_10").property("textDocument").textDocument().toPlainText(), "no fence")
         self.show(FENCE)
         self.assertEqual(self.created, 2)
+
+    def test_native_stream_does_not_reapply_previous_html(self):
+        self.backend.setProperty("nativeRendering", True)
+        self.show("first")
+        doc = self.item("selectText_3_10").property("textDocument").textDocument()
+        changes = []
+        connection = doc.contentsChanged.connect(lambda: changes.append(doc.toPlainText()))
+        try:
+            self.show("second")
+        finally:
+            doc.contentsChanged.disconnect(connection)
+        self.assertTrue(changes)
+        self.assertNotIn("first", changes)
+        self.assertEqual(doc.toPlainText(), "second")
+        self.body.setProperty("preparedBlocks", [{"code": False, "text": "second", "html": "<b>history</b>"}])
+        self.assertEqual(doc.toPlainText(), "history")
+        self.body.setProperty("preparedBlocks", None)
+        self.assertEqual(doc.toPlainText(), "second")
+        self.backend.setProperty("nativeRendering", False)
+        self.show("**fallback**")
+        self.assertEqual(doc.toPlainText(), "fallback")
 
     def test_prepared_html_and_plain_text_invalidate_even_with_equal_source(self):
         self.show("hello")

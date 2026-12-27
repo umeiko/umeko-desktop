@@ -24,6 +24,9 @@ Column {
         property bool ready: false
         Component.onCompleted: ready = true
         readonly property var sourceBlocks: ready ? root.blocks : []
+        // Compare the last parser result directly. Reading every unchanged
+        // block back through ListModel.get() converts the maps on each delta.
+        property var previous: []
         readonly property var owner: root.selectionController?.view?.model ?? root.selectionController
         onSourceBlocksChanged: reconcile()
         onOwnerChanged: resetRows()
@@ -34,7 +37,7 @@ Column {
             reconcile()
         }
         function matches(index, block) {
-            const old = get(index).block
+            const old = previous[index]
             return old.code === block.code && old.text === block.text && old.language === block.language
                 && old.indent === block.indent && old.incomplete === block.incomplete && old.html === block.html
         }
@@ -43,13 +46,13 @@ Column {
             let start = 0, oldEnd = count, newEnd = next.length
             while (start < oldEnd && start < newEnd && matches(start, next[start])) ++start
             // Preserve the suffix across insertions/deletions in the middle.
-            while (oldEnd > start && newEnd > start && matches(oldEnd - 1, next[newEnd - 1])) {
+            while (oldEnd !== newEnd && oldEnd > start && newEnd > start && matches(oldEnd - 1, next[newEnd - 1])) {
                 --oldEnd
                 --newEnd
             }
             const sharedEnd = Math.min(oldEnd, newEnd)
             for (let i = start; i < sharedEnd; ++i) {
-                if (i === start || !matches(i, next[i])) set(i, {block: next[i]})
+                if (i === start || !matches(i, next[i])) setProperty(i, "block", next[i])
             }
             if (oldEnd > newEnd) remove(newEnd, oldEnd - newEnd)
             if (newEnd > oldEnd) {
@@ -57,6 +60,7 @@ Column {
                 for (let i = oldEnd; i < newEnd; ++i) added.push({block: next[i]})
                 insert(oldEnd, added)
             }
+            previous = next
         }
     }
     onMessageIndexChanged: rows.resetRows()
@@ -112,12 +116,14 @@ Column {
                         const source = root.markup(part.block.text, proseText)
                         return backend.renderMarkdownHtml(source, Theme.dark, proseText.font.pixelSize)
                     }
-                    text: part.block.html !== undefined ? root.prepared(part.block.html, proseText)
-                        : nativeHtml.length ? nativeHtml
+                    // While native HTML is available, depend only on its result.
+                    // Reading block first also reapplies the old HTML on each delta.
+                    text: nativeHtml.length ? nativeHtml
+                        : part.block.html !== undefined ? root.prepared(part.block.html, proseText)
                         : root.markdown ? root.markup(part.block.text, proseText) : part.block.text
                     color: root.textColor
                     wrapMode: TextEdit.Wrap
-                    textFormat: (part.block.html !== undefined || nativeHtml.length) ? TextEdit.RichText
+                    textFormat: (nativeHtml.length || part.block.html !== undefined) ? TextEdit.RichText
                               : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
                     readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
@@ -247,11 +253,13 @@ Column {
                                     id: copyButton; objectName: "copyCode_" + part.index
                                     selectionController: root.selectionController
                                     property bool copied: false
+                                    readonly property string copyText: part.block.text
+                                    onCopyTextChanged: copied = false
                                     height: Theme.control(26)
                                     text: codeShell.diagram && codeCard.width < Theme.control(380) ? "" : copied ? I18n.t("已复制") : I18n.t("复制")
                                     hint: codeShell.diagram ? I18n.t("复制代码") : ""
                                     glyph: copied ? "check" : "copy"; quiet: true
-                                    onClicked: { backend.copy(part.block.text); copied = true; resetCopy.restart() }
+                                    onClicked: { backend.copy(copyText); copied = true; resetCopy.restart() }
                                     Timer { id: resetCopy; interval: 1600; onTriggered: copyButton.copied = false }
                                 }
                             }
