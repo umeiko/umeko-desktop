@@ -70,7 +70,7 @@ Row {
     Text { font.family: Theme.fontFamily;
         anchors.verticalCenter: parent.verticalCenter
         visible: Theme.fontScale <= 1.5 && !root.ready
-        text: "v" + about.info.version
+        text: "v" + about.version
         color: Theme.muted; font.pixelSize: Theme.font(10, visible)
     }
 }

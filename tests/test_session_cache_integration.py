@@ -18,7 +18,7 @@ from PySide6.QtTest import QSignalSpy
 from app.controller import Controller
 from app.pi_sessions import SessionState
 from app.storage import Store
-from tests.test_session_files import wait
+from tests.test_session_files import history, wait
 
 
 class ControllerCacheTests(unittest.TestCase):
@@ -58,6 +58,63 @@ class ControllerCacheTests(unittest.TestCase):
         self.assertEqual(c.store.data['ui']['sessionCacheSize'], 1)
         for value in (-1, True, '3', 2147483648):
             self.assertFalse(c.setSessionCacheSize(value))
+
+    def test_idle_view_rebuilds_all_indexed_rows_and_keeps_the_live_tail_and_draft(self):
+        c = self.controller
+        c._pi_warmup.timeout.disconnect(c._warm_active_pi)
+        path = self.root / 'large.jsonl'
+        path.write_text(history('large', self.root, messages=400), encoding='utf-8')
+        snapshot = c.transcripts.open(path)
+        record = self.session('large', file=str(path), transcript=snapshot, draft='unsent',
+                              attachments=[{'path': 'draft.txt'}], reasoning_effort='high')
+        c.openSession(record.id)
+        expected = [c.messageModel.message(i, synchronous=True)['text'] for i in range(401)]
+        self.assertEqual(expected[-1], 'Completed reply')
+        wait(lambda: c.messageModel._job is None)
+        old_model = c.messageModel
+        c.openSession(self.session('other').id)
+        c._pool._expire_idle(record.key)
+        self.assertFalse(c.cachedConversationToken(record.id))
+        self.assertIsNone(snapshot.cached(399))
+        self.assertIs(record.transcript, snapshot)
+        self.assertEqual(record.draft, 'unsent')
+        self.assertEqual(record.attachments, [{'path': 'draft.txt'}])
+        c.openSession('large')
+        self.assertIs(c._view, record)
+        self.assertIsNot(c.messageModel, old_model)
+        self.assertEqual(record.reasoning_effort, 'high')
+        self.assertEqual(c.messageModel.rowCount(), len(expected))
+        c.messageModel.requestRange(398, 399)
+        wait(lambda: c.messageModel.isReady(399))
+        self.assertEqual(c.messageModel.message(399)['text'], expected[399])
+        self.assertEqual([c.messageModel.message(i, synchronous=True)['text'] for i in range(401)], expected)
+
+    def test_startup_defers_optional_services_and_badge_skips_build_metadata(self):
+        c = self.controller
+        self.assertIsNone(c._voice_cloning)
+        self.assertIs(c.voiceCloning, c.voiceCloning)
+        with patch('app.app_about.project_info', return_value={'commit': 'fixture'}) as read:
+            from app.project_info import VERSION
+            self.assertEqual(c.appAbout.version, VERSION)
+            read.assert_not_called()
+            self.assertEqual(c.appAbout.info['commit'], 'fixture')
+            read.assert_called_once_with(ROOT)
+
+    def test_idle_view_releases_partial_pages_without_discarding_a_shared_index(self):
+        from dataclasses import replace
+        c = self.controller
+        path = self.root / 'partial.jsonl'
+        path.write_text(history('partial', self.root, messages=400), encoding='utf-8')
+        tail = c.transcripts.open_recent(path)
+        full = c.transcripts.open(path)
+        record = self.session('partial', file=str(path), transcript=replace(full, extends=tail))
+        self.session('shared', transcript=full, phase='running')
+        tail.row(0)
+        full.row(0)
+        self.assertIsNotNone(tail.cached(0))
+        c._pool._expire_idle(record.key)
+        self.assertIsNone(tail.cached(0))
+        self.assertIsNotNone(full.cached(0))
 
     def test_store_invalid_capacity_uses_default(self):
         settings = self.root / 'separate'

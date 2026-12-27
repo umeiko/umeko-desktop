@@ -301,6 +301,66 @@ lines.on('line',line=>{
         self.assertFalse(record.crashed)
         self.assertIn(record, self.retired)
 
+    def test_idle_deadline_only_stops_inactive_node_and_is_cancelled_on_return(self):
+        old, _, old_pid = self.start_node()
+        current, _, current_pid = self.start_node()
+        self.pool.touch(old, current=True)
+        self.assertNotIn(old.key, self.pool._idle_timers)
+        self.pool.IDLE_TIMEOUT_MS = 25
+        self.pool.touch(current, current=True)
+        self.wait_until(lambda: not old_pid.is_running())
+        self.assertTrue(current_pid.is_running())
+        self.assertFalse(old.crashed)
+        self.assertIsNone(old.process)
+        self.assertEqual(self.retired, [old])
+
+    def test_idle_expiry_rechecks_protection_and_pending_admission(self):
+        expired = []
+        self.pool.idleViewExpired.connect(expired.append)
+        old = self.kernel_record('old', ready=True, transcript=object())
+        current = self.kernel_record('current', ready=True)
+        self.pool.touch(old, current=True)
+        self.pool.touch(current, current=True)
+        self.pool._expire_idle(current.key)
+        for field, value in (('phase', 'running'), ('operation', True), ('approval', {'id': 'a'}),
+                             ('subagents_active', True), ('background_jobs', ['job']),
+                             ('async_compaction_running', True), ('compaction_running', True),
+                             ('side_running', True), ('terminal_clients', 1), ('prewarming', True),
+                             ('queue', ['input']), ('ready', False)):
+            with self.subTest(field=field):
+                original = getattr(old, field)
+                setattr(old, field, value)
+                self.pool._expire_idle(old.key)
+                self.assertIn(old.key, self.pool._idle_timers)
+                setattr(old, field, original)
+        admission = self.pool.subagent_admission
+        ticket = (old.process, 'ticket')
+        admission.waiting[ticket] = None
+        self.pool._expire_idle(old.key)
+        admission.waiting.clear()
+        admission.active.add(ticket)
+        self.pool._expire_idle(old.key)
+        admission.active.clear()
+        self.assertTrue(self.pool.query_catalog(old, 'skills', lambda result: None))
+        self.pool._expire_idle(old.key)
+        self.pool._cancel_catalogs(old)
+        self.assertEqual((self.retired, expired), ([], []))
+        self.pool._expire_idle(old.key)
+        self.assertEqual((self.retired, expired), ([old], [old]))
+
+    def test_removed_and_unsaved_records_are_safe_at_expiry(self):
+        saved = self.kernel_record('saved', ready=True)
+        unsaved = SessionState(process=CachedKernel(self.pool), ready=True, messages=[{'text': 'local'}])
+        self.pool.touch(saved, current=True)
+        self.pool.touch(unsaved, current=True)
+        self.pool.records.pop(saved.key)
+        self.pool._expire_idle(saved.key)
+        self.pool.touch(self.record('next'), current=True)
+        self.pool._expire_idle(unsaved.key)
+        self.assertEqual(unsaved.messages, [{'text': 'local'}])
+        self.assertFalse(self.retired)
+        self.assertFalse(self.pool._idle_timers)
+
     def test_real_node_crash_sets_flag_and_start_resets_it(self):
         record, process, tracked = self.start_node()
         self.pool.write(record, {'type': 'crash'})

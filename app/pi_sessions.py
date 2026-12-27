@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
@@ -179,6 +179,8 @@ class SessionState:
 class PiSessionPool(QObject):
     event = Signal(object, object)
     bodyDiscarded = Signal(str)
+    idleViewExpired = Signal(object)
+    IDLE_TIMEOUT_MS = 30_000
 
     def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
         super().__init__(parent)
@@ -187,6 +189,7 @@ class PiSessionPool(QObject):
         self.records = OrderedDict()
         self.current = None
         self.retiring = set()
+        self._idle_timers = {}
         self.closing = False
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
@@ -248,8 +251,66 @@ class PiSessionPool(QObject):
         self.records[record.key] = record
         self.records.move_to_end(record.key)
         if current:
+            previous = self.current
             self.current = record
+            self._cancel_idle(record.key)
+            if previous is not None and previous is not record:
+                self._schedule_idle(previous)
+        elif record is not self.current and record.process:
+            self._schedule_idle(record)
         self.trim()
+
+    def _cancel_idle(self, key):
+        timer = self._idle_timers.pop(key, None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
+    def _idle_candidate(self, record):
+        return (not self.closing and record is not None and record is not self.current
+                and not (record.global_agent or record.im_channel or record.terminal_owned)
+                and (record.transcript is not None or (record.process is not None and bool(record.file))))
+
+    def _schedule_idle(self, record):
+        if not self._idle_candidate(record):
+            return
+        key = record.key
+        timer = self._idle_timers.get(key)
+        if timer is None:
+            timer = self._idle_timers[key] = QTimer(self)
+            timer.setTimerType(Qt.PreciseTimer)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._expire_idle(key))
+        timer.start(self.IDLE_TIMEOUT_MS)
+
+    def _idle_blocked(self, record):
+        if (self.protected(record) or record.terminal_clients or record.compaction_running
+                or record.prewarming or record.warm_command or record.queue or record.active_tool_ids
+                or record.pending_manual_title or record.index_running
+                or getattr(record, 'data_learning', None) or getattr(record, 'database_clarification', '')):
+            return True
+        if any(request[0] is record for request in self.catalog_requests.values()):
+            return True
+        # An admission may already be granted before the first progress event.
+        process = record.process
+        admission = self.subagent_admission
+        return process is not None and (
+            not record.ready or any(owner is process for owner, _ in admission.active)
+            or any(owner is process for owner, _ in admission.waiting))
+
+    def _expire_idle(self, key):
+        record = self.records.get(key)
+        if not self._idle_candidate(record):
+            self._cancel_idle(key)
+            return
+        if self._idle_blocked(record):
+            self._schedule_idle(record)
+            return
+        self._cancel_idle(key)
+        if record.process and record.file:
+            self.retire(record)
+        if record.transcript is not None:
+            self.idleViewExpired.emit(record)
 
     def find(self, session_id):
         return next((record for record in self.records.values() if record.id == session_id), None) if session_id else None
@@ -405,6 +466,8 @@ class PiSessionPool(QObject):
         self._dispatch(record, process, lines)
 
     def _dispatch(self, record, process, lines):
+        if lines and record.process is process and record.key in self._idle_timers:
+            self._idle_timers[record.key].start()
         for line in lines:
             if record.process is not process or self.closing:
                 return
@@ -599,6 +662,8 @@ class PiSessionPool(QObject):
         if self.closing:
             return
         self.closing = True
+        for key in tuple(self._idle_timers):
+            self._cancel_idle(key)
         self._spool_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():

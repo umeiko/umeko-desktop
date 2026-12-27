@@ -180,6 +180,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def voiceCloning(self):
+        if self._voice_cloning is None:
+            from .voice_cloning import VoiceCloning
+            self._voice_cloning = VoiceCloning(self)
         return self._voice_cloning
 
     @Property(QObject, constant=True)
@@ -597,8 +600,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
-        from .voice_cloning import VoiceCloning
-        self._voice_cloning = VoiceCloning(self)
+        self._voice_cloning = None
         self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
@@ -615,6 +617,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
         self._conversation_views.evicted.connect(self.conversationEvicted)
+        self._pool.idleViewExpired.connect(self._discard_idle_view)
         self._view_open_generation = 0
         self._stage_first_frame = False
         self._chat_model = self._conversation_views.select(self._view.key)
@@ -1024,6 +1027,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             reasoning_effort=reconcile_effort(self.store.data["ui"].get("reasoningEffort", "off"), self._reasoning_levels()),
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
+
+    def _discard_idle_view(self, record):
+        # Keep the snapshot, draft and live tail. Only the decoded pages and
+        # presentation model are disposable; reopening can page the same index.
+        views = self._conversation_views
+        if record is self._view or record.key == views.current:
+            return
+
+        def databases(snapshot):
+            if snapshot is not None:
+                yield snapshot.database
+                if snapshot.extends is not None:
+                    yield snapshot.extends.database
+
+        # A complete index can extend a separate, recently displayed tail.
+        # Keep both page sets warm if another session shares the same index.
+        unused = set(databases(record.transcript))
+        for other in self._pool.records.values():
+            if other is not record:
+                unused.difference_update(databases(other.transcript))
+        views.discard(record.key)
+        for database in unused:
+            self.transcripts.cache.discard(database)
 
     def _activate(self, record, *, existing_project=False):
         trace = getattr(self, '_active_open_trace', None)
@@ -5306,7 +5332,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .update import stop_update_cleanup
         stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
-        self._voice_cloning.close()
+        if self._voice_cloning is not None:
+            self._voice_cloning.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
