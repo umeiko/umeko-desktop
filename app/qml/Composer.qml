@@ -27,6 +27,7 @@ Item {
     // A nested POSIX path is ordinary prompt text, including when submitted with Enter.
     readonly property bool slashInput: /^\//.test(prompt.text) && !/^\/[^\s/]+\//.test(prompt.text)
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
+        && !/^\/batch\s+\S/.test(prompt.text)
     readonly property bool buildingCoworker: backend.cowork.builderMode
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !buildingCoworker && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
@@ -189,7 +190,7 @@ Item {
                     }
                 }
                 // "/btw <question>" sends the side question instead of picking a menu row.
-                onSubmitted: if (root.slashVisible && !/^\/(btw|side|batch)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
+                onSubmitted: if (root.slashVisible && !/^\/(btw|side)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
             }
         }
         Item {

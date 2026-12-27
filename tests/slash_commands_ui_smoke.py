@@ -119,6 +119,7 @@ def main():
             assert len(b._view.attachments)==1 and Path(b._view.attachments[0]['path']).resolve()==folder.resolve(),b._view.attachments
             assert b._view.attachments[0]['kind']=='folder'
             assert not b._view.messages and not b._view.skill_modes
+            b.removeAttachment(b._view.attachments[0]['id'])
             query('/w');QTest.keyClick(window,Qt.Key_Escape);wait(lambda:not menu.isVisible(),'Escape did not dismiss menu')
             prompt.setProperty('text','/wd');QTest.qWait(30);assert menu.isVisible()
             query('/zzzz');QTest.keyClick(window,Qt.Key_Return)
@@ -139,8 +140,40 @@ def main():
             query('/')
             Path('build/ci-smoke').mkdir(parents=True,exist_ok=True)
             window.grabWindow().save('build/ci-smoke/slash-commands.png')
+            errors = []
+            connection = b.toast.connect(errors.append)
+            goal = '并行审阅 README.md 和 notes.md'
+            with patch.object(b, '_command_pi', return_value=True) as command:
+                for complete in (False, True):
+                    for enter in (True, False):
+                        if complete:
+                            assert '/batch' in query('/bat')
+                            QTest.keyClick(window, Qt.Key_Tab)
+                            assert prompt.property('text') == '/batch '
+                            prompt.setProperty('text', prompt.property('text') + goal)
+                        else:
+                            prompt.setProperty('text', '/batch ' + goal)
+                        assert not menu.isVisible()
+                        if enter:
+                            QTest.keyClick(window, Qt.Key_Return)
+                        else:
+                            find('sendButton').activate()
+                        assert command.call_count == 1, (complete, enter, errors)
+                        assert command.call_args.args == ('prompt',)
+                        assert command.call_args.kwargs['desktopComposer'] is True
+                        assert command.call_args.kwargs['text'] == '/batch ' + goal
+                        assert prompt.property('text') == '' and not errors, errors
+                        command.reset_mock()
+                unknown = '/definitely_not_a_cmd'
+                assert not query(unknown)
+                QTest.keyClick(window, Qt.Key_Return)
+                find('sendButton').activate()
+                command.assert_not_called()
+                assert prompt.property('text') == unknown
+                assert '请选择命令、Widget 或技能' in errors[-1], errors
+            b.toast.disconnect(connection)
             assert not [w for w in warnings if 'CompactCommandMenu' in w or 'Composer.qml' in w],warnings
-            print('SLASH_COMMANDS_UI_OK: compact imported Skill descriptions, visible-name pinyin, scroll anchoring, attachment, keyboard navigation')
+            print('SLASH_COMMANDS_UI_OK: Skill descriptions, pinyin, anchoring, attachment, keys, /batch Enter and Send, unknown command')
         finally:
             shiboken6.delete(engine);b.close();app.processEvents()
 if __name__=='__main__':main()

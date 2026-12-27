@@ -11,6 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 
 from .skill_management import skill_command
+from .task_recovery import is_batch_prompt
 
 
 _lazy_pinyin_fn = None
@@ -252,6 +253,9 @@ class SlashCommands(QObject):
         if self.b.busy or self.b.kernelBusy:
             self.b.toast.emit('请等待当前操作结束 / Wait for the current operation')
             return False
+        if is_batch_prompt(text) and text.strip() != '/batch':
+            # Keep the command intact for Pi and let the composer enforce local project eligibility.
+            return self.b.send(text)
         if text.strip() == '/compact':
             return self.b._request_compaction()
         if text.strip() == '/reload':
