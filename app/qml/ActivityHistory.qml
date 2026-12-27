@@ -15,6 +15,17 @@ Column {
     }
     property var selectionController: null
     property int messageIndex: -1
+    property string messageId: ""
+    property string previousMessageId: ""
+    property bool initialized: false
+    Component.onCompleted: initialized = true
+    onMessageIndexChanged: resetHistory()
+    onMessageIdChanged: {
+        // A live reply receives its first native entry ID after streaming starts.
+        if (previousMessageId) resetHistory()
+        previousMessageId = messageId
+    }
+    onActivityModelChanged: resetHistory()
     property bool liveReply: false
     property var expansionStates: ({})
     property bool layoutExpanded: false
@@ -28,6 +39,13 @@ Column {
     }
 
     function entryKey(entry) { return entry.kind + ":" + entry.blockOffset }
+    function resetHistory() {
+        if (!initialized) return
+        sectionSlots.clear()
+        expansionStates = ({})
+        layoutExpanded = false
+        sectionSlots.reconcile()
+    }
     function expandableStep(entry) {
         return entry.kind === "thinking" || entry.kind === "backgroundJobs" || (entry.kind === "tools" && !entry.imReply)
     }
@@ -52,14 +70,14 @@ Column {
             }
             // Keep a single pair and every visible result in the normal flow.
             for (let index = start; index < end; index++)
-                rows.push({start: index, end: index + 1, key: ""})
+                rows.push({start: index, end: index + 1, key: "", stepKey: entryKey(activity[index])})
             start = end
         }
         return rows
     }
     function updateLayoutState() {
         layoutExpanded = sections.some(section => {
-            const state = expansionStates[section.key || entryKey(activity[section.start])]
+            const state = expansionStates[section.key || section.stepKey]
             return state && (state.expanded || Object.values(state.details).some(Boolean))
         })
     }
@@ -137,21 +155,23 @@ Column {
     Connections {
         target: backend
         function onViewChanged() {
-            if (!root.selectionController || !root.selectionController.retainedView) {
-                root.expansionStates = ({})
-                root.layoutExpanded = false
-            }
+            if (!root.selectionController || !root.selectionController.retainedView)
+                root.resetHistory()
         }
     }
     spacing: 4
     visible: activity.length > 0
 
+    HistorySlots {
+        id: sectionSlots
+        keys: root.sections.map(section => section.key || section.stepKey)
+    }
     Repeater {
-        model: root.sections.length
+        model: sectionSlots
         Loader {
             id: sectionLoader
-            required property int index
-            readonly property var section: root.sections[index] || ({start: 0, end: 0, key: ""})
+            required property int slot
+            readonly property var section: root.sections[slot] || ({start: 0, end: 0, key: ""})
             width: root.width
             sourceComponent: section.key ? process : single
 
@@ -246,12 +266,14 @@ Column {
                     }
 
                     Repeater {
-                        model: group.expanded ? group.section.end - group.section.start : 0
+                        model: HistorySlots {
+                            keys: group.expanded ? root.activity.slice(group.section.start, group.section.end).map(root.entryKey) : []
+                        }
                         ActivityStep {
-                            required property int index
+                            required property int slot
                             // Do not instantiate a long history of controls in a single frame.
-                            asynchronous: index >= 16
-                            activityIndex: group.section.start + index
+                            asynchronous: slot >= 16
+                            activityIndex: group.section.start + slot
                             insideProcess: true
                             x: Theme.control(12)
                             width: group.width - x

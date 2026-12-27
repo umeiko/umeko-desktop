@@ -1342,6 +1342,7 @@ Item {
                                 width: parent.width
                                 activityModel: pane.messageModel
                                 activity: modelData.activity || []
+                                messageId: modelData?.entryId || ""
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
                                 liveReply: pane.current && pane.running && modelData.role === "assistant"

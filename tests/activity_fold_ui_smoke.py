@@ -68,6 +68,71 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
         app.sendEvent(window, QKeyEvent(QEvent.KeyRelease, key, Qt.ControlModifier))
 
     selection = find("chatSelection")
+
+    def publish(messages):
+        backend._view.messages = messages
+        backend.chatChanged.emit()
+        backend.transcriptChanged.emit()
+        QTest.qWait(50)
+
+    # Keep references to the actual delegates. Recreating an identical-looking
+    # editor with a restored fold would still lose the user's selection.
+    call = {"id": "live", "name": "bash", "state": "running",
+            "arguments": {"command": "check input"}, "result": "first line"}
+    reply = {"role": "assistant", "tools": [call]}
+    stream = [{"role": "user", "text": "Run checks"}, reply]
+    publish(stream)
+    header = find("toggleTools_1_0")
+    click(header, 12, 10)
+    click(find("toggleToolDetail_live"), 80, 10)
+    detail = find("toolDetail_live")
+    state = find("toolState_live")
+    icon = find("toolIcon_live")
+    assert state.isVisible() and state.property("name") == "hourglass"
+    selection.setProperty("anchor", {"row": 1, "block": 1, "offset": 0})
+    selection.setProperty("cursor", {"row": 1, "block": 1, "offset": 6})
+    QMetaObject.invokeMethod(selection, "refresh")
+    selected = detail.property("selectedText")
+    assert selected
+    reply["entryId"] = "saved"
+    reply["tools"].append({"id": "second", "name": "super_agent", "state": "queued",
+                           "arguments": {"action": "create", "name": "Review"}})
+    stream.append({"role": "assistant", "text": "Progress"})
+    publish(stream)
+    assert find("toggleTools_1_0") is header
+    assert find("toolDetail_live") is detail
+    assert detail.property("selectedText") == selected
+    QMetaObject.invokeMethod(selection, "clear")
+    badge = find("toolIcon_second")
+    assert badge.property("badgeName") == "tool-badge-create"
+    assert find("toolState_second").property("name") == "hourglass"
+    call.update(state="done", arguments={"command": "check final"}, result="finished")
+    reply["tools"][1].update(state="running", arguments={"action": "chat"})
+    publish(stream)
+    assert find("toolState_live") is state and not state.isVisible()
+    assert find("toolIcon_live") is icon and find("toolIcon_second") is badge
+    assert badge.property("badgeName") == "tool-badge-chat"
+    assert detail.isVisible() and "check final" in detail.property("text") and "finished" in detail.property("text")
+    assert any(item.property("text") == "check final" for item in icon.parentItem().childItems())
+    reply["tools"][1].update(state="error", result="failed")
+    stream.pop()
+    publish(stream)
+    assert find("toolState_second").property("name") == "x"
+    assert find("toolDetail_live") is detail
+    color = detail.property("color")
+    backend.setTheme("dark" if backend.store.data["theme"] != "dark" else "light")
+    wait_for(lambda: detail.property("color") != color, "open tool follows the theme")
+    assert find("toolDetail_live") is detail and detail.isVisible()
+    reply["tools"].pop()
+    publish(stream)
+    assert lookup("toolIcon_second") is None and find("toolDetail_live") is detail
+    reply["tools"][0] = dict(call, id="replacement")
+    publish(stream)
+    assert lookup("toolDetail_live") is None and not find("toolDetail_replacement").isVisible()
+    reply["entryId"] = "another"
+    publish(stream)
+    assert find("toggleTools_1_0") is not header and lookup("toolDetail_replacement") is None
+
     # Mixed reasoning and tools fold together within each range of the response.
     react_messages = [
         {"role": "user", "text": "检查两个阶段，并报告结果。"},
@@ -84,9 +149,7 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
              "state": "done"}]},
         {"role": "assistant", "text": "验证完成。"},
     ]
-    backend._view.messages = react_messages
-    backend.chatChanged.emit()
-    backend.transcriptChanged.emit()
+    publish(react_messages)
     process = find("toggleActivityProcess_1_10000")
     wait_for(process.isVisible, "mixed processing fold is visible")
     wait_for(lambda: displayed("activityProcessSpinner"), "running tool shows the spinner")
@@ -212,6 +275,8 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     click(find("toggleToolDetail_background-result-shot"), 80, 10)
     detail = "toolDetail_background-result-shot"
     wait_for(lambda: displayed(detail), "receipt detail")
+    receipt_editor = find(detail)
+    process_header = find("toggleActivityProcess_1_0")
     assert all(text in find(detail).property("text") for text in ("--width 1440", "Captured 1440x900", "Retry 1"))
     messages.extend([
         {"role": "notice", "customType": "umeko-background-job-result", "backgroundJobs": [
@@ -222,6 +287,7 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     backend.transcriptChanged.emit()
     wait_for(lambda: "调用工具 2 次 · 后台任务（3） · 1 项失败" in preview_text(), "live failure receipt")
     assert backend.messageModel.rowCount() == 2 and displayed(detail)
+    assert find(detail) is receipt_editor and find("toggleActivityProcess_1_0") is process_header
     assert displayed("toggleToolDetail_background-result-mobile")
     # Appending the final answer moves the fold header while following the
     # tail. Render the updated layout before mapping the next pointer click.
@@ -269,10 +335,27 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     click(find("toggleToolDetail_inspect"), 80, 10)
     wait_for(lambda: displayed("toolDetail_inspect"), "vision result")
     assert "IMAGE_DETAIL" in find("toolDetail_inspect").property("text")
+    vision_editor = find("toolDetail_inspect")
     messages[-2]["tools"][0]["result"] = "Updated vision result"
     backend.chatChanged.emit()
     backend.transcriptChanged.emit()
     wait_for(lambda: "Updated vision result" in find("toolDetail_inspect").property("text"), "deferred detail refresh")
+    assert find("toolDetail_inspect") is vision_editor
+
+    # Reuse the same row, block offsets and tool IDs in a different session.
+    # The retained pane must keep its folds without lending them to the new one.
+    original = backend._view
+    other = backend._new_view(original.workspace)
+    other.messages = list(messages)
+    backend._activate(other)
+    wait_for(lambda: any(item.objectName() == "toggleActivityProcess_1_0" and item.isVisible()
+                         for item in descendants(window.contentItem())) and not vision_editor.isVisible(),
+             "other session has its own process header")
+    assert not any(item.objectName() == "toggleTools_1_210000" and item.isVisible()
+                   for item in descendants(window.contentItem()))
+    backend._activate(original)
+    wait_for(vision_editor.isVisible, "retained tool editor returns with its session")
+    assert vision_editor.property("text").endswith("Updated vision result")
 
     assert not warnings, "\n".join(warnings)
     backend.close()

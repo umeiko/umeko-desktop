@@ -73,20 +73,29 @@ def scenario():
     selection = find("chatSelection")
     QMetaObject.invokeMethod(view, "positionViewAtEnd")
     yield 100
-    before = view.property("contentY")
+    # Measuring from the tail excludes ListView origin shifts as delegates
+    # above the viewport replace their estimated heights.
+    def tail_gap():
+        return view.property("bottomY") - view.property("contentY")
+
+    before = tail_gap()
     wheel()
     yield 80
-    assert view.property("contentY") <= before - 50, "ordinary wheel did not move history"
-    before = view.property("contentY")
+    assert tail_gap() >= before + 50, "ordinary wheel did not move history"
+    before = tail_gap()
     wheel(0, 19)
     yield 80
-    assert view.property("contentY") <= before - 15, "touchpad pixel wheel did not move history"
+    assert tail_gap() >= before + 15, "touchpad pixel wheel did not move history"
+    before = tail_gap()
     wheel(-120)
     yield 80
-    assert view.property("contentY") > before - 19, "downward wheel did not move history"
-    QMetaObject.invokeMethod(view, "beginBrowsing")
-    QMetaObject.invokeMethod(view, "positionViewAtBeginning")
-    yield 100
+    assert tail_gap() < before - 50, ("downward wheel did not move history", before, tail_gap())
+    assert QMetaObject.invokeMethod(view, "jumpToMessage", Qt.DirectConnection, Q_ARG("QVariant", 0))
+    for _ in range(100):
+        yield 20
+        if not view.property("restoring") and not view.property("layoutPending"):
+            break
+    assert not view.property("restoring") and view.property("atYBeginning")
     start = find("selectText_1_0")
     end = find("selectText_2_0")
     mouse(QEvent.MouseButtonPress, point(start))
