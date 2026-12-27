@@ -15,13 +15,23 @@ Popup {
     property real zoom: 1
     property real panX: 0
     property real panY: 0
-    function resetView() { zoom = 1; panX = 0; panY = 0 }
-    function show(item, siblings) {
-        images = (siblings || [item]).filter(value => value.kind === "image" && value.preview && value.url)
-        currentIndex = Math.max(0, images.findIndex(value => value.path === item.path))
-        resetView(); open()
+    // Keep one decode through a wheel gesture that crosses 1x repeatedly.
+    property bool fullResolution: false
+    Timer { id: returnToFit; interval: 180; onTriggered: root.fullResolution = false }
+    onZoomChanged: {
+        if (zoom > 1) { returnToFit.stop(); fullResolution = true }
+        else if (fullResolution) returnToFit.restart()
     }
-    function step(delta) { currentIndex = (currentIndex + delta + images.length) % images.length; resetView() }
+    function resetView() { zoom = 1; returnToFit.stop(); fullResolution = false; panX = 0; panY = 0 }
+    function show(item, siblings) {
+        const available = (siblings || [item]).filter(value => value.kind === "image" && value.preview && value.url)
+        if (!available.length) return
+        resetView()
+        images = available
+        currentIndex = Math.max(0, images.findIndex(value => value.path === item.path))
+        open()
+    }
+    function step(delta) { resetView(); currentIndex = (currentIndex + delta + images.length) % images.length }
     onClosed: { images = []; resetView() }
     background: Rectangle { color: "#bd171b22" }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
@@ -29,15 +39,42 @@ Popup {
     contentItem: Item {
         Item {
             id: stage; objectName: "imagePreviewStage"; anchors.fill: parent; clip: true
-            Image {
-                id: picture; objectName: "imagePreviewPicture"
-                readonly property real ratio: Math.min((stage.width - 96) / Math.max(1, root.current.pixelWidth || 1), (stage.height - 142) / Math.max(1, root.current.pixelHeight || 1), 1)
-                width: Math.max(1, root.current.pixelWidth || 1) * ratio * root.zoom
-                height: Math.max(1, root.current.pixelHeight || 1) * ratio * root.zoom
+            Item {
+                id: viewport
+                readonly property int pixelsWide: root.current.pixelWidth || 1
+                readonly property int pixelsHigh: root.current.pixelHeight || 1
+                readonly property real fit: Math.min(1, Math.max(1, stage.width - 96) / pixelsWide,
+                                                       Math.max(1, stage.height - 142) / pixelsHigh)
+                readonly property real scaleToDecode: root.fullResolution ? 1 : Math.min(1, fit * Screen.devicePixelRatio)
+                readonly property size decodeSize: Qt.size(
+                    Math.ceil((root.current.transposed ? pixelsHigh : pixelsWide) * scaleToDecode),
+                    Math.ceil((root.current.transposed ? pixelsWide : pixelsHigh) * scaleToDecode))
+                readonly property url file: root.visible ? root.current.url || "" : ""
+                readonly property int status: movie.item ? movie.item.status : picture.status
+                width: pixelsWide * fit * root.zoom
+                height: pixelsHigh * fit * root.zoom
                 x: (stage.width - width) / 2 + root.panX; y: (stage.height - height) / 2 + root.panY
-                source: root.visible ? root.current.url || "" : ""
-                sourceSize: Qt.size(Math.min(4096, root.current.pixelWidth || 4096), Math.min(4096, root.current.pixelHeight || 4096))
-                asynchronous: true; cache: false; autoTransform: true; fillMode: Image.PreserveAspectFit
+                Image {
+                    id: picture; objectName: "imagePreviewPicture"; anchors.fill: parent
+                    sourceSize: viewport.decodeSize
+                    source: root.current.animated ? "" : viewport.file
+                    asynchronous: true; cache: false; autoTransform: true; fillMode: Image.PreserveAspectFit
+                    // Keep the old pixels for a zoom/resize, never for another file's caption.
+                    property url displayedSource
+                    onStatusChanged: if (status === Image.Ready) displayedSource = source
+                    retainWhileLoading: true
+                    visible: status === Image.Ready || (status === Image.Loading && source === displayedSource)
+                }
+                Loader {
+                    id: movie; anchors.fill: parent
+                    active: root.visible && !!root.current.animated
+                    sourceComponent: AnimatedImage {
+                        objectName: "imagePreviewMovie"
+                        sourceSize: viewport.decodeSize
+                        source: viewport.file
+                        cache: false; fillMode: Image.PreserveAspectFit
+                    }
+                }
             }
             MouseArea {
                 id: pan; objectName: "imagePreviewPan"; anchors.fill: parent
@@ -63,8 +100,8 @@ Popup {
                     root.zoom = next; wheel.accepted = true
                 }
             }
-            BusyIndicator { anchors.centerIn: parent; visible: picture.status === Image.Loading; running: visible }
-            Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: picture.status === Image.Error; text: I18n.t("图片暂不可预览，点击打开"); color: "white"; font.pixelSize: Theme.font(13, visible) }
+            BusyIndicator { anchors.centerIn: parent; visible: viewport.status === Image.Loading; running: visible }
+            Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: viewport.status === Image.Error; text: I18n.t("图片暂不可预览，点击打开"); color: "white"; font.pixelSize: Theme.font(13, visible) }
         }
         Text { font.family: Theme.fontFamily; x: 24; y: 22; text: (root.currentIndex + 1) + " / " + root.images.length; visible: root.images.length > 1; color: "white"; font.pixelSize: Theme.font(12, visible) }
         ActionButton { objectName: "closeImagePreview"; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 20; width: Theme.control(36); height: Theme.control(36); glyph: "x"; hint: I18n.t("关闭预览"); background: Rectangle { radius: width / 2; color: "#fafbfc" } onClicked: root.close() }
