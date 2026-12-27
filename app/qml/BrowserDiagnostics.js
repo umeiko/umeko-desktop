@@ -8,10 +8,13 @@ function script(request) {
         if (request[key] !== undefined)
             args[key] = typeof request[key] === (key === "limit" ? "number" : "string") ? request[key] : null
     const data = JSON.stringify(args).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")
-    return implementation + "(" + data + ")"
+    return implementation() + "(" + data + ")"
 }
 
-var implementation = String.raw`(request => {
+// Keep startup free of tagged-template calls. During Main.qml creation
+// the extra allocation in String.raw can trigger a QV4 GC crash on Qt 6.10.
+function implementation() {
+    return `(request => {
     const fail = error => JSON.stringify({ok:false, error})
     const state = active => JSON.stringify({ok:true, active, entries:[], truncated:false})
     let rollback
@@ -42,7 +45,7 @@ var implementation = String.raw`(request => {
         const native = (prototype, o, k) => guard(() => Object.getOwnPropertyDescriptor(prototype,k).get.call(o))
         const integer = n => Number.isFinite(n) && n >= 0 ? Math.min(2147483647, Math.round(n)) : undefined
         const status = n => Number.isInteger(n) && n >= 0 && n <= 599 ? n : undefined
-        const sensitive = /password|passwd|passcode|secret|(?:api|access|private)[-_ ]?key|authorization|bearer\s|basic\s+\S{6}|cookie|token|session[-_ ]?id|credential|one[-_ ]?time[-_ ]?code|\b(?:otp|pwd|csrf|auth|pin)\b|密码|密钥|验证码|令牌|凭证|\b(?:sk-|gh[pousr]_|eyJ|pk_live_)[\w-]{5,}|[a-z0-9_+-]{32,}|[\w.+-]{1,64}@[\w.-]+\.[a-z]{2,}/i
+        const sensitive = /password|passwd|passcode|secret|(?:api|access|private)[-_ ]?key|authorization|bearer\\s|basic\\s+\\S{6}|cookie|token|session[-_ ]?id|credential|one[-_ ]?time[-_ ]?code|\\b(?:otp|pwd|csrf|auth|pin)\\b|密码|密钥|验证码|令牌|凭证|\\b(?:sk-|gh[pousr]_|eyJ|pk_live_)[\\w-]{5,}|[a-z0-9_+-]{32,}|[\\w.+-]{1,64}@[\\w.-]+\\.[a-z]{2,}/i
         function path(value) {
             if (typeof value !== "string" || !value || value.length > 8192) return
             return guard(() => {
@@ -59,10 +62,10 @@ var implementation = String.raw`(request => {
         }
         function message(text) {
             const safe = text.slice(0, 2000)
-                .replace(/https?:\/\/[^\s"'<>]+/gi, s => path(s) || "[url]")
-                .replace(/[?#][^\s"'<>]*/g, "")
-                .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ")
-            return sensitive.test(safe) ? "[redacted]" : safe.slice(0,500).replace(/[\ud800-\udbff]$/, "")
+                .replace(/https?:\\/\\/[^\\s"'<>]+/gi, s => path(s) || "[url]")
+                .replace(/[?#][^\\s"'<>]*/g, "")
+                .replace(/[\\x00-\\x1f\\x7f\\u202a-\\u202e\\u2066-\\u2069]/g, " ")
+            return sensitive.test(safe) ? "[redacted]" : safe.slice(0,500).replace(/[\\ud800-\\udbff]$/, "")
         }
 
         let active = true, epoch = 0, seq = 0, start = now()
@@ -267,3 +270,4 @@ var implementation = String.raw`(request => {
         return fail("Page diagnostics unavailable.")
     }
 })`
+}
