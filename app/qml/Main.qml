@@ -66,23 +66,6 @@ ApplicationWindow {
     property string page: "chat"
     readonly property var settingsPage: settingsLoader.item
     property bool settingsVisited: false
-    property bool settingsPreload: false
-    function deferSettingsPreload() {
-        if (backend.startupPhase2Ready && !settingsPreload && !sidebarWidthMotion.moving && !webPane.moving)
-            settingsPreloadIdleTimer.restart()
-    }
-    Timer {
-        id: settingsPreloadIdleTimer
-        interval: 1200
-        running: backend.startupPhase2Ready && !window.settingsPreload && !sidebarWidthMotion.moving && !webPane.moving
-        onTriggered: window.settingsPreload = true
-    }
-    Connections {
-        target: backend
-        enabled: !window.settingsPreload
-        function onAppearanceChanged() { window.deferSettingsPreload() }
-        function onLayoutChanged() { window.deferSettingsPreload() }
-    }
     property bool firstFrameNotified: false
     onFrameSwapped: {
         if (!firstFrameNotified) {
@@ -2681,9 +2664,8 @@ ApplicationWindow {
             }
         }
 
-        // Settings are compiled and built only after the first frame settles
-        // (Phase 2), avoiding synchronous compilation of SettingsPage and its
-        // tabs on cold post-update launch. Opening Settings earlier loads at once.
+        // Prewarm only while the button is hovered or keyboard-focused.
+        // Opening finishes any pending load synchronously and retains the page.
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
@@ -2696,7 +2678,8 @@ ApplicationWindow {
                 when: window.page === "settings"
                 restoreMode: Binding.RestoreNone
             }
-            active: window.settingsPreload || window.settingsVisited || window.page === "settings"
+            active: window.settingsVisited || window.page === "settings"
+                    || settingsButton.hovered || settingsButton.visualFocus
             asynchronous: window.page !== "settings"
             source: active ? Qt.resolvedUrl("SettingsPage.qml") : ""
             onLoaded: {
