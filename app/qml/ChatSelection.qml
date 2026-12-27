@@ -31,7 +31,9 @@ Item {
         return hovering ? interactionAt(pointer.x, pointer.y) : null
     }
     function attachInteraction(item) { interactions = interactions.concat([item]) }
-    function detachInteraction(item) { interactions = interactions.filter(value => value !== item) }
+    function detachInteraction(item) {
+        if (interactions.length) interactions = interactions.filter(value => value !== item)
+    }
     function interactionAt(x, y) {
         let found = null, priority = -Infinity
         for (const item of interactions) {
@@ -75,7 +77,20 @@ Item {
     property var expandedDetails: ({})
     function compare(a, b) { return a.row - b.row || a.block - b.block || a.offset - b.offset }
     function attach(editor) { editors.push(editor); refreshSoon() }
-    function detach(editor) { editors = editors.filter(item => item !== editor) }
+    function detach(editor) {
+        if (pressedLink && pressedLink.editor === editor) pressedLink = null
+        if (editors.length) editors = editors.filter(item => item !== editor)
+    }
+    // Only the message delegates register here. Drop both lists before Qt
+    // destroys them. Late detach calls still remove by identity after a reload.
+    function releaseControls() {
+        editors = []
+        interactions = []
+        clear()
+        selectionMenu.close()
+        refreshTimer.stop()
+        selectionActionTimer.stop()
+    }
     function refreshSoon() { refreshTimer.restart() }
     function hideDetails(row, first, count) {
         for (let i = 0; i < count; i++) expandedDetails[row + ":" + (first + i)] = false
@@ -83,6 +98,7 @@ Item {
     }
     function clear() {
         sharedLinkMenu.close()
+        pressedLink = null
         dragging = false; anchor = null; cursor = null; expandedDetails = ({})
         selectionActionAnchor = null
         clickCount = 0; unitAnchor = null; selectionUnit = 1; pointerMoved = false
@@ -170,6 +186,7 @@ Item {
         return true
     }
     function extend() {
+        if (!dragging) return
         const editor = pick(pointer.x, Math.max(0, Math.min(height - 1, pointer.y)), true)
         if (editor) {
             const target = position(editor, pointer.x, Math.max(0, Math.min(height - 1, pointer.y)))

@@ -2301,6 +2301,7 @@ ApplicationWindow {
                     currentPane.deactivate()
                 }
                 function releaseBodies(pane) {
+                    pane.selection.releaseControls()
                     pane.renderReady = false
                     pane.view.releaseGroups()
                 }
