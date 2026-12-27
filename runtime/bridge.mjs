@@ -1040,7 +1040,9 @@ async function bindSession(session) {
       emit({ type: "assistant_start", retry: retryAssistant, timestamp: event.message.timestamp });
       retryAssistant = false;
     }
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") emit({ type: "delta", text: event.assistantMessageEvent.delta });
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      writeEvent({ type: "delta", text: event.assistantMessageEvent.delta }, undefined, event);
+    }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") {
       const {partial, contentIndex, delta} = event.assistantMessageEvent;
       emit({type:"thinking_delta", text:delta, ...(isThinkingSummary(partial?.content?.[contentIndex]) && {thinkingSummary:true})});
@@ -2719,6 +2721,7 @@ async function shutdown() {
   await closeCommandHost();
   await runtime?.dispose();
   await gatewayDispatcher?.close?.();
+  writeEvent.flush?.();
   unsubscribe?.();
   if (sideWorker) parentPort.close();
   else {

@@ -20,6 +20,11 @@ function run(t, body, { stdout = false, status = 0 } = {}) {
     'import { desktopEventWriter } from ' + JSON.stringify(moduleURL.href) + ';',
     'import assert from "node:assert/strict";',
     'import { readFileSync } from "node:fs";',
+    'import childProcess from "node:child_process";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'import { PassThrough } from "node:stream";',
+    'import { EventEmitter } from "node:events";',
+    'import { createInterface } from "node:readline";',
     'import { join } from "node:path";',
     'import { setImmediate as nextTurn } from "node:timers/promises";',
     'const path = join(process.env.UMEKO_PI_OUTPUT_DIR || ".", "0");',
@@ -36,8 +41,119 @@ function run(t, body, { stdout = false, status = 0 } = {}) {
   assert.equal(result.status, status, result.stderr);
   assert.equal(result.stderr, "");
   if (!stdout) assert.equal(result.stdout, "");
-  if (status === 0) return lines(stdout ? result.stdout : readFileSync(join(dir, "0"), "utf8"));
+  if (status !== 74) return lines(stdout ? result.stdout : readFileSync(join(dir, "0"), "utf8"));
 }
+
+test("native stream identity is snapshotted, never serialized or combined across boundaries", t => {
+  run(t, () => {
+    const update = { contentIndex: 0, partial: { timestamp: 10, responseId: "private" } };
+    const source = { type: "message_update", assistantMessageEvent: update, message: { id: "m" } };
+    const push = text => emit(delta(text), undefined, source);
+    for (const [owner, field, value] of [[update, "contentIndex", 1], [source, "turnId", "t"],
+      [source.message, "id", "n"], [update.partial, "timestamp", 11], [update.partial, "responseId", "r"],
+      [update, "messageId", "m2"], [source, "sessionId", "s"], [source, "messageId", "m3"]]) {
+      push("a");
+      push("b");
+      push("c");
+      owner[field] = value;
+      push("d");
+      assert.deepEqual(read().slice(-3), [delta("a"), { ...delta("bc"), _umekoChunkSizes: [1, 1] }, delta("d")]);
+      emit.flush();
+    }
+    assert.ok(!readFileSync(path, "utf8").includes("private"));
+    const anonymous = { event: { contentIndex: 0 } };
+    for (const text of "xyz") emit(delta(text), undefined, anonymous);
+    assert.deepEqual(read().slice(-3), ["x", "y", "z"].map(delta));
+  });
+});
+
+test("interrupts and uncaught exceptions flush before other observers run", t => {
+  run(t, () => {
+    for (const name of ["SIGINT", "SIGTERM", "uncaughtExceptionMonitor"]) {
+      emit(delta("first"));
+      emit(delta(name));
+      process.once(name, () => assert.deepEqual(read().at(-1), delta(name)));
+      process.emit(name);
+    }
+  });
+  assert.deepEqual(run(t, () => {
+    emit(delta("first"));
+    emit(delta("last"));
+    process.emit("SIGINT");
+  }, { status: 130 }), [delta("first"), delta("last")]);
+});
+
+test("external Pi drains late stdout, including a final unterminated line, before exit", t => {
+  const events = run(t, async () => {
+    // Model the legal ordering exit -> last pipe data -> close deterministically.
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    childProcess.spawn = () => proc;
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "stdin", { value: new PassThrough() });
+    await import(externalBridge);
+    const send = event => proc.stdout.write(JSON.stringify(event) + "\n");
+    proc.stdin.on("data", chunk => {
+      const cmd = JSON.parse(chunk);
+      send({ type: "response", id: cmd.id, success: true, data: {} });
+      if (cmd.type !== "get_available_thinking_levels") return;
+      setImmediate(() => {
+        const token = (id, delta, contentIndex = 0) => ({ type: "message_update", messageId: id,
+          event: { type: "text_delta", contentIndex, delta } });
+        for (const s of "abc") send(token("one", s));
+        send(token("one", "d", 1));
+        send(token("one", "e", 1));
+        send(token("two", "f", 1));
+        send({ type: "message_update", messageId: "two", event: { type: "thinking_delta", delta: "h" } });
+        send({ type: "message_update", event: { type: "toolcall_delta" } });
+        send(token("one", "g"));
+        send({ type: "message_end", messageId: "one", message: { role: "assistant" } });
+        send({ type: "message_end", messageId: "two", message: { role: "assistant" } });
+        send(token(undefined, "legacy"));
+        send({ type: "message_end", message: { role: "assistant", timestamp: 42 } });
+        proc.stderr.write("private-diagnostic");
+        proc.emit("exit", 1, null);
+        send(token("three", "x"));
+        proc.stdout.end(JSON.stringify(token("three", "y")));
+        proc.stdout.once("end", () => proc.emit("close", 1, null));
+      });
+    });
+    process.stdin.emit("data", Buffer.from(JSON.stringify({ type: "warm", workspace: join(path, ".."),
+      externalPiPath: "fixture" }) + "\n"));
+  });
+  assert.deepEqual(events.filter(e => e.type === "delta").map(e => e.text), ["a", "bc", "d", "e", "f", "g", "legacy", "x", "y"]);
+  assert.deepEqual(events.filter(e => e.type === "message").map(e => [e.text, e.thinking]),
+    [["abcdeg", ""], ["f", "h"], ["legacy", ""]]);
+  assert.equal(events.at(-1).type, "exit");
+  assert.ok(!JSON.stringify(events).includes("private-diagnostic"));
+});
+
+test("desktop EOF lets a real child finish its final burst on stdin close", t => {
+  const events = run(t, async () => {
+    const spawn = childProcess.spawn;
+    const input = new PassThrough();
+    Object.defineProperty(process, "stdin", { value: input });
+    // Substitute the CLI invocation only. Both directions use real OS pipes.
+    childProcess.spawn = (_file, _args, options) => {
+      const proc = spawn(process.execPath, ["-e", [
+        'const rl = require("node:readline").createInterface({ input: process.stdin });',
+        'rl.on("line", line => { const {id, type} = JSON.parse(line);',
+        '  console.log(JSON.stringify({ type: "response", id, command: type, data: {} })); });',
+        'rl.on("close", () => { for (const delta of "end") console.log(JSON.stringify({',
+        '  type: "message_update", messageId: "m", event: {type: "text_delta", contentIndex: 0, delta} })); });',
+      ].join("\n")], { ...options, shell: false });
+      createInterface({ input: proc.stdout }).on("line", line => {
+        if (JSON.parse(line).command === "get_available_thinking_levels") setImmediate(() => input.end());
+      });
+      return proc;
+    };
+    syncBuiltinESMExports();
+    await import(externalBridge);
+    input.write(JSON.stringify({ type: "warm", workspace: join(path, ".."), externalPiPath: "fixture" }) + "\n");
+  });
+  assert.equal(events.filter(e => e.type === "delta").map(e => e.text).join(""), "end");
+});
 
 test("first token and each isolated token are synchronous, partial burst drains next turn", t => {
   const events = run(t, async () => {
@@ -75,6 +191,7 @@ test("one shared writer, at most eight chunks, no mutation or trailing loss on e
 test("all control, tool, thinking, retry and session boundaries drain synchronously", t => {
   run(t, () => {
     for (const type of ["tool_call", "tool_result", "tool", "thinking_delta", "message_end",
+      "toolcall_start", "toolcall_delta", "tool_execution_start", "subagent_event", "agent_end",
       "turn_end", "network_retry", "error", "stop", "abort", "session", "done", "exit"]) {
       emit(delta("a"));
       emit(delta("b"));

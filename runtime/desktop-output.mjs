@@ -22,6 +22,29 @@ function plainDelta(event) {
     text.value.length <= MAX_CHUNK && text.value.isWellFormed() && event.propertyIsEnumerable("type");
 }
 
+// Pi reuses mutable partial messages. Snapshot only identity fields, never the
+// message body or tool arguments, and keep them out of the desktop protocol.
+const unscoped = [];
+function deltaScope(source) {
+  if (!source) return unscoped;
+  const update = source.assistantMessageEvent || source.event;
+  const message = source.message, partial = update?.partial;
+  const index = update?.contentIndex ?? source.contentIndex;
+  if (!Number.isInteger(index) || index < 0) return null;
+  const fields = [];
+  let identified = false;
+  for (const item of [source, update, message, partial]) {
+    const id = item?.messageId ?? item?.id ?? item?.responseId;
+    if ((typeof id === "string" && id.length > 0) || Number.isFinite(id)) identified = true;
+    fields.push(item?.sessionId, item?.runId, item?.turnId, item?.messageId, item?.id,
+      item?.responseId, item?.contentIndex);
+  }
+  fields.push(message?.timestamp, partial?.timestamp);
+  // The native SDK's AssistantMessage always has a timestamp. Anonymous RPC
+  // updates without even this information must remain separate.
+  return identified || Number.isFinite(message?.timestamp) || Number.isFinite(partial?.timestamp) ? fields : null;
+}
+
 // The bridge and preloaded event observers share one writer and one event order.
 export function desktopEventWriter() {
   if (writeEvent) return writeEvent;
@@ -42,7 +65,7 @@ export function desktopEventWriter() {
     }
   }
 
-  let pending = [], drain;
+  let pending = [], drain, scope;
   function flush() {
     const chunks = pending;
     if (!chunks.length) return;
@@ -57,25 +80,33 @@ export function desktopEventWriter() {
   function endBurst() {
     if (drain) clearImmediate(drain);
     drain = undefined;
+    scope = undefined;
     flush();
   }
-  process.once("exit", endBurst);
-  writeEvent = (event, flushed) => {
+  process.prependOnceListener("exit", endBurst);
+  process.prependListener("uncaughtExceptionMonitor", endBurst);
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+    process.prependListener(signal, () => {
+      endBurst();
+      // Installing a listener disables Node's default termination behavior.
+      if (process.listenerCount(signal) === 1) process.exit(code);
+    });
+  }
+  writeEvent = (event, flushed, source) => {
+    const next = flushed === undefined && plainDelta(event) ? deltaScope(source) : null;
+    if (drain && (!next || next.length !== scope.length || next.some((v, i) => v !== scope[i]))) endBurst();
     if (!drain) {
-      // Write before even checking eligibility. Slow streams never wait for a timer.
+      // The first token of every stream is always synchronous.
       send(event);
-      if (flushed === undefined && plainDelta(event)) drain = setImmediate(endBurst);
+      if (next) {
+        scope = next;
+        drain = setImmediate(endBurst);
+      }
       flushed?.();
       return;
     }
-    if (flushed === undefined && plainDelta(event)) {
-      pending.push(event.text);
-      if (pending.length === BURST_SIZE) flush();
-      return;
-    }
-    endBurst();
-    send(event);
-    flushed?.();
+    pending.push(event.text);
+    if (pending.length === BURST_SIZE) flush();
   };
   writeEvent.flush = endBurst;
   return writeEvent;

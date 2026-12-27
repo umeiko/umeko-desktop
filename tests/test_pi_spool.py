@@ -149,6 +149,23 @@ emit({type:'done'}, () => process.exit(0));
         expected.extend([{'type': 'stop_state', 'state': 'cleaning'}, {'type': 'done'}, {'type': 'exit'}])
         self.assertEqual(seen, [(who, event) for event in expected for who in ('first', 'second')])
 
+    def test_uncaught_worker_error_drains_parent_tail_after_nested_subagent_delta(self):
+        self.record.phase, self.record.action = 'running', 'prompt'
+        self.start_node('''
+const emit = desktopEventWriter();
+const send = text => emit({type:'delta', text});
+for (const s of 'abc') send(s);
+emit({type:'subagent_event', id:'child', event:{type:'delta', text:'nested'}});
+for (const s of 'xyz') send(s);
+throw new Error('worker fixture failed');
+''')
+        self.wait_for_exit()
+        self.assertEqual(self.received[:-1], [
+            {'type': 'delta', 'text': 'a'}, {'type': 'delta', 'text': 'bc'},
+            {'type': 'subagent_event', 'id': 'child', 'event': {'type': 'delta', 'text': 'nested'}},
+            {'type': 'delta', 'text': 'x'}, {'type': 'delta', 'text': 'yz'}])
+        self.assertEqual(self.received[-1]['type'], 'exit')
+
     def test_desktop_combines_only_when_no_terminal_or_plugin_needs_token_boundaries(self):
         self.record.phase, self.record.action = 'running', 'prompt'
         output = self.setup_output()
