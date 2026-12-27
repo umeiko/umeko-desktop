@@ -59,9 +59,9 @@ Rectangle {
         return null
     }
     function openBrowser() {
+        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePage()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "web"; opened = true
@@ -70,7 +70,6 @@ Rectangle {
         const clean = backend.normalizeWebUrl(url)
         if (!backend.webviewAvailable || !clean) return
         const origin = previewOrigin(conversation)
-        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
         openBrowser()
         browser.submit(clean, title || "", origin)
     }
@@ -172,6 +171,7 @@ Rectangle {
         headerHeight: heading.height
         leftInset: previewBack.visible ? previewBack.x + previewBack.width + 4 : 9
         onCloseRequested: pane.dismiss()
+        onControlOpenRequested: pane.openBrowser()
     }
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32

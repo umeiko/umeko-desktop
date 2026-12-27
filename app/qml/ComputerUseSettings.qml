@@ -147,12 +147,88 @@ Column {
                     }
                 }
             }
-            LabelText { text: I18n.t("首次访问每个应用前都会询问你。授权仅在当前会话内有效。") }
+            RowLayout {
+                Title { text: I18n.t("默认同意电脑控制") }
+                Toggle {
+                    objectName: "cuaAutoApprove"
+                    Accessible.name: I18n.t("默认同意电脑控制")
+                    enabled: root.ready && root.allowed
+                    checked: backend.desktopSettings.computerUseAutoApprove === true
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => backend.desktopSettings.computerUseAutoApprove === true)
+                        backend.saveDesktopSettings(JSON.stringify({computerUseAutoApprove: value}))
+                    }
+                }
+            }
+            LabelText { text: I18n.t("开启后，本机对话和 ACP 会话可直接截图、点击和输入，截图和文字可能发送给模型。关闭时，每个会话首次操作需确认。") }
             LabelText { text: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。") }
             LabelText { visible: Qt.platform.os === "osx"; text: I18n.t("蓝框标出正在操作的窗口。会话授权后无需逐次确认点击，操作时可点「停止」撤销授权。") }
             LabelText {
                 visible: Qt.platform.os === "linux"
-                text: I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+                text: I18n.t("需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+            }
+        }
+    }
+    SectionCard {
+        id: browser
+        objectName: "browserUseSettings"
+        width: parent.width
+        padding: 20
+        readonly property bool allowed: backend.desktopSettings.browserUseEnabled !== false
+        readonly property bool readOnly: backend.desktopSettings.browserUseReadOnly === true
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Glyph { name: "widget-browser"; color: Theme.accent }
+                Title { text: I18n.t("浏览器操纵") }
+                LabelText {
+                    objectName: "browserUseStatus"
+                    Layout.fillWidth: false
+                    color: browser.allowed && backend.webviewAvailable ? Theme.accent : Theme.muted
+                    text: !browser.allowed ? I18n.t("已关闭")
+                        : !backend.webviewAvailable ? I18n.t("未就绪")
+                        : browser.readOnly ? I18n.t("只读") : I18n.t("已启用")
+                }
+                Toggle {
+                    objectName: "browserUseEnabled"
+                    Accessible.name: I18n.t("浏览器操纵")
+                    checked: browser.allowed
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.allowed)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseEnabled: value}))
+                    }
+                }
+            }
+            LabelText { text: I18n.t("仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。") }
+            LabelText {
+                objectName: "browserUseHint"
+                text: backend.desktopSettings.webDisplay === "external"
+                    ? I18n.t("请在「常规」中将「网页打开方式」改为内置网页预览，并重启 Umeko。")
+                    : !backend.webviewAvailable ? I18n.t("网页预览组件尚未安装或无法加载")
+                    : I18n.t("新建本机对话首次使用时需单独授权，网页内容可能发送给模型。关闭后立即撤销授权。")
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+            RowLayout {
+                Title { text: I18n.t("只读模式") }
+                Toggle {
+                    objectName: "browserUseReadOnly"
+                    Accessible.name: I18n.t("只读模式")
+                    enabled: browser.allowed
+                    checked: browser.readOnly
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.readOnly)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseReadOnly: value}))
+                    }
+                }
+            }
+            LabelText {
+                text: browser.readOnly ? I18n.t("允许读取网页，禁止点击、输入、选择和按键。")
+                    : I18n.t("点击、输入、选择和按键均需逐次确认。")
             }
         }
     }

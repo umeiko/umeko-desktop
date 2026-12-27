@@ -783,7 +783,7 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
-            payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         self._pool.start(record, node_executable(), bridge, payload,
@@ -930,7 +930,7 @@ class PiControllerMixin:
             key, batch, workdir=workdir, workspace=workspace), done)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
+    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
         targeted = terminal_record or workflow_record
         record = targeted or self._view
         if targeted is None and self._cowork.active and not self._cowork.activeRole:
@@ -1017,7 +1017,14 @@ class PiControllerMixin:
             if (not record.subagents_active and not record.background_jobs_active and
                     terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
+                record.acp_session = False
                 record.stale = bool(record.process)
+            # Changing terminal protocols must rebuild the tool set before this turn.
+            if terminal_record is not None and not record.subagents_active and not record.background_jobs_active:
+                if not record.terminal_owned or record.acp_session != acp:
+                    record.terminal_owned = True
+                    record.acp_session = acp
+                    record.stale = bool(record.process)
             self._apply_pending_selection(record)
         paths_only = self._cowork.image_paths_only(record)
         images = [] if paths_only else [
@@ -1060,10 +1067,14 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
-        # A workflow, terminal client or automatic recovery can also submit a
-        # prompt. Only a local composer turn may use the interactive desktop.
-        if use_composer and not _auto_resume and not record.task_attempt:
-            turn_input["desktopComposer"] = True
+        # Only interactive local desktop and ACP turns can request computer control.
+        if not _auto_resume and not record.task_attempt:
+            if use_composer:
+                turn_input["desktopComposer"] = True
+            elif terminal_record is not None and acp and record.acp_session:
+                turn_input["acpPrompt"] = True
+            if (use_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
+                turn_input["computerUseAutoApprove"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)
@@ -1300,6 +1311,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_request':
+            self._browser_control.handle(record, event)
+            return
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+            if kind == 'browser_end':
+                return
         if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
             self._vision_setup.discard(record, event)
         if kind in ('ui_request', 'side_approval'):
@@ -2118,6 +2136,8 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        if hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
         waiting = pending and any(item[0] is record for item in pending)
         if waiting or (record.phase == "running" and not record.cancelled):
