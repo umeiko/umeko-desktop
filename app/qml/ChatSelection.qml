@@ -27,6 +27,7 @@ Item {
     property var editors: []
     property var interactions: []
     readonly property var hoveredTarget: {
+        if (!sessionActive) return null
         const scroll = view ? view.contentY : 0
         return hovering ? interactionAt(pointer.x, pointer.y) : null
     }
@@ -330,7 +331,13 @@ Item {
         anchors.fill: parent; anchors.rightMargin: 14
         objectName: "chatPointerArea"
         acceptedButtons: Qt.LeftButton | Qt.RightButton; preventStealing: true; hoverEnabled: true
-        cursorShape: root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y) ? Qt.PointingHandCursor : root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        cursorShape: {
+            // Drop dependencies on editor.visible before Qt hides the held pane.
+            // Otherwise each editor's visibility change rescans the whole list.
+            if (!root.sessionActive) return Qt.ArrowCursor
+            if (root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y)) return Qt.PointingHandCursor
+            return root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        }
         onPressed: event => {
             root.pressedLink = null
             root.pointer = Qt.point(event.x, event.y)
