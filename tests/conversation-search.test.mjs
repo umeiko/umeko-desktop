@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import {readdirSync,renameSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {projectSession,search} from '../runtime/conversation-search.mjs';
 
 const rg=resolve('runtime/releases/coding-1.5.2/bin/rg'+(process.platform==='win32'?'.exe':''));
@@ -93,4 +95,212 @@ test('worker cancels stale queries and streams only the final generation after r
   worker.stdin.write(JSON.stringify({...job,id:2,query:'does-not-exist'})+'\n');
   await new Promise((resolve,reject)=>{const until=Date.now()+10000;const timer=setInterval(()=>{if(output.includes('"id":2,"type":"done"')){clearInterval(timer);resolve();}else if(Date.now()>until){clearInterval(timer);reject(new Error(output));}},20);});
   const events=output.trim().split('\n').map(JSON.parse);assert.ok(events.some(e=>e.id===2 && e.type==='done'));assert.ok(!events.some(e=>e.id===1 && e.type==='matches'));
+});
+
+// Intercept only explicit FileHandle.write calls. Metadata and all reads still
+// go through the real filesystem, including when a body write is interrupted.
+async function interceptWrites(t,f,intercept) {
+  const handle=await fs.open(f.file,'r');
+  const prototype=Object.getPrototypeOf(handle);
+  await handle.close();
+  const original=prototype.write;
+  return t.mock.method(prototype,'write',function(...args){
+    return intercept(original.bind(this),...args);
+  });
+}
+
+test('bounded batches preserve UTF-8 slices, CRLF, large messages and a final short block',async t=>{
+  const texts=[...Array(800).fill('组件💠'.repeat(12)), '大'.repeat(30000), '末尾\r\n💠目标\n下一行'];
+  const f=await fixture(t,texts.map((text,i)=>message(String(i),i?String(i-1):null,'user',text)));
+  const writes=[];
+  const hook=await interceptWrites(t,f,(write,data,at,length,position)=>{
+    writes.push({length,position});
+    return write(data,at,length,position);
+  });
+  const p=await projectSession(f.session,f.cache);
+  assert.equal(writes.length,4);
+  assert.equal(writes[2].length,Buffer.byteLength(texts[800])+1);
+  assert.equal(writes[3].position,p.messages.at(-1).start);
+  const body=await fs.readFile(p.file);
+  assert.equal(p.bytes,body.length);
+  assert.equal(p.messages.length,texts.length);
+  for (const [i,row] of p.messages.entries()) {
+    assert.equal(row.entryId,String(i));
+    assert.equal(body.subarray(row.start,row.start+row.length).toString(),texts[i]+'\n');
+  }
+  assert.deepEqual(p.messages.at(-1).lineOffsets,[0,4,9]);
+  await projectSession(f.session,f.cache);
+  assert.equal(writes.length,4,'hot hits do not write');
+  hook.mock.restore();
+  const {hits}=await run(f,'目标\n下一行',{regex:true});
+  assert.deepEqual(hits.map(h=>[h.entryId,h.line,h.offset]),[['801',2,6]]);
+});
+
+test('incremental append writes only the new rows and invalidates omitted and replaced messages',async t=>{
+  const f=await fixture(t,[message('root',null,'user','original')]);
+  const first=await projectSession(f.session,f.cache);
+  const positions=[];
+  const hook=await interceptWrites(t,f,(write,data,at,length,position)=>{
+    positions.push(position);
+    return write(data,at,length,position);
+  });
+  await fs.appendFile(f.file,JSON.stringify(message('reply','root','assistant','response'))+'\n');
+  const appended=await projectSession(f.session,f.cache);
+  assert.deepEqual(positions,[first.bytes]);
+  assert.equal(await fs.readFile(appended.file,'utf8'),'original\nresponse\n');
+  hook.mock.restore();
+  await fs.appendFile(f.file,JSON.stringify({type:'context_edit',id:'edit',parentId:'reply',targetId:'root',replacement:null})+'\n');
+  const edited=await projectSession(f.session,f.cache);
+  assert.deepEqual(edited.messages.map(m=>m.entryId),['reply']);
+  assert.equal(await fs.readFile(edited.file,'utf8'),'response\n');
+  await projectSession({...f.session,leaf:'root'},f.cache);
+  assert.equal((await projectSession(f.session,f.cache)).leaf,'edit','default follows latest, not last selected leaf');
+  await fs.writeFile(f.file,JSON.stringify(message('root',null,'user','replacement'))+'\n');
+  const replaced=await projectSession(f.session,f.cache);
+  assert.equal(await fs.readFile(replaced.file,'utf8'),'replacement\n');
+  await fs.truncate(f.file);
+  const empty=await projectSession(f.session,f.cache);
+  assert.deepEqual(empty.messages,[]);
+  assert.equal(empty.bytes,0);
+});
+
+test('concurrent disk readers see the committed prefix while another block is being written',async t=>{
+  const f=await fixture(t,[message('a',null,'user','committed')]);
+  const first=await projectSession(f.session,f.cache);
+  const meta=join(f.cache,first.key+'.json');
+  await fs.appendFile(f.file,JSON.stringify(message('b','a','assistant','中'.repeat(30000)))+'\n'+
+    JSON.stringify(message('c','b','user','tail'))+'\n');
+  const paused=Promise.withResolvers(), resume=Promise.withResolvers();
+  await interceptWrites(t,f,async (write,...args)=>{
+    const result=await write(...args);
+    paused.resolve();
+    await resume.promise;
+    return result;
+  });
+  const update=projectSession(f.session,f.cache);
+  await Promise.race([paused.promise,update]);
+  const reader=projectSession(f.session,f.cache);
+  try {
+    const [body,index]=await Promise.all([fs.readFile(first.file,'utf8'),fs.readFile(meta,'utf8')]);
+    assert.equal(body,'committed\n');
+    assert.equal(JSON.parse(index).leaf,'a');
+  } finally { resume.resolve(); }
+  const [published,read]=await Promise.all([update,reader]);
+  assert.equal(read.textIdentity,published.textIdentity);
+  assert.equal(read.leaf,'c');
+  assert.equal(await fs.readFile(read.file,'utf8'),'committed\n'+'中'.repeat(30000)+'\ntail\n');
+});
+
+test('short writes resume at the exact byte even inside a UTF-8 character',async t=>{
+  const f=await fixture(t,[message('a',null,'user','💠中文'),message('b','a','assistant','complete')]);
+  const hook=await interceptWrites(t,f,(write,data,at,length,position)=>write(data,at,Math.min(length,3),position));
+  const p=await projectSession(f.session,f.cache);
+  assert.ok(hook.mock.callCount()>1);
+  assert.equal(await fs.readFile(p.file,'utf8'),'💠中文\ncomplete\n');
+});
+
+for (const failure of ['cancel','zero progress','disk full','metadata rename','text rename']) {
+  test(failure+' preserves the prior pair and allows a clean retry',async t=>{
+    const f=await fixture(t,[message('a',null,'user','old')]);
+    const first=await projectSession(f.session,f.cache);
+    const meta=join(f.cache,first.key+'.json');
+    const original=await fs.readFile(meta,'utf8');
+    await fs.appendFile(f.file,JSON.stringify(message('b','a','assistant','x'.repeat(70000)))+'\n'+
+      JSON.stringify(message('c','b','user','end'))+'\n');
+    const controller=new AbortController();
+    let hook;
+    if (failure.endsWith('rename')) {
+      const rename=fs.rename;
+      hook=t.mock.method(fs,'rename',async (from,to)=>{
+        if (to===(failure==='text rename'?first.file:meta)) throw new Error('rename failed');
+        return rename(from,to);
+      });
+      syncBuiltinESMExports();
+    } else {
+      hook=await interceptWrites(t,f,async (write,data,at,length,position)=>{
+        if (position===first.bytes) {
+          const result=await write(data,at,length,position);
+          if (failure==='cancel') controller.abort();
+          return result;
+        }
+        if (failure==='zero progress') return {bytesWritten:0};
+        throw new Error('ENOSPC');
+      });
+    }
+    try {
+      const errors={'cancel':/AbortError/,'zero progress':/no progress/,'disk full':/ENOSPC/};
+      await assert.rejects(projectSession(f.session,f.cache,controller.signal),errors[failure] || /rename failed/);
+    } finally { hook.mock.restore();syncBuiltinESMExports(); }
+    assert.equal(await fs.readFile(first.file,'utf8'),'old\n');
+    assert.equal(await fs.readFile(meta,'utf8'),original);
+    assert.deepEqual((await fs.readdir(f.cache)).sort(),[first.key+'.json',first.key+'.txt']);
+    const retry=await projectSession(f.session,f.cache);
+    assert.equal(retry.leaf,'c');
+    assert.equal(await fs.readFile(retry.file,'utf8'),'old\n'+'x'.repeat(70000)+'\nend\n');
+  });
+}
+
+test('restart after a torn same-size branch swap never trusts unrelated text',async t=>{
+  const f=await fixture(t,[message('a',null,'user','left'),message('b',null,'user','next')]);
+  await projectSession({...f.session,leaf:'a'},f.cache);
+  // Exit immediately after publishing metadata, bypassing catch and finally.
+  const child=spawnSync(process.execPath,['--input-type=module','-e',`
+    import fs from 'node:fs/promises';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {projectSession} from './runtime/conversation-search.mjs';
+    const rename=fs.rename;
+    fs.rename=async (from,to)=>{
+      await rename(from,to);
+      if (to.endsWith('.json')) process.exit(83);
+    };
+    syncBuiltinESMExports();
+    await projectSession(JSON.parse(process.argv[1]),process.argv[2]);
+  `,JSON.stringify(f.session),f.cache],{windowsHide:true,encoding:'utf8'});
+  assert.equal(child.status,83,child.stderr);
+  assert.ok((await fs.readdir(f.cache)).some(name=>name.endsWith('.tmp')));
+  const restarted=await import('../runtime/conversation-search.mjs?restart');
+  const recovered=await restarted.projectSession(f.session,f.cache);
+  assert.equal(recovered.messages[0].entryId,'b');
+  assert.equal(await fs.readFile(recovered.file,'utf8'),'next\n');
+  assert.deepEqual((await fs.readdir(f.cache)).sort(),[recovered.key+'.json',recovered.key+'.txt']);
+});
+
+test('a source change mid-batch cannot publish a stale projection',async t=>{
+  const f=await fixture(t,[message('a',null,'user','before')]);
+  const hook=await interceptWrites(t,f,async (write,...args)=>{
+    await fs.appendFile(f.file,JSON.stringify(message('b','a','assistant','after'))+'\n');
+    return write(...args);
+  });
+  await assert.rejects(projectSession(f.session,f.cache),/changed during/);
+  assert.deepEqual(await fs.readdir(f.cache),[]);
+  hook.mock.restore();
+  const retry=await projectSession(f.session,f.cache);
+  assert.equal(await fs.readFile(retry.file,'utf8'),'before\nafter\n');
+});
+
+test('rg cannot map a replaced projection to a prepared entry ID',async t=>{
+  const f=await fixture(t,[message('a',null,'user','match old')]);
+  const replacement=join(f.directory,'replacement');
+  await fs.writeFile(replacement,'match new\n');
+  const events=[];
+  await search({query:'match',cache:f.cache,sessions:[f.session],rg},new AbortController().signal,event=>{
+    events.push(event);
+    if (event.type==='searching') {
+      const folder=join(f.cache,readdirSync(f.cache)[0]);
+      renameSync(replacement,join(folder,readdirSync(folder).find(name=>name.endsWith('.txt'))));
+    }
+  });
+  assert.equal(events.at(-1).count,0);
+  assert.equal(events.at(-1).skipped,1);
+  assert.ok(events.some(e=>e.type==='source_error' && e.sessionId===f.session.id));
+});
+
+test('a block boundary never exposes hidden attachment text, paths or tool results',async t=>{
+  const visible='x'.repeat(65534);
+  const hidden='\n\n附件（用户提供的路径：/hidden-fixture/file）\n<!-- umeko-attachments:ZmFrZQ== -->';
+  const f=await fixture(t,[message('a',null,'user',visible+hidden),
+    message('b','a','toolResult','hidden-fixture'),message('c','b','assistant','visible')]);
+  const p=await projectSession(f.session,f.cache);
+  assert.equal(await fs.readFile(p.file,'utf8'),visible+'\nvisible\n');
+  assert.equal((await run(f,'hidden-fixture')).hits.length,0);
 });
