@@ -173,7 +173,7 @@ class MemoryGateway:
             raise ValueError('仅允许 QuoteMem 聊天模型')
         provider, model = self.chat_model
         return self.gateway.events(model, messages, tools, max_tokens, provider_id=provider,
-                                   parameters=parameters, prefer_no_thinking=True)
+                                   parameters=parameters, prefer_no_thinking=True, auxiliary=True)
 
     def complete(self, *args, **kwargs):
         return self.gateway._completion(self.events(*args, **kwargs))

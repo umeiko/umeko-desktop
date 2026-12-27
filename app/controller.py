@@ -100,6 +100,7 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    providerCompatibilityChanged = Signal()
     availableFontsChanged = Signal()
     workspaceChanged = Signal()
     agentResourcesChanged = Signal()
@@ -576,7 +577,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
-        self.gateway.diagnostics.changed.connect(self.changed.emit)
+        self._provider_compatibility = {}
+        self.gateway.diagnostics.changed.connect(self._refresh_provider_compatibility)
+        self.appearanceChanged.connect(self._refresh_provider_compatibility)
         from .quotemem import QuoteMem
         self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
@@ -1468,12 +1471,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _public_provider_settings(self, provider):
         provider["hasKey"] = bool(provider.pop("key", ""))
         provider["embeddingOnly"] = is_embedding_plugin(provider)
-        provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
         for model in provider["models"]:
             model.update(normalize_model(model))
             model.update(normalize_audio_input(model))
             model.update(normalize_video_input(model))
         return provider
+
+    @Slot()
+    def _refresh_provider_compatibility(self):
+        notices = self.gateway.diagnostics.compatibility_notices(self.language)
+        if notices != self._provider_compatibility:
+            self._provider_compatibility = notices
+            self.providerCompatibilityChanged.emit()
+
+    @Property("QVariantMap", notify=providerCompatibilityChanged)
+    def providerCompatibility(self):
+        return self._provider_compatibility
 
     @Property("QVariantList", notify=changed)
     def apiProviderSettings(self):

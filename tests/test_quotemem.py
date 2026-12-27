@@ -535,7 +535,7 @@ class MemoryGatewayTests(unittest.TestCase):
         data['multimodal']['embedding'] = dict(providerId='other', model='v', dimensions='2048')
         view.events(CHAT_ID, [])
         gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a',
-                                               parameters=None, prefer_no_thinking=True)
+                                               parameters=None, prefer_no_thinking=True, auxiliary=True)
         gateway.group_events.assert_not_called()
         gateway.embeddings.return_value = dict(data=[dict(embedding=[0.0] * 1024)])
         view.embeddings(dict(model=EMBED_ID, input=['sample']))

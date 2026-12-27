@@ -340,6 +340,47 @@ class GatewayCompatibilityTests(unittest.TestCase):
             gateway.complete('fixture', MESSAGES, parameters={'seed': 7, '_umeko_auto_parameters': ['seed']})
         self.assertEqual(len(service.requests), 1)
 
+    def test_auxiliary_adjustment_cannot_replace_chat_report(self):
+        gateway, service, _ = self.gateway(lambda body, n: (200, OK, {}))
+        gateway.compatibility.remember(('fixture', service.base, 'fixture'), {'stream_options', 'seed'})
+        gateway.complete('fixture', MESSAGES, parameters={
+            'stream_options': {'include_usage': True}, '_umeko_auto_parameters': ['stream_options']})
+        original = gateway.diagnostics.latest_compatibility('fixture')
+        self.assertIn('stream_options', original['compatibilityNotice'])
+        result = gateway.complete('fixture', MESSAGES, auxiliary=True,
+                                  parameters={'seed': 7, '_umeko_auto_parameters': ['seed']})
+        self.assertEqual(result.text, 'OK')
+        self.assertNotIn('seed', service.requests[-1])
+        self.assertEqual(gateway.diagnostics.latest_compatibility('fixture'), original)
+
+    def test_group_follow_up_preserves_chat_notice_even_on_failure(self):
+        from app.composer_assist import follow_up
+        from app.model_groups import GROUP_MODEL, GROUP_PROVIDER
+        from app.request_diagnostics import RequestFailure
+
+        def reply(body, count):
+            if count == 3:
+                return 400, {'error': {'message': 'invalid messages'}}, {}
+            return 200, OK, {}
+
+        gateway, service, store = self.gateway(reply)
+        store.data['modelGroup'] = {'enabled': True, 'members': [{'provider': 'fixture', 'model': 'fixture'}]}
+        gateway.compatibility.remember(('fixture', service.base, 'fixture'), {'stream_options'})
+        gateway.complete('fixture', MESSAGES, parameters={
+            'stream_options': {'include_usage': True}, '_umeko_auto_parameters': ['stream_options']})
+        original = gateway.diagnostics.latest_compatibility('fixture')
+        self.assertIn('stream_options', original['compatibilityNotice'])
+        changes = []
+        gateway.diagnostics.changed.connect(lambda: changes.append(True))
+        args = (gateway, GROUP_PROVIDER, GROUP_MODEL, 'en', [('user', 'hello')])
+        self.assertEqual(follow_up(*args), 'OK')
+        with self.assertRaisesRegex(RequestFailure, r'\[Umeko:') as failure:
+            follow_up(*args)
+        identifier = str(failure.exception).split('[Umeko:')[-1].rstrip(']')
+        self.assertIn('invalid messages', gateway.diagnostics.read(identifier))
+        self.assertFalse(changes)
+        self.assertEqual(gateway.diagnostics.latest_compatibility('fixture'), original)
+
     def test_successful_saved_omission_has_accessible_dated_request_details(self):
         from umeko_provider_sdk.compatibility import ParameterMemory
         gateway, service, store = self.gateway(lambda body, n: (200, OK, {}))
