@@ -60,6 +60,7 @@ UI: dict[str, dict[str, str]] = {
         "umeko_empty": "本周暂无新的核心功能更新。",
         "read_more": "阅读全文 →",
         "read_full": "展开完整报道 →",
+        "read_next": "点击阅读",
         "original_source": "查看原始出处 ↗",
         "key_points": "核心要点",
         "why_matters": "八奈见点评 · 为什么值得关注",
@@ -130,6 +131,7 @@ UI: dict[str, dict[str, str]] = {
         "umeko_empty": "No major user-facing updates this week.",
         "read_more": "Read story →",
         "read_full": "Read full dispatch →",
+        "read_next": "Read story",
         "original_source": "Original source ↗",
         "key_points": "Key Takeaways",
         "why_matters": "Anna's Note · Why It Matters",
@@ -759,13 +761,16 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
     think_img = f'<img class="yanami-pixel" src="{think_uri}" alt="" width="44" height="44" aria-hidden="true">' if think_uri else ""
     catch_img = f'<img class="yanami-pixel-sm" src="{catch_uri}" alt="" width="34" height="34" aria-hidden="true">' if catch_uri else ""
 
-    # Lead story HTML (Center broadsheet column on Front Page)
+    # Let the complete lead flow across the page before laying out shorter features.
     lead_html = ""
     lead_chart_for_rail = ""
     if ed["lead_story"]:
         st = ed["lead_story"]
         lead_cat = cat_label(st["category"], lang, ed["custom_cats"])
-        preview_paras = "".join(f"<p>{esc(p)}</p>" for p in st["body"][:2])
+        deck = ""
+        if st["summary"] and (not st["body"] or st["summary"] != st["body"][0]):
+            deck = f'<p class="lead-deck">{esc(st["summary"])}</p>'
+        paragraphs = "".join(f"<p>{esc(p)}</p>" for p in st["body"])
         byline = " · ".join(x for x in [st["source_name"], st["published_at"], t["reading_time"].format(m=st["read_mins"])] if x)
         why_note = ""
         if st["why_it_matters"]:
@@ -797,10 +802,10 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
             <span class="kicker">{esc(lead_cat)}</span>
           </div>
           <h1 class="lead-headline">{esc(st["title"])}</h1>
-          <p class="lead-deck">{esc(st["summary"])}</p>
+          {deck}
           {lead_media}
           {lead_metrics}
-          <div class="lead-prose">{preview_paras}</div>
+          <div class="lead-prose">{paragraphs}</div>
           {why_note}
           <div class="story-meta-row">
             <span class="byline">{esc(byline)}</span>
@@ -812,7 +817,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
         </article>
         """
 
-    # Left Column: Clickable numbered TL;DR + Front-Page Trend Chart
+    # Clickable numbered TL;DR
     tldr_rows = []
     for idx, item in enumerate(ed["tldr"], 1):
         sid = item["story_id"]
@@ -824,7 +829,19 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
             f"</button></li>"
         )
 
-    # Right Column: Umeko New Features corner + 2 Editors' Picks from inside sections
+    index_html = ""
+    if tldr_rows:
+        index_html = f"""
+        <aside class="front-index">
+          <div class="rail-head">
+            <h3>{esc(t['tldr_heading'])}</h3>
+            <span class="rail-hint">{esc(t['tldr_hint'])}</span>
+          </div>
+          <ol class="index-list">{"".join(tldr_rows)}</ol>
+        </aside>
+        """
+
+    # Umeko New Features corner
     umeko_html = ""
     u_ver = f'<span class="ver-stamp">{esc(ed["umeko"]["version"])}</span>' if ed["umeko"]["version"] else ""
     u_sum = f'<p class="umeko-lead">{esc(ed["umeko"]["summary"])}</p>' if ed["umeko"]["summary"] else ""
@@ -849,37 +866,44 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
         </aside>
         """
 
-    # Editors' picks for the right rail (first illustrated story from up to 2 distinct inside sections)
-    picks_cards = []
-    for sec in ed["sections"][:2]:
-        if not sec["items"]:
-            continue
-        st = sec["items"][0]
-        p_img = (
-            f'<div class="pick-thumb story-media"><img src="{esc(st["image"])}" alt="{esc(st["title"])}" loading="lazy" '
+    def pick_image(st: dict[str, Any]) -> str:
+        if not st["image"]:
+            return ""
+        return (
+            f'<div class="col-thumb story-media"><img src="{esc(st["image"])}" alt="{esc(st["title"])}" '
             f'onerror="this.closest(\'.story-media\').classList.add(\'hidden\')"></div>'
-            if st["image"] else ""
         )
-        picks_cards.append(f"""
-        <article class="pick-card story-clickable" data-story-id="{esc(st['id'])}" tabindex="0" role="button">
-          {p_img}
-          <div class="pick-meta">{esc(sec['name'])} · {esc(st['source_name'])}</div>
-          <h4 class="pick-title">{esc(st['title'])}</h4>
+
+    # The first inside story gets one adaptive slot, never a duplicate pick.
+    next_html = ""
+    if ed["sections"]:
+        sec = ed["sections"][0]
+        st = sec["items"][0]
+        body = "".join(f"<p>{esc(p)}</p>" for p in st["body"])
+        next_html = f"""
+        <article class="next-story">
+          <div class="pick-meta">{esc(sec["name"])}</div>
+          <h2 class="pick-title">{esc(st["title"])}</h2>
+          <div class="next-body">{pick_image(st)}{body}</div>
+          <button type="button" class="next-read" data-open-story="{esc(st["id"])}">{esc(t["read_next"])}</button>
         </article>
-        """)
-    picks_html = ""
-    if picks_cards:
-        picks_html = f"""
-        <div class="picks-box">
-          <div class="rail-head"><h3>{esc(t['editors_picks'])}</h3></div>
-          <div class="picks-stack">{"".join(picks_cards)}</div>
-        </div>
+        """
+
+    pick_html = ""
+    if len(ed["sections"]) > 1:
+        sec = ed["sections"][1]
+        st = sec["items"][0]
+        pick_html = f"""
+        <article class="pick-card story-clickable" data-story-id="{esc(st['id'])}" tabindex="0" role="button">
+          {pick_image(st)}
+          <div class="pick-meta">{esc(t['editors_picks'])} · {esc(sec['name'])}</div>
+          <h3 class="pick-title">{esc(st['title'])}</h3>
+        </article>
         """
 
     # Helper to render a single standard illustrated card
     def render_story_card(st: dict[str, Any], sec_id: str, sec_name: str) -> str:
         meta = " · ".join(x for x in [st["source_name"], st["published_at"]] if x)
-        snippet = st["summary"] if len(st["summary"]) <= 135 else st["summary"][:134].rstrip() + "…"
         card_visual = ""
         if st["image"]:
             card_visual = (
@@ -897,7 +921,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
           {card_visual}
           <div class="col-kicker">{esc(meta)}</div>
           <h3 class="col-headline">{esc(st["title"])}</h3>
-          <p class="col-excerpt">{esc(snippet)}</p>
+          <p class="col-excerpt">{esc(st["summary"])}</p>
           <div class="col-foot">
             <span class="read-cue">{esc(t["read_more"])}</span>
             <span class="read-min">{esc(t["reading_time"].format(m=st["read_mins"]))}</span>
@@ -937,6 +961,9 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
                 f_vis = f'<div class="sec-feat-visual">{render_chart_html(fst["chart"])}</div>'
             elif fst["metrics"]:
                 f_vis = f'<div class="sec-feat-visual">{render_metrics_html(fst["metrics"])}</div>'
+            if fst["image"] and fst["metrics"]:
+                f_vis += render_metrics_html(fst["metrics"], compact=True)
+            media = f'<div class="sec-feat-media">{f_vis}</div>' if f_vis else ""
             f_meta = " · ".join(x for x in [fst["source_name"], fst["published_at"], t["reading_time"].format(m=fst["read_mins"])] if x)
             f_pts = ""
             if fst["key_points"]:
@@ -946,7 +973,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
             f_blob = f"{fst['title']} {fst['summary']} {fst['source_name']} {' '.join(fst['body'])}".lower()
             feat_html = f"""
             <article class="sec-feature story-clickable" data-story-id="{esc(fst['id'])}" data-cat="{esc(sec['id'])}" data-sec-name="{esc(sec['name'])}" data-search="{esc(f_blob)}" tabindex="0" role="button">
-              <div class="sec-feat-media">{f_vis}{render_metrics_html(fst["metrics"], compact=True) if fst["image"] and fst["metrics"] else ""}</div>
+              {media}
               <div class="sec-feat-copy">
                 <div class="kicker-line">
                   <span class="kicker-pill">{esc(t["sec_lead_badge"])}</span>
@@ -1342,24 +1369,16 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .search-input:focus {{ border-color: var(--accent); background: var(--surface); width: 280px; }}
   .search-input::placeholder {{ color: var(--muted); }}
 
-  /* Front Page Wide 3-Column Broadsheet (Left Index | Center Lead | Right Umeko & Picks) */
+  /* A full-width lead followed by only the features present in this edition. */
   .front-page {{
-    display: grid;
-    grid-template-columns: minmax(250px, 1fr) minmax(0, 1.95fr) minmax(260px, 1.05fr);
-    gap: 0; margin-top: 22px;
-    padding-bottom: 26px; border-bottom: 1px solid var(--line);
+    margin-top: 22px; padding-bottom: 22px; border-bottom: 1px solid var(--line);
   }}
-  .front-left {{
-    padding-right: 24px; border-right: 1px solid var(--line);
-    display: flex; flex-direction: column; gap: 18px;
-  }}
-  .lead-column {{
-    padding: 0 28px; border-right: 1px solid var(--line);
-    cursor: pointer;
-  }}
-  .front-right {{
-    padding-left: 24px; display: flex; flex-direction: column; gap: 18px;
-  }}
+  .front-page:not(:has(article, aside)), .front-features:not(:has(> *)) {{ display: none; }}
+  .lead-column {{ cursor: pointer; }}
+  .lead-column + .front-features {{ margin-top: 18px; }}
+  .front-features > * {{ break-inside: avoid; margin: 0 0 18px; }}
+  main, .reader-scroll {{ overflow-wrap: anywhere; }}
+  .lead-prose:empty, .col-excerpt:empty, .col-kicker:empty {{ display: none; }}
   .lead-column:hover .lead-headline {{ color: var(--accent); }}
   .kicker-line {{
     display: flex; align-items: center; gap: 8px;
@@ -1469,7 +1488,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
     display: block; width: 100%; max-height: 360px; object-fit: cover;
   }}
   .lead-prose {{
-    column-count: 2; column-gap: 28px; column-rule: 1px solid var(--line);
+    columns: 320px 3; column-gap: 28px; column-rule: 1px solid var(--line);
     font-size: 14.8px; line-height: 1.84; color: var(--ink-soft);
     margin-bottom: 16px;
   }}
@@ -1512,8 +1531,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .read-cue {{ color: var(--accent); font-weight: 600; font-size: 13px; }}
   .quiet-ext {{ color: var(--muted); font-size: 12px; }}
 
-  /* Right Rail: Clickable Index + Umeko Sidebar Card */
-  .front-rail {{ padding-left: 28px; display: flex; flex-direction: column; gap: 18px; }}
+  /* Clickable index */
   .rail-head {{
     display: flex; align-items: baseline; justify-content: space-between;
     gap: 8px; margin-bottom: 8px;
@@ -1595,22 +1613,27 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   }}
   .corner-more-btn:hover {{ background: var(--accent-bg); border-color: var(--accent); }}
 
-  /* Right-rail Editors' Picks */
-  .picks-box {{ display: flex; flex-direction: column; gap: 10px; }}
-  .picks-stack {{ display: flex; flex-direction: column; gap: 12px; }}
-  .pick-card {{
+  /* The next headline and its action always stay together. */
+  .next-story, .pick-card {{
     background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
-    padding: 10px; cursor: pointer;
+    padding: 14px 16px;
   }}
+  .next-story {{ border-top: 3px solid var(--accent); }}
+  .next-read {{
+    appearance: none; border: none; border-radius: 8px; margin-top: 12px;
+    background: var(--accent-deep); color: var(--surface); padding: 7px 16px;
+    font: 600 14px var(--sans); cursor: pointer;
+  }}
+  .next-read:hover {{ background: var(--accent); }}
+  .next-body .col-thumb, .pick-card .col-thumb {{ width: 100%; max-height: 265px; margin-top: 10px; }}
+  .next-body p {{ margin: 10px 0 0; font-size: 14.8px; color: var(--ink-soft); }}
+  .next-story.teaser .next-body {{ display: none; }}
+  .pick-card {{ cursor: pointer; }}
   .pick-card:hover {{ background: var(--hover); }}
   .pick-card:hover .pick-title {{ color: var(--accent-deep); }}
-  .pick-thumb {{
-    border-radius: 7px; overflow: hidden; aspect-ratio: 16 / 9;
-    margin-bottom: 8px; border: 1px solid var(--line); background: var(--surface);
-  }}
-  .pick-thumb img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
-  .pick-meta {{ font-family: var(--mono); font-size: 11px; color: var(--accent); margin-bottom: 3px; }}
-  .pick-title {{ margin: 0; font-family: var(--serif); font-size: 14.8px; line-height: 1.4; color: var(--ink); font-weight: 700; }}
+  .pick-meta {{ font-family: var(--mono); font-size: 12px; color: var(--accent); margin-bottom: 5px; }}
+  .pick-title {{ margin: 0; font: 700 19px/1.4 var(--serif); color: var(--ink); }}
+  .next-story .pick-title {{ font-size: 22px; }}
 
   /* Front-Page Bottom Edition Directory */
   .edition-directory {{ margin-top: 26px; }}
@@ -1634,8 +1657,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .dir-cnt {{ font-family: var(--mono); font-size: 11px; color: var(--muted); }}
   .dir-name {{ font-family: var(--serif); font-size: 16.5px; font-weight: 700; color: var(--ink); }}
   .dir-lead {{
-    font-size: 12.8px; line-height: 1.5; color: var(--ink-soft); flex: 1;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    font-size: 12.8px; line-height: 1.5; color: var(--ink-soft);
   }}
   .dir-cta {{ font-size: 12px; font-weight: 600; color: var(--accent); margin-top: 2px; }}
 
@@ -1670,7 +1692,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
 
   /* 2-Column Section Feature Hero */
   .sec-feature {{
-    display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1.15fr);
+    display: flex; flex-wrap: wrap;
     gap: 26px; align-items: start;
     padding: 18px 20px; margin-bottom: 24px;
     background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
@@ -1678,6 +1700,8 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   }}
   .sec-feature:hover {{ border-color: var(--accent); }}
   .sec-feature:hover .sec-feat-title {{ color: var(--accent); }}
+  .sec-feature > * {{ flex: 1 1 320px; min-width: 0; }}
+  .sec-feat-media:not(:has(> :not(.hidden))) {{ display: none; }}
   .sec-feat-media {{ display: flex; flex-direction: column; gap: 10px; }}
   .sec-feat-figure {{
     margin: 0; border-radius: 10px; overflow: hidden;
@@ -1704,12 +1728,13 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .sec-feat-why p {{ margin: 0; font-size: 13.2px; color: var(--ink-soft); line-height: 1.55; }}
   .sec-feat-foot {{ padding-top: 8px; border-top: 1px dashed var(--line); }}
 
-  .broadsheet-grid {{
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 18px;
-  }}
-  .broadsheet-grid.two-up {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  /* Balance intact cards down the columns without equal-height grid rows. */
+  .broadsheet-grid, .front-features {{ columns: 310px 3; column-gap: 18px; }}
+  .broadsheet-grid.two-up,
+  :is(.broadsheet-grid, .front-features):not(:has(> :nth-child(3))) {{ column-count: 2; }}
+  :is(.broadsheet-grid, .front-features):not(:has(> :nth-child(2))) {{ column-count: 1; }}
   .news-col {{
+    break-inside: avoid; margin-bottom: 18px;
     padding: 14px 16px 16px;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -1730,7 +1755,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   }}
   .col-excerpt {{
     margin: 0 0 14px; font-size: 14px; line-height: 1.72;
-    color: var(--ink-soft); flex: 1; text-align: justify;
+    color: var(--ink-soft); text-align: justify;
   }}
   .col-foot {{
     display: flex; align-items: center; justify-content: space-between;
@@ -1887,32 +1912,14 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .hidden {{ display: none !important; }}
   .muted {{ color: var(--muted); }}
 
-  @media (min-width: 1480px) {{
-    .broadsheet-grid:not(.two-up) {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
-  }}
-  @media (max-width: 1220px) {{
-    .front-page {{ grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); }}
-    .front-left {{
-      grid-column: 1 / -1; order: 2; padding-right: 0; border-right: none;
-      padding-top: 20px; border-top: 1px solid var(--line);
-    }}
-    .lead-column {{ padding: 0 24px 0 0; }}
-    .front-right {{ padding-left: 24px; }}
-  }}
   @media (max-width: 980px) {{
     .page-frame {{ padding: 10px 10px 36px; }}
     .sheet {{ padding: 16px 18px 40px; border-radius: 12px; }}
     .masthead {{ grid-template-columns: auto 1fr; }}
     .yanami-speech {{ grid-column: 1 / -1; }}
-    .front-page {{ grid-template-columns: 1fr; }}
-    .lead-column {{ padding: 0 0 22px; border-right: none; border-bottom: 1px solid var(--line); }}
-    .front-right {{ padding-left: 0; padding-top: 20px; }}
-    .sec-feature {{ grid-template-columns: 1fr; }}
-    .broadsheet-grid, .broadsheet-grid.two-up {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
   }}
   @media (max-width: 640px) {{
-    .lead-prose {{ column-count: 1; }}
-    .broadsheet-grid, .broadsheet-grid.two-up, .dr-grid {{ grid-template-columns: 1fr; }}
+    .dr-grid {{ grid-template-columns: 1fr; }}
     .reader-scroll {{ padding: 24px 20px; }}
     .sheet-watermark {{ display: none; }}
   }}
@@ -1962,21 +1969,14 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
       <main>
         <div id="frontEditionPane" data-edition-pane="front">
           <section class="front-page" id="frontPage">
-            <aside class="front-left">
-              <div>
-                <div class="rail-head">
-                  <h3>{esc(t['tldr_heading'])}</h3>
-                  <span class="rail-hint">{esc(t['tldr_hint'])}</span>
-                </div>
-                <ol class="index-list">{"".join(tldr_rows)}</ol>
-              </div>
-              {lead_chart_for_rail}
-            </aside>
             {lead_html}
-            <aside class="front-right">
+            <div class="front-features">
+              {next_html}
+              {index_html}
+              {lead_chart_for_rail}
               {umeko_html}
-              {picks_html}
-            </aside>
+              {pick_html}
+            </div>
           </section>
           {directory_html}
         </div>
@@ -2100,6 +2100,68 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
       var clearSearchBtn = document.getElementById("clearSearchBtn");
       var currentIdx = -1;
       var toastTimer = null;
+
+      // A tall, indivisible card can leave a whole CSS column unused.
+      // Allow up to one third of a spread for uneven column endings.
+      function balanceCards(grid) {{
+        grid.style.columnCount = "";
+        var cards = Array.from(grid.children).filter(function (card) {{ return card.offsetWidth; }});
+        if (!cards.length) return;
+        var gap = parseFloat(getComputedStyle(grid).columnGap);
+        var columns = Math.round((grid.clientWidth + gap) / (cards[0].offsetWidth + gap));
+        while (columns > 1) {{
+          var used = cards.reduce(function (sum, card) {{ return sum + card.offsetHeight; }}, 0);
+          used += (cards.length - columns) * gap;
+          var last = cards[cards.length - 1].getBoundingClientRect();
+          if (last.right >= grid.getBoundingClientRect().right - 1 &&
+              used >= grid.offsetHeight * columns * 2 / 3) break;
+          grid.style.columnCount = String(--columns);
+        }}
+      }}
+
+      var features = document.querySelector(".front-features");
+      var follow = features.querySelector(".next-story");
+      var lead = document.querySelector(".lead-column");
+      function fitFront() {{
+        if (!features.offsetWidth) return;
+        if (lead) {{
+          // Short prose may not produce enough lines for a balanced spread.
+          var prose = lead.querySelector(".lead-prose");
+          prose.style.columnCount = "";
+          if (prose.lastElementChild &&
+              prose.lastElementChild.getBoundingClientRect().right < prose.getBoundingClientRect().right - 1) {{
+            prose.style.columnCount = "1";
+          }}
+        }}
+        if (follow) follow.classList.remove("hidden", "teaser");
+        balanceCards(features);
+        if (!follow || !lead) return;
+        // A full story must fit below the masthead and lead. After
+        // scrolling a long lead, its byline and the teaser must fit together.
+        var top = features.getBoundingClientRect().top;
+        if (window.scrollY + top + follow.offsetHeight <= window.innerHeight) return;
+        follow.classList.add("teaser");
+        balanceCards(features);
+        var footer = lead.querySelector(".story-meta-row");
+        if (top - footer.getBoundingClientRect().top + follow.offsetHeight > window.innerHeight) {{
+          follow.classList.add("hidden");
+          balanceCards(features);
+        }}
+      }}
+
+      var cardObserver = new ResizeObserver(function (entries) {{
+        entries.forEach(function (entry) {{
+          if (entry.target === lead) fitFront();
+          else if (entry.target.offsetWidth) balanceCards(entry.target);
+        }});
+      }});
+      if (lead) cardObserver.observe(lead);
+      document.querySelectorAll(".broadsheet-grid").forEach(function (grid) {{
+        cardObserver.observe(grid);
+      }});
+      window.addEventListener("resize", fitFront);
+      features.addEventListener("error", function () {{ requestAnimationFrame(fitFront); }}, true);
+      fitFront();
 
       function showToast(msg) {{
         toastEl.textContent = msg;
@@ -2326,6 +2388,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
         }}
         editionPanes.forEach(function (p) {{ p.classList.add("hidden"); }});
         searchGrid.innerHTML = "";
+        searchGrid.style.columnCount = "";
         var matches = STORIES.filter(function (s) {{
           var blob = [s.title, s.summary, s.source_name, s.why_it_matters, (s.body || []).join(" ")].join(" ").toLowerCase();
           return blob.indexOf(q) !== -1;
@@ -2353,8 +2416,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
           k.textContent = [s.source_name, s.published_at].filter(Boolean).join(" · ");
           var h = document.createElement("h3"); h.className = "col-headline"; h.textContent = s.title || "";
           var p = document.createElement("p"); p.className = "col-excerpt";
-          var snip = s.summary || "";
-          p.textContent = snip.length > 135 ? snip.slice(0, 134) + "…" : snip;
+          p.textContent = s.summary || "";
           var ft = document.createElement("div"); ft.className = "col-foot";
           var rc = document.createElement("span"); rc.className = "read-cue"; rc.textContent = STR.read_more;
           var rm = document.createElement("span"); rm.className = "read-min";
