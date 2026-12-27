@@ -614,7 +614,21 @@ ApplicationWindow {
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
+    Connections {
+        target: backend
+        function onOpenVisionSettingsRequested() {
+            window.settings(13)
+            window.runSettingsAction(page => page.openMultimodalCategory("vision"))
+        }
+        function onApprovalChanged() {
+            if (!backend.pendingApproval.visionSetup) return
+            if (!window.visible || window.visibility === Window.Minimized) window.showNormal()
+            window.raise()
+            window.requestActivate()
+        }
+    }
     onPageChanged: {
+        if (page !== "settings") backend.cancelVisionSetup()
         if (videoViewer.visible) videoViewer.close()
         if (page === "settings") {
             settingsVisited = true
@@ -988,7 +1002,8 @@ ApplicationWindow {
                             I18n.t("快捷键设置"),
                             I18n.t("多模态能力"),
                             I18n.t("长期记忆（QuoteMem）"),
-                            I18n.t("数据库")
+                            I18n.t("数据库"),
+                            I18n.t("电脑操作")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")

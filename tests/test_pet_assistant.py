@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QImage
 from app.desktop_plugins import DesktopPlugins
 from app.pi_sessions import SessionState
@@ -50,6 +50,30 @@ class PetAssistantTests(unittest.TestCase):
 
     def speak(self, record, text='任务完成啦。', binding=None):
         return self.helper.send(record, {'text':text, 'binding':self.helper.binding if binding is None else binding})
+
+    def test_desktop_chat_keeps_pixels_for_new_and_busy_pets_without_a_provider_id(self):
+        from app.controller import Controller
+        record = self.bind()
+        record.provider = 'umeko'
+        self.host._file_attachment = Controller._file_attachment.__get__(self.host)
+        self.host._image_data = Controller._image_data
+        path = Path(self.temp.name) / '桌面 照片.jpg'
+        image = QImage(8, 8, QImage.Format_RGB32)
+        image.fill(0xff336699)
+        self.assertTrue(image.save(str(path)))
+        url = QUrl.fromLocalFile(str(path)).toString()
+        self.assertTrue(self.helper.submit('这个很触动我', record.global_agent, [url])['ok'])
+        payload = self.host._command_pi.call_args.kwargs
+        self.assertTrue(payload['fromPet'])
+        self.assertIn('- image: ' + str(path.resolve()), payload['text'])
+        self.assertEqual(payload['images'][0]['mimeType'], 'image/png')
+        self.assertTrue(payload['images'][0]['data'])
+        record.ready, record.phase = True, 'running'
+        self.host._pool.write = Mock()
+        self.assertEqual(self.helper.submit('', record.global_agent, [url])['status'], 'queued')
+        queued = self.host._pool.write.call_args.args[1]
+        self.assertTrue(queued['fromPet'])
+        self.assertEqual(queued['images'], payload['images'])
 
     def test_tool_status_uses_the_bound_pet_identity_and_visibility(self):
         record = self.bind()

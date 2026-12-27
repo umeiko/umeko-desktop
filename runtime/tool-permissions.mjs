@@ -624,6 +624,10 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          else{
            const tools=typeof pi.getAllTools==='function'?pi.getAllTools():[];
            const tool=tools.find(t=>t.name===event.toolName);
+           // The built-in adapter obtains desktop-only consent before its first
+           // operation. Extensions reusing the name still go through ask mode.
+           if(name==='computer_use' && tool?.sourceInfo?.path==='builtin:umeko-control' &&
+              tool.exposure==='model-only')return undefined;
            // The bundled QuoteMem service resolves scope and confirmation in
            // the conversation. Do not grant this to an extension by name alone.
            if(tool?.sourceInfo?.path==='<inline:quotemem>' && tool.exposure==='model-only' &&

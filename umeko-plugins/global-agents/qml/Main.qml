@@ -80,6 +80,7 @@ Rectangle {
         {id:"super_agent",automatic:true,description:Umeko.I18n.t("与普通会话和全局智能体直接通信。")},
         {id:"reply_to_groupchat",automatic:true,description:Umeko.I18n.t("由 Umeko 群聊触发的回合可用，用于回复该群聊。")},
         {id:"send_to_user",automatic:true,description:Umeko.I18n.t("桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。")},
+        {id:"analyze_image",automatic:true,description:Umeko.I18n.t("启用辅助视觉后，桌面小助手可按需分析桌面聊天中的图片。")},
         {id:"soul_note",automatic:true,description:Umeko.I18n.t("开启实验性人格注入后可用，静默同步内心独白、情绪惯性与长期记忆。")},
         {id:"reminder",automatic:true,description:Umeko.I18n.t("管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。")}
     ]

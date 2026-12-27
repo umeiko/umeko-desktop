@@ -5,6 +5,7 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from .credentials import cached_provider_key
 from .model_capabilities import normalize_model
 from .model_reasoning import apply_offline_resolution, normalize_reasoning, strip_reasoning_bloat
 from .plugin_sessions import apply_session_policy
@@ -176,7 +177,7 @@ class ReasoningDiscovery(QObject):
                 windows = fetch_model_windows(snapshot, headers)
                 payload = {'ok': True, 'windows': windows}
             except Exception as error:
-                message = str(error).replace(snapshot.get('key') or '\0', '[redacted]')[:500]
+                message = str(error).replace(cached_provider_key(snapshot) or '\0', '[redacted]')[:500]
                 payload = {'ok': False, 'error': message}
             if not self.closed:
                 self.catalogFinished.emit((snapshot, token, payload))

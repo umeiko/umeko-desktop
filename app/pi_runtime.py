@@ -761,6 +761,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    copy_runtime_file(bridge_source.parent / 'computer-use.mjs', release / 'computer-use.mjs')
     for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
         ext_src = bridge_source.parent / ext_name
         if ext_src.is_file():

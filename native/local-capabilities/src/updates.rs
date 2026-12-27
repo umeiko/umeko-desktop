@@ -1,8 +1,9 @@
-//! Use the official catalog and QuoteMem's own stable releases. Keep the executable layout,
+//! Use the official catalog and the stable QuoteMem and CUA releases. Keep the executable layout,
 //! paths, permissions and extraction rules from this build of the desktop.
 use super::*;
 
 pub(crate) mod cleanup;
+pub(crate) mod cua;
 
 const INDEX: &str = "https://raw.githubusercontent.com/umeiko/umeko-desktop/main/native/local-capabilities/catalog.json";
 const QUOTEMEM: &str = "quotemem-service";
@@ -43,23 +44,53 @@ fn version(value: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
+// Online candidates must be stable. A bundled CUA preview may advance to the
+// stable release with the same major, minor and patch numbers.
+fn newer(asset: &Asset, next: [u32; 3]) -> bool {
+    let (base, preview) = if asset.id == cua::ID {
+        asset.version.split_once('-').map(|(v, _)| (v, true))
+    } else {
+        None
+    }
+    .unwrap_or((&asset.version, false));
+    version(base).is_some_and(|current| next > current || (preview && next == current))
+}
+
 impl Pin {
     fn accepts(&self, store: &Store, asset: &Asset) -> bool {
-        let (Some((platform, source)), Some(current), Some(next)) = (
-            store.variant(asset),
-            version(&asset.version),
-            version(&self.version),
-        ) else {
+        let (Some((platform, source)), Some(next)) = (store.variant(asset), version(&self.version))
+        else {
             return false;
         };
         // The joined BF16 model has its own checksum and must be upgraded as a unit.
-        if next <= current
-            || self.platform != platform
+        if self.platform != platform
             || self.bytes == 0
             || self.sha256.len() != 64
             || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
             || BF16_PARTS.contains(&asset.id.as_str())
         {
+            return false;
+        }
+        if asset.id == cua::ID {
+            if !cua::accepts(self, platform) {
+                return false;
+            }
+            // A later desktop can bundle the same version as a previously
+            // activated tarball. Its ZIP digest differs. Retain the installed
+            // pin only when its original receipt matches.
+            if !newer(asset, next) {
+                let mut pinned = asset.clone();
+                pinned.version.clone_from(&self.version);
+                let mut release = source.clone();
+                release.sha256.clone_from(&self.sha256);
+                release.bytes = self.bytes;
+                return store
+                    .installed_record(&pinned, platform, &release)
+                    .is_ok_and(|receipt| receipt.url == self.url);
+            }
+            return true;
+        }
+        if !newer(asset, next) {
             return false;
         }
         let Some((base, _)) = source.url.split_once("/releases/download/") else {
@@ -87,11 +118,17 @@ pub(super) fn apply(store: &Store, catalog: &mut Catalog, pins: &BTreeMap<String
         let Some(pin) = pins.get(&asset.id).filter(|p| p.accepts(store, asset)) else {
             continue;
         };
-        catalog.previous_assets.push(asset.clone());
+        if asset.version != pin.version {
+            catalog.previous_assets.push(asset.clone());
+        }
         asset.version.clone_from(&pin.version);
         let source = asset.variants.get_mut(&pin.platform).unwrap();
         source.url.clone_from(&pin.url);
         source.sha256.clone_from(&pin.sha256);
+        if asset.id == cua::ID {
+            source.format = "tar.gz".into();
+            source.prefix = source.filename().trim_end_matches(".tar.gz").to_owned();
+        }
         source.bytes = pin.bytes;
         source.mirrors.clear();
         source.legacy_files.clear();
@@ -101,6 +138,9 @@ pub(super) fn apply(store: &Store, catalog: &mut Catalog, pins: &BTreeMap<String
 fn compatible(store: &Store, local: &Catalog, remote: &Catalog) -> BTreeMap<String, Pin> {
     let mut pins = BTreeMap::new();
     for asset in &local.assets {
+        if asset.id == cua::ID {
+            continue; // Always check the dedicated release repository.
+        }
         let Some(next) = remote
             .assets
             .iter()
@@ -178,26 +218,31 @@ pub(super) fn check(request: &Request, store: &Store, catalog: &Catalog) -> Resu
 fn release_info(store: &Store, asset: &Asset, release: &Value) -> Result<Value> {
     let (platform, _) = store
         .variant(asset)
-        .context("Unsupported QuoteMem platform")?;
+        .context("Unsupported release platform")?;
     let tag = release["tag_name"]
         .as_str()
         .and_then(|v| v.strip_prefix('v'))
-        .context("Missing QuoteMem release tag")?;
-    let next = version(tag).context("Invalid QuoteMem release version")?;
+        .context("Missing release tag")?;
+    let next = version(tag).context("Invalid release version")?;
     if release["draft"] != false || release["prerelease"] != false {
-        bail!("Not a stable QuoteMem release");
+        bail!("Not a stable release");
     }
     let mut pins = BTreeMap::new();
-    if next > version(&asset.version).context("Invalid local version")? {
-        let name = package_name(tag, platform).context("Unsupported QuoteMem platform")?;
+    if newer(asset, next) {
+        let name = match asset.id.as_str() {
+            QUOTEMEM => package_name(tag, platform),
+            cua::ID => cua::name(tag, platform),
+            _ => None,
+        }
+        .context("Unsupported release platform")?;
         let mut files = release["assets"]
             .as_array()
             .context("Missing release assets")?
             .iter()
             .filter(|file| file["name"] == name);
-        let file = files.next().context("Missing QuoteMem package")?;
+        let file = files.next().context("Missing platform release package")?;
         if files.next().is_some() || file["state"] != "uploaded" {
-            bail!("Invalid QuoteMem package");
+            bail!("Invalid release package");
         }
         let pin = Pin {
             version: tag.to_owned(),
@@ -214,28 +259,36 @@ fn release_info(store: &Store, asset: &Asset, release: &Value) -> Result<Value> 
             bytes: file["size"].as_u64().unwrap_or_default(),
         };
         if !pin.accepts(store, asset) || pin.bytes > 1024 * 1024 * 1024 {
-            bail!("Unexpected QuoteMem package metadata");
+            bail!("Unexpected release package metadata");
         }
-        pins.insert(QUOTEMEM, pin);
+        pins.insert(&asset.id, pin);
     }
     Ok(json!({"latest":tag, "updates":pins}))
 }
 
-pub(super) fn check_quotemem(request: &Request, store: &Store, catalog: &Catalog) -> Result<Value> {
+pub(super) fn check_release(request: &Request, store: &Store, catalog: &Catalog) -> Result<Value> {
+    let (id, latest) = match request.operation.as_str() {
+        "check-cua" => (cua::ID, cua::LATEST),
+        "check-quotemem" => (QUOTEMEM, LATEST),
+        _ => bail!("Unknown release source"),
+    };
     let asset = catalog
         .assets
         .iter()
-        .find(|a| a.id == QUOTEMEM)
-        .context("Missing QuoteMem catalog entry")?;
+        .find(|a| a.id == id)
+        .context("Missing release catalog entry")?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     for route in download_routes(request)? {
         if let Ok(client) = route.client
-            && let Ok(release) = runtime.block_on(fetch::<Value>(client, LATEST))
+            && let Ok(release) = runtime.block_on(fetch::<Value>(client, latest))
         {
             return release_info(store, asset, &release);
         }
+    }
+    if id == cua::ID {
+        bail!("无法检查 CUA 更新，请稍后重试 / Could not check CUA releases");
     }
     bail!("无法检查 QuoteMem 更新，请稍后重试 / Could not check QuoteMem releases")
 }

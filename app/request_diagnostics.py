@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from PySide6.QtCore import QObject, Signal
 from umeko_provider_sdk.network import redact, secret_values
+from .credentials import cached_provider_key
 from .network_retry import transient_failure, certificate_failure, describe_failure
 from .provider_errors import format_http_error, safe_text
 
@@ -50,7 +51,7 @@ class RequestDiagnostics(QObject):
         # Custom names can carry credentials as well as standard auth headers.
         header_values = [value for call in record.get('http', [])
                          for value in call.get('request', {}).get('headers', {}).values()]
-        return [provider.get('key', '')] + secret_values(record) + header_values
+        return [cached_provider_key(provider)] + secret_values(record) + header_values
 
     @staticmethod
     def _details(record):
@@ -182,7 +183,7 @@ class RequestDiagnostics(QObject):
         elif error_text.startswith('无法连接供应商：'):
             message = error_text
         else:
-            message = '供应商请求失败：' + safe_text(error_text, [provider.get('key', '')])
+            message = '供应商请求失败：' + safe_text(error_text, [cached_provider_key(provider)])
         record['summary'] = safe_text(message, secrets)
         saved = self._persist(record)
         summary = record['summary']

@@ -1,0 +1,144 @@
+"""Exercise the real bundled CUA package in a disposable Desktop profile."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+work = tempfile.TemporaryDirectory(prefix="umeko-cua-settings-")
+os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name) / "agent"),
+                  UMEKO_LANGUAGE="zh", QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from main import create_application
+
+app, engine, backend = create_application()
+window = engine.rootObjects()[0]
+manager = backend.localCapabilities
+
+
+def find(name):
+    stack = [window.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name:
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(name)
+
+
+def click(name):
+    item = find(name)
+    assert item.isVisible() and item.isEnabled(), name
+    pos = item.mapToScene(item.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, pos)
+    QTest.qWait(150)
+
+
+def idle():
+    for _ in range(600):
+        QTest.qWait(50)
+        if not manager.busy:
+            return
+    raise AssertionError("Capability manager timeout")
+
+
+try:
+    assert Path(manager.root).resolve().is_relative_to(Path(work.name).resolve())
+    window.resize(1080, 840)
+    window.setProperty("page", "settings")
+    QTest.qWait(400)
+    click("settingsTab_16")
+    assert window.property("settingsTab") == 16
+    idle()
+    assert not manager.error, manager.error
+    assert find("cuaInstallHint").isVisible()
+    # Simulate a build without the offline archive, then restore the actual catalog.
+    actual = manager._rows.pop("umeko-cua")
+    manager.changed.emit()
+    QTest.qWait(100)
+    assert find("cuaInstallHint").isVisible() and not find("cuaInstall").isVisible()
+    assert find("cuaRefresh").isVisible()
+    manager._rows["umeko-cua"] = actual
+    manager.changed.emit()
+    QTest.qWait(550)
+    assert not find("cuaEnabled").isEnabled()
+    if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
+        window.grabWindow().save(str(ROOT / "build/cua-missing.png"))
+    click("cuaInstall")
+    idle()
+    assert not manager.error, manager.error
+    assert Path(manager.paths("umeko-cua")["entry"]).is_file()
+    assert not find("cuaInstall").isVisible()
+    assert find("cuaEnabled").property("checked")
+    QTest.qWait(350)
+    if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
+        window.grabWindow().save(str(ROOT / "build/cua-installed.png"))
+    if sys.platform == "darwin":
+        from app import computer_use_permissions as permissions
+        with patch.object(permissions, "check_permissions") as probe, patch.object(permissions, "open_settings") as open_pane:
+            probe.return_value = {"accessibility": "granted", "screenCapture": "missing"}
+            open_pane.return_value = True
+            click("cuaPermissionsRefresh")
+            assert find("cuaPermissionState_accessibility").property("text") == "已授权"
+            assert find("cuaPermissionState_screenCapture").property("text") == "未授权"
+            click("cuaPermissionOpen_accessibility")
+            open_pane.assert_called_with("accessibility")
+            open_pane.return_value = False
+            click("cuaPermissionOpen_screenCapture")
+            open_pane.assert_called_with("screenCapture")
+            assert find("cuaPermissions").property("openFailed")
+            probe.return_value = {"accessibility": "unknown", "screenCapture": "unsupported"}
+            click("cuaPermissionsRefresh")
+            assert find("cuaPermissionState_accessibility").property("text") == "无法检测"
+            assert not find("cuaPermissionOpen_screenCapture").isVisible()
+            assert probe.call_count == 2
+    click("cuaVerify")
+    idle()
+    assert not manager.error, manager.error
+    click("cuaEnabled")
+    assert backend.desktopSettings["computerUseEnabled"] is False
+    window.setProperty("settingsTab", 0)
+    QTest.qWait(150)
+    assert not find("computerUseTabLoader").property("active")
+    window.setProperty("settingsTab", 16)
+    QTest.qWait(150)
+    assert not find("cuaEnabled").property("checked")
+    click("cuaEnabled")
+    assert backend.desktopSettings["computerUseEnabled"] is True
+    backend.setLanguage("en")
+    QTest.qWait(150)
+    assert find("settingsTab_16").property("text") == "Computer use"
+    click("cuaManage")
+    assert find("verifyLocalAsset_umeko-cua").isVisible()
+    # Exercise the dedicated Check updates action without contacting a live service.
+    installed = manager.paths("umeko-cua")["entry"]
+    request = manager._request
+    checks = []
+
+    def release(root, operation, **arguments):
+        if operation == "check-cua":
+            checks.append(operation)
+            return {"latest": "99.0.0", "updates": {"umeko-cua": {
+                "version": "99.0.0", "bytes": 1024, "url": "https://github.com/umeiko/umeko-cua"
+            }}}
+        assert operation != "check-updates"
+        return request(root, operation, **arguments)
+
+    manager._request = release
+    click("checkLocalCapabilityUpdates")
+    idle()
+    QTest.qWait(150)
+    assert checks == ["check-cua"] and manager.cuaLatest == "99.0.0", manager.error
+    assert find("updateLocalCapabilityPackage").isVisible()
+    assert find("updateLocalAsset_umeko-cua").isVisible()
+    assert find("openAssetDownload_umeko-cua").isVisible()
+    assert find("verifyLocalAsset_umeko-cua").isVisible()
+    assert not find("restoreBundledCua").isVisible()
+    assert manager.paths("umeko-cua")["entry"] == installed
+    print("PASS CUA navigation, install, verify, preferences, language and independent update controls")
+finally:
+    backend.close()
+    window.hide()

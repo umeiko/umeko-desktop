@@ -4,7 +4,13 @@ Umeko stores user data outside the application bundle. The default directory on 
 
 `~` is your home directory, such as `C:\Users\your-name` on Windows. **Settings → Appearance → User data directory** opens the actual location. `UMEKO_DATA_DIR` overrides the profile path.
 
-The first launch copies an existing platform-specific profile into the new directory before activating it. Providers, plugin packages and state, themes, attachments and conversations are preserved. Managed session paths are remapped; user-authored messages stay as written. The original directory remains available for rollback. macOS/Linux keychain namespaces are preserved and credentials stay in the system credential store. After moving to another computer or OS, sign in again.
+The first launch copies an existing platform-specific profile into the new directory before activating it. Providers, plugin packages and state, themes, attachments and conversations are preserved. Managed session paths are remapped; user-authored messages stay as written. The original directory remains available for rollback. Linux retains the existing system keyring references. After moving to another computer or OS, sign in again.
+
+## macOS Keychain
+
+Umeko encrypts saved provider credentials, plugin secrets, and network proxy passwords locally. The login Keychain holds the encryption key. The app reuses this key in memory until it quits. Browsing the provider list does not require unlocking every account.
+
+When you first use an older account, macOS may ask for access to its original Keychain item. Umeko migrates that credential after a successful read and leaves the old item in place. If you cancel, wait ten seconds before retrying. Keep the original profile backup if you plan to use an older build that cannot read the new format.
 
 ## Release and Preview channels
 
