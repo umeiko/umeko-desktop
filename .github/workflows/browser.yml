@@ -45,22 +45,29 @@ jobs:
           libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 libxcb-render-util0
           libxcb-randr0 libxcb-xfixes0 libnss3 libasound2 libpulse0 libgbm1 libxcomposite1
           libxdamage1 libxrandr2 libxtst6 libxshmfence1 libatk-bridge2.0-0 libcups2
-      - name: WebEngine diagnostics on a real X display
+      - name: WebEngine actions and diagnostics on X11
         if: runner.os == 'Linux'
         env:
           QT_QPA_PLATFORM: xcb
           QT_WEBVIEW_PLUGIN: webengine
           LIBGL_ALWAYS_SOFTWARE: '1'
           QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
-        run: xvfb-run -a python tests/browser_diagnostics_dom_smoke.py
-      - name: WKWebView diagnostics
+        run: |
+          xvfb-run -a python tests/browser_diagnostics_dom_smoke.py
+          xvfb-run -a python tests/browser_dom_ui_smoke.py
+      - name: WKWebView actions and diagnostics
         if: runner.os == 'macOS'
         env:
           QT_QPA_PLATFORM: cocoa
-        run: python tests/browser_diagnostics_dom_smoke.py
-      - name: WebView2 diagnostics
+        run: |
+          python tests/browser_diagnostics_dom_smoke.py
+          python tests/browser_dom_ui_smoke.py
+      - name: WebView2 actions and diagnostics
         if: runner.os == 'Windows'
         env:
           QT_QPA_PLATFORM: windows
           WEBVIEW2_RELEASE_CHANNELS: '0'
-        run: python tests/browser_diagnostics_dom_smoke.py
+        shell: bash
+        run: |
+          python tests/browser_diagnostics_dom_smoke.py
+          python tests/browser_dom_ui_smoke.py
