@@ -17,12 +17,28 @@ Popup {
     property real panY: 0
     // Keep one decode through a wheel gesture that crosses 1x repeatedly.
     property bool fullResolution: false
-    Timer { id: returnToFit; interval: 180; onTriggered: root.fullResolution = false }
+    Timer {
+        id: returnToFit; interval: 180
+        onTriggered: { root.fullResolution = false; viewport.decode() }
+    }
     onZoomChanged: {
-        if (zoom > 1) { returnToFit.stop(); fullResolution = true }
+        if (zoom > 1) {
+            returnToFit.stop()
+            if (!fullResolution) { fullResolution = true; viewport.decode() }
+        }
         else if (fullResolution) returnToFit.restart()
     }
-    function resetView() { zoom = 1; returnToFit.stop(); fullResolution = false; panX = 0; panY = 0 }
+    function resetView() {
+        // Detach before changing either the dimensions or the caption, including during a reload.
+        viewport.file = ""
+        zoom = 1; returnToFit.stop(); fullResolution = false; panX = 0; panY = 0
+    }
+    function loadCurrent() {
+        panX = Math.max(0, (viewport.width - viewport.availableWidth) / 2)
+        panY = Math.max(0, (viewport.height - viewport.availableHeight) / 2)
+        viewport.decode()
+        viewport.file = current.url || ""
+    }
     function show(item, siblings) {
         const available = (siblings || [item]).filter(value => value.kind === "image" && value.preview && value.url)
         if (!available.length) return
@@ -30,9 +46,15 @@ Popup {
         images = available
         currentIndex = Math.max(0, images.findIndex(value => value.path === item.path))
         open()
+        loadCurrent()
     }
-    function step(delta) { resetView(); currentIndex = (currentIndex + delta + images.length) % images.length }
-    onClosed: { images = []; resetView() }
+    function step(delta) {
+        if (!images.length) return
+        resetView()
+        currentIndex = (currentIndex + delta + images.length) % images.length
+        loadCurrent()
+    }
+    onClosed: { resetView(); images = [] }
     background: Rectangle { color: "#bd171b22" }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
@@ -43,13 +65,31 @@ Popup {
                 id: viewport
                 readonly property int pixelsWide: root.current.pixelWidth || 1
                 readonly property int pixelsHigh: root.current.pixelHeight || 1
-                readonly property real fit: Math.min(1, Math.max(1, stage.width - 96) / pixelsWide,
-                                                       Math.max(1, stage.height - 142) / pixelsHigh)
-                readonly property real scaleToDecode: root.fullResolution ? 1 : Math.min(1, fit * Screen.devicePixelRatio)
-                readonly property size decodeSize: Qt.size(
-                    Math.ceil((root.current.transposed ? pixelsHigh : pixelsWide) * scaleToDecode),
-                    Math.ceil((root.current.transposed ? pixelsWide : pixelsHigh) * scaleToDecode))
-                readonly property url file: root.visible ? root.current.url || "" : ""
+                readonly property real availableWidth: Math.max(1, stage.width - 96)
+                readonly property real availableHeight: Math.max(1, stage.height - 142)
+                readonly property real overview: Math.min(1, availableWidth / pixelsWide, availableHeight / pixelsHigh)
+                // Start long screenshots at the leading edge, at least one chat thumbnail high/wide.
+                readonly property real shortSide: Math.min(pixelsWide, pixelsHigh)
+                readonly property real fit: Math.max(pixelsWide, pixelsHigh) < 4 * shortSide ? overview
+                    : Math.max(overview, Math.min(1, Math.min(300, availableWidth, availableHeight) / shortSide))
+                readonly property bool svgFile: /\.svgz?([?#]|$)/.test(root.current.url || "")
+                readonly property bool vector: svgFile || /^image\/svg/.test(root.current.mime || "")
+                                               || /^data:image\/svg\+xml/i.test(root.current.url || "")
+                // Qt applies DPR itself to .svg files, but not to inline Mermaid SVGs.
+                readonly property real scaleToDecode: vector
+                    ? Math.min(fit * Math.max(1, root.zoom) * Screen.devicePixelRatio,
+                               Math.sqrt(16000000 / (pixelsWide * pixelsHigh))) / (svgFile ? Screen.devicePixelRatio : 1)
+                    : root.fullResolution ? 1 : Math.min(1, fit * Screen.devicePixelRatio)
+                property size decodeSize
+                property string file: ""
+                // Layout follows the drag immediately. Only rasterize again once it settles.
+                onScaleToDecodeChanged: if (file) resizeDecode.restart()
+                Timer { id: resizeDecode; interval: 150; onTriggered: if (viewport.file) viewport.decode() }
+                function decode() {
+                    resizeDecode.stop()
+                    decodeSize = Qt.size(Math.ceil((root.current.transposed ? pixelsHigh : pixelsWide) * scaleToDecode),
+                                         Math.ceil((root.current.transposed ? pixelsWide : pixelsHigh) * scaleToDecode))
+                }
                 readonly property int status: movie.item ? movie.item.status : picture.status
                 width: pixelsWide * fit * root.zoom
                 height: pixelsHigh * fit * root.zoom
@@ -59,11 +99,8 @@ Popup {
                     sourceSize: viewport.decodeSize
                     source: root.current.animated ? "" : viewport.file
                     asynchronous: true; cache: false; autoTransform: true; fillMode: Image.PreserveAspectFit
-                    // Keep the old pixels for a zoom/resize, never for another file's caption.
-                    property url displayedSource
-                    onStatusChanged: if (status === Image.Ready) displayedSource = source
                     retainWhileLoading: true
-                    visible: status === Image.Ready || (status === Image.Loading && source === displayedSource)
+                    visible: implicitWidth > 0 && implicitHeight > 0
                 }
                 Loader {
                     id: movie; anchors.fill: parent
@@ -72,6 +109,8 @@ Popup {
                         objectName: "imagePreviewMovie"
                         sourceSize: viewport.decodeSize
                         source: viewport.file
+                        // A single-frame GIF or a finished loop leaves the reused player stopped.
+                        onStatusChanged: if (status === AnimatedImage.Ready) playing = true
                         cache: false; fillMode: Image.PreserveAspectFit
                     }
                 }
@@ -94,9 +133,11 @@ Popup {
                 onWheel: wheel => {
                     const delta = wheel.angleDelta.y || wheel.pixelDelta.y
                     if (!delta) return
-                    const next = Math.max(0.25, Math.min(8, root.zoom * Math.pow(1.18, delta / 120)))
+                    const overviewZoom = viewport.overview / viewport.fit
+                    const next = Math.max(Math.min(0.25, overviewZoom), Math.min(8, root.zoom * Math.pow(1.18, delta / 120)))
                     const ratio = next / root.zoom, x = wheel.x - width / 2, y = wheel.y - height / 2
                     root.panX = x - (x - root.panX) * ratio; root.panY = y - (y - root.panY) * ratio
+                    if (overviewZoom < 1 && next <= overviewZoom) { root.panX = 0; root.panY = 0 }
                     root.zoom = next; wheel.accepted = true
                 }
             }
