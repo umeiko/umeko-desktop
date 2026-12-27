@@ -663,16 +663,22 @@ class DesktopPet(QObject):
     def acquireMovieSource(self):
         state = self.state
         url = state['source']
-        if os.name != 'nt' or not url or not state['animated']:
+        if not url or not state['animated']:
             return url
-        # QMovie holds its input open. On Windows, stream through a separate
-        # directory entry so an installer can rename the pack during playback.
+        # Qt Quick keys movie frames by local filename, size and frame number,
+        # dropping the URL revision even with cache disabled. A unique filename
+        # also lets Windows replace a pack while QMovie holds its input open.
         path = Path(QUrl(url).toLocalFile())
         link = self.directory / ('.movie-' + uuid.uuid4().hex + path.suffix)
         try:
             os.link(path, link)
         except OSError:
-            return url  # Some filesystems do not support hard links.
+            try:
+                shutil.copyfile(path, link)
+            except OSError:
+                with suppress(OSError):
+                    link.unlink(missing_ok=True)
+                return url
         self._movie_links.add(link)
         return QUrl.fromLocalFile(str(link)).toString()
 

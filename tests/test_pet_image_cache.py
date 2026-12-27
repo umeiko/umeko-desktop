@@ -79,7 +79,7 @@ def render_cases():
         host = Host(Path(folder))
         manager = DesktopPlugins(host)
         pet = manager.pet
-        pet.configure({'paused': True, 'speechSoundEnabled': False}, persist=False)
+        pet.configure({'paused': True, 'speechSoundEnabled': False, 'soulHooksEnabled': False}, persist=False)
         engine = QQmlApplicationEngine()
         provider = AtlasProvider()
         engine.addImageProvider('pet-test', provider)
@@ -147,6 +147,7 @@ def render_cases():
                 import_pack(pack, pet.pack_directory, overwrite=True)
                 pet.load_packs('sprite')
                 pet.configure({'paused': True}, persist=False)
+                assert movie.property('source').toLocalFile() != current.toLocalFile()
                 assert pixels(art) == replaced
                 movie.setProperty('currentFrame', 1)
                 assert pixels(art) == still
