@@ -868,6 +868,7 @@ async function bindSession(session) {
       .filter(([name, value]) => JSON.stringify(result[name]) === value).map(([name]) => name);
     configured._umeko_reasoning_effort = reasoningEffort;
     configured._umeko_image_session = session.sessionManager.getSessionId();
+    if (sideWorker) configured._umeko_auxiliary = true;
     if (continuation.inFlight) configured._umeko_gateway_continuation = true;
     delete configured.reasoning_effort;
     if (reasoningEffort !== "off") configured.reasoning_effort = reasoningEffort;

@@ -19,6 +19,31 @@ class KernelUpdateTests(unittest.TestCase):
         from PySide6.QtCore import QCoreApplication
         cls.app = QCoreApplication.instance() or QCoreApplication([])
 
+    def test_worker_notices_run_on_controller_thread_and_stop_at_close(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import get_ident
+        from PySide6.QtCore import QCoreApplication, QEvent, Qt
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            diagnostics = controller.gateway.diagnostics
+            deliveries = []
+            controller.providerCompatibilityChanged.connect(
+                lambda: deliveries.append(get_ident()), Qt.DirectConnection)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    report = pool.submit(diagnostics.compatibility, {'id': 'sample'}, {},
+                                         [{'parameterRetry': True}]).result(timeout=5)
+                    self.assertFalse(deliveries)
+                    QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                    self.assertEqual(deliveries, [get_ident()])
+                    self.assertEqual(controller.providerCompatibility['sample']['compatibilityReportId'], report)
+                    pool.submit(diagnostics.compatibility, {'id': 'sample'}, {}, []).result(timeout=5)
+                finally:
+                    controller.close()
+                QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                self.assertEqual(deliveries, [get_ident()])
+
     def test_cached_chat_and_follow_up_do_not_refresh_config(self):
         import copy
         from PySide6.QtCore import QUrl

@@ -562,6 +562,7 @@ class MemoryGatewayTests(unittest.TestCase):
             self.assertEqual(result['model'], CHAT_ID)
             self.assertEqual(gateway.events.call_args.args[0], 'extractor')
             self.assertEqual(gateway.events.call_args.kwargs['provider_id'], 'memory-account')
+            self.assertIs(gateway.events.call_args.kwargs['auxiliary'], True)
         with self.assertRaisesRegex(ValueError, '400'):
             request(base+'/chat/completions', 'fixture', dict(body, model='some-other-model'))
         with self.assertRaisesRegex(ValueError, '400'):

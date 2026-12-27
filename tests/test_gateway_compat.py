@@ -273,7 +273,10 @@ class GatewayCompatibilityTests(unittest.TestCase):
         fields = {'response_format': {'type': 'json_object'}, 'stream_options': {'include_usage': True},
                   'max_completion_tokens': 23, 'seed': 7, 'user': 'fixture-user', 'n': 1,
                   'custom_option': {'enabled': True}, 'thinking': {'type': 'enabled'}}
-        body = {'model': 'fixture', 'messages': MESSAGES, **fields, '_umeko_auto_parameters': list(fields)}
+        report = gateway.diagnostics.compatibility({'id': 'fixture'}, {}, [{'parameterRetry': True}])
+        self.assertTrue(report)
+        body = {'model': 'fixture', 'messages': MESSAGES, **fields, '_umeko_auto_parameters': list(fields),
+                '_umeko_auxiliary': True}
         request = urllib.request.Request(f'http://127.0.0.1:{server.port}/v1/chat/completions',
             data=json.dumps(body).encode(), headers={'Authorization': 'Bearer fixture-key', 'Content-Type': 'application/json'})
         with urllib.request.urlopen(request, timeout=5) as response:
@@ -281,6 +284,8 @@ class GatewayCompatibilityTests(unittest.TestCase):
         for key, value in fields.items(): self.assertEqual(service.requests[-1][key], value)
         self.assertNotIn('max_tokens', service.requests[-1])
         self.assertNotIn('_umeko_auto_parameters', service.requests[-1])
+        self.assertNotIn('_umeko_auxiliary', service.requests[-1])
+        self.assertFalse(gateway.diagnostics.latest_compatibility('fixture')['compatibilityReportId'])
 
     def test_nested_automatic_tool_fields_recover_and_user_strict_is_preserved(self):
         result = {'object': 'response', 'status': 'completed', 'output': [
@@ -339,6 +344,32 @@ class GatewayCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'messages'):
             gateway.complete('fixture', MESSAGES, parameters={'seed': 7, '_umeko_auto_parameters': ['seed']})
         self.assertEqual(len(service.requests), 1)
+
+    def test_private_vision_and_summary_preserve_notice_until_chat_recovers(self):
+        gateway, service, _ = self.gateway(lambda body, n: (200, OK, {}),
+            models=[{'alias': 'fixture', 'upstream': 'fixture', 'vision': True}])
+        server = LocalServer(gateway, 0, 'fixture-key', private=True)
+        self.addCleanup(server.close)
+        diagnostics = gateway.diagnostics
+        report = diagnostics.compatibility({'id': 'fixture'}, {}, [{'parameterRetry': True}])
+        self.assertTrue(report)
+
+        def send(**fields):
+            body = {'model': 'fixture', 'messages': MESSAGES, 'stream': True, **fields}
+            request = urllib.request.Request(f'http://127.0.0.1:{server.port}/v1/chat/completions',
+                data=json.dumps(body).encode(), headers={'Authorization': 'Bearer fixture-key',
+                                                        'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertIn(b'OK', response.read())
+            self.assertFalse(any(key.startswith('_umeko_') for key in service.requests[-1]))
+
+        send(_umeko_provider='fixture', _umeko_auxiliary=True, messages=[{'role': 'user', 'content': [
+            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AQ=='}}]}])
+        self.assertEqual(diagnostics.latest_compatibility('fixture')['compatibilityReportId'], report)
+        send(_umeko_image_session='chat', _umeko_auxiliary=True, stream=False)
+        self.assertEqual(diagnostics.latest_compatibility('fixture')['compatibilityReportId'], report)
+        send(_umeko_image_session='chat')
+        self.assertEqual(diagnostics.latest_compatibility('fixture')['compatibilityReportId'], '')
 
     def test_auxiliary_adjustment_cannot_replace_chat_report(self):
         gateway, service, _ = self.gateway(lambda body, n: (200, OK, {}))

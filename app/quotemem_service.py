@@ -168,10 +168,11 @@ class MemoryGateway:
     def embedding_models(self):
         return [dict(id=EMBED_ID, object='model', owned_by='umeko')] if self.embed or self.selection else []
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, auxiliary=True):
         if not self.chat_model or alias != CHAT_ID:
             raise ValueError('仅允许 QuoteMem 聊天模型')
         provider, model = self.chat_model
+        # Even ordinary requests to this restricted server are background extraction.
         return self.gateway.events(model, messages, tools, max_tokens, provider_id=provider,
                                    parameters=parameters, prefer_no_thinking=True, auxiliary=True)
 

@@ -1479,6 +1479,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def _refresh_provider_compatibility(self):
+        if self._closing:
+            return
         notices = self.gateway.diagnostics.compatibility_notices(self.language)
         if notices != self._provider_compatibility:
             self._provider_compatibility = notices

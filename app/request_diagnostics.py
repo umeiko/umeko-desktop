@@ -39,6 +39,7 @@ class RequestFailure(ValueError):
 
 class RequestDiagnostics(QObject):
     changed = Signal()
+    REPORT_LIMIT = 30
 
     def __init__(self, directory, parent=None):
         super().__init__(parent)
@@ -94,6 +95,10 @@ class RequestDiagnostics(QObject):
 
     def _persist(self, record, *, update_notice=True):
         with self.lock:
+            # When every slot is linked from the account list, a background
+            # failure must not evict a chat report or return an expired link.
+            if not update_notice and len(self.latest) >= self.REPORT_LIMIT:
+                return False
             path = self.directory / (record['id'] + '.json')
             try:
                 self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -118,13 +123,14 @@ class RequestDiagnostics(QObject):
         return True
 
     def _prune_reports(self, current):
+        linked = {notice['id'] for notice in self.latest.values()}
         try:
-            candidates = [(path.stat().st_mtime, path) for path in self.directory.glob('*.json')
+            candidates = [(path.stem in linked, path.stat().st_mtime, path) for path in self.directory.glob('*.json')
                           if path != current]
         except OSError:
             return set()
         removed = set()
-        for _, old in sorted(candidates, key=lambda item: item[0], reverse=True)[29:]:
+        for _, _, old in sorted(candidates, reverse=True)[self.REPORT_LIMIT - 1:]:
             try:
                 old.unlink(missing_ok=True)
             except OSError:

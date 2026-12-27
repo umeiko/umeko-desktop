@@ -1151,16 +1151,22 @@ class LocalServer:
                     if provider_id is not None and not isinstance(provider_id, str):
                         raise ValueError('Invalid private provider identity')
                     alias = body["model"]
+                    # Only the private bridge and scoped data tools can opt out of chat notices.
+                    auxiliary = owner.private and (self.data_scope is not None or body.get('_umeko_auxiliary') is True)
                     if owner.private and not provider_id and alias == GROUP_MODEL:
-                        events = owner.gateway.group_events(messages, tools, max_tokens, parameters)
+                        events = owner.gateway.group_events(messages, tools, max_tokens, parameters,
+                                                            auxiliary=auxiliary)
                         if body.get("stream"):
                             return self.stream_events(events, alias, anth)
                         result = self.request_call(lambda: owner.gateway._completion(events))
                     else:
                         if body.get("stream"):
-                            return self.stream_events(owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters), alias, anth)
+                            events = owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id,
+                                                          parameters=parameters, auxiliary=auxiliary)
+                            return self.stream_events(events, alias, anth)
                         result = self.request_call(lambda: owner.gateway.complete(
-                            alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters))
+                            alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters,
+                            auxiliary=auxiliary))
                     self.respond(200, anthropic_response(result, body["model"]) if anth else openai_response(result, body["model"]))
                 except IntegrationRequired as exc:
                     self.respond(422 if owner.private else 503, {"error": {"type": "integration_required", "message": str(exc)}})
