@@ -102,6 +102,20 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual(changed_rows, [(i, i) for i in range(4) for _ in range(2)])
         roster.sync.assert_not_called()
 
+    def test_terminal_status_publishes_selected_transcript_before_roster_signal(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        self.hub.open("child")
+        observed = []
+        self.hub.changed.connect(lambda: observed.append(self.hub.messageCount))
+        self.hub.handle(record, {"type": "subagent_event", "id": "child",
+                                 "event": {"type": "delta", "text": "final"}})
+        self.hub.merge(record, {"id": "child", "status": "completed", "pendingQuestion": "continue?"})
+        self.assertEqual(observed, [1])
+        self.assertFalse(self.hub._stream.isActive())
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        self.assertNotIn("pendingQuestion", self.hub.selected)
+
     def test_switch_discards_pending_frame_even_when_child_ids_match(self):
         old = self.host._view
         self.hub.merge(old, {"id": "same", "status": "running"})
@@ -232,6 +246,9 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertTrue(hub._change_timer.isActive())
         host.deleteLater()
         self.app.sendPostedEvents(host, QEvent.DeferredDelete)
+        hub.flush_progress()
+        hub.merge(host._view, {"id": "child", "status": "completed"})
+        hub.close()
         QTest.qWait(35)
         self.assertEqual(updates, [])
 

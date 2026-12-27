@@ -1286,6 +1286,29 @@ class PiControllerMixin:
                 else:
                     presentation.previewRequested.emit({**item, 'kind': kind})
 
+    def _trim_after_subagent_event(self, record):
+        # Explicit invalidation must also work below the cache capacity.
+        if not self._pool.protected(record):
+            archived = self.store.data["sessionMeta"].get(record.id, {}).get("archived")
+            if archived and record is not self._view:
+                self._pool._clear_body(record)
+            elif record.stale:
+                self._pool.retire(record)
+        self._pool.request_trim()
+
+    def _clear_pi_approval(self, record):
+        child_request = record.approval.get("subagent")
+        record.approval = {}
+        if child_request:
+            if record is self._view:
+                self._subagents.flush_progress()
+            self._trim_after_subagent_event(record)
+        recovery = getattr(self, "_task_recovery", None)
+        if recovery is not None and self._is_recoverable_record(record):
+            recovery.update_state(record.id, session_key=record.key, awaiting_approval=False)
+        if record is self._view:
+            self.approvalChanged.emit()
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
@@ -1447,12 +1470,7 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
-            archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
-                self._pool._clear_body(record)
-            elif record.stale and not self._pool.protected(record):
-                self._pool.retire(record)
-            self._pool.request_trim()
+            self._trim_after_subagent_event(record)
             return
         if kind == 'umeko_request':
             def respond(result):
@@ -1769,16 +1787,18 @@ class PiControllerMixin:
                 if remaining != record.preparing_tools:
                     record.preparing_tools = remaining
                     cleared_preparing = True
+            last_child_finished = False
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
                     was_active = getattr(record, "subagents_active", False)
                     self._subagents.merge(record, event["subagent"])
-                    if was_active and not record.subagents_active:
-                        self._pool.request_trim()
+                    last_child_finished = was_active and not record.subagents_active
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
                 if previous and previous.get("state") == event["state"]:
+                    if last_child_finished:
+                        self._trim_after_subagent_event(record)
                     if cleared_preparing and visible:
                         self._publish_stream()
                     return
@@ -1814,6 +1834,8 @@ class PiControllerMixin:
                     self._open_chatbox_previews(record, event)
             if event.get("result") is not None:
                 tool["result"] = event["result"]
+            if last_child_finished:
+                self._trim_after_subagent_event(record)
             transcript = True
         elif kind == "network_retry":
             record.network_retry = event if event.get("active") and not record.cancelled else {}
@@ -1866,17 +1888,7 @@ class PiControllerMixin:
             # Send-now, Ctrl+S and steering a queued item interrupt the turn
             # in Pi, which resolves the dialog shown here without an answer.
             if record.approval.get("id") == event.get("id"):
-                child_request = record.approval.get("subagent")
-                record.approval = {}
-                if child_request:
-                    if visible:
-                        self._subagents.flush_progress()
-                    self._pool.request_trim()
-                recovery = getattr(self, "_task_recovery", None)
-                if recovery is not None and self._is_recoverable_record(record):
-                    recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=False)
-                if visible:
-                    self.approvalChanged.emit()
+                self._clear_pi_approval(record)
         elif kind == "ui_request":
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):

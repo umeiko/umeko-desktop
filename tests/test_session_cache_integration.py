@@ -169,6 +169,32 @@ class ControllerCacheTests(unittest.TestCase):
             self.app.processEvents()
             checks.assert_called_once()
 
+    def test_user_answers_flush_pending_child_progress(self):
+        c = self.controller
+        record = c._view
+        hub = c.subagents
+        hub.merge(record, {'id': 'a', 'status': 'running'})
+        observed = []
+        c.approvalChanged.connect(lambda: observed.append(hub.rowForId('a').fields.get('activity')))
+        for method, answer, value in [('confirm', c.respondApproval, True), ('input', c.respondPiDialog, 'yes')]:
+            c._handle_pi_event(record, {'type': 'ui_request', 'id': method, 'method': method, 'subagent': True})
+            hub.merge(record, {'id': 'a', 'activity': method})
+            answer(value)
+            self.assertEqual(observed[-1], method)
+            self.assertFalse(hub._change_timer.isActive())
+
+    def test_stale_kernel_waits_for_both_child_and_approval_below_capacity(self):
+        c = self.controller
+        record = self.session('old', process=CachedKernel(c._pool), stale=True, subagents_active=True)
+        c.subagents.merge(record, {'id': 'a', 'status': 'running'})
+        record.approval = {'id': 'q', 'subagent': True}
+        c._handle_pi_event(record, {'type': 'tool', 'name': 'subagent', 'id': 'subagent:a', 'state': 'error',
+                                    'subagent': {'id': 'a', 'status': 'error'}})
+        self.app.processEvents()
+        self.assertIsNotNone(record.process)
+        c._handle_pi_event(record, {'type': 'ui_request_cleared', 'id': 'q'})
+        self.assertIsNone(record.process)
+
     def test_final_child_tool_releases_idle_kernel_without_another_snapshot(self):
         c = self.controller
         c.setSessionCacheSize(0)

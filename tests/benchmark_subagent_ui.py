@@ -1,14 +1,14 @@
-"""Run python -m tests.benchmark_subagent_ui from either checkout.
+"""Run python -m tests.benchmark_subagent_ui from the repository root.
 
-Replay prebuilt Pi events in bursts on the Qt thread. Stall is the largest
-lateness of a 1 ms heartbeat, including deferred work. No window or model API.
+For a baseline, copy this file into the other checkout's tests directory.
+Replay prebuilt Pi events in bursts on the Qt thread. Stall measures the
+largest excess interval of a 1 ms heartbeat, including deferred work.
+Timings are diagnostic only. No window or model API.
 """
 import json
 import os
 from time import perf_counter_ns, thread_time_ns
 from types import SimpleNamespace
-
-os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", UMEKO_PET_TEST_MUTE="1")
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -46,6 +46,7 @@ class Replay(QObject, PiControllerMixin):
 
 
 def replay():
+    os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", UMEKO_PET_TEST_MUTE="1")
     app = QCoreApplication([])
     host = Replay()
     record, hub, pool = host._view, host._subagents, host._pool
@@ -110,6 +111,7 @@ def replay():
     last = perf_counter_ns()
     start = thread_time_ns()
     pool.event.emit(record, {"type": "subagents", "agents": children})
+    assert hub.activeCount == bindings.property("count") == len(children)
     hub.owner, hub.selected_id = record, "0"
     for events in batches:
         for event in events:
@@ -122,7 +124,7 @@ def replay():
     cpu = thread_time_ns() - start
     heartbeat.stop()
     assert hub.activeCount == 0 and bindings.property("count") == 0
-    assert all(row["activity"] == "read 799" for row in hub.agents)
+    assert len(hub.agents) == len(children) and all(row["activity"] == "read 799" for row in hub.agents)
     assert len(hub.messages[-1]["text"]) == 8000
     metrics.update(trims=pool.trims, bindings=bindings.property("updates"),
                    stall_ms=round(max(gaps) / 1e6 - 1, 3), cpu_ms=round(cpu / 1e6, 3))

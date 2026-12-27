@@ -181,6 +181,9 @@ class SessionCacheTests(unittest.TestCase):
         other.request_trim()
         other.deleteLater()
         self.app.sendPostedEvents(other, QEvent.DeferredDelete)
+        other.request_trim()
+        other.trim()
+        other.close()
         self.app.processEvents()
         other.trim_bodies.assert_not_called()
 

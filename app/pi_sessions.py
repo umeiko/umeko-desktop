@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from shiboken6 import isValid
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
@@ -565,12 +566,15 @@ class PiSessionPool(QObject):
 
     def request_trim(self):
         """Share one capacity check across a burst, using live LRU and protection state."""
-        if not self.closing and not self._trim_timer.isActive():
+        if not self.closing and isValid(self) and not self._trim_timer.isActive():
             self._trim_timer.start(0)
 
     def trim(self):
+        if self.closing or not isValid(self):
+            return
         # A synchronous check (e.g. touch) also satisfies a pending request.
         self._trim_timer.stop()
+
         def idle():
             return [record for record in self.records.values()
                     if self._has_resources(record) and not self.protected(record)]
@@ -606,7 +610,7 @@ class PiSessionPool(QObject):
                 self.retire(record)
 
     def close(self):
-        if self.closing:
+        if self.closing or not isValid(self):
             return
         self.closing = True
         self._trim_timer.stop()

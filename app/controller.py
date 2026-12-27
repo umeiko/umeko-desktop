@@ -3089,18 +3089,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if service and service.desktop_answer(self._view, self._view.approval.get('id'), value):
             return
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
-        self._view.approval = {}
-        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
-            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
-        self.approvalChanged.emit()
+        self._clear_pi_approval(self._view)
 
     @Slot(str)
     def respondPiDialog(self, value):
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
-        self._view.approval = {}
-        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
-            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
-        self.approvalChanged.emit()
+        self._clear_pi_approval(self._view)
 
     @Slot(str)
     def setToolPermissionMode(self, mode):
