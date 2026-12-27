@@ -93,7 +93,32 @@ try:
     assert find("settingsTab_16").property("text") == "Computer use"
     click("cuaManage")
     assert find("verifyLocalAsset_umeko-cua").isVisible()
-    print("PASS CUA navigation, install, verify, preference, language and management")
+    # Exercise the dedicated Check updates action without contacting a live service.
+    installed = manager.paths("umeko-cua")["entry"]
+    request = manager._request
+    checks = []
+
+    def release(root, operation, **arguments):
+        if operation == "check-cua":
+            checks.append(operation)
+            return {"latest": "99.0.0", "updates": {"umeko-cua": {
+                "version": "99.0.0", "bytes": 1024, "url": "https://github.com/umeiko/umeko-cua"
+            }}}
+        assert operation != "check-updates"
+        return request(root, operation, **arguments)
+
+    manager._request = release
+    click("checkLocalCapabilityUpdates")
+    idle()
+    QTest.qWait(150)
+    assert checks == ["check-cua"] and manager.cuaLatest == "99.0.0", manager.error
+    assert find("updateLocalCapabilityPackage").isVisible()
+    assert find("updateLocalAsset_umeko-cua").isVisible()
+    assert find("openAssetDownload_umeko-cua").isVisible()
+    assert find("verifyLocalAsset_umeko-cua").isVisible()
+    assert not find("restoreBundledCua").isVisible()
+    assert manager.paths("umeko-cua")["entry"] == installed
+    print("PASS CUA navigation, install, verify, preferences, language and independent update controls")
 finally:
     backend.close()
     window.hide()

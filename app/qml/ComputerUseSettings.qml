@@ -71,6 +71,7 @@ Column {
                 text: !root.asset && !!root.manager.error ? I18n.t(root.manager.error)
                     : !root.available ? I18n.t("当前客户端未包含适用于本机的 CUA 安装包，请使用包含该组件的版本。")
                     : root.asset?.state === "incomplete" ? I18n.t("CUA 组件不完整，请重新安装。")
+                    : root.asset?.source?.url?.startsWith("https:") ? I18n.t("可重新下载 CUA，或在「管理组件」中恢复随附版本。")
                     : I18n.t("使用前请安装 CUA 组件。安装包已随客户端提供，无需联网下载。")
             }
             LabelText {
@@ -114,6 +115,7 @@ Column {
                     objectName: "cuaManage"
                     quiet: true
                     text: I18n.t("管理组件")
+                    hint: I18n.t("在本地能力管理中检查 CUA 更新")
                     onClicked: root.Window.window.openLocalCapabilities("computer-use")
                 }
             }
