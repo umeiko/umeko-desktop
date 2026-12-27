@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { validateToolCall } from '@earendil-works/pi-ai';
 import { createToolCheck, childPermissionPolicy } from './tool-permissions.mjs';
+import { blockedProcessCommand } from './process-guard.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const feedback = value => typeof value === 'string' ? value.trim().slice(0, 2000) : '';
@@ -17,7 +18,8 @@ export function hookHost(executable, request, signal) {
     ? {...request, timeoutMs:Math.max(1, request.timeoutMs - 150)} : request);
   if (Buffer.byteLength(input) > 4 * 1024 * 1024) throw Error('Hook input too large');
   return new Promise((done, fail) => {
-    const child = execFile(executable, ['--hooks'], {
+    const live = request.action === 'run';
+    const child = execFile(executable, [live ? '--hooks-live' : '--hooks'], {
       // Allow the host to reap its process group before the outer watchdog.
       windowsHide: true, timeout: request.timeoutMs + (end ? 0 : 750),
       maxBuffer: 4 * 1024 * 1024, signal:signal ?? undefined,
@@ -30,7 +32,10 @@ export function hookHost(executable, request, signal) {
       } catch (error) { fail(error); }
     });
     child.stdin.on('error', () => {}); // The exit callback owns early exits.
-    child.stdin.end(input);
+    // Keep the writer open for the lifetime of the bridge. EOF on a crash
+    // tells the host to release the job or process group immediately.
+    if (live) child.stdin.write(input + '\n');
+    else child.stdin.end(input);
   });
 }
 
@@ -52,11 +57,16 @@ function decision(result) {
 export function eligibleForHooks(config, sideWorker) {
   return Boolean(config?.userHooks && !sideWorker && !config.externalPi && !config.terminalOwned &&
     !config.pluginSessionPolicy && !config.imChannel && !config.globalCoordinator &&
-    !config.sessionGroup && !config.remoteWorkspace && !process.env.UMEKO_HOOK_DEPTH);
+    !config.sessionGroup && !config.remoteWorkspace && !config.agent?.safeMode && !process.env.UMEKO_HOOK_DEPTH);
 }
 
-export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, invoke = hookHost}) {
+export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, checkAttachment, invoke = hookHost}) {
   const sessions = new Map();
+  let lifetime = new AbortController();
+  function cancel() {
+    lifetime.abort();
+    lifetime = new AbortController();
+  }
   function extension(subagent = false) {
     return {name:'user-hooks', hidden:true, replaceable:false, factory(pi) {
       const policy = () => subagent ? childPermissionPolicy(getPolicy()) : getPolicy();
@@ -71,6 +81,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
         if (resolve(ctx.cwd) !== resolve(workspace)) return output;
         const event = {name, workspace, sessionId:ctx.sessionManager.getSessionId(), subagent, ...fields};
         const end = name === 'SessionEnd';
+        signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
         const deadline = end ? performance.now() + 1500 : Infinity;
         const budget = max => Math.min(max, Math.floor(deadline - performance.now()));
         const rows = [];
@@ -92,9 +103,12 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
               if (!hook.matches || !hook.digest || approved[id] !== hook.digest) continue;
               if (policy().windowsSandbox?.enabled) throw Error('Shell hooks cannot run outside the Windows sandbox');
               const shell = hook.shell || 'bash';
+              const blocked = blockedProcessCommand(hook.command, shell);
+              if (blocked) throw Error(blocked);
               const gate = await check({toolName:shell, input:{command:hook.command}},
-                end || name === 'PreCompact' ? {cwd:ctx.cwd, hasUI:false} : ctx);
+                end || name === 'PreCompact' ? {cwd:ctx.cwd, hasUI:false, isProjectTrusted:ctx.isProjectTrusted} : ctx);
               if (gate?.block) throw Error(gate.reason);
+              signal.throwIfAborted();
               if (getConfig() !== config || policy().windowsSandbox?.enabled) throw Error('Hook approvals changed');
               const timeoutMs = budget(1000 * (hook.timeout ?? (name === 'UserPromptSubmit' ? 30 : 60))) - (end ? 50 : 0);
               if (timeoutMs <= 0 || (end && timeoutMs <= 150)) break;
@@ -110,9 +124,22 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
                 const rewritten = validateToolCall(pi.getAllTools(), {
                   name:event.toolName, arguments:{...event.input, ...value.input},
                 });
-                const deny = await check({...fields, input:rewritten}, ctx);
+                const attachment = checkAttachment?.(event.toolName, rewritten, ctx.cwd);
+                if (attachment?.block) throw Error(attachment.reason);
+                const commandShell = event.toolName === 'background_job' && rewritten.action === 'start'
+                  ? (rewritten.shell || 'bash') : event.toolName;
+                if (['bash','powershell'].includes(commandShell)) {
+                  const reason = blockedProcessCommand(rewritten.command, commandShell);
+                  if (reason) throw Error(reason);
+                }
+                // Pi passes this exact object to the tool. In particular,
+                // apply_patch stores its validated targets by object identity.
+                const input = fields.input;
+                for (const key of Object.keys(input)) delete input[key];
+                Object.assign(input, rewritten);
+                const deny = await check({...fields, input}, ctx);
                 if (deny?.block) throw Error(deny.reason);
-                output.input = event.input = rewritten;
+                signal.throwIfAborted();
               }
               if (name === 'UserPromptSubmit' && value.text) output.text = event.text = value.text;
               if (name === 'PreCompact' && value.summary?.trim()) output.summary = feedback(value.summary);
@@ -148,9 +175,14 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
           text:[result.text || event.text, result.feedback].filter(Boolean).join('\n')};
       });
       pi.on('tool_call', async (event, ctx) => {
+        if (!active() || !getConfig()?.sources.length) return;
+        const original = {...event.input};
         const result = await fire('PreToolUse', ctx, {toolName:event.toolName, input:event.input});
-        if (result.block) return {block:true, reason:result.feedback};
-        if (result.input) Object.assign(event.input, result.input);
+        if (result.block) {
+          for (const key of Object.keys(event.input)) delete event.input[key];
+          Object.assign(event.input, original);
+          return {block:true, reason:result.feedback};
+        }
       });
       pi.on('tool_result', async (event, ctx) => {
         if (!active() || !getConfig()?.sources.length) return;
@@ -182,5 +214,5 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
     if (result.block) throw Error(result.feedback);
     if (result.summary) return {summary:result.summary, tokensBefore, firstKeptEntryId};
   }
-  return {extension, beforeCompact};
+  return {extension, beforeCompact, cancel};
 }

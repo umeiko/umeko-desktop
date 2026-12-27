@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { createUserHooks, eligibleForHooks, hookHost } from '../runtime/user-hooks.mjs';
+import { createApplyPatchExtension } from '../runtime/apply-patch.mjs';
 import { getShellConfig, getPowerShellConfig } from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
 
 const executable = fileURLToPath(new URL('../build/command-host/umeko-command-host' +
@@ -18,7 +20,7 @@ const config = hooks => JSON.stringify({version:1, hooks});
 const hook = (event, command, fields = {}) => ({id:event, event, type:'command', command, ...fields});
 const reply = value => "printf '%s' '" + JSON.stringify(value) + "'";
 
-async function fixture(t, hooks) {
+async function fixture(t, hooks, options = {}) {
   const workspace = mkdtempSync(join(tmpdir(), 'umeko-hooks-'));
   t.after(() => rmSync(workspace, {recursive:true, force:true}));
   const path = join(workspace, 'hooks.json');
@@ -34,9 +36,9 @@ async function fixture(t, hooks) {
   const messages = [], handlers = {};
   const policy = {mode:'auto', dataDir:workspace, workspace};
   const instance = createUserHooks({getConfig:() => userHooks, getRun:() => ({hooks:true}),
-    getPolicy:() => policy, shellPath, emit:ev => messages.push(ev)});
+    getPolicy:() => policy, shellPath, emit:ev => messages.push(ev), checkAttachment:options.checkAttachment});
   instance.extension().factory({on:(type, fn) => handlers[type] = event => fn(event, ctx),
-    getAllTools:() => [{name:'bash',parameters:{type:'object',properties:{command:{type:'string'}}}}]});
+    getAllTools:() => options.tools ?? [{name:'bash',parameters:{type:'object',properties:{command:{type:'string'}}}}]});
   return {workspace, path, inspect, run, approved, handlers, policy, messages, userHooks};
 }
 
@@ -46,6 +48,7 @@ test('no hooks in unattended, group, terminal, remote or side sessions', () => {
   for (const field of ['globalCoordinator','externalPi','terminalOwned','pluginSessionPolicy','sessionGroup','imChannel','remoteWorkspace'])
     assert.ok(!eligibleForHooks({userHooks:{}, [field]:true}));
   assert.ok(!eligibleForHooks({userHooks:{}}, true));
+  assert.ok(!eligibleForHooks({userHooks:{},agent:{safeMode:true}}));
 });
 
 test('native validation, both matchers, child opt-in, depth and stale script approvals', async t => {
@@ -89,6 +92,32 @@ test('native handler bounds both streams, stdin, elapsed time, and refuses trunc
   assert.ok(performance.now() - before < 3000);
 });
 
+test('losing the bridge or killing the host stops the hook and its descendants', {timeout:15000}, async t => {
+  const f = await fixture(t, [hook('Stop','(sleep 1; echo leaked > late) & echo ready > ready; wait')]);
+  for (const mode of ['disconnect', 'kill']) {
+    const watcher = watch(f.workspace);
+    const ready = new Promise(resolve => watcher.on('change', (_, file) => {
+      if (file === 'ready') resolve();
+    }));
+    const child = spawn(executable, ['--hooks-live'], {windowsHide:true,stdio:'pipe'});
+    const closed = once(child, 'close');
+    try {
+      child.stdin.write(JSON.stringify({action:'run',workspace:f.workspace,path:f.path,source:'user',
+        id:'Stop',event:{name:'Stop'},digest:f.approved.Stop,shellPath:shellPath(),timeoutMs:5000}) + '\n');
+      await Promise.race([ready, closed.then(() => assert.fail('hook exited early'))]);
+      if (mode === 'kill') child.kill('SIGKILL');
+      else child.stdin.end();
+      await closed;
+      await delay(1200);
+      assert.ok(!existsSync(join(f.workspace,'late')),mode);
+    } finally {
+      watcher.close();
+      if (child.exitCode === null && !child.signalCode) child.kill();
+      rmSync(join(f.workspace,'ready'), {force:true});
+    }
+  }
+});
+
 test('PowerShell receives JSON and can block with stderr', {skip:process.platform !== 'win32'}, async t => {
   const f = await fixture(t, [hook('PreToolUse',
     '$e = [Console]::In.ReadToEnd() | ConvertFrom-Json; [Console]::Error.WriteLine($e.toolName); exit 2', {shell:'powershell'})]);
@@ -123,6 +152,31 @@ test('command rules gate handlers and rewritten tool arguments', async t => {
   assert.equal(event.input.command,'true');
   forbid('printf');
   assert.match((await f.handlers.tool_call(event)).reason,/forbid/);
+});
+
+test('rewritten shell arguments retain the process guard regardless of extension order', async t => {
+  const f = await fixture(t, [hook('PreToolUse', reply({input:{command:'killall example'}}))]);
+  const event = {toolName:'bash',input:{command:'true'}};
+  assert.match((await f.handlers.tool_call(event)).reason,/killing processes/);
+  assert.equal(event.input.command,'true');
+});
+
+test('rewrites recheck attachment policy and bind approval to the executed patch', async t => {
+  let tool;
+  createApplyPatchExtension(() => true)({on(){},registerTool:value => tool = value});
+  const patch = '*** Begin Patch\n*** Add File: reviewed.txt\n+approved\n*** End Patch';
+  const f = await fixture(t,[hook('PreToolUse',reply({input:{patch}}))], {
+    tools:[tool], checkAttachment:(_name, args) => args.patch === patch && denied
+      ? {block:true,reason:'attachment policy'} : undefined,
+  });
+  let denied = true;
+  const event = {toolName:tool.name,input:{patch:patch.replace('reviewed','original')}};
+  assert.match((await f.handlers.tool_call(event)).reason,/attachment policy/);
+  assert.match(event.input.patch,/original/);
+  denied = false;
+  assert.equal(await f.handlers.tool_call(event),undefined);
+  await tool.execute('patch',event.input,undefined,undefined,{cwd:f.workspace});
+  assert.equal(readFileSync(join(f.workspace,'reviewed.txt'),'utf8').trim(),'approved');
 });
 
 test('PostToolUse keeps structured results, bounds feedback and cannot retract a tool', async t => {

@@ -175,6 +175,7 @@ smokes=(
   tests/change_review_ui_smoke.py
   tests/preview_resize_ui_smoke.py
   tests/desktop_settings_ui_smoke.py
+  tests/hooks_settings_ui_smoke.py
   tests/chat_loading_ui_smoke.py
   tests/subagent_report_status_ui_smoke.py
   tests/subagent_reaction_ui_smoke.py

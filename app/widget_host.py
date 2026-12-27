@@ -17,7 +17,6 @@ from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
 from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
 from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
-from .hook_sources import plugin_sources
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot

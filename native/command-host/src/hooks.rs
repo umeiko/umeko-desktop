@@ -6,8 +6,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -16,6 +17,7 @@ const MAX_COMMAND: usize = 8192;
 const MAX_OUTPUT: usize = 8_000;
 const MAX_CONFIG: u64 = 2 * 1024 * 1024;
 const MAX_TIMEOUT_MS: u64 = 600_000;
+static DISCONNECTED: AtomicBool = AtomicBool::new(false);
 const EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -176,6 +178,9 @@ fn validate_config(config: &Config, hook_parent: &Path) -> Result<(), String> {
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    if !path.is_file() {
+        return Err("expected a regular hook file".to_owned());
+    }
     let mut bytes = Vec::new();
     fs::File::open(path)
         .and_then(|file| file.take(MAX_CONFIG + 1).read_to_end(&mut bytes))
@@ -288,10 +293,11 @@ fn read_limited(path: &Path, limit: usize) -> io::Result<(String, bool)> {
     Read::by_ref(&mut file)
         .take((limit + 1) as u64)
         .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > limit;
+    let mut truncated = bytes.len() > limit;
     bytes.truncate(limit);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.len() > limit {
+        truncated = true;
         let boundary = text
             .char_indices()
             .take_while(|(index, _)| *index <= limit)
@@ -390,7 +396,11 @@ fn run_hook(request: &Request, workspace: &Path, hook: &Hook, event: &Value) -> 
         log_id: None,
         stdin_open: true,
     };
-    let (mut process, stdin) = match platform::Process::spawn(&launch) {
+    #[cfg(unix)]
+    let spawn = platform::Process::spawn_hook;
+    #[cfg(windows)]
+    let spawn = platform::Process::spawn;
+    let (mut process, stdin) = match spawn(&launch) {
         Ok(process) => process,
         Err(error) => {
             let _ = fs::remove_dir_all(&directory);
@@ -406,9 +416,11 @@ fn run_hook(request: &Request, workspace: &Path, hook: &Hook, event: &Value) -> 
     }
     let deadline = Instant::now() + timeout;
     let mut code = None;
-    while Instant::now() < deadline {
+    let mut exited = false;
+    while Instant::now() < deadline && !DISCONNECTED.load(Ordering::Relaxed) {
         match process.poll() {
             Ok(Some(status)) => {
+                exited = true;
                 code = status.exit_code;
                 break;
             }
@@ -416,13 +428,20 @@ fn run_hook(request: &Request, workspace: &Path, hook: &Hook, event: &Value) -> 
             Err(_) => break,
         }
     }
-    let timed_out = code.is_none();
-    let _ = process.cleanup();
-    let (stdout, stdout_truncated) = read_limited(&stdout_path, MAX_OUTPUT).unwrap_or_default();
-    let (stderr, stderr_truncated) = read_limited(&stderr_path, MAX_OUTPUT).unwrap_or_default();
+    let timed_out = !exited && Instant::now() >= deadline;
+    let cleanup = process.cleanup();
+    drop(process);
+    let out = read_limited(&stdout_path, MAX_OUTPUT);
+    let err = read_limited(&stderr_path, MAX_OUTPUT);
     let _ = fs::remove_file(&stdout_path);
     let _ = fs::remove_file(&stderr_path);
     let _ = fs::remove_dir(&directory);
+    if cleanup.cleanup != "done" {
+        return invalid("hook process cleanup failed");
+    }
+    let (Ok((stdout, stdout_truncated)), Ok((stderr, stderr_truncated))) = (out, err) else {
+        return invalid("unable to read hook output");
+    };
     json!({
         "code": code.unwrap_or(-1),
         "stdout": stdout,
@@ -433,8 +452,29 @@ fn run_hook(request: &Request, workspace: &Path, hook: &Hook, event: &Value) -> 
     })
 }
 
-pub fn run(input: impl Read) -> Value {
-    let request: Request = match serde_json::from_reader(input) {
+pub fn run(live: bool) -> Value {
+    let mut line = Vec::new();
+    if live {
+        if io::stdin()
+            .lock()
+            .take(4 * 1024 * 1024 + 1)
+            .read_until(b'\n', &mut line)
+            .is_err()
+            || line.last() != Some(&b'\n')
+        {
+            return invalid("invalid live hook request");
+        }
+        thread::spawn(|| {
+            let _ = io::stdin().read_exact(&mut [0]);
+            DISCONNECTED.store(true, Ordering::Relaxed);
+        });
+    }
+    let parsed = if live {
+        serde_json::from_slice(&line)
+    } else {
+        serde_json::from_reader(io::stdin().lock())
+    };
+    let request: Request = match parsed {
         Ok(request) => request,
         Err(_) => return invalid("invalid hook request JSON"),
     };
@@ -533,6 +573,16 @@ mod tests {
             subagents: false,
             scripts: vec!["scripts/check.sh".into()],
         }
+    }
+
+    #[test]
+    fn output_limit_preserves_utf8_and_reports_lossy_expansion() {
+        let path = std::env::temp_dir().join(format!("umeko-hook-output-{}", std::process::id()));
+        fs::write(&path, "a界界").unwrap();
+        assert_eq!(read_limited(&path, 5).unwrap(), ("a界".into(), true));
+        fs::write(&path, [0xff; 3]).unwrap();
+        assert_eq!(read_limited(&path, 3).unwrap(), ("�".into(), true));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

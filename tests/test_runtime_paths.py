@@ -90,6 +90,7 @@ class RuntimePathTests(unittest.TestCase):
         for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
         (source_io / "computer-use.mjs").write_text("fixture")
+        (source_io / "user-hooks.mjs").write_text("hook adapter")
         (source_io / "session-capabilities.mjs").write_text("fixture")
         (source_io / "desktop-output.mjs").write_text("spool helper")
         (source_io / "skills.mjs").write_text("fixture")
@@ -108,10 +109,15 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()
         (source_io / "umeko-docs/guide.md").write_text("deep docs")
+        (source_io / "umeko-docs/hooks.md").write_text("hook guide")
+        (source_io / "umeko-docs/hooks.schema.json").write_text("{}")
         with patch("app.pi_runtime.patch_subagent_admission"), patch("app.pi_runtime.node_executable", return_value="node.exe"), patch("app.pi_runtime.node_environment", return_value={}), patch("app.windows_job.run_managed", return_value=subprocess.CompletedProcess([], 0, '{"ok":true}', '')) as run:
             verify_runtime(filesystem_path(release), source / "bridge.mjs")
         self.assertEqual(run.call_args.args[0][1], str(release / "bridge.mjs"))
         self.assertEqual((release_io / "umeko-docs/guide.md").read_text(), "deep docs")
+        self.assertEqual((release_io / "user-hooks.mjs").read_text(), "hook adapter")
+        self.assertEqual((release_io / "umeko-docs/hooks.md").read_text(), "hook guide")
+        self.assertEqual((release_io / "umeko-docs/hooks.schema.json").read_text(), "{}")
         self.assertEqual((release_io / "async-compaction.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "tool-visibility.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "computer-use.mjs").read_text(), "fixture")

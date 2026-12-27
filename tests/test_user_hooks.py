@@ -62,6 +62,7 @@ class HookControlTests(unittest.TestCase):
         self.call("hooks.add", False, source="workspace", config=HOOK, approved=True)
         self.assertTrue(self.hooks.manage("enable", "workspace", HOOK["id"], "", self.workspace))
         self.enable(row)
+        self.call("batch", False, operations=[{"operation":"hooks.toggle", "arguments":{**target, "enabled":False}}])
         self.call("hooks.update", False, config={**HOOK, "command":"echo changed"}, **target)
         self.call("hooks.remove", False, **target)
         self.call("hooks.toggle", enabled=False, **target)
@@ -124,6 +125,8 @@ class HookControlTests(unittest.TestCase):
         self.assertTrue(self.control.execute(example, self.caller)["ok"])
         qml = ROOT / "app/qml"
         english = (qml / "english.js").read_text("utf-8")
-        for label in re.findall(r'I18n\.t\("([^"]+)"\)', (qml / "HookSettings.qml").read_text("utf-8")):
-            if not label.isascii():
-                self.assertIn('"' + label + '"', english, label)
+        page = (qml / "HookSettings.qml").read_text("utf-8")
+        for label in re.findall(r'I18n\.t\("([^"]+)"\)', page):
+            self.assertIn('"' + label + '"', english, label)
+        for icon in re.findall(r'(?:glyph:|SettingsIcon\s*\{\s*name:)\s*"([^"]+)"', page):
+            self.assertTrue((ROOT / "app/icons" / (icon + ".svg")).is_file(), icon)

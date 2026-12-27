@@ -64,6 +64,15 @@ class HookSourceTests(unittest.TestCase):
         rows = list(plugin_sources(backend, self.root / "another-workspace"))
         self.assertEqual(rows[0][0], "widget:widget-a@unknown")
 
+    def test_malformed_extension_metadata_cannot_break_other_sources(self):
+        path = self.add_hooks("valid")
+        backend = SimpleNamespace(piManagement=SimpleNamespace(extensions=[
+            {"id":"invalid", "info":"invalid", "path":{}},
+            {"id":"relative", "path":"."},
+            {"id":"valid", "info":True, "path":str(path)},
+        ]))
+        self.assertEqual(list(plugin_sources(backend, self.root)), [("pi:valid@unknown", path / "hooks/hooks.json")])
+
 
 if __name__ == "__main__":
     unittest.main()

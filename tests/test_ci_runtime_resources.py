@@ -39,7 +39,7 @@ class RuntimeResourcesTest(unittest.TestCase):
             'http-retry-boundary.mjs', 'mcp-connection-pool.mjs', 'recent-images.mjs',
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
             'read-text.mjs', 'subagent-sdk.mjs', 'shell-snapshot.mjs', 'command-process.mjs',
-            'umeko-docs', 'umeko-operations.json', 'webview-component.json',
+            'umeko-docs', 'umeko-operations.json', 'user-hooks.mjs', 'webview-component.json',
             'remote-exec-assets.json',
             *(f'releases/{RELEASE_NAME}/node_modules/{name}/package.json' for name in ('parse5', 'entities')),
             *(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs')),

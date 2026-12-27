@@ -651,8 +651,9 @@ const permissionExtension = createToolPermissionExtension({ getPolicy: currentTo
 const userHooks = createUserHooks({
   getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
   getRun: () => currentRun, getPolicy: () => ({...currentToolPolicy(), windowsSandbox}), emit,
-  shellPath: (shell, ctx) => shell === "powershell" ? getPowerShellConfig().shell :
-    resolveOrdinaryBash({policy:windowsSandbox, shellPath:shellSnapshots.shellPath(ctx.sessionManager.getSessionId()), getShellConfig}).shell,
+  // A project shell override is not part of the reviewed hook.
+  shellPath: shell => shell === "powershell" ? getPowerShellConfig().shell : getShellConfig().shell,
+  checkAttachment: attachmentBlock,
 });
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
@@ -751,6 +752,32 @@ globalThis[Symbol.for("umeko:tool-visibility-host")] = {
 };
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
+function attachmentBlock(name, toolArgs, cwd) {
+  const material = name === "widget_database" ? toolArgs
+    : name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
+      ? toolArgs.arguments.arguments : null;
+  if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
+    const file = normalizeDatabasePath(material.path, cwd);
+    if (activeDatabaseOrdinaryFiles.has(file))
+      return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+    if (activeDatabaseIndexedPaths.has(file))
+      return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
+  }
+  if (name === "mcp__umeko_database__add_data_file") {
+    const file = normalizeDatabasePath(toolArgs?.path, cwd);
+    const ordinary = activeDatabaseOrdinaryFiles.has(file);
+    if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
+      // Older queue entries only contain names. Prefer exact paths when available.
+      const indexed = !ordinary && (activeDatabaseIndexedPaths.size
+        ? activeDatabaseIndexedPaths.has(file)
+        : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
+      return { block: true, reason: indexed
+        ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
+        : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+    }
+  }
+}
+
 async function bindSession(session) {
   unsubscribe?.();
   const originalSendCustomMessage = session.sendCustomMessage;
@@ -765,30 +792,8 @@ async function bindSession(session) {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
     const call = args[0]?.toolCall;
     const toolArgs = args[0]?.args || call?.arguments || call?.args;
-    const material = call?.name === "widget_database" ? toolArgs
-      : call?.name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
-        ? toolArgs.arguments.arguments : null;
-    if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
-      const file = normalizeDatabasePath(material.path, session.sessionManager.getCwd());
-      if (activeDatabaseOrdinaryFiles.has(file))
-        return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
-      if (activeDatabaseIndexedPaths.has(file))
-        return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
-    }
-    if (call?.name === "mcp__umeko_database__add_data_file") {
-      const file = normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd());
-      const ordinary = activeDatabaseOrdinaryFiles.has(file);
-      if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
-        // Older queue entries only contain names. Prefer exact paths when
-        // available so two different files called "report.pdf" stay distinct.
-        const indexed = !ordinary && (activeDatabaseIndexedPaths.size
-          ? activeDatabaseIndexedPaths.has(file)
-          : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
-        return { block: true, reason: indexed
-          ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
-          : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
-      }
-    }
+    const attachment = attachmentBlock(call?.name, toolArgs, session.sessionManager.getCwd());
+    if (attachment) return attachment;
     const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
     if (privateBlock) return privateBlock;
     const result = await originalBeforeToolCall?.apply(session.agent,args);
@@ -2213,6 +2218,7 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  userHooks.cancel();
   remoteWaitStop.abort();
   currentRun?.ocr?.abort();
   currentRun?.recovery?.abort();
@@ -2367,7 +2373,10 @@ async function execute(input) {
     return;
   }
   if (input.type === "user_hooks") {
-    if (eligibleForHooks(config, sideWorker)) config.userHooks = input.userHooks;
+    if (eligibleForHooks(config, sideWorker)) {
+      userHooks.cancel();
+      config.userHooks = input.userHooks;
+    }
     return;
   }
   if (input.type === "desktop_settings") {
@@ -2411,6 +2420,8 @@ async function execute(input) {
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
       currentRun.desktopPrompt = false;
+      currentRun.hooks = false;
+      userHooks.cancel();
       stopComputerUse();
     }
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
@@ -2445,6 +2456,7 @@ async function execute(input) {
     if (!sideWorker) sideChat.updateSandbox(input);
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
+    if (windowsSandbox?.enabled) userHooks.cancel();
     sandboxPreparation.changed();
     if (windowsSandbox?.enabled) stopComputerUse();
     if (runtime && ((windowsPowerShellEnabled(previous) && !powerShellEnabled()) ||
@@ -2714,6 +2726,8 @@ let rl;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  if (currentRun) currentRun.cancelled = true;
+  userHooks.cancel();
   stopComputerUse();
   activeAsyncCompaction?.dispose();
   activeAsyncCompaction = null;

@@ -154,7 +154,21 @@ Column {
                 clip: true
                 ColumnLayout {
                     width: parent.width
-                    Text { Layout.fillWidth: true; text: root.pendingHook ? (I18n.t("来源") + "  " + String(root.pendingHook.source || "") + "\n" + I18n.t("工作区") + "  " + String(root.pendingHook.workspace || "") + "\n" + I18n.t("事件") + "  " + String(root.pendingHook.event || "")) : ""; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.pendingHook ? [
+                            I18n.t("来源") + "  " + root.pendingHook.source + " / " + root.pendingHook.id,
+                            I18n.t("工作区") + "  " + root.pendingHook.workspace,
+                            I18n.t("事件") + "  " + root.pendingHook.event,
+                            I18n.t("Shell") + "  " + root.pendingHook.shell,
+                            I18n.t("超时") + "  " + root.timeoutLabel(root.pendingHook),
+                            root.pendingHook.tool ? I18n.t("工具") + "  " + root.pendingHook.tool : "",
+                            root.pendingHook.path ? I18n.t("路径") + "  " + root.pendingHook.path : "",
+                            root.pendingHook.subagents ? I18n.t("包含子智能体") : ""
+                        ].filter(Boolean).join("\n") : ""
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                        wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    }
                     Rectangle { Layout.fillWidth: true; implicitHeight: approvalCommand.implicitHeight + 16; color: Theme.dark ? Qt.rgba(0,0,0,0.26) : Qt.rgba(0,0,0,0.05); radius: 6
                         Text { id: approvalCommand; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 } text: root.pendingHook ? String(root.pendingHook.command || "") + ((root.pendingHook.scripts || []).length ? "\n\n" + I18n.t("声明脚本") + "\n" + (root.pendingHook.scripts || []).map(item => String(item)).join("\n") : "") : ""; color: Theme.ink; font.family: Theme.monoFont; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
                     }

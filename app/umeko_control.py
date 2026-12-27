@@ -438,6 +438,8 @@ class UmekoControl(QObject):
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
             if any(item.get('operation') == 'batch' for item in operations if isinstance(item, dict)): raise ValueError('Nested batches are not supported')
+            if any(str(item.get('operation')).startswith('hooks.') for item in operations if isinstance(item, dict)):
+                raise ValueError('Call hook operations individually')
             results = [self.execute(item, caller, queue) for item in operations]
             return {'ok': all(item['ok'] for item in results), 'results': results}
         if operation == 'settings.get':

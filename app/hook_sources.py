@@ -42,7 +42,10 @@ def _hook_file(folder: object) -> Path | None:
 def _version(entry: object) -> str:
     if not isinstance(entry, dict):
         return "unknown"
-    value = entry.get("version") or entry.get("revision") or entry.get("packageVersion") or (entry.get("info") or {}).get("version")
+    info = entry.get("info")
+    value = entry.get("version") or entry.get("revision") or entry.get("packageVersion")
+    if not value and isinstance(info, dict):
+        value = info.get("version")
     text = str(value).strip() if value is not None else ""
     return text[:128] or "unknown"
 
@@ -81,11 +84,14 @@ def plugin_sources(backend, workspace: Path):
             identifier = entry.get("id") or entry.get("name")
             if not isinstance(identifier, str) or not identifier:
                 continue
-            info = entry.get("info") or {}
-            directory = info.get("packageRoot") or entry.get("packageDir") or entry.get("path")
-            if not directory or str(directory).startswith("builtin:"):
+            info = entry.get("info")
+            directory = info.get("packageRoot") if isinstance(info, dict) else None
+            directory = directory or entry.get("packageDir") or entry.get("path")
+            if not isinstance(directory, (str, Path)) or not directory or str(directory).startswith("builtin:"):
                 continue
             directory = Path(directory)
+            if not directory.is_absolute():
+                continue
             path = _hook_file(directory.parent if directory.is_file() else directory)
             if path is None or path in seen:
                 continue

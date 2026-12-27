@@ -114,6 +114,8 @@ jobs:
 
       - name: Rust native crate tests
         run: |
+          cargo test --locked --manifest-path native/command-host/Cargo.toml --target-dir build/command-host/target
+          python3 scripts/build-command-host.py
           cargo test --locked --manifest-path native/pet-speech/Cargo.toml --target-dir build/pet-speech/target
           cargo test --locked --manifest-path native/pet-soul/Cargo.toml --target-dir build/pet-soul/target
           cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
@@ -190,6 +192,7 @@ jobs:
             tests/pi-commands.test.mjs \
             tests/pi-commands-integration.test.mjs \
             tests/umeko-control.test.mjs \
+            tests/user-hooks.test.mjs \
             tests/im-isolation.test.mjs \
             tests/global-agents.test.mjs \
             tests/umeko-documents.test.mjs \
@@ -267,6 +270,7 @@ jobs:
       - name: Set up Linux
         run: |
           bash setup.sh
+          .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install unittest-parallel==1.8.6 Pillow==13.0.0
@@ -338,6 +342,7 @@ jobs:
       - name: Set up Linux
         run: |
           bash setup.sh
+          .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install Pillow==13.0.0

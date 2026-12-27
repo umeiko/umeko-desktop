@@ -446,11 +446,15 @@ fn serve(endpoint: &Path, token: String, store: Option<Arc<logs::Store>>) -> io:
 
 fn main() -> io::Result<()> {
     let mut arguments = std::env::args_os().skip(1).peekable();
-    if arguments.next_if(|value| value == "--hooks").is_some() {
+    #[cfg(unix)]
+    if arguments.next_if(|value| value == "--hook-guard").is_some() {
+        return platform::guard_hook_group();
+    }
+    if let Some(mode) = arguments.next_if(|value| value == "--hooks" || value == "--hooks-live") {
         if arguments.next().is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let response = hooks::run(io::stdin().lock());
+        let response = hooks::run(mode == "--hooks-live");
         serde_json::to_writer(io::stdout(), &response)?;
         return Ok(());
     }
