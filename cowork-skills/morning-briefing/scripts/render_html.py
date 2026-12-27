@@ -201,7 +201,10 @@ def safe_url(raw: Any) -> str:
     text = raw.strip()
     if not text or len(text) > 2048 or any(ord(c) < 32 for c in text):
         return ""
-    parsed = urlsplit(text)
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return ""
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return ""
     return text
@@ -418,7 +421,7 @@ def normalize_story(
     lang: str,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    sid = str(raw.get("id") or default_id).strip()
+    sid = str(raw.get("id") or "").strip() or default_id
     title = str(raw.get("title") or "").strip()
     summary = str(raw.get("deck") or raw.get("summary") or raw.get("detail") or raw.get("user_impact") or "").strip()
     body = normalize_paragraphs(raw.get("body") or raw.get("content") or raw.get("paragraphs"), summary)
@@ -551,7 +554,7 @@ def normalize_edition(
     story_by_id: dict[str, dict[str, Any]] = {}
 
     def register(st: dict[str, Any]) -> None:
-        if st["id"] in story_by_id:
+        while st["id"] in story_by_id:
             st["id"] = f"{st['id']}-{len(all_stories) + 1}"
         story_by_id[st["id"]] = st
         all_stories.append(st)
@@ -573,10 +576,10 @@ def normalize_edition(
             sid = str(entry.get("story_id") or "").strip()
             if sid not in story_by_id and idx < len(all_stories):
                 sid = all_stories[idx]["id"]
-            if txt:
+            if txt and sid in story_by_id:
                 tldr.append({"text": txt, "story_id": sid})
-        elif isinstance(entry, str) and entry.strip():
-            sid = all_stories[idx]["id"] if idx < len(all_stories) else ""
+        elif isinstance(entry, str) and entry.strip() and idx < len(all_stories):
+            sid = all_stories[idx]["id"]
             tldr.append({"text": entry.strip(), "story_id": sid})
     if not tldr:
         for st in all_stories[:5]:
@@ -1377,7 +1380,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   .lead-column {{ cursor: pointer; }}
   .lead-column + .front-features {{ margin-top: 18px; }}
   .front-features > * {{ break-inside: avoid; margin: 0 0 18px; }}
-  main, .reader-scroll {{ overflow-wrap: anywhere; }}
+  .sheet, .reader-scroll {{ overflow-wrap: anywhere; }}
   .lead-prose:empty, .col-excerpt:empty, .col-kicker:empty {{ display: none; }}
   .lead-column:hover .lead-headline {{ color: var(--accent); }}
   .kicker-line {{
@@ -1644,7 +1647,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
   }}
   .dir-grid {{
     display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: 12px;
+    align-items: start; gap: 12px;
   }}
   .dir-card {{
     appearance: none; text-align: left; font-family: var(--sans);
@@ -1923,6 +1926,20 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
     .reader-scroll {{ padding: 24px 20px; }}
     .sheet-watermark {{ display: none; }}
   }}
+  @media print {{
+    /* Paginate the active edition or the open article, including off-screen text. */
+    .sheet {{ overflow: visible; }}
+    .lead-prose, .front-features, .broadsheet-grid {{ column-count: 1 !important; }}
+    .dir-grid, .dir-card, .news-col {{ display: block; }}
+    .dir-card {{ width: 100%; margin-bottom: 12px; }}
+    .top-tools, .edition-nav, .back-front-btn, .next-read, .reader-top, .reader-bottom,
+    body:has(.reader-backdrop.open) .page-frame {{ display: none; }}
+    body:has(.reader-backdrop.open) {{ overflow: visible !important; }}
+    .reader-backdrop.open, .reader-sheet, .reader-scroll {{
+      display: block; position: static; overflow: visible; max-height: none;
+      padding: 0; border: 0; box-shadow: none; background: none; backdrop-filter: none;
+    }}
+  }}
 </style>
 </head>
 <body>
@@ -2059,7 +2076,7 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
       var STORIES = {stories_payload};
       var MARKDOWN_DIGEST = {md_payload};
       var STR = {ui_payload};
-      var storyIndexById = {{}};
+      var storyIndexById = Object.create(null);
       STORIES.forEach(function (s, idx) {{ storyIndexById[s.id] = idx; }});
 
       var root = document.documentElement;
@@ -2136,14 +2153,16 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
         if (follow) follow.classList.remove("hidden", "teaser");
         balanceCards(features);
         if (!follow || !lead) return;
-        // A full story must fit below the masthead and lead. After
-        // scrolling a long lead, its byline and the teaser must fit together.
+        // Fit short articles in full. Long headlines may wrap beyond one screen.
         var top = features.getBoundingClientRect().top;
         if (window.scrollY + top + follow.offsetHeight <= window.innerHeight) return;
         follow.classList.add("teaser");
         balanceCards(features);
         var footer = lead.querySelector(".story-meta-row");
-        if (top - footer.getBoundingClientRect().top + follow.offsetHeight > window.innerHeight) {{
+        var title = follow.querySelector(".pick-title");
+        var line = parseFloat(getComputedStyle(title).lineHeight);
+        var minimum = follow.offsetHeight - title.offsetHeight + line;
+        if (top - footer.getBoundingClientRect().top + minimum > window.innerHeight) {{
           follow.classList.add("hidden");
           balanceCards(features);
         }}

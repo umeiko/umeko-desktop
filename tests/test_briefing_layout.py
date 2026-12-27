@@ -1,5 +1,7 @@
 """Offline Umeko DAILY editions, including geometry in headless Chromium."""
+import io
 from pathlib import Path
+import re
 import runpy
 import unittest
 
@@ -58,6 +60,18 @@ def edition(case):
 
 
 class BriefingMarkupTests(unittest.TestCase):
+    def test_empty_edition_has_no_dead_jumps(self):
+        html = render_html({'sections': [{'items': []}], 'tldr': ['empty', {'text': 'missing'}]})
+        front = html.split('<main>')[1].split('</main>')[0]
+        self.assertNotIn('data-open-story=', front)
+        self.assertNotIn('class="next-story"', front)
+        self.assertNotIn('data-section=', front)
+
+    def test_bad_source_does_not_break_edition(self):
+        data = edition('short')
+        data['lead_story']['url'] = 'https://[invalid'
+        self.assertNotIn('class="quiet-ext"', render_html(data))
+
     def test_no_empty_topic_or_duplicate_lead_deck(self):
         data = edition('single')
         del data['lead_story']['body']
@@ -167,6 +181,42 @@ class BriefingLayoutTests(unittest.TestCase):
                         page.locator('.story-meta-row').bounding_box()['y'], 90)
         page.set_viewport_size({'width': 1280, 'height': 800})
         page.locator('.next-body').wait_for(state='visible')
+
+    def test_long_headline_after_return_and_reader_print(self):
+        from pypdf import PdfReader
+
+        page = self.page
+        data = edition('pair')
+        data['title'] = 'Daily' * 30
+        section = data['sections'][1]
+        section['name'] = 'Topic' * 30
+        follow = section['items'][0]
+        follow.update(id='__proto__', title='X' * 520 + 'TITLEEND', source_name='',
+                      url='https://example.org/' + 'a' * 1600,
+                      body=[f'BODY{i}END ' + 'Content ' * 52 for i in range(50)])
+        self.show(data, 480)
+        page.locator('[data-tab=ai]').click()
+        page.locator('[data-tab=front]').click()
+        self.settle()
+        page.locator('.next-story.teaser .next-read').click()
+        self.assertEqual(page.locator('#readerTitle').text_content(), follow['title'])
+        self.assertTrue(page.locator('#readerScroll').evaluate('el => el.scrollWidth <= el.clientWidth'))
+        source = page.locator('#readerSourceFoot a')
+        self.assertEqual(source.get_attribute('href'), follow['url'])
+        self.assertEqual(source.get_attribute('target'), '_blank')
+        self.assertEqual(set(source.get_attribute('rel').split()), {'noopener', 'noreferrer'})
+        pdf = PdfReader(io.BytesIO(page.pdf(format='A4')))
+        text = ''.join(''.join(sheet.extract_text().split()) for sheet in pdf.pages)
+        self.assertIn('TITLEEND', text)
+        self.assertEqual(re.findall(r'BODY(\d+)END', text), [str(i) for i in range(50)])
+
+    def test_directory_cards_keep_natural_height(self):
+        data = edition('full')
+        data['sections'][1]['items'][0]['title'] = '长标题' * 70
+        self.show(data, 1280)
+        gaps = self.page.locator('.dir-card').evaluate_all("""cards => cards.map(card =>
+            card.getBoundingClientRect().bottom - card.lastElementChild.getBoundingClientRect().bottom)""")
+        self.assertLess(max(gaps), 20)
 
     def test_single_and_missing_media(self):
         for width in WIDTHS:
