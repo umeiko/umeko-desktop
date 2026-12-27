@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from .filesystem_paths import filesystem_path, ordinary_path
 from .project_info import VERSION as APP_VERSION
@@ -23,6 +25,7 @@ _PATCHED_RUNTIME_TARGETS = (
     "node_modules/@earendil-works/pi-ai/dist/utils/retry.js",
     "node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/powershell.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js",
@@ -119,6 +122,62 @@ def build_only_packages(source: Path):
     return ignore
 
 
+def _update_dependencies(runtime: Path, version: str):
+    dependencies = json.loads((runtime / "package.json").read_text(encoding="utf-8"))["dependencies"]
+    if not isinstance(dependencies, dict) or PACKAGE not in dependencies:
+        raise RuntimeError("Pi 内核依赖清单无效")
+    # pi-bg and pi-subagents accept newer peers. Letting npm pick those
+    # independently can leave Pi using a nested, unpatched provider catalog.
+    for name in (PACKAGE, "@earendil-works/pi-ai", "@earendil-works/pi-agent-core", "@earendil-works/pi-tui"):
+        dependencies[name] = version
+    return dependencies
+
+
+def install_kernel_update(runtime: Path, kernels: Path, version: str, environment: dict) -> Path:
+    """Publish a verified, self-contained release without modifying any existing one."""
+    from .windows_job import run_managed
+
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version):
+        raise ValueError("版本号无效")
+    runtime, kernels = filesystem_path(runtime), filesystem_path(kernels)
+    dependencies = _update_dependencies(runtime, version)
+    kernels.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=kernels, prefix="staging-") as temporary:
+        stage = Path(temporary) / "install"
+        stage.mkdir()
+        (stage / "package.json").write_text(json.dumps({"private": True, "dependencies": dependencies}), encoding="utf-8")
+        result = run_managed([*npm_command(), "install", "--prefix", str(ordinary_path(stage)),
+                              "--ignore-scripts", "--no-audit", "--no-fund"],
+                             env=environment, cwd=ordinary_path(stage), capture_output=True,
+                             timeout=180, creationflags=CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError("内核下载失败；原有版本未改变")
+        for name, expected in dependencies.items():
+            package = stage / "node_modules" / name / "package.json"
+            if not package.is_file() or json.loads(package.read_text(encoding="utf-8")).get("version") != expected:
+                raise RuntimeError(f"Pi 内核依赖缺失或版本不匹配：{name}")
+        candidate = Path(temporary) / "candidate"
+        project_runtime(stage, candidate)
+        shutil.rmtree(stage)
+        factory = runtime / "releases" / RELEASE_NAME
+        for name in ("bin", "remote-exec-assets"):
+            if (factory / name).is_dir():
+                shutil.copytree(factory / name, candidate / name)
+        verify_runtime(candidate, runtime / "bridge.mjs")
+        final = kernels / ("coding-" + version)
+        if final.exists():
+            final = kernels / (final.name + "-" + uuid.uuid4().hex)
+        pointer = Path(temporary) / "active.json"
+        pointer.write_text(json.dumps({"version": version, "directory": final.name}), encoding="utf-8")
+        candidate.rename(final)
+        try:
+            pointer.replace(kernels / "active.json")
+        except OSError:
+            shutil.rmtree(final)
+            raise
+        return ordinary_path(final)
+
+
 def project_runtime(source: Path, destination: Path):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
@@ -134,6 +193,13 @@ def project_runtime(source: Path, destination: Path):
     if not (ai / "providers/all.js").is_file() or not (ai / "models.generated.js").is_file():
         raise RuntimeError("Pi provider 接口已变化，需要更新桥接适配")
     (ai / "providers/all.js").write_text(CATALOG, encoding="utf-8")
+    # Newer Pi versions append this provider outside builtinProviders().
+    model_runtime = destination / "node_modules" / PACKAGE / "dist/core/model-runtime.js"
+    if model_runtime.is_file():
+        text = model_runtime.read_text(encoding="utf-8")
+        extra = "            builtinProviderCatalog.googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT),\n"
+        if text.count(extra) == 1:
+            model_runtime.write_text(text.replace(extra, ""), encoding="utf-8")
     (ai / "models.generated.js").write_text("export const MODELS = {};\nexport const IMAGE_MODELS = {};\nexport const CLASSIFIER_MODELS = {};\n", encoding="utf-8")
     (destination / "manifest.json").write_text(json.dumps({
         "package": PACKAGE, "version": version, "providerCatalog": False,
@@ -190,6 +256,20 @@ def patch_gemini_completions(release: Path):
         path.write_text(updated, encoding="utf-8")
 
 
+def _unique_anchor(text, *variants):
+    """Accept only one occurrence across all supported upstream layouts."""
+    matches = [anchor for anchor in variants if anchor in text]
+    if len(matches) != 1 or text.count(matches[0]) != 1:
+        raise RuntimeError("Pi Bash 接口已变化，需要更新进程清理适配")
+    return matches[0]
+
+
+def _transport_anchor(text):
+    return _unique_anchor(text,
+        'const commandFromStdin = shellConfig.commandTransport === "stdin";',
+        'const transport = shellConfig.commandTransport ?? "argv";')
+
+
 def patch_bash_job(release: Path):
     # Keep the built-in tool's source, policy, output handling, and shell
     # settings. The hook also covers Pi's direct Bash execution API.
@@ -200,13 +280,14 @@ def patch_bash_job(release: Path):
     hook = 'const host = globalThis[Symbol.for("umeko:bash-job")];'
     if hook in text:
         return
+    transport = _transport_anchor(text)
     replacements = {
         "exec: async (command, cwd, { onData, signal, timeout, env }) => {":
             "exec: async (command, cwd, { onData, signal, timeout, env, toolCallId }) => {",
-        'const commandFromStdin = shellConfig.commandTransport === "stdin";':
+        transport:
             f'{hook}\n            if (shellName === "bash" && host) {{\n'
             '                return host({ shellConfig, command, cwd, onData, signal, timeout, timeoutMs, env: env ?? getShellEnv(), toolCallId });\n'
-            '            }\n            const commandFromStdin = shellConfig.commandTransport === "stdin";',
+            f'            }}\n            {transport}',
         "env: spawnContext.env,": "env: spawnContext.env,\n                        toolCallId: _toolCallId,",
     }
     for original, replacement in replacements.items():
@@ -279,9 +360,6 @@ def patch_powershell_output_encoding(release: Path):
         (bash, "supportsOutputEncoding ?", {
             'timeout, env, toolCallId }) => {': 'timeout, env, toolCallId, outputEncoding }) => {',
             'env: env ?? getShellEnv(), toolCallId });': 'env: env ?? getShellEnv(), toolCallId, outputEncoding });',
-            '            const commandFromStdin = shellConfig.commandTransport === "stdin";':
-                '            if (outputEncoding === "gbk") throw new Error("GBK output requires the Umeko Windows command host");\n'
-                '            const commandFromStdin = shellConfig.commandTransport === "stdin";',
             '        parameters: bashSchema,': '        parameters: options?.supportsOutputEncoding ? Type.Object({ ...bashSchema.properties,\n'
                 '            output_encoding: Type.Optional(Type.Union([Type.Literal("utf8"), Type.Literal("gbk")], { description: "Force UTF-8 or GBK on both streams; omit to detect the encoding" })),\n'
                 '        }) : bashSchema,',
@@ -302,6 +380,11 @@ def patch_powershell_output_encoding(release: Path):
         text = path.read_text(encoding="utf-8")
         if marker in text:
             continue
+        if path == bash:
+            transport = _transport_anchor(text)
+            replacements[transport] = (
+                'if (outputEncoding === "gbk") throw new Error("GBK output requires the Umeko Windows command host");\n'
+                f'            {transport}')
         for original, replacement in replacements.items():
             if text.count(original) != 1:
                 raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
@@ -319,6 +402,9 @@ def patch_windows_shell_selection(release: Path):
     hook = 'globalThis[Symbol.for("umeko:bash-config")]'
     if hook in text:
         return
+    local = _unique_anchor(text,
+        'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath))',
+        'createLocalShellOperations("bash", cacheShellConfig(() => getShellConfig(options?.shellPath)))')
     replacements = {
         "createLocalShellOperations(shellName, resolveShellConfig)":
             "createLocalShellOperations(shellName, resolveShellConfig, shellPath)",
@@ -326,8 +412,7 @@ def patch_windows_shell_selection(release: Path):
             f'const resolveBash = {hook};\n'
             '            const shellConfig = shellName === "bash" && resolveBash\n'
             '                ? await resolveBash(shellPath, signal) : resolveShellConfig();',
-        'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath))':
-            'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath), options?.shellPath)',
+        local: local[:-1] + ', options?.shellPath)',
         'Optionally provide a timeout in seconds.`,':
             'Optionally provide a timeout in seconds.' +
             '${globalThis[Symbol.for("umeko:shell-hints")]?.(config.name) || ""}`,',
@@ -347,14 +432,17 @@ def patch_command_previews(release: Path, bridge_source: Path):
     text = path.read_text(encoding="utf-8")
     if 'Process running with session ID' in text:
         return
+    # Pi 1.8 reports failed writes separately. Keep its full_output_error branch.
+    saved = _unique_anchor(text,
+        'fullOutput.truncated && snapshot.fullOutputPath\n                        ? { full_output_path: snapshot.fullOutputPath }',
+        'fullOutput.truncated && snapshot.fullOutputFile?.kind === "saved"\n                        ? { full_output_path: snapshot.fullOutputFile.path }')
     replacements = {
         'let exitCode, commandSession;': 'let exitCode, commandSession, outputPreview;',
         'commandSession = result.commandSession;':
             'commandSession = result.commandSession;\n                    outputPreview = result.outputPreview;',
         'truncated: fullOutput.truncated,': 'truncated: fullOutput.truncated || Boolean(outputPreview),',
-        '...(fullOutput.truncated && snapshot.fullOutputPath\n                        ? { full_output_path: snapshot.fullOutputPath }':
-            '...(outputPreview?.fullOutputPath || (fullOutput.truncated && snapshot.fullOutputPath)\n'
-            '                        ? { full_output_path: outputPreview?.fullOutputPath || snapshot.fullOutputPath }',
+        saved: 'outputPreview?.fullOutputPath ? { full_output_path: outputPreview.fullOutputPath }\n'
+               f'                        : {saved}',
         'let text = appendStatus(snapshot.content, "Command session: " + JSON.stringify(commandSession));':
             'let text = appendStatus(snapshot.content, `Process running with session ID ${commandSession.id}. '
             'Use background_job with action read, stdoutOffset ${commandSession.stdoutOffset} and '
@@ -590,6 +678,8 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             content = [{ type: "text", text: outputText }];''',
     }
     for original, replacement in replacements.items():
+        if 'Use bash: sed ' in original and 'const absolutePath = lookup.candidate.absolutePath;' in text:
+            original = original.replace('${path}', '${lookup.candidate.spelling}')
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
         text = text.replace(original, replacement, 1)

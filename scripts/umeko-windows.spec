@@ -6,6 +6,7 @@ from PyInstaller.utils.hooks import collect_all
 
 root = Path(SPECPATH).parent
 runtime_files = (
+    'package.json',
     'coordinator-skills.mjs',
     'cowork-tools.mjs',
     'pi-web-network.mjs',

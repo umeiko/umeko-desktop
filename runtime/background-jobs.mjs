@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { createJiti } from "jiti";
-import { getPowerShellConfig, getShellConfig } from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
+import * as piShell from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
 import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
@@ -78,7 +78,7 @@ const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: 
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
 export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
-  getBashConfig = getShellConfig, onDirectoryCleanupFailed } = {}) {
+  getBashConfig = piShell.getShellConfig, onDirectoryCleanupFailed } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
   const inputHistory = new Map();
@@ -109,14 +109,22 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         (outputEncoding !== "gbk" || process.platform !== "win32" || shellName.toLowerCase() !== "powershell")) {
       throw new Error("GBK output encoding is only supported for local Windows PowerShell commands");
     }
-    const { shell, args, commandTransport } = shellConfig ||
-      (shellName === "powershell" ? getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
+    const { shell, args, commandTransport = "argv" } = shellConfig ||
+      (shellName === "powershell" ? piShell.getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
     if (commandTransport === "stdin") throw new Error("Command sessions require a shell that accepts the command as an argument");
+    // Pi 1.8's Git Bash runner reads the command from its environment to avoid
+    // Windows argument truncation. Keep the runner inside the managed job.
+    if (commandTransport === "env" && piShell.SHELL_COMMAND_ENV_VAR) {
+      env = { ...(env ?? process.env), [piShell.SHELL_COMMAND_ENV_VAR]: command };
+    } else if (commandTransport !== "argv") {
+      throw new Error("Unsupported Pi shell command transport");
+    }
     const id = randomUUID(), logPath = join(directory, `${id}.stdout.log`), errPath = join(directory, `${id}.stderr.log`);
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
-    const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const launch = sandboxCommand({ file: shell, args: commandTransport === "argv" ? [...args, command] : args,
+      cwd: workingDirectory, env, workspace, policy, stdinOpen });
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
     const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
       file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });

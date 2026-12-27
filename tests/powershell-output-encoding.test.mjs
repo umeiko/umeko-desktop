@@ -28,8 +28,6 @@ test("Windows Pi PowerShell opt-in decodes CP936 on both streams without changin
     const { createPowerShellToolDefinition } = await import(pathToFileURL(join(tools, "powershell.js")));
     const { createBashToolDefinition } = await import(pathToFileURL(join(tools, "bash.js")));
     const { getPowerShellConfig } = await import(pathToFileURL(join(tools, "../../utils/shell.js")));
-    const tool = createPowerShellToolDefinition(cwd);
-    assert.ok(tool.parameters.properties.output_encoding);
     assert.equal(createBashToolDefinition(cwd).parameters.properties.output_encoding, undefined);
     assert.equal(createPowerShellToolDefinition(cwd, { operations: {} }).parameters.properties.output_encoding, undefined);
 
@@ -52,6 +50,10 @@ test("Windows Pi PowerShell opt-in decodes CP936 on both streams without changin
         process.env.ProgramFiles = cwd;
       }
       assert.equal(getPowerShellConfig().shell.toLowerCase(), shell);
+      // Newer SDKs cache the executable per tool. Each simulated installation
+      // must resolve its own shell after the discovery environment is set.
+      const tool = createPowerShellToolDefinition(cwd);
+      assert.ok(tool.parameters.properties.output_encoding);
       globalThis[hostKey] = req => {
         assert.equal(req.shellConfig.shell.toLowerCase(), shell);
         return adapter.foreground({ ...req, sessionId: "encoding-fixture", waitForExit: true });

@@ -3,11 +3,76 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {SessionManager} from '../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const json = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
+
+const release = process.env.UMEKO_TEST_PI_RELEASE || join(root, 'runtime/releases/coding-1.5.2');
+const fromRelease = path => import(pathToFileURL(join(release, path)));
+const sdk = 'node_modules/@earendil-works/pi-coding-agent/dist';
+const {createBashToolDefinition} = await fromRelease(sdk + '/core/tools/bash.js');
+const {createBackgroundJobsExtension} = await fromRelease('background-jobs.mjs');
+const {closeCommandHost} = await fromRelease('command-process.mjs');
+const hostKey = Symbol.for('umeko:bash-job');
+
+test('Pi Bash keeps tool identity, cancellation, previews and live command sessions', async t => {
+  const tool = createBashToolDefinition(root);
+  const signal = new AbortController().signal;
+  t.after(() => { delete globalThis[hostKey]; });
+  globalThis[hostKey] = request => {
+    assert.equal(request.shellName, 'bash');
+    assert.equal(request.signal, signal);
+    assert.equal(request.timeoutMs, 3000);
+    assert.equal(request.toolCallId, request.command);
+    request.onData(Buffer.from('partial'));
+    return request.command === 'preview'
+      ? {exitCode: 0, outputPreview: {fullOutputPath: 'complete.log'}}
+      : {exitCode: null, commandSession: {id: 'live', stdoutOffset: 7, stderrOffset: 0}};
+  };
+  const run = async command => (await tool.execute(command, {command, timeout: 3}, signal)).structuredContent;
+  const preview = await run('preview');
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.full_output_path, 'complete.log');
+  const running = await run('session');
+  assert.equal(running.exit_code, null);
+  assert.equal(running.command_session.id, 'live');
+});
+
+test('managed Bash uses the SDK transport and reaps descendants on timeout', {timeout: 20000}, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pi-bash-'));
+  const finished = [];
+  const host = process.platform === 'win32' && process.env.UMEKO_TEST_PYTHON;
+  const jobs = createBackgroundJobsExtension({
+    cwd, ...(host && {host, hostScript: join(root, 'main.py')}),
+    onCleanup: (_, job) => finished.push(job),
+  });
+  t.after(async () => {
+    delete globalThis[hostKey];
+    await jobs.dispose('bash', {removeDirectory: true});
+    await closeCommandHost();
+    rmSync(cwd, {recursive: true, force: true});
+  });
+  const tool = createBashToolDefinition(cwd);
+  const shell = await fromRelease(sdk + '/utils/shell.js');
+  globalThis[hostKey] = request => jobs.foreground({...request, sessionId: 'bash', waitForExit: true});
+  const padding = process.platform === 'win32' && shell.SHELL_COMMAND_ENV_VAR ? 'x'.repeat(10000) : 'x';
+  const command = '# ' + padding + '\nprintf "complete:%s" "${PI_BASH_COMMAND-unset}"';
+  const result = await tool.execute('normal', {command, timeout: 5});
+  assert.equal(result.structuredContent.output, 'complete:unset');
+  const node = "'" + process.execPath.replaceAll('\\', '/').replaceAll("'", "'\\''") + "'";
+  const child = node + ' -e \'require("node:fs").writeFileSync("pid", String(process.pid)); setTimeout(()=>{}, 60000)\' & wait';
+  await assert.rejects(tool.execute('cancel', {command: child, timeout: 3}), /timed out/);
+  const pid = Number(readFileSync(join(cwd, 'pid'), 'utf8'));
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+  assert.equal(finished.at(-1).reason, 'timeout');
+  assert.deepEqual(finished.at(-1).cleanup, {cleanup: 'done', remaining: []});
+  const manager = await jobs.getManager('bash');
+  await assert.rejects(manager.start({command: 'true', shellConfig: {commandTransport: 'unknown'}}),
+    /Unsupported Pi shell command transport/);
+});
 
 test('the bundled manifest and installed Pi dependency family match the exact pin', () => {
   const pinned = json('runtime/package.json').dependencies['@earendil-works/pi-coding-agent'];
