@@ -12,9 +12,10 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
-from PySide6.QtCore import Property, QMetaObject, QObject, QUrl, Slot
+from PySide6.QtCore import Property, QMetaObject, QObject, QPointF, Qt, QUrl, Slot
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow  # noqa: F401  (registers the window wrapper)
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 REMOTE_ITEM = {'kind': 'file', 'path': 'C:\\data\\cache\\remote-previews\\0123456789abcdef\\main.py', 'source': 'remote',
@@ -85,7 +86,7 @@ class RemoteMenuTests(unittest.TestCase):
         from app.syntax_highlight import register_text_types
         register_text_types()
 
-    def load(self, item, tools):
+    def load(self, item, tools, *, attachments=False):
         self.files = FakeRemoteFiles()
         self.backend = FakeBackend(item, tools, self.files)
         self.engine = QQmlApplicationEngine()
@@ -98,13 +99,23 @@ import QtQuick.Controls
 import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 500; height: 300; visible: true
+    property string previewed: ""
+    function previewChatImage(item) { previewed = item.path }
+    CONTENT
+}'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
+        content = '''
+    Umeko.UserMessageBody { objectName: "body"; x: 40; y: 32; width: 450; height: implicitHeight
+        messageIndex: 3; attachments: backend.tools }
+''' if attachments else '''
     Umeko.MediaContextMenu { id: menu; objectName: "menu"; item: backend.item; itemKey: "k" }
     Column { width: 450; Umeko.ToolHistory { objectName: "history"; width: parent.width; tools: backend.tools; expansionState: ({expanded:true, details:({})}) } }
-}'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
+'''
+        source = source.replace('CONTENT', content)
         self.engine.loadData(source.encode('utf-8'))
         self.assertTrue(self.engine.rootObjects(), '\n'.join(warnings))
         self.window = self.engine.rootObjects()[0]
         self.menu = self.window.findChild(QObject, 'menu')
+        self.app.processEvents()
 
     def item(self, name):
         def walk(node):
@@ -125,6 +136,83 @@ ApplicationWindow {
         found = self.menu.findChild(QObject, name + '_k')
         self.assertIsNotNone(found, name)
         return found
+
+    def test_attachment_menu_created_once_at_click_and_destroyed_with_chip(self):
+        self.load({}, [dict(kind='file', name='example.txt', path='C:/example.txt'),
+                       dict(kind='terminal', name='Terminal')], attachments=True)
+        chip = self.item('userAttachment_3_0')
+        terminal = self.item('userAttachment_3_1')
+        action = 'attachChatbox_user_3_0'
+        self.assertIsNone(chip.findChild(QObject, action))
+        QTest.mouseClick(self.window, Qt.LeftButton, Qt.NoModifier, chip.mapToScene(QPointF(8, 8)).toPoint())
+        self.assertEqual(self.window.property('previewed'), 'C:/example.txt')
+        self.assertIsNone(chip.findChild(QObject, action))
+        QTest.mouseClick(self.window, Qt.RightButton, Qt.NoModifier, terminal.mapToScene(QPointF(8, 8)).toPoint())
+        self.assertIsNone(terminal.findChild(QObject, 'attachChatbox_user_3_1'))
+        menu = None
+        for x in (6, 20):
+            QTest.mouseClick(self.window, Qt.RightButton, Qt.NoModifier, chip.mapToScene(QPointF(x, 9)).toPoint())
+            self.app.processEvents()
+            actions = chip.findChildren(QObject, action)
+            self.assertEqual(len(actions), 1)
+            if menu is None:
+                menu = actions[0].parent()
+            self.assertIs(actions[0].parent(), menu)
+            self.assertTrue(menu.property('opened'))
+            self.assertAlmostEqual(menu.property('x'), x, delta=1)
+            self.assertAlmostEqual(menu.property('y'), 9, delta=1)
+            items = [a for a in menu.findChildren(QObject) if a.objectName().endswith('_user_3_0')]
+            self.assertEqual(len(items), 7)
+            self.assertEqual([a.property('text') for a in items if a.property('visible') and a.property('enabled')],
+                             ['附加到聊天', '复制', '复制路径', '在文件管理器中打开'])
+            if x == 6:
+                QTest.keyClick(self.window, Qt.Key_Escape)
+                self.app.processEvents()
+                self.assertFalse(menu.property('visible'))
+        destroyed = []
+        menu.destroyed.connect(lambda: destroyed.append(True))
+        self.item('body').setProperty('attachments', [])
+        QTest.qWait(20)
+        self.assertTrue(destroyed)
+        self.assertEqual(self.warnings, [])
+
+    def test_attachment_keyboard_menu_preserves_remote_actions(self):
+        self.load({}, [dict(REMOTE_ITEM, name='main.py')], attachments=True)
+        hit = self.item('openUserAttachment_3_0')
+        self.assertTrue(hit.property('activeFocusOnTab'))
+        for key, modifiers in [(Qt.Key_Menu, Qt.NoModifier), (Qt.Key_F10, Qt.ShiftModifier)]:
+            hit.forceActiveFocus()
+            QTest.keyClick(self.window, key, modifiers)
+            self.app.processEvents()
+            copy = self.item('copyChatbox_user_3_0')
+            self.assertTrue(copy.isVisible())
+            menu = copy.parent()
+            self.assertFalse(menu.findChild(QObject, 'copyChatboxFile_user_3_0').property('visible'))
+            self.assertEqual(self.item('revealChatbox_user_3_0').property('text'), '在文件树中定位')
+            QTest.keyClick(self.window, Qt.Key_Down)
+            QTest.keyClick(self.window, Qt.Key_Down)
+            self.assertTrue(copy.property('highlighted'))
+            QTest.keyClick(self.window, Qt.Key_Return)
+            self.app.processEvents()
+            self.assertFalse(menu.property('visible'))
+        self.assertEqual(self.files.calls, [('copyPath', REMOTE_ITEM['serverPath'])] * 2)
+        self.assertEqual(self.warnings, [])
+
+    def test_web_attachment_uses_live_message_key_and_url(self):
+        url = 'https://example.invalid/page'
+        self.load({}, [dict(kind='web', name='Page', path=url, url=url)], attachments=True)
+        hit = self.item('openUserAttachment_3_0')
+        QTest.mouseClick(self.window, Qt.RightButton, Qt.NoModifier, hit.mapToScene(QPointF(8, 8)).toPoint())
+        self.app.processEvents()
+        self.item('body').setProperty('messageIndex', 4)
+        copy = self.item('copyChatboxUrl_user_4_0')
+        menu = copy.parent()
+        self.assertEqual([a.property('text') for a in menu.findChildren(QObject)
+                          if a.objectName().endswith('_user_4_0') and a.property('visible')],
+                         ['打开', '复制网址', '附加到聊天'])
+        QMetaObject.invokeMethod(copy, 'click')
+        self.assertEqual(self.backend.copied, [url])
+        self.assertEqual(self.warnings, [])
 
     def test_remote_item_menu(self):
         self.load(REMOTE_ITEM, [])
