@@ -44,20 +44,40 @@ class ProtectedSecrets:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.account = "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()
+        self.account = ("plugin:" + self.path.name if sys.platform == "darwin" else
+                        "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest())
         self._cache = None
         self._stamp = None
         self._redactions = {}
 
-    def _read(self):
+    def _file_stamp(self):
         try:
             stat = self.path.stat()
         except FileNotFoundError:
-            stamp = None
-        else:
-            stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def needs_unlock(self):
+        if sys.platform != "darwin":
+            return False
+        stamp = self._file_stamp()
+        return stamp is not None and (self._cache is None or self._stamp != stamp)
+
+    def _read(self):
+        stamp = self._file_stamp()
         if self._cache is None or stamp != self._stamp:
-            self._cache = json.loads(protect(self.path.read_text(encoding="utf-8"), True)) if stamp else {}
+            token = self.path.read_text(encoding="utf-8") if stamp else ""
+            data = json.loads(protect(token, True, account=self.account)) if stamp else {}
+            if not isinstance(data, dict):
+                raise ValueError("无效的供应商凭据")
+            if sys.platform == "darwin" and token.startswith("keyring:"):
+                try:
+                    self._write(data, migrating=stamp)
+                    return self._cache
+                except (OSError, RuntimeError, ValueError):
+                    # The old file still works. Retry migration next launch.
+                    pass
+            self._cache = data
             self._stamp = stamp
             self._redactions.clear()
         return self._cache
@@ -69,28 +89,37 @@ class ProtectedSecrets:
         with self.lock:
             data = dict(self._read())
             data[name] = value
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def delete(self, name):
         with self.lock:
             data = dict(self._read())
             data.pop(name, None)
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def clear(self, keep_credentials=False):
         with self.lock:
             credentials = self._read().get("credentials") if keep_credentials else None
             self._write({"credentials": credentials} if credentials else {})
 
-    def _write(self, data):
+    def _write(self, data, *, migrating=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
         # The system keyring may already have the new value if the final write
         # fails. Do not serve the old value from memory after a write attempt.
         self._cache = None
         self._redactions.clear()
-        temp.write_text(protect(json.dumps(data, ensure_ascii=False), account=self.account), encoding="utf-8")
+        plain = json.dumps(data, ensure_ascii=False)
+        protected = protect(plain, account=self.account)
+        if migrating and self._file_stamp() != migrating:
+            # An edit made while waiting for the macOS prompt takes precedence.
+            raise OSError("凭据已更新")
+        temp.write_text(protected, encoding="utf-8")
         temp.replace(self.path)
+        self._cache = json.loads(plain)
+        self._stamp = self._file_stamp()
 
     @staticmethod
     def variants(value):
@@ -905,6 +934,15 @@ class ProviderPlugins(QObject):
         except ProviderError:
             return []
 
+    @Slot(str)
+    def loadSavedLogin(self, provider_id):
+        try:
+            self._secrets(provider_id).get("credentials", {})
+        except (OSError, ValueError, RuntimeError):
+            self.c.toast.emit("无法读取已保存的登录信息，请检查系统钥匙串")
+        else:
+            self.accountDetailsChanged.emit(provider_id)
+
     def _account_row(self, record):
         identifier = record["id"]
         row = {"id": identifier, "name": record["name"], "version": record["pluginVersion"], "description": "",
@@ -930,8 +968,13 @@ class ProviderPlugins(QObject):
                 return row
             if client:
                 row["cardStatus"] = self._public_message(identifier, client.card_status())
-            values = self._secrets(identifier).get("credentials", {})
-            for field in manifest.get("auth", {}).get("fields", []):
+            fields = manifest.get("auth", {}).get("fields", [])
+            if not fields:
+                return row
+            vault = self._secrets(identifier)
+            row["loginLocked"] = vault.needs_unlock()
+            values = {} if row["loginLocked"] else vault.get("credentials", {})
+            for field in fields:
                 row["fields"].append({**field, "secret": bool(field.get("secret")),
                     "value": "" if field.get("secret") else values.get(field["key"], ""),
                     "hasValue": bool(values.get(field["key"]))})

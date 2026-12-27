@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { prepareDocumentation } from './umeko-documents.mjs';
+import { ANALYZE_IMAGE } from './auxiliary-vision.mjs';
 import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
 
@@ -308,14 +309,15 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
+export function coordinatorToolGate(event, {petAssistant = false, petVision = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
   nativeTools = [], isExternalIm = () => false, getChannelTurn = () => ''} = {}) {
-  if (isExternalIm() && ([SUPER_AGENT, UMEKO_TOOL, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER].includes(event.toolName) ||
+  if (isExternalIm() && ([SUPER_AGENT, UMEKO_TOOL, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE].includes(event.toolName) ||
       boundWidgetTools.some(tool => tool.name === event.toolName && tool.scope === 'private')))
     return {block: true, reason: 'Desktop tools are unavailable in external IM turns.'};
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
+  if (petAssistant && petVision && event.toolName === ANALYZE_IMAGE) return;
   if (petAssistant && (event.toolName === SEND_TO_USER || (petSoulEnabled && event.toolName === SOUL_NOTE))) return;
   if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;

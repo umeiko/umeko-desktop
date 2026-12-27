@@ -1,0 +1,222 @@
+"""Run the browser action generator in the desktop's actual Qt WebView on a loopback fixture."""
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app.webview import configure, configure_engine
+HTML = """<!doctype html><meta charset="utf-8"><title>浏览器测试</title>
+<style>body {font: 16px sans-serif} input {width:100px}</style>
+<h1>Local fixture</h1>
+<form onsubmit="event.preventDefault();window.sent=true">
+  <label for="q">关键词</label><input id="q" type="search" value="never-return" oninput="window.typed=this.value">
+  <button>提交</button>
+</form>
+<form onsubmit="event.preventDefault();window.hits++">
+  <input placeholder="User">
+  <input type="password" placeholder="password-control" value="private-value">
+  <input type="file" title="file-control">
+  <input autocomplete="one-time-code" placeholder="otp-control">
+  <textarea hidden>hidden-secret</textarea>
+  <input hidden placeholder="hidden-control">
+  <button>Sign in</button>
+</form>
+<div hidden><button>Secret</button></div><div style="opacity:0">Invisible</div>
+<textarea aria-label="Note">secret-notes</textarea>
+<button id="count" onclick="window.hits++">Count</button>
+<button disabled>Disabled</button>
+<button id="update">Rename</button>
+<a href="javascript:void(0)">unsafe</a><a href="/second">Second</a>
+<a href="/other" target="_blank">popup</a><a href="/download" download>download</a>
+<select aria-label="Color"><option value="r">Red</option><option value="b" hidden>Hidden</option><option value="b">Blue</option>
+  <option value="n" disabled>None</option></select>
+<input type="number" aria-label="Qty" value="1">
+<article><aside>周六</aside><div><strong id="book">山茶文具店</strong></div>
+  <button onclick="window.bookChoice=1">加入书单</button></article>
+<article><strong hidden>Hidden title</strong><strong>API key</strong><input type="password" value="private-value">
+  <strong>看不见的城市</strong><button onclick="window.bookChoice=2">加入书单</button></article>
+<div style="height:1100px"></div><button>Bottom</button>
+<script>window.hits = 0</script>"""
+
+
+def wait(done):
+    deadline = monotonic() + 10
+    while not done():
+        if monotonic() > deadline:
+            raise TimeoutError("Browser fixture timed out")
+        QTest.qWait(10)
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/umeko":
+            self.send_error(404)
+            return
+        raw = HTML.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):
+        pass
+
+
+def smoke(url):
+    qml = QQmlEngine()
+    configure_engine(qml)
+    component = QQmlComponent(qml)
+    component.setData(b'''import QtQuick
+import QtWebView
+import "BrowserDom.js" as BrowserDom
+Window {
+    visible: true
+    width: 780; height: 580
+    property alias location: view.url
+    readonly property bool ready: !view.loading && !!view.title
+    property string result: ""
+    function execute(code, action) {
+        result = ""
+        const script = action ? BrowserDom.script(JSON.parse(code)) : code
+        view.runJavaScript(script, data => result = JSON.stringify({data}))
+    }
+    WebView { id: view; anchors.fill: parent; settings.javaScriptEnabled: true }
+}''', QUrl.fromLocalFile(str(ROOT / 'app/qml/BrowserDomTest.qml')))
+    assert component.isReady(), component.errorString()
+    source = component.create()
+    source.setProperty("location", QUrl(url))
+    wait(lambda: source.property("ready"))
+
+    def js(command, action=False):
+        source.execute(command, action)
+        wait(lambda: source.property("result"))
+        return json.loads(source.property("result")).get('data')
+
+    def invoke(action, expected=True, **args):
+        raw = js(json.dumps({"url": url, "action": action, **args}), True)
+        assert isinstance(raw, str) and len(raw.encode('utf-16-le')) <= 100000, raw
+        value = json.loads(raw)
+        assert value["ok"] is expected, value
+        return value
+
+    def locate(action, **args):
+        result = invoke(action, locateOnly=True, **args)
+        assert set(result) == {"ok", "point"}, result
+        point = result["point"]
+        assert 0 <= point["x"] < point["width"] == js("innerWidth")
+        assert 0 <= point["y"] < point["height"] == js("innerHeight")
+        return point
+
+    first = invoke("snapshot")
+    assert first['title'] == "浏览器测试" and "Local fixture" in first["text"], first
+    controls = {row["name"]: row for row in first["elements"]}
+    for label in ["关键词", "提交", "Count", "Color", "Note", "Second", "Rename"]:
+        assert label in controls, first
+    for label in ["password-control", "otp-control", "file-control", "hidden-control", "Secret",
+                  "Disabled", "unsafe", "popup", "download", "Bottom"]:
+        assert label not in controls, first
+    for secret in ["hidden-secret", "private-value", "secret-notes", "never-return", "Invisible"]:
+        assert secret not in json.dumps(first), first
+    books = [row for row in first["elements"] if row["name"] == "加入书单"]
+    assert [row.get("context") for row in books] == ["山茶文具店", "看不见的城市"], books
+    invoke("click", ref=books[1]["ref"])
+    js('document.getElementById("book").textContent = "换了一本书"')
+    invoke("click", False, ref=books[0]["ref"])
+    assert js("window.bookChoice") == 2
+    count = controls["Count"]["ref"]
+    point = locate("click", ref=count)
+    assert js(f'document.elementFromPoint({point["x"]}, {point["y"]}).id') == "count"
+    invoke("click", False, ref=count, expectedPoint={})
+    invoke("click", False, ref=count, expectedPoint={**point, "width": point["width"] + 1})
+    js('document.getElementById("count").style.transform = "translate(3px, 3px)"')
+    invoke("click", False, ref=count, expectedPoint=point)
+    assert js("hits") == 0
+    js('document.getElementById("count").style.transform = "translateX(4px)"')
+    invoke("click", ref=count, expectedPoint=point)
+    assert js("hits") == 1
+    invoke("click", False, ref=count, url=url + "#different")
+    invoke("press", False, ref=count, key="F5")
+    invoke("fill", False, ref=count, text="blocked")
+    invoke("fill", False, ref=controls["关键词"]["ref"], text="A" * 2049)
+    value = '中文");window.hits=90;//\u2028'
+    search = controls["关键词"]["ref"]
+    point = locate("fill", ref=search, text=value)
+    assert js('document.getElementById("q").value') == "never-return"
+    invoke("fill", ref=search, text=value, expectedPoint=point)
+    assert js("typed") == value and js("hits") == 1
+    point = locate("press", ref=search, key="Enter")
+    assert not js('window.sent || document.activeElement.id === "q"')
+    invoke("press", ref=search, key="Enter", expectedPoint=point)
+    assert js("sent") == 1, js('JSON.stringify({sent:window.sent,active:document.activeElement.id})')
+    invoke("press", False, ref=controls["User"]["ref"], key="Enter")
+    invoke("click", False, ref=controls["Sign in"]["ref"])
+    invoke("fill", False, ref=controls["Qty"]["ref"], text="not a number")
+    assert js('document.querySelector("input[type=number]").value') == "1"
+    invoke("select", False, ref=controls["Color"]["ref"], value="n")
+    point = locate("select", ref=controls["Color"]["ref"], value="b")
+    assert js('document.querySelector("select").selectedIndex') == 0
+    invoke("select", ref=controls["Color"]["ref"], value="b", expectedPoint=point)
+    assert js('document.querySelector("select").selectedIndex') == 2
+
+    # Retired, detached, renamed, obscured and newly sensitive controls.
+    js('document.getElementById("count").outerHTML = document.getElementById("count").outerHTML')
+    invoke("click", False, ref=count)
+    js('document.getElementById("update").innerText = "Reused"')
+    invoke("click", False, ref=controls["Rename"]["ref"])
+    js('document.getElementById("q").type = "password"')
+    invoke("fill", False, ref=controls["关键词"]["ref"], text="blocked")
+    js('document.body.insertAdjacentHTML("beforeend", \'<div id="cover" style="position:fixed;inset:0;background:white"></div>\')')
+    invoke("fill", False, ref=controls["Note"]["ref"], text="blocked")
+    js('document.getElementById("cover").remove()')
+    js('document.links[1].target = "_blank"')
+    invoke("click", False, ref=controls["Second"]["ref"])
+    assert js("hits") == 1
+    new = invoke("snapshot")
+    assert any(item["name"] == "Reused" for item in new["elements"])
+    invoke("click", False, ref=controls["提交"]["ref"])
+    point = locate("scroll", direction="bottom")
+    assert point["x"] > point["width"] * 0.8 and point["y"] > point["height"] / 2
+    invoke("scroll", False, direction="bottom", expectedPoint={**point, "height": point["height"] + 1})
+    assert js("scrollY") == 0
+    invoke("scroll", direction="bottom", expectedPoint=point)
+    assert any(item["name"] == "Bottom" for item in invoke("snapshot")["elements"])
+    invoke("scroll", direction="top")
+    assert js("scrollY") == 0
+    invoke("unknown", False)
+    js('document.body.textContent = "x".repeat(11999) + "😄".repeat(1000)')
+    clipped = invoke("snapshot")
+    assert clipped["truncated"] and clipped["text"] == "x" * 11999, clipped
+    js('document.body.innerHTML = "<button>a</button>".repeat(500)')
+    many = invoke("snapshot")
+    assert many["truncated"] and len(many["elements"]) == 100
+    source.close()
+    source.deleteLater()
+    QTest.qWait(50)
+    print("PASS Qt browser DOM actions, cursor preflight, visibility, stale references, bounds and local forms")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="umeko-dom-") as base:
+        os.environ["UMEKO_DATA_DIR"] = base
+        os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(Path(base) / "profile")
+        configure(ROOT)
+        app = QApplication([])
+        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                smoke(f"http://127.0.0.1:{server.server_port}/umeko")
+            finally:
+                server.shutdown()

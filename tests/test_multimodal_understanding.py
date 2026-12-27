@@ -141,7 +141,6 @@ class MultimodalUnderstandingTests(unittest.TestCase):
             'auxiliaryVision': {
                 'providerId': '',
                 'model': '',
-                'videoToolEnabled': True,
                 'videoProviderId': 'gem',
                 'videoModel': 'Gemini 2.5 Flash',
             },
@@ -177,7 +176,7 @@ class MultimodalUnderstandingTests(unittest.TestCase):
         self.assertEqual(parts[0], {'text': 'What happens in the video?'})
         self.assertEqual(parts[1], {'inline_data': {'mime_type': 'video/mp4', 'data': TINY_VIDEO}})
 
-    def test_analyze_video_fallback_to_vision_model(self):
+    def test_analyze_video_requires_its_own_selection(self):
         oai_video = self._openai_provider(models=[
             {'alias': 'qwen-omni', 'upstream': 'qwen2.5-omni-7b', 'video': True},
             {'alias': 'text-only', 'upstream': 'plain-model', 'video': False},
@@ -187,7 +186,6 @@ class MultimodalUnderstandingTests(unittest.TestCase):
             'auxiliaryVision': {
                 'providerId': 'oai',
                 'model': 'qwen-omni',
-                'videoToolEnabled': True,
                 'videoProviderId': '',
                 'videoModel': '',
             },
@@ -195,6 +193,10 @@ class MultimodalUnderstandingTests(unittest.TestCase):
         self.response_body = {
             'choices': [{'message': {'content': 'Scene shows rain on a window.'}}]
         }
+        with self.assertRaisesRegex(ValueError, 'No video understanding model selected'):
+            analyze_video_request(gw, {'filename': 'rain.mov', 'data': TINY_VIDEO})
+        self.assertEqual(len(self.calls), 0)
+        gw.store.data['auxiliaryVision'].update(videoProviderId='oai', videoModel='qwen-omni')
         result = analyze_video_request(gw, {'filename': 'rain.mov', 'data': TINY_VIDEO})
         self.assertEqual(result['text'], 'Scene shows rain on a window.')
         path, headers, body = self.calls[0]
@@ -205,8 +207,7 @@ class MultimodalUnderstandingTests(unittest.TestCase):
             {'type': 'video_url', 'video_url': {'url': f'data:video/quicktime;base64,{TINY_VIDEO}'}},
         )
 
-        # Explicitly non-video vision model must be rejected on fallback
-        gw.store.data['auxiliaryVision']['model'] = 'text-only'
+        gw.store.data['auxiliaryVision']['videoModel'] = 'text-only'
         with self.assertRaises(ValueError):
             analyze_video_request(gw, {'filename': 'rain.mov', 'data': TINY_VIDEO})
 
@@ -214,16 +215,15 @@ class MultimodalUnderstandingTests(unittest.TestCase):
         gw = self._gateway({
             'providers': [self._openai_provider()],
             'auxiliaryVision': {
-                'videoToolEnabled': False,
-                'videoProviderId': 'oai',
-                'videoModel': 'astra',
+                'videoProviderId': '',
+                'videoModel': '',
             },
         })
         with self.assertRaises(ValueError) as ctx:
             analyze_video_request(gw, {'filename': 'a.mp4', 'data': TINY_VIDEO})
-        self.assertIn('Video understanding tool is disabled', str(ctx.exception))
+        self.assertIn('No video understanding model selected', str(ctx.exception))
 
-        gw.store.data['auxiliaryVision']['videoToolEnabled'] = True
+        gw.store.data['auxiliaryVision'].update(videoProviderId='oai', videoModel='astra')
         with self.assertRaises(ValueError):
             analyze_video_request(gw, {'filename': 'a.txt', 'data': TINY_VIDEO})
         with self.assertRaises(ValueError):
@@ -414,7 +414,6 @@ class MultimodalUnderstandingTests(unittest.TestCase):
         self.assertNotIn(self.secret, str(ctx.exception))
 
         gw.store.data['auxiliaryVision'] = {
-            'videoToolEnabled': True,
             'videoProviderId': 'oai',
             'videoModel': 'astra',
         }

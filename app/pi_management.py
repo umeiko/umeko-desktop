@@ -157,7 +157,9 @@ class PiManagement(QObject):
     def _capability_catalog(self, record):
         from .pi_capabilities import catalog
         owner = 'builtin:widget-tools'
-        registered = [tool for tool in catalog(record.resources) if tool['owner'] != owner]
+        registered = [tool for tool in catalog(record.resources) if tool['owner'] != owner
+                      and not (tool['name'] == 'browser_use' and tool['owner'] == 'builtin:umeko-control'
+                               and not self.controller.browserControl.available(record))]
         # Widget declarations remain configurable while Pi excludes the tool.
         widgets = [{"name": tool["name"], "description": tool["description"], "owner": owner,
                     "source": owner, "exposure": "direct"}

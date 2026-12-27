@@ -68,6 +68,87 @@ class UpdateTests(unittest.TestCase):
             self.manager.checkUpdates()
         self.assertTrue(self.manager.updatesChecked, self.manager.error)
 
+    def cua(self):
+        m = self.manager
+        key = 'umeko-cua'
+        pin = dict(PIN, url='https://github.com/umeiko/umeko-cua/releases/download/v0.2.0/'
+                   'umeko-cua-0.2.0-darwin-arm64.tar.gz')
+        bundled = dict(asset(key), capability='computer-use', kind='engines', paths={'entry': 'offline'},
+                       source={'url': 'bundle://local-capabilities/cua.zip', 'bytes': 1000})
+        online = dict(bundled, paths={'entry': 'release'}, version=pin['version'], source=pin)
+        m._rows[key] = bundled
+        m.prepare.return_value = {'assets': [online]}
+
+        def request(root, op, **kw):
+            row = online if key in kw.get('updates', m._pins) else bundled
+            return {
+                'check-cua': {'latest': pin['version'], 'updates': {key: pin}},
+                'check-updates': {'updates': {KEY: PIN}},
+                'verify': row,
+                'list': {'root': str(root), 'platform': 'macos-arm64', 'assets': [row, asset()]}
+            }[op]
+
+        m._request.side_effect = request
+        self.enterContext(patch('app.local_capabilities.system_proxy', return_value=''))
+        return m
+
+    def test_cua_release_is_manual_verified_persistent_and_reversible(self):
+        m = self.cua()
+        m.checkCuaUpdate()
+        self.assertEqual(m.cuaLatest, '0.2.0')
+        self.assertEqual([call.args[1] for call in m._request.call_args_list], ['check-cua'])
+        self.assertIn('computer-use', m.availableUpdates)
+        self.assertEqual(m.paths('umeko-cua')['entry'], 'offline')
+        m.prepare.assert_not_called()
+        self.assertFalse(m.config_file.exists())
+        m.enqueue('update', 'computer-use')
+        self.assertFalse(m.error, m.error)
+        self.assertIn('verify', [call.args[1] for call in m._request.call_args_list])
+        self.assertEqual(m.paths('umeko-cua')['entry'], 'release')
+        self.assertEqual(read_pins(m.config_file)['umeko-cua']['version'], '0.2.0')
+        m.restoreBundledCua()
+        self.assertFalse(m.error, m.error)
+        self.assertEqual(m.prepare.call_args.kwargs['pins'], {})
+        self.assertEqual(read_pins(m.config_file), {})
+        self.assertEqual(m.paths('umeko-cua')['entry'], 'offline')
+        self.assertFalse(m.cuaLatest)
+
+    def test_global_check_includes_cua_and_failed_verification_keeps_previous_version(self):
+        m = self.cua()
+        self.check()
+        self.assertEqual(set(m.availableUpdates), {GROUP, 'computer-use'})
+        self.assertEqual(m.cuaLatest, '0.2.0')
+        m._request.side_effect = ValueError('invalid helper')
+        m.enqueue('update', 'umeko-cua')
+        self.assertIn('invalid helper', m.error)
+        self.assertEqual(m.paths('umeko-cua')['entry'], 'offline')
+        self.assertFalse(m.config_file.exists())
+        m.checkCuaUpdate()
+        self.assertFalse(m.cuaLatest)
+        self.assertEqual(set(m.availableUpdates), {GROUP})
+
+    def test_cua_catalog_outage_and_restore_failure_leave_other_pins_intact(self):
+        m = self.cua()
+        m._pins = {KEY: PIN}
+        request = m._request.side_effect
+
+        def unavailable(root, op, **kw):
+            if op == 'check-updates':
+                raise ValueError('desktop catalog unavailable')
+            return request(root, op, **kw)
+
+        m._request.side_effect = unavailable
+        m.checkUpdates()
+        self.assertIn('computer-use', m.availableUpdates)
+        m.enqueue('update', 'umeko-cua')
+        m.prepare.side_effect = ValueError('bundle unavailable')
+        m.restoreBundledCua()
+        self.assertEqual(m.paths('umeko-cua')['entry'], 'release')
+        self.assertEqual(set(read_pins(m.config_file)), {KEY, 'umeko-cua'})
+        m.prepare.side_effect = None
+        m.restoreBundledCua()
+        self.assertEqual(read_pins(m.config_file), {KEY: PIN})
+
     def memory(self, latest='0.6.6'):
         m = self.manager
         old = dict(asset(SERVICE, '0.6.5'), capability='quotemem', kind='engines', paths={'engine': 'old'})

@@ -9,6 +9,14 @@ FocusScope {
     required property real headerHeight
     required property real leftInset
     signal closeRequested()
+    signal controlOpenRequested()
+    property int nextControlId: 0
+    BrowserControl {
+        id: control
+        host: browser
+        viewport: surface
+        onOpenRequested: browser.controlOpenRequested()
+    }
 
     // A tab owns the native page, not its (virtualized) button. Only pages
     // actually visited create a WebView. Switching never reassigns their URLs.
@@ -60,7 +68,8 @@ FocusScope {
             if (opened) backend.toast(I18n.t("最多打开 16 个标签页，请先关闭一个标签页"))
             return
         }
-        const tab = page.createObject(surface, {location: url, caption: title, origin: origin})
+        const tab = page.createObject(surface, {location: url, caption: title, origin: origin,
+                                                controlId: "t" + (++nextControlId)})
         tabs = tabs.concat([tab])
         select(tab)
     }
@@ -136,11 +145,16 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Tab"; enabled: browser.live && browser.activeFocus; onActivated: browser.step(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: browser.live && browser.activeFocus; onActivated: browser.step(-1) }
 
+    readonly property Item controlTarget: control.target
+    readonly property bool controlActive: control.active
+    function controlled(tab) { return control.controlled(tab) }
+    function stopControl() { control.bridge.stop() }
+
     BrowserTabBar {
         id: strip
         host: browser
         x: browser.leftInset
-        width: Math.max(0, parent.width - x - Theme.control(28) - 18)
+        width: Math.max(0, browser.width - x - Theme.control(28) - 18)
         height: browser.headerHeight
     }
     Row {
@@ -204,12 +218,25 @@ FocusScope {
         width: surface.item ? (parent.width - 1) * surface.item.loadProgress / 100 : 0
         visible: !!surface.item?.loading
     }
+    // On WKWebView and WebView2 the page sits above every QML item.
+    // Paint exclusively in a fixed gutter so switching control never resizes it.
+    Rectangle {
+        id: controlFrame
+        objectName: "browserControlFrame"
+        visible: control.currentControlled && browser.opened && !browser.failed
+        anchors.fill: surface; anchors.margins: -5
+        // Match the native CUA rim, leaving the WebView size unchanged.
+        radius: 13
+        color: "transparent"
+        border.color: Qt.rgba(.24, .51, 1, .84)
+        border.width: 3
+    }
     Item {
         id: surface
         objectName: "webSurfaceLoader"
         readonly property Item item: browser.current?.item ?? null
         anchors.left: parent.left; anchors.leftMargin: 6; anchors.right: parent.right; anchors.rightMargin: 12
-        anchors.top: toolbar.bottom; anchors.topMargin: 1; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
+        anchors.top: toolbar.bottom; anchors.topMargin: 7; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
         visible: browser.live && !browser.failed
     }
     Component {
@@ -217,6 +244,7 @@ FocusScope {
         Loader {
             id: tab
             anchors.fill: parent
+            required property string controlId
             property string location: ""
             property string caption: ""
             property var origin: null

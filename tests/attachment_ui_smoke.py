@@ -63,7 +63,8 @@ try:
         # the resolved long path, so compare the same canonical spelling.
         assert str(file.resolve()) in raw and str(image.resolve()) in raw, raw
     backend.chatChanged.emit(); backend.transcriptChanged.emit(); QTest.qWait(250)
-    assert "未启用视觉，降级为普通文件路径" in notices
+    assert "未启用视觉，降级为普通文件路径" not in notices
+    assert "- image: " in raw
     assert find("userAttachment_0_0").isVisible() and find("userAttachment_0_1").isVisible()
     assert find("userAttachmentName_0_0").property("text") == "Kimi Code.lnk"
     assert backend.displayMessages[0]["text"] == "你给我详细讲解这些附件"
