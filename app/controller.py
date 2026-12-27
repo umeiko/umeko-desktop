@@ -98,6 +98,30 @@ GREETINGS = (
 )
 
 
+def _stable_display_prefix(previous, snapshot):
+    if (previous is not None and snapshot is not None
+            and snapshot.database == previous.database
+            and snapshot.prefix_revision == previous.revision
+            and snapshot.active_compactions == previous.active_compactions):
+        return snapshot.prefix_rows
+    return 0
+
+
+def _can_restore_viewport(record, cached):
+    snapshot = record.transcript
+    if (record.follow_tail or record.scroll_index < 0 or snapshot is None
+            or cached is None or record.projection_dirty_from is not None):
+        return False
+    previous = cached.snapshot
+    if previous is snapshot:
+        return True
+    # Pi warmup can append metadata without changing any displayed row.
+    # A refreshed index only proves stability for indexed rows, not live ones.
+    return (previous is not None and not cached.rows and not record.messages
+            and record.scroll_index < snapshot.count and snapshot.count == previous.count
+            and _stable_display_prefix(previous, snapshot) == snapshot.count)
+
+
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
     availableFontsChanged = Signal()
@@ -1057,12 +1081,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
-        # A saved row is meaningful only in the same paged transcript. Even a
-        # same-row update (a background delta or tool result) needs the new tail.
         cached = self._conversation_views.models.get(record.key)
-        if (record.follow_tail or record.scroll_index < 0 or record.transcript is None
-                or cached is None or cached.snapshot is not record.transcript
-                or record.projection_dirty_from is not None):
+        if not _can_restore_viewport(record, cached):
             record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
         model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
@@ -1171,12 +1191,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._view.transcript and self._view.transcript.active_compactions != active:
             self._view.transcript = replace(self._view.transcript, active_compactions=active)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
-        if not (snapshot is not None and old_snapshot is not None
-                and snapshot.database == old_snapshot.database
-                and snapshot.prefix_revision == old_snapshot.revision
-                and snapshot.active_compactions == old_snapshot.active_compactions
-                and snapshot.prefix_rows
-                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
+        stable = _stable_display_prefix(old_snapshot, snapshot)
+        if not stable or not self._chat_model.reconcile_snapshot(snapshot, stable):
             self._chat_model.set_snapshot(snapshot)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
