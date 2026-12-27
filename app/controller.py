@@ -1162,7 +1162,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 and snapshot.prefix_revision == old_snapshot.revision
                 and snapshot.active_compactions == old_snapshot.active_compactions
                 and snapshot.prefix_rows
-                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
+                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows,
+                                                        consume_live=not self._view.messages)):
             self._chat_model.set_snapshot(snapshot)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:

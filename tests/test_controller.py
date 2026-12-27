@@ -263,6 +263,8 @@ class KernelUpdateTests(unittest.TestCase):
             try:
                 controller.saveProvider("", "Fixture", "openai", "http://127.0.0.1:18181/v1", "fixture", '[{"upstream":"text-only","alias":"fixture"}]')
                 record = controller._view
+                # The plain-file fallback requires image analysis to be unavailable.
+                record.blocked_tools = ["analyze_image"]
                 record.attachments = [{"kind": "image", "path": "fixture.png", "mime": "image/png", "data": "synthetic-pixels"}]
                 record.draft = "Keep this draft"
                 notices = []
