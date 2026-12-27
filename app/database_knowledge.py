@@ -159,18 +159,20 @@ class KnowledgeOperations(QObject):
                 return []
         return value if isinstance(value, list) else []
 
-    def _cold_knowledge(self, scope, key):
+    def _open_knowledge(self):
         db_path = Path(self.daemon.home) / "knowledge.sqlite3"
         if not db_path.is_file():
-            return {"documents": [], "rules": [], "descriptions": []}
+            raise FileNotFoundError(db_path)
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=0.3)
+        db.row_factory = sqlite3.Row
+        # Explicitly release the read handle so Windows can retire the WAL.
+        return closing(db)
+
+    def _cold_knowledge(self, scope, key):
         try:
-            uri = db_path.resolve().as_uri() + "?mode=ro"
-            # ``Connection`` is a transaction context manager, not a close
-            # context manager.  Explicitly close the read handle so a Windows
-            # WAL file can be retired immediately after a cold Settings read.
-            with closing(sqlite3.connect(uri, uri=True, timeout=0.3)) as db:
-                db.row_factory = sqlite3.Row
-                owner = ("session" if scope == "session" else scope, key)
+            with self._open_knowledge() as db:
+                owner = (scope, key)
                 documents = []
                 query = """SELECT d.*, c.owner_kind, c.owner_id, c.revision AS container_revision
                            FROM document_records d JOIN document_containers c ON c.id=d.container_id
@@ -192,17 +194,29 @@ class KnowledgeOperations(QObject):
                     item["enabled"] = bool(item.get("enabled"))
                     item["triggers"] = self._decode_warnings(item.pop("triggers_json", None))
                     rules.append(item)
+                return dict(documents=documents, rules=rules)
+        except (OSError, sqlite3.Error):
+            return {"documents": [], "rules": [], "descriptions": []}
+
+    def _cold_descriptions(self, scope, key, source_id):
+        query = """SELECT * FROM knowledge_items
+                   WHERE kind='description' AND owner_kind=? AND owner_id=?"""
+        params = (scope, key)
+        if source_id:
+            query += " AND logical_source_id=?"
+            params += (source_id,)
+        query += " ORDER BY updated_at DESC,id"
+        try:
+            with self._open_knowledge() as db:
                 descriptions = []
-                for row in db.execute("""SELECT * FROM knowledge_items
-                                        WHERE kind='description' AND owner_kind=? AND owner_id=?
-                                        ORDER BY updated_at DESC,id""", owner):
+                for row in db.execute(query, params):
                     item = dict(row)
                     item["column_name"] = item.get("column_name") or ""
                     item["enabled"] = bool(item.get("enabled", 1))
                     descriptions.append(item)
-                return dict(documents=documents, rules=rules, descriptions=descriptions)
-        except sqlite3.Error:
-            return {"documents": [], "rules": [], "descriptions": []}
+                return descriptions
+        except (OSError, sqlite3.Error):
+            return None
 
     def _refresh_knowledge(self, scope, key):
         if not key:
@@ -210,7 +224,14 @@ class KnowledgeOperations(QObject):
         pair = (scope, key)
         if not getattr(self.daemon, "live", lambda: False)():
             rows = self._cold_knowledge(scope, key)
-            if rows != self._knowledge_rows.get(pair):
+            previous = self._knowledge_rows.get(pair, {})
+            # Refresh the last selection too, even when only its notes changed.
+            if "cold_selection" in previous and "descriptions" not in rows:
+                source_id, _ = previous["cold_selection"]
+                notes = self._cold_descriptions(scope, key, source_id)
+                if notes is not None:
+                    rows["cold_selection"] = (source_id, notes)
+            if rows != previous:
                 self._knowledge_rows[pair] = rows
                 self.knowledgeChanged.emit()
             return
@@ -237,7 +258,8 @@ class KnowledgeOperations(QObject):
                 return
             if rows != self._knowledge_rows.get(pair):
                 previous = self._knowledge_rows.get(pair, {})
-                unmatched = {r.get("id") for r in previous.get("descriptions", []) if r.get("unmatched_column")}
+                _, selected = previous.get("cold_selection", (None, []))
+                unmatched = {r.get("id") for r in previous.get("descriptions", selected) if r.get("unmatched_column")}
                 if any(r.get("unmatched_column") and r.get("id") not in unmatched for r in rows["descriptions"]):
                     self.b.toast.emit("部分字段在当前数据表中未找到，已保留记录但暂不生效。")
                 self._knowledge_rows[pair] = rows
@@ -248,6 +270,9 @@ class KnowledgeOperations(QObject):
 
     def _knowledge_rows_for(self, scope, scope_id):
         key = self._knowledge_key(scope, scope_id)
+        return self._knowledge_rows_for_key(scope, key)
+
+    def _knowledge_rows_for_key(self, scope, key):
         if not key:
             return {"documents": [], "rules": [], "descriptions": []}
         pair = (scope, key)
@@ -269,8 +294,28 @@ class KnowledgeOperations(QObject):
 
     @Slot(str, str, str, result="QVariantList")
     def descriptionsFor(self, scope, scope_id, source_id):
-        rows = self._knowledge_rows_for(scope, scope_id).get("descriptions", [])
-        return [r for r in rows if not source_id or r.get("logical_source_id") == source_id]
+        key = self._knowledge_key(scope, scope_id)
+        rows = self._knowledge_rows_for_key(scope, key)
+        live = "descriptions" not in rows and self.daemon.live()
+        if live:
+            # The daemon may have started since the library was opened.
+            self._refresh_knowledge(scope, key)
+            rows = self._knowledge_rows.get((scope, key), rows)
+        if "descriptions" in rows:
+            return [r for r in rows["descriptions"] if not source_id or r.get("logical_source_id") == source_id]
+
+        # Keep only the last cold selection with its owner. An empty source
+        # requests the complete Widget view, including unbound descriptions.
+        cached_source, notes = rows.get("cold_selection", (None, None))
+        if notes is not None and cached_source == source_id:
+            return list(notes)
+        if live:
+            return []  # Await the pending daemon refresh.
+        notes = self._cold_descriptions(scope, key, source_id)
+        if notes is None:
+            return []
+        rows["cold_selection"] = (source_id, notes)
+        return list(notes)
 
     # ---- synchronous document admin operations ---------------------------
     def _start_admin_async(self, scope, key, method, path, body, timeout=30, headers=None,

@@ -3,11 +3,13 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.database_knowledge import KnowledgeOperations
+from app.database_widget import _library
 from tests import test_database
 from app.database import DatabaseManager
 
@@ -18,9 +20,8 @@ class KnowledgeColdReadTests(unittest.TestCase):
         home = Path(self.temp.name)
         self.obj = KnowledgeOperations()
         self.obj.daemon = NS(home=home, live=Mock(return_value=False))
-        self.obj._knowledge_rows = {}
-        self.obj._knowledge_pending = set()
-        self.obj._scope_key = lambda scope, key: key
+        self.obj._init_knowledge()
+        self.obj._scope_key = lambda scope, key, create=False: key
         self.obj.knowledgeChanged = Mock()
         self.obj.changed = Mock()
         self.home = home
@@ -51,14 +52,154 @@ class KnowledgeColdReadTests(unittest.TestCase):
     def test_read_only_library_filters_state_and_ephemeral(self):
         self._db()
         (self.home / "ephemeral-docs.json").write_text(json.dumps([["global", "d-ready"]]), encoding="utf8")
-        rows = self.obj._cold_knowledge("global", "global")
-        self.assertEqual(rows["documents"], [])
-        self.assertEqual(rows["rules"][0]["content"], "text")
-        self.assertEqual(rows["descriptions"][0]["column_name"], "")
+        self.assertEqual(self.obj.documentsFor("global", "global"), [])
+        self.assertEqual(self.obj.rulesFor("global", "global")[0]["content"], "text")
+        self.assertEqual(self.obj.descriptionsFor("global", "global", "s1")[0]["column_name"], "")
+
+    def test_list_defers_notes_and_caches_only_the_last_source(self):
+        self._db()
+        queries = []
+        connect = sqlite3.connect
+
+        def traced(database, **kwargs):
+            self.assertTrue(database.endswith("?mode=ro"))
+            db = connect(database, **kwargs)
+            db.set_trace_callback(queries.append)
+            return db
+
+        with patch("app.database_knowledge.sqlite3.connect", traced):
+            self.obj.documentsFor("global", "global")
+            self.obj.rulesFor("global", "global")
+            self.assertFalse(any("description" in q for q in queries))
+            self.obj.descriptionsFor("global", "global", "s1").clear()
+            self.assertEqual(self.obj.descriptionsFor("global", "global", "s1")[0]["id"], "d")
+            self.assertEqual(self.obj.descriptionsFor("global", "global", "s2"), [])
+            self.assertEqual(self.obj.descriptionsFor("global", "global", "s2"), [])
+            self.obj.descriptionsFor("global", "global", "s1")
+        reads = [q for q in queries if "description" in q]
+        self.assertEqual(len(reads), 3)
+        for query, source in zip(reads, ("s1", "s2", "s1")):
+            self.assertIn(f"logical_source_id='{source}'", query)
+        self.obj.knowledgeChanged.emit.assert_not_called()
+
+    def test_quoted_names_owner_isolation_and_full_widget_lookup(self):
+        self._db()
+        source = "源' OR 1=1 --"
+        table = """报价."明细" [一] O'Brien %_"""
+        with closing(sqlite3.connect(self.home / "knowledge.sqlite3")) as db:
+            db.executemany("""INSERT INTO knowledge_items VALUES
+                (?,'description',?,?,?,?,?,'标题','含税金额',0,NULL,2)""", [
+                ("b", "global", "global", source, table, "单价[元]"),
+                ("a", "global", "global", source, "select", None),
+                ("c", "global", "global", None, table, "未绑定"),
+                ("other", "project", "global", source, table, "单价[元]"),
+                ("hidden", "project", "elsewhere", source, table, "单价[元]"),
+            ])
+            db.commit()
+        rows = self.obj.descriptionsFor("global", "global", source)
+        self.assertEqual([(r["table_name"], r["column_name"]) for r in rows],
+                         [("select", ""), (table, "单价[元]")])
+        self.assertIs(rows[0]["enabled"], False)
+        project = self.obj.descriptionsFor("project", "global", source)
+        self.assertEqual([r["id"] for r in project], ["other"])
+        self.assertEqual(self.obj.descriptionsFor("session", "", source), [])
+        self.obj.sourcesFor = Mock(return_value=[])
+        self.obj.supportsDocuments = self.obj.supportsKnowledge = True
+        self.obj._pending = set()
+        args = {"kind": "description"}
+        page = _library(self.obj, {"global": "global"}, args)
+        self.assertEqual([r["id"] for r in page["items"]], ["a", "b", "c", "d"])
+        item = _library(self.obj, {"global": "global"}, dict(args, id="b"))["items"][0]
+        self.assertEqual((item["table_name"], item["content"]), (table, "含税金额"))
+        self.assertEqual(self.obj.descriptionsFor("global", "global", source), rows)
+
+    def test_edit_delete_refresh_and_restart_do_not_reuse_stale_notes(self):
+        self._db()
+        pair = ("global", "global")
+        path = self.home / "knowledge.sqlite3"
+        table = "客户'的 \"订单\""
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("""INSERT INTO knowledge_items VALUES
+                ('e','description','global','global','s2',?,'金额','标题','旧值',1,NULL,2)""", (table,))
+            db.commit()
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s2")[0]["content"], "旧值")
+        self.obj._start_end = Mock()
+
+        def write(scope, key, method, route, body, *args, **kwargs):
+            with closing(sqlite3.connect(path)) as db:
+                if method == "PUT":
+                    self.assertEqual(route, "/admin/scopes/global/descriptions")
+                    db.execute("""UPDATE knowledge_items SET content=:content
+                        WHERE logical_source_id=:logical_source_id AND table_name=:table_name
+                        AND column_name=:column_name""", body["items"][0])
+                else:
+                    self.assertEqual((method, route), ("DELETE", "/admin/scopes/global/descriptions/e"))
+                    db.execute("DELETE FROM knowledge_items WHERE id='e'")
+                db.commit()
+            self.obj._knowledge_done(scope, key, {}, None)
+
+        self.obj._start_admin_async = write
+        self.obj.putDescription(*pair, dict(logical_source_id="s2", table_name="main." + table,
+                                            column_name="金额", content="新值"))
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s2")[0]["content"], "新值")
+        self.obj.deleteDescription(*pair, "e")
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s2"), [])
+        self.assertEqual([r["id"] for r in self.obj.descriptionsFor(*pair, "")], ["d"])
+        self.obj.close_previews()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DELETE FROM knowledge_items WHERE id='d'")
+            db.commit()
+        self.assertEqual(self.obj.descriptionsFor(*pair, ""), [])
+
+    def test_failed_late_read_never_returns_partial_results_or_caches_failure(self):
+        self._db()
+        pair = ("global", "global")
+        self.assertEqual(len(self.obj.descriptionsFor(*pair, "s1")), 1)
+        path = self.home / "knowledge.sqlite3"
+        original = path.rename(self.home / "saved.sqlite3")
+        self.assertEqual(self.obj.descriptionsFor(*pair, ""), [])
+        self.assertFalse(path.exists())
+        path.write_bytes(b"invalid database")
+        self.assertEqual(self.obj.descriptionsFor(*pair, ""), [])
+        self.obj.close_previews()
+        self.assertEqual(self.obj.documentsFor(*pair), [])
+        self.assertEqual(self.obj.rulesFor(*pair), [])
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s1"), [])
+        original.replace(path)
+        self.obj._refresh_knowledge(*pair)
+        self.assertEqual(len(self.obj.descriptionsFor(*pair, "")), 1)
+
+    def test_cold_refresh_signals_only_when_selected_notes_change(self):
+        self._db()
+        pair = ("global", "global")
+        self.obj.descriptionsFor(*pair, "s1")
+        self.obj._refresh_knowledge(*pair)
+        self.obj.knowledgeChanged.emit.assert_not_called()
+        with closing(sqlite3.connect(self.home / "knowledge.sqlite3")) as db:
+            db.execute("UPDATE knowledge_items SET content='changed' WHERE id='d'")
+            db.commit()
+        self.obj._refresh_knowledge(*pair)
+        self.obj.knowledgeChanged.emit.assert_called_once_with()
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s1")[0]["content"], "changed")
+
+    def test_live_refresh_replaces_cold_selection_without_sqlite_access(self):
+        self._db()
+        pair = ("global", "global")
+        self.obj.descriptionsFor(*pair, "s1")
+        self.obj.daemon.live.return_value = True
+        notes = [dict(id="new", logical_source_id="s1"), dict(id="second", logical_source_id="s2")]
+        self.obj.daemon.request = Mock(side_effect=[{}, {"descriptions": notes}])
+        self.obj.supportsKnowledge = True
+        self.obj._submit = lambda fetch, done: done(fetch(), None)
+        with patch("app.database_knowledge.sqlite3.connect", side_effect=AssertionError):
+            self.assertEqual(self.obj.descriptionsFor(*pair, "s1"), notes[:1])
+            self.assertEqual(self.obj.descriptionsFor(*pair, ""), notes)
 
     def test_missing_store_is_quiet(self):
         rows = self.obj._cold_knowledge("global", "global")
         self.assertEqual(rows, {"documents": [], "rules": [], "descriptions": []})
+        self.assertEqual(self.obj.descriptionsFor("global", "global", "s1"), [])
+        self.assertFalse((self.home / "knowledge.sqlite3").exists())
 
 
 class KnowledgePayloadTests(unittest.TestCase):
