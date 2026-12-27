@@ -1057,7 +1057,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
-        record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
+        # A saved row is meaningful only in the same paged transcript. Even a
+        # same-row update (a background delta or tool result) needs the new tail.
+        cached = self._conversation_views.models.get(record.key)
+        if (record.follow_tail or record.scroll_index < 0 or record.transcript is None
+                or cached is None or cached.snapshot is not record.transcript
+                or record.projection_dirty_from is not None):
+            record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
         model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
         if model is not self._chat_model:
@@ -1200,8 +1206,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def saveViewport(self, index, position, follow):
         if index < 0:
             return
-        # Only the active view needs this anchor for geometry changes and
-        # access to earlier history. Opening a session always starts at the end.
+        # Keep a row and its offset, since estimated heights can change offscreen.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
 
     @Slot(str, float)

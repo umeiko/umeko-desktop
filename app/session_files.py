@@ -366,7 +366,6 @@ class SessionFiles(QObject):
             }
             for session in sessions:
                 if session.get('file') and not is_history_only(session):
-                    b.transcripts.discard(session['file'])
                     side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
             # Runtime cleanup covers Pi-owned files. Keep the per-session trace
@@ -401,13 +400,17 @@ class SessionFiles(QObject):
     def complete(self, result):
         if not self._job: return
         payload, context = self._job
-        self._job = None
         b = self.b
-        self._busy = False
-        self.pending.clear()
-        self.changed.emit()
         operation = payload['operation']
         finished = context.get('finished')
+        if operation == 'purge-index':
+            value = context['result']
+            if not result['ok']:
+                value['errors'].append({'error': str(result['value'])})
+            self._finish_delete(context, value)
+            return
+        if operation != 'delete' or not result['ok']:
+            self._end_job()
         if not result['ok']:
             title = {'move': '无法移动会话', 'clone': '无法克隆会话', 'move-project': '无法迁移项目会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
@@ -462,7 +465,6 @@ class SessionFiles(QObject):
                 if record.id in ids or not value['errors'] and (not record.id or context['cowork']):
                     b._conversation_views.discard(record.key)
                     b._pool._clear_body(record)
-                    b._conversation_views.discard(record.key)
                     record.messages, record.history, record.tree = [], [], []
                     record.attachments, record.queue, record.subagents = [], [], {}
                     record.draft, record.transcript = '', None
@@ -489,13 +491,40 @@ class SessionFiles(QObject):
             b.store.save()
             b.store.save_sessions(b._sessions)
             b._task_records.changed.emit()
-            if not value['errors']:
-                if context['clear_only']:
-                    b.toast.emit('项目会话已清空')
-                else:
-                    b.toast.emit('Coworker 实例及会话已删除' if cowork else '项目及会话数据已删除' if project_id else '会话及数据已删除')
+            # The navigator and live delegates can still read SQLite until the
+            # old model is detached. Only purge successful deletions, off-thread.
+            files = [s['file'] for s in payload['sessions']
+                     if s['id'] in ids and s.get('file') and not is_history_only(s)]
+            if files:
+                def purge():
+                    for file in files:
+                        b.transcripts.discard(file)
+                self._job = ({'operation': 'purge-index'}, {**context, 'result': value})
+                b._job('session-files', purge)
+            else:
+                self._finish_delete(context, value)
+            return
         if value['errors']:
-            self.fail('无法导入会话' if payload['operation'] == 'import' else '会话未能完全删除', value['errors'])
+            self.fail('无法导入会话', value['errors'])
+        b.changed.emit()
+        b.chatChanged.emit()
+
+    def _end_job(self):
+        self._job = None
+        self._busy = False
+        self.pending.clear()
+        self.changed.emit()
+
+    def _finish_delete(self, context, value):
+        self._end_job()
+        b = self.b
+        finished = context.get('finished')
+        if value['errors']:
+            self.fail('会话未能完全删除', value['errors'])
+        elif context['clear_only']:
+            b.toast.emit('项目会话已清空')
+        else:
+            b.toast.emit('Coworker 实例及会话已删除' if context['cowork'] else '项目及会话数据已删除' if context['project'] else '会话及数据已删除')
         b.changed.emit()
         b.chatChanged.emit()
         if finished is not None:

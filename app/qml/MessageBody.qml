@@ -131,13 +131,19 @@ Column {
                         }
                     }
                     // Selected formulas are drawn again in the selection text colour.
-                    readonly property QtObject formulas: editorHelper("FormulaSelection", {
-                        color: () => proseText.selectedTextColor,
-                        selectionStart: () => proseText.selectionStart,
-                        selectionEnd: () => proseText.selectionEnd
-                    })
+                    // A formula may first appear during streaming. Create the
+                    // document observer at most once, only when it is needed.
+                    property QtObject formulas: null
+                    onHasFormulaChanged: {
+                        if (hasFormula && !formulas)
+                            formulas = editorHelper("FormulaSelection", {
+                                color: () => proseText.selectedTextColor,
+                                selectionStart: () => proseText.selectionStart,
+                                selectionEnd: () => proseText.selectionEnd
+                            })
+                    }
                     Repeater {
-                        model: proseText.formulas.rects
+                        model: proseText.formulas ? proseText.formulas.rects : []
                         Rectangle {
                             required property var modelData
                             x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h
@@ -258,17 +264,22 @@ Column {
                                 wrapMode: codeShell.wrapCode ? TextEdit.WrapAtWordBoundaryOrAnywhere : TextEdit.NoWrap
                                 textFormat: TextEdit.PlainText
                                 font.family: Theme.monoFont; font.pixelSize: Theme.font(12, visible, root.selectionController)
-                                readonly property QtObject diffBackdrop: editorHelper("DiffLineBackdrop", {
-                                    objectName: () => "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index),
-                                    active: () => (part.modelData.language || "").toLowerCase() === "diff",
-                                    dark: () => Theme.dark
-                                })
+                                readonly property bool isDiff: (part.modelData.language || "").toLowerCase() === "diff"
+                                property QtObject diffBackdrop: null
+                                onIsDiffChanged: {
+                                    if (isDiff && !diffBackdrop)
+                                        diffBackdrop = editorHelper("DiffLineBackdrop", {
+                                            objectName: () => "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index),
+                                            active: () => codeText.isDiff,
+                                            dark: () => Theme.dark
+                                        })
+                                }
                                 Item {
                                     z: -1
                                     anchors.fill: parent
-                                    visible: codeText.diffBackdrop.active && codeText.diffBackdrop.hasBands
+                                    visible: codeText.isDiff && !!codeText.diffBackdrop?.hasBands
                                     Repeater {
-                                        model: codeText.diffBackdrop.bands
+                                        model: codeText.diffBackdrop ? codeText.diffBackdrop.bands : []
                                         Rectangle {
                                             required property var modelData
                                             x: 0; y: modelData.y
