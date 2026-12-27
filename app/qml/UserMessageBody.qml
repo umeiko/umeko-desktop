@@ -101,6 +101,10 @@ Item {
                     active: false
                     sourceComponent: MediaContextMenu {
                         parent: attachment
+                        // Cached panes are disabled before they disappear. The popup
+                        // lives in the window overlay and can outlive that switch.
+                        readonly property bool targetActive: attachment.enabled && attachment.visible
+                        onTargetActiveChanged: if (!targetActive) close()
                         item: attachment.modelData
                         itemKey: "user_" + root.messageIndex + "_" + attachment.index
                         chatWindow: root.Window.window

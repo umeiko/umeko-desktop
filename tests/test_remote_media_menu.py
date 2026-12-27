@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
-from PySide6.QtCore import Property, QMetaObject, QObject, QPointF, Qt, QUrl, Slot
+from PySide6.QtCore import Property, QMetaObject, QObject, QPointF, Qt, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow  # noqa: F401  (registers the window wrapper)
 from PySide6.QtTest import QTest
@@ -64,7 +64,8 @@ class FakeBackend(QObject):
 
     language = Property(str, lambda self: self._values['language'], constant=True)
     fontScale = Property(float, lambda self: self._values['fontScale'], constant=True)
-    themeStyle = Property('QVariantMap', lambda self: self._values['themeStyle'], constant=True)
+    themeChanged = Signal()
+    themeStyle = Property('QVariantMap', lambda self: self._values['themeStyle'], notify=themeChanged)
     config = Property('QVariantMap', lambda self: self._values['config'], constant=True)
     item = Property('QVariantMap', lambda self: self._values['item'], constant=True)
     tools = Property('QVariantList', lambda self: self._values['tools'], constant=True)
@@ -196,6 +197,73 @@ ApplicationWindow {
             self.app.processEvents()
             self.assertFalse(menu.property('visible'))
         self.assertEqual(self.files.calls, [('copyPath', REMOTE_ITEM['serverPath'])] * 2)
+        self.assertEqual(self.warnings, [])
+
+    def test_attachment_menu_follows_last_click_and_closes_on_pane_switch(self):
+        first = dict(REMOTE_ITEM, name='a.py', serverPath='/work/a.py')
+        second = dict(REMOTE_ITEM, name='b.py', serverPath='/work/b.py')
+        self.load({}, [first, second], attachments=True)
+        body = self.item('body')
+
+        def open_chip(index):
+            hit = self.item(f'openUserAttachment_3_{index}')
+            QTest.mouseClick(self.window, Qt.RightButton, Qt.NoModifier, hit.mapToScene(QPointF(8, 8)).toPoint())
+            return self.item(f'copyChatbox_user_3_{index}').parent()
+
+        # Start on the right so the first popup leaves the other chip exposed.
+        old = open_chip(1)
+        current = open_chip(0)
+        self.assertFalse(old.property('visible'))
+        self.assertTrue(current.property('opened'))
+        for key in (Qt.Key_Down, Qt.Key_Down, Qt.Key_Down, Qt.Key_Up, Qt.Key_Enter):
+            QTest.keyClick(self.window, key)
+        self.assertEqual(self.files.calls, [('copyPath', first['serverPath'])])
+
+        for prop in ('enabled', 'visible'):
+            menu = open_chip(1)
+            QTest.keyClick(self.window, Qt.Key_Down)
+            self.assertTrue(self.item('attachChatbox_user_3_1').property('highlighted'))
+            body.setProperty(prop, False)
+            self.assertFalse(menu.property('visible'))
+            QTest.keyClick(self.window, Qt.Key_Return)
+            body.setProperty(prop, True)
+
+        open_chip(0)
+        QTest.keyClick(self.window, Qt.Key_Down)
+        body.setProperty('attachments', [second])
+        QTest.keyClick(self.window, Qt.Key_Return)
+        QTest.qWait(20)
+        self.assertIsNone(self.item('attachChatbox_user_3_0'))
+        self.assertEqual(self.files.calls, [('copyPath', first['serverPath'])])
+        self.assertEqual(self.warnings, [])
+
+    def test_attachment_menu_fits_corner_tracks_theme_and_restores_focus(self):
+        self.load({}, [dict(REMOTE_ITEM, name='a.py')], attachments=True)
+        body = self.item('body')
+        body.setX(400)
+        body.setY(255)
+        hit = self.item('openUserAttachment_3_0')
+        hit.forceActiveFocus()
+        self.backend._values['themeStyle'] = {'base': 'dark', 'colors': {}}
+        self.backend.themeChanged.emit()
+        QTest.keyClick(self.window, Qt.Key_Menu)
+        self.app.processEvents()
+        menu = self.item('copyChatbox_user_3_0').parent()
+        label = self.item('copyChatbox_user_3_0Label')
+        dark = label.property('color')
+        self.backend._values['themeStyle'] = {'base': 'light', 'colors': {}}
+        self.backend.themeChanged.emit()
+        self.app.processEvents()
+        self.assertNotEqual(label.property('color'), dark)
+        pos = hit.mapToScene(QPointF(menu.property('x'), menu.property('y')))
+        margin = menu.property('margins')
+        for start, size, limit in ((pos.x(), menu.property('width'), self.window.width()),
+                                   (pos.y(), menu.property('height'), self.window.height())):
+            self.assertGreaterEqual(start, margin - 1)
+            self.assertLessEqual(start + size, limit - margin + 1)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.assertFalse(menu.property('visible'))
+        self.assertTrue(hit.hasActiveFocus())
         self.assertEqual(self.warnings, [])
 
     def test_web_attachment_uses_live_message_key_and_url(self):
