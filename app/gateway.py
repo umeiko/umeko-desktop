@@ -753,7 +753,7 @@ class Gateway:
         else:
             header_timeout = idle_timeout
         connect_timeout = min(DEFAULT_CONNECT_TIMEOUT_SECONDS, header_timeout)
-        request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        request = urllib.request.Request(url, headers=headers, method="POST")
         http_handler = SplitTimeoutHTTPHandler(connect_timeout=connect_timeout)
         https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout)
         if notify:
@@ -766,7 +766,8 @@ class Gateway:
         http_retries = 0 if title or group or probe_override or continuation else provider_request_max_retries(p)
         records = trace.get()
         try:
-            with compatible_open(opener, request, timeout=header_timeout, memory=None if title else self.compatibility,
+            with compatible_open(opener, request, json_body=body, timeout=header_timeout,
+                                 memory=None if title else self.compatibility,
                                  scope=(p['id'], base, model), automatic=() if title else automatic,
                                  records=records, cancelled=cancelled, http_retries=http_retries) as response:
                 check_cancelled(cancelled)

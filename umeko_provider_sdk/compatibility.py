@@ -210,20 +210,52 @@ def retry_delay(headers, attempt):
     return max(0, seconds) if seconds <= 30 else None
 
 
-def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), automatic=(), records=None, cancelled=None, http_retries=2):
+def _structured_payload(body):
+    """Keep plain JSON trees. Fall back to the old normalization for Python-only inputs."""
+    seen = set()
+
+    def plain(value):
+        kind = type(value)
+        if kind is dict or kind is list:
+            # deepcopy preserves aliases, but adapting one JSON path must never
+            # change another path that happens to share the same Python object.
+            if id(value) in seen:
+                return False
+            seen.add(id(value))
+            if kind is dict:
+                return all(type(k) is str and plain(v) for k, v in value.items())
+            return all(plain(item) for item in value)
+        return kind is str or kind is int or kind is float or value is None or kind is bool
+
+    return body if plain(body) else json.loads(json.dumps(body))
+
+
+def compatible_open(opener, request, *, json_body=None, timeout=20, memory=None, scope=(),
+                    automatic=(), records=None, cancelled=None, http_retries=2):
     """Open a model request, recovering one named rejection before streaming.
 
-    Each HTTP attempt has its own diagnostics record. A response already being
-    consumed belongs to the caller and is never replayed by this helper.
+    Pass a structured JSON object separately from the urllib request metadata.
+    Only the final UTF-8 bytes reach the opener. Each HTTP attempt has its own
+    diagnostics record. A response already being consumed belongs to the caller
+    and is never replayed by this helper.
     """
     cancelled = cancelled if cancelled is not None else current_request_cancelled()
-    original = _payload(request.data)
+    original = _structured_payload(json_body) if json_body is not None else _payload(request.data)
     automatic = set(automatic) if isinstance(original, dict) else set()
     body, remembered = memory.apply_with_details(scope, original, automatic) if memory and isinstance(original, dict) else (copy.deepcopy(original), [])
     rejected_once, retries = False, 0
+    data = None if isinstance(body, dict) else request.data
     while True:
         check_cancelled(cancelled)
-        data = json.dumps(body, ensure_ascii=False).encode() if isinstance(body, dict) else request.data
+        if isinstance(body, dict) and data is None:
+            try:
+                data = json.dumps(body, ensure_ascii=False).encode()
+            except UnicodeEncodeError:
+                # The former ASCII round trip combined explicit surrogate pairs.
+                if json_body is None:
+                    raise
+                body = json.loads(json.dumps(body))
+                data = json.dumps(body, ensure_ascii=False).encode()
         outgoing = urllib.request.Request(request.full_url, data=data, headers=dict(request.header_items()), method=request.get_method())
         record = {'request': {'url': request.full_url, 'method': request.get_method(),
                              'headers': dict(request.header_items()), 'body': copy.deepcopy(body) if isinstance(body, dict) else None},
@@ -273,6 +305,7 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
             if names and isinstance(body, dict):
                 changed = {name for name in names if _adapt(body, name)}
                 if changed:
+                    data = None
                     record['parameterRetry'] = sorted(changed)
                     if memory:
                         memory.remember(scope, changed)
