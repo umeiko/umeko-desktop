@@ -27,7 +27,7 @@ def render_cases():
     from PySide6.QtGui import QColor, QGuiApplication, QImage
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickImageProvider, QQuickItem
-    from PySide6.QtTest import QSignalSpy
+    from PySide6.QtTest import QSignalSpy, QTest
     from shiboken6 import delete
 
     from app.desktop_plugins import DesktopPlugins
@@ -104,11 +104,12 @@ def render_cases():
             pack = Path(folder) / 'sprite'
             pack.mkdir()
             meta = dict(format='umeko-pet', version=1, id='sprite', name='Sprite',
-                        states={'idle': 'still.png', 'working': 'move.gif'})
+                        states={'idle': 'still.png', 'working': 'move.gif', 'thinking': 'move.webp'})
             (pack / 'pet.json').write_text(json.dumps(meta), encoding='utf-8')
             red, blue = [Image.new('RGB', (32, 48), c) for c in ('red', 'blue')]
             red.save(pack / 'still.png')
-            red.save(pack / 'move.gif', save_all=True, append_images=[blue], duration=200, loop=0)
+            for filename in ('move.gif', 'move.webp'):
+                red.save(pack / filename, save_all=True, append_images=[blue], duration=300, loop=0, lossless=True)
             import_pack(pack, pet.pack_directory)
             pet.load_packs()
             select('sprite')
@@ -120,17 +121,42 @@ def render_cases():
             select('sprite')
             replaced = pixels(art)
             assert replaced.pixelColor(0, 0) == QColor('blue')
-            pet.motion.state = 'working'
-            pet.changed.emit()
+            for action in ('working', 'thinking'):
+                pet.motion.state = action
+                pet.changed.emit()
+                app.sendPostedEvents(None, QEvent.DeferredDelete)
+                movie = animation()
+                if not movie.property('frameCount'):
+                    assert QSignalSpy(movie.frameCountChanged).wait(3000)
+                assert movie.property('frameCount') == 2
+                assert not movie.property('cache')
+                assert pixels(art) == still
+                movie.setProperty('currentFrame', 1)
+                assert pixels(art) == replaced
+                # Installing an unrelated catalog entry must not rewind playback.
+                current = movie.property('source')
+                pet.load_packs('other')
+                pet.changed.emit()
+                assert movie.property('source') == current
+                assert movie.property('currentFrame') == 1
+                pet.configure({'paused': False}, persist=False)
+                assert QSignalSpy(movie.currentFrameChanged).wait(2000)
+                assert QSignalSpy(movie.currentFrameChanged).wait(2000)
+                blue.save(pack / meta['states'][action], save_all=True, append_images=[red],
+                          duration=300, loop=0, lossless=True)
+                import_pack(pack, pet.pack_directory, overwrite=True)
+                pet.load_packs('sprite')
+                pet.configure({'paused': True}, persist=False)
+                assert pixels(art) == replaced
+                movie.setProperty('currentFrame', 1)
+                assert pixels(art) == still
+
+            pet.configure({'visible': False}, persist=False)
             app.sendPostedEvents(None, QEvent.DeferredDelete)
-            movie = animation()
-            if not movie.property('frameCount'):
-                assert QSignalSpy(movie.frameCountChanged).wait(3000)
-            assert movie.property('frameCount') == 2
-            assert not movie.property('cache')
-            assert pixels(art) == still
-            movie.setProperty('currentFrame', 1)
-            assert pixels(art) == replaced
+            assert not loader.childItems() and not pet._movie_links
+            QTest.qWait(400)
+            assert not list(pet.directory.glob('.movie-*'))
+            pet.configure({'visible': True}, persist=False)
 
             # Reinstall while the same rig is visible, without changing its URL or geometry.
             pet.motion.state = 'idle'
@@ -172,6 +198,12 @@ def render_cases():
             puppet.setProperty('atlasSource', 'image://pet-test/full')
             assert pixels(puppet) == original
             assert provider.requests == ['full', 'blank', 'full'], provider.requests
+            pet.configure({'visible': False}, persist=False)
+            app.sendPostedEvents(None, QEvent.DeferredDelete)
+            assert not loader.childItems() and animation() is None
+            assert second_window.findChild(QQuickItem, 'desktopPetAnimation') is None
+            pet.configure({'visible': True}, persist=False)
+            assert pixels(animation()) == original
         finally:
             manager.close()
             delete(engine)

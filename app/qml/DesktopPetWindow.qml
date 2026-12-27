@@ -41,6 +41,8 @@ Window {
     property bool rigFailed: false
     property string chosenExpression: ""
     readonly property string activeAppearance: state.appearance || ""
+    readonly property string imageRevision: state.imageRevision || ""
+    onImageRevisionChanged: rigFailed = false
     onActiveAppearanceChanged: {
         rigFailed = false
         chosenExpression = ""
@@ -535,6 +537,7 @@ Window {
                 Component {
                     id: puppet
                     YanamiPuppet {
+                        id: livePet
                         skeleton: (root.state.appearance && root.state.spineDirectory) ? root.pet.petSkeleton() : ""
                         directory: root.state.spineDirectory
                         shaderDirectory: root.state.shaderDirectory || ""
@@ -556,7 +559,13 @@ Window {
                         spokenText: root.assistantCaption ? root.revealedCaption : ""
                         hasLiveAudio: root.liveAudioCaption
                         failedReply: root.modelFailureCaption
-                        onFailed: Qt.callLater(() => { root.rigFailed = true })
+                        onFailed: {
+                            const failedAtlas = atlasSource
+                            Qt.callLater(() => {
+                                if (picture.item === livePet && atlasSource === failedAtlas)
+                                    root.rigFailed = true
+                            })
+                        }
                     }
                 }
                 Component {
@@ -571,8 +580,17 @@ Window {
                         }
                         readonly property bool ready:status===Image.Ready
                         // AnimatedImage.cache would retain every frame of a movie.
-                        source: !root.usePuppet && root.state.animated ? PetImages.source(root.state, root.state.source) : ""
-                        Component.onDestruction: { playing = false; source = "" }
+                        readonly property string movieKey: !root.usePuppet && root.state.animated
+                                                           ? PetImages.source(root.state, root.state.source) : ""
+                        property string movieFile: ""
+                        function changeMovie(next) {
+                            const old = movieFile
+                            movieFile = next
+                            source = PetImages.source(root.state, next)
+                            if (old && root.pet) root.pet.releaseMovieSource(old)
+                        }
+                        onMovieKeyChanged: changeMovie(movieKey ? root.pet.acquireMovieSource() : "")
+                        Component.onDestruction: { playing = false; changeMovie("") }
                         fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:!root.usePuppet && root.state.animated && root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
                 Component {
@@ -582,6 +600,7 @@ Window {
                         fillMode: Image.PreserveAspectFit
                         verticalAlignment: Image.AlignBottom
                         asynchronous: true
+                        retainWhileLoading: true
                         mipmap: true
                     }
                 }
