@@ -9,8 +9,11 @@ import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {setImmediate as yieldTurn} from 'node:timers/promises';
 
-const VERSION = 2;
+// Keep the v1 reader's wire format. A missing textIdentity on a legacy
+// projection forces a fresh scan before we reuse any cached text.
+const VERSION = 1;
 const BLOCK_SIZE = 64 * 1024;
+const ATTACHMENT_HEADER = '\n\n附件（用户提供的路径；按需使用原生工具读取）：\n';
 const pending = new Map();
 const sweeps = new Map();
 const memory = new Map();
@@ -28,6 +31,16 @@ const stamp = value => typeof value === 'number' ? value : Date.parse(value) || 
 function bodyOf(message) {
   let text = textOf(message.content);
   if (message.role === 'user') {
+    // Match app/message_attachments.py and the list in auxiliary-vision.mjs.
+    // A quoted header followed by ordinary prose is still searchable.
+    const marker = text.lastIndexOf(ATTACHMENT_HEADER);
+    if (marker >= 0) {
+      const tail = text.slice(marker+ATTACHMENT_HEADER.length).replace(/\r?\n$/,'');
+      if (tail.split(/\r?\n/).every(line=>/^- (file|folder|image|web|terminal): .+$/.test(line))) {
+        text = text.slice(0,marker);
+        if (text==='请查看这些附件。') return '';
+      }
+    }
     // Encoded attachment metadata is not visible chat text. Keep the same body
     // prefix as the desktop renderer, without searching hidden local paths.
     const attachment = text.search(/<!-- umeko-attachments:[A-Za-z0-9+/=]+ -->/);
@@ -123,13 +136,68 @@ export async function projectSession(session, directory, signal) {
   finally { if (pending.get(base)===task) pending.delete(base); }
 }
 
-// The text rename commits the pair. A crash between renames must invalidate
-// even a same-length branch replacement, including in another worker's LRU.
+// A crash between renames must invalidate even a same-length branch
+// replacement, including in another worker's LRU.
 async function matchesText(file,value) {
   try {
     const stat = await fs.stat(file,{bigint:true});
     return String(stat.ino)===value.textIdentity && Number(stat.size)===value.bytes;
   } catch { return false; }
+}
+
+async function restoreName(backup,path) {
+  // Never replace an index another worker has already published.
+  try { await fs.link(backup,path); }
+  catch (error) {
+    if (error.code!=='EEXIST') await fs.rename(backup,path);
+  }
+}
+
+// Legacy readers check size but not file identity. Retire the index first
+// and publish it last, so even a crash leaves them a cold miss. Save the
+// old bytes before committing: rollback must work with a full disk.
+async function publish(file,metadata,temporary,stagedMetadata,signal) {
+  const backup = '.'+process.pid+'.'+randomUUID()+'.tmp';
+  const indexBackup=metadata+backup, textBackup=file+backup;
+  let savedIndex=false, savedText=false, replaced=false, displaced;
+  try {
+    try { await fs.rename(metadata,indexBackup); savedIndex=true; }
+    catch (error) { if (error.code!=='ENOENT') throw error; }
+    if (savedIndex) {
+      try {
+        try { await fs.link(file,textBackup); }
+        catch (error) {
+          if (!['ENOSYS','ENOTSUP','EPERM','EXDEV'].includes(error.code)) throw error;
+          await fs.copyFile(file,textBackup,fs.constants.COPYFILE_EXCL);
+        }
+        savedText=true;
+      } catch (error) { if (error.code!=='ENOENT') throw error; }
+    }
+    check(signal);
+    try { await fs.rename(temporary,file); }
+    catch (error) {
+      // MoveFileEx cannot overwrite an open destination even when the
+      // reader allows FILE_SHARE_DELETE. It can rename that file away.
+      if (process.platform!=='win32' || !savedText || !['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
+      const path=file+'.'+process.pid+'.'+randomUUID()+'.tmp';
+      await fs.rename(file,path);
+      displaced=path;
+      check(signal);
+      await fs.rename(temporary,file);
+    }
+    replaced=true;
+    check(signal);
+    await fs.rename(stagedMetadata,metadata);
+  } catch (error) {
+    if (replaced) {
+      if (savedText) await fs.rename(textBackup,file);
+      else await fs.rm(file,{force:true});
+    } else if (displaced) await restoreName(displaced,file);
+    if (savedIndex) await restoreName(indexBackup,metadata);
+    throw error;
+  } finally {
+    if (savedIndex) await Promise.all([indexBackup,textBackup,displaced].filter(Boolean).map(path=>fs.rm(path,{force:true}).catch(()=>{})));
+  }
 }
 
 async function updateProjection(session,directory,signal,key,file,metadata) {
@@ -234,8 +302,9 @@ async function updateProjection(session,directory,signal,key,file,metadata) {
     for (const item of session.live || []) {
       if (++liveCount%128===0) await yieldTurn();
       check(signal);
-      if (graph.has(item.entryId)) continue;
-      await write({id:item.entryId,role:item.role,timestamp:stamp(item.timestamp),sourceIndex:item.sourceIndex},item.text || '',true);
+      if (graph.has(item.entryId) || !['user','assistant'].includes(item.role)) continue;
+      const text=bodyOf({role:item.role,content:item.text || ''});
+      if (text) await write({id:item.entryId,role:item.role,timestamp:stamp(item.timestamp),sourceIndex:item.sourceIndex},text,true);
     }
     await flush();
     check(signal);
@@ -254,19 +323,8 @@ async function updateProjection(session,directory,signal,key,file,metadata) {
         throw new Error('Conversation changed during search preparation');
     }
     check(signal);
-    await fs.rename(stagedMetadata,metadata);
-    try {
-      check(signal);
-      await fs.rename(temporary,file);
-      committed=true;
-    } catch (error) {
-      // Restore the prior metadata when possible. A failed rollback is a cold miss.
-      if (old) {
-        await fs.writeFile(stagedMetadata,JSON.stringify(old),{mode:0o600,flag:'wx',flush:true});
-        await fs.rename(stagedMetadata,metadata);
-      } else await fs.rm(metadata,{force:true});
-      throw error;
-    }
+    await publish(file,metadata,temporary,stagedMetadata,signal);
+    committed=true;
     remember(metadata,value,encoded.length*3);
     return {...value,file,key,session};
   } finally {

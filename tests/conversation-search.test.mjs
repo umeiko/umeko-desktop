@@ -243,7 +243,7 @@ for (const failure of ['cancel','zero progress','disk full','metadata rename','t
 test('restart after a torn same-size branch swap never trusts unrelated text',async t=>{
   const f=await fixture(t,[message('a',null,'user','left'),message('b',null,'user','next')]);
   await projectSession({...f.session,leaf:'a'},f.cache);
-  // Exit immediately after publishing metadata, bypassing catch and finally.
+  // Exit after replacing the body but before publishing the new index.
   const child=spawnSync(process.execPath,['--input-type=module','-e',`
     import fs from 'node:fs/promises';
     import {syncBuiltinESMExports} from 'node:module';
@@ -251,13 +251,14 @@ test('restart after a torn same-size branch swap never trusts unrelated text',as
     const rename=fs.rename;
     fs.rename=async (from,to)=>{
       await rename(from,to);
-      if (to.endsWith('.json')) process.exit(83);
+      if (to.endsWith('.txt')) process.exit(83);
     };
     syncBuiltinESMExports();
     await projectSession(JSON.parse(process.argv[1]),process.argv[2]);
   `,JSON.stringify(f.session),f.cache],{windowsHide:true,encoding:'utf8'});
   assert.equal(child.status,83,child.stderr);
   assert.ok((await fs.readdir(f.cache)).some(name=>name.endsWith('.tmp')));
+  assert.equal((await fs.readdir(f.cache)).some(name=>name.endsWith('.json')),false);
   const restarted=await import('../runtime/conversation-search.mjs?restart');
   const recovered=await restarted.projectSession(f.session,f.cache);
   assert.equal(recovered.messages[0].entryId,'b');
@@ -303,4 +304,121 @@ test('a block boundary never exposes hidden attachment text, paths or tool resul
   const p=await projectSession(f.session,f.cache);
   assert.equal(await fs.readFile(p.file,'utf8'),visible+'\nvisible\n');
   assert.equal((await run(f,'hidden-fixture')).hits.length,0);
+});
+
+test('desktop attachment lists and live tool output stay out of cache and rg results',async t=>{
+  const header='\n\n附件（用户提供的路径；按需使用原生工具读取）：\n';
+  const list=header+'- file: C:\\private-fixture\\a\n- image: /private-fixture/b\n- folder: /private-fixture/c\n'+
+    '- web: https://private-fixture.example.org\n- terminal: {"widget":"terminal","terminalId":"terminal-ID-123456789abc","name":"private-fixture"}';
+  const prose='explain'+header+'- file: sample\nordinary prose';
+  const f=await fixture(t,[message('a',null,'user','x'.repeat(65535)+list),
+    message('b','a','user','请查看这些附件。'+list),message('c','b','user',prose)]);
+  f.session.live=[{entryId:'d',role:'user',text:'still visible'+list},
+    {entryId:'e',role:'toolResult',text:'private-fixture'}];
+  const result=await run(f,'private-fixture');
+  assert.deepEqual(result.hits.map(h=>h.entryId),[]);
+  assert.equal(result.done.skipped,0);
+  const folder=join(f.cache,(await fs.readdir(f.cache))[0]);
+  const bodies=await Promise.all((await fs.readdir(folder)).filter(n=>n.endsWith('.txt')).map(n=>fs.readFile(join(folder,n),'utf8')));
+  assert.deepEqual(bodies.sort(),['still visible\n','x'.repeat(65535)+'\n'+prose+'\n']);
+});
+
+test('a locked text file can roll back even if there is no space to rewrite metadata',async t=>{
+  const f=await fixture(t,[message('a',null,'user','prefix')]);
+  const first=await projectSession(f.session,f.cache);
+  const meta=join(f.cache,first.key+'.json'), original=await fs.readFile(meta,'utf8');
+  await fs.appendFile(f.file,JSON.stringify(message('b','a','user','suffix'))+'\n');
+  const rename=fs.rename, writeFile=fs.writeFile;
+  let locked=false;
+  const lock=t.mock.method(fs,'rename',async (from,to)=>{
+    if (to===first.file) { locked=true;throw Object.assign(new Error('locked'),{code:'EPERM'}); }
+    return rename(from,to);
+  });
+  const full=t.mock.method(fs,'writeFile',async (...args)=>{
+    if (locked) throw Object.assign(new Error('disk full'),{code:'ENOSPC'});
+    return writeFile(...args);
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(projectSession(f.session,f.cache),{code:'EPERM'}); }
+  finally { lock.mock.restore();full.mock.restore();syncBuiltinESMExports(); }
+  assert.equal(await fs.readFile(meta,'utf8'),original);
+  assert.equal(await fs.readFile(first.file,'utf8'),'prefix\n');
+  assert.equal((await fs.readdir(f.cache)).length,2);
+});
+
+test('reload appends across exact and oversized blocks and removes an omitted prefix',async t=>{
+  const prefix='前💠', exact='中'.repeat(21845), large='💠'.repeat(16384), last='末尾';
+  const f=await fixture(t,[message('a',null,'user',prefix)]);
+  const first=await projectSession(f.session,f.cache);
+  await fs.appendFile(f.file,[message('b','a','assistant',exact),message('c','b','user',large),
+    message('d','c','assistant',last)].map(row=>JSON.stringify(row)+'\n').join(''));
+  const positions=[];
+  const hook=await interceptWrites(t,f,(write,data,at,length,position)=>{
+    positions.push(position);
+    return write(data,at,Math.min(length,8191),position);
+  });
+  const {projectSession:reload}=await import('../runtime/conversation-search.mjs?append');
+  const next=await reload(f.session,f.cache);
+  hook.mock.restore();
+  assert.equal(positions[0],first.bytes);
+  assert.equal(positions[1],first.bytes+8191);
+  assert.deepEqual(next.messages.map(row=>[row.start,row.length]),[[0,8],[8,65536],[65544,65537],[131081,7]]);
+  assert.equal(await fs.readFile(next.file,'utf8'),[prefix,exact,large,last,''].join('\n'));
+  await fs.appendFile(f.file,JSON.stringify({type:'context_edit',id:'edit',parentId:'d',targetId:'b',replacement:null})+'\n');
+  const {projectSession:reopen}=await import('../runtime/conversation-search.mjs?omit');
+  const edited=await reopen(f.session,f.cache);
+  assert.deepEqual(edited.messages.map(row=>[row.entryId,row.start]),[['a',0],['c',8],['d',65545]]);
+  assert.equal(await fs.readFile(edited.file,'utf8'),[prefix,large,last,''].join('\n'));
+});
+
+test('metadata ENOSPC after a partial write leaves no staging files or open body handles',async t=>{
+  const f=await fixture(t,[message('a',null,'user','before')]);
+  const first=await projectSession(f.session,f.cache);
+  await fs.appendFile(f.file,JSON.stringify(message('b','a','assistant','after'))+'\n');
+  const open=fs.open, writeFile=fs.writeFile, handles=[];
+  const tracking=t.mock.method(fs,'open',async (...args)=>{
+    const handle=await open(...args);
+    handles.push(handle);
+    return handle;
+  });
+  const full=t.mock.method(fs,'writeFile',async (path,data,options)=>{
+    await writeFile(path,data.slice(0,20),options);
+    throw Object.assign(new Error('no space'),{code:'ENOSPC'});
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(projectSession(f.session,f.cache),{code:'ENOSPC'}); }
+  finally { tracking.mock.restore();full.mock.restore();syncBuiltinESMExports(); }
+  assert.ok(handles.length && handles.every(handle=>handle.fd===-1));
+  assert.deepEqual((await fs.readdir(f.cache)).sort(),[first.key+'.json',first.key+'.txt']);
+  assert.equal(await fs.readFile(first.file,'utf8'),'before\n');
+  assert.equal(JSON.parse(await fs.readFile(join(f.cache,first.key+'.json'),'utf8')).leaf,'a');
+});
+
+test('open readers retain their original bytes while a new reader sees the append',async t=>{
+  const f=await fixture(t,[message('a',null,'user','before')]);
+  const first=await projectSession(f.session,f.cache);
+  const reader=await fs.open(first.file,'r');
+  try {
+    await fs.appendFile(f.file,JSON.stringify(message('b','a','assistant','after'))+'\n');
+    const next=await projectSession(f.session,f.cache);
+    assert.equal(await reader.readFile('utf8'),'before\n');
+    assert.equal(await fs.readFile(next.file,'utf8'),'before\nafter\n');
+  } finally { await reader.close(); }
+  assert.equal((await fs.readdir(f.cache)).length,2);
+});
+
+test('v1 indexes without a body identity are rebuilt before reuse',async t=>{
+  const f=await fixture(t,[message('a',null,'user','public')]);
+  const first=await projectSession(f.session,f.cache);
+  const meta=join(f.cache,first.key+'.json');
+  const legacy=JSON.parse(await fs.readFile(meta,'utf8'));
+  assert.equal(legacy.version,1);
+  delete legacy.textIdentity;
+  delete legacy.latest;
+  await fs.writeFile(meta,JSON.stringify(legacy));
+  await fs.writeFile(first.file,'hidden\n');
+  const {projectSession:reload}=await import('../runtime/conversation-search.mjs?legacy');
+  const fresh=await reload(f.session,f.cache);
+  assert.equal(await fs.readFile(fresh.file,'utf8'),'public\n');
+  assert.equal(fresh.version,1);
 });
