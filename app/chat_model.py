@@ -724,11 +724,13 @@ class ChatModel(QAbstractListModel):
         visible_source = source[start:]
         # A dirty tail can start in the middle of a bounded assistant chain.
         # Keep the join to the untouched prefix without re-projecting it.
-        if (first and visible_source and self.rows[first].get('continuation')
-                and (visible_source[0].get('role') == 'assistant'
-                     or visible_source[0].get('customType') == BACKGROUND_RESULT)):
-            visible_source[0] = {**visible_source[0], 'continuation': True,
-                                 '_chain_tools': self.rows[first].get('_chain_tools', False)}
+        joins_snapshot = first == 0 and self.snapshot is not None and self.snapshot.open_tool_chain
+        if visible_source and (joins_snapshot or (first and self.rows[first].get('continuation'))):
+            head = visible_source[0]
+            if ((head.get('role') == 'assistant' and not head.get('customType'))
+                    or head.get('customType') == BACKGROUND_RESULT):
+                visible_source[0] = {**head, 'continuation': True,
+                                     '_chain_tools': joins_snapshot or self.rows[first].get('_chain_tools', False)}
         if preparing_index is not None:
             relative = preparing_index - start
             row = visible_source[relative]

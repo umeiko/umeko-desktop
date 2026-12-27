@@ -449,6 +449,7 @@ class Snapshot:
     extends: object = None
     prefix_revision: int = -1
     prefix_rows: int = 0
+    open_tool_chain: bool = False
 
     def __post_init__(self):
         repo = self.repository
@@ -1413,9 +1414,27 @@ class TranscriptRepository:
         finally:
             db.close()
 
+    @staticmethod
+    def _has_tools(db, logical, end):
+        # A bounded group may end with just prose or thinking. Look back only
+        # within this logical reply and stop at the first tool.
+        return db.execute('''SELECT 1 FROM native n JOIN entries e ON n.id=e.id
+            WHERE n.pos>=(SELECT MIN(first_native) FROM display WHERE logical=?)
+            AND n.pos<? AND e.tools LIMIT 1''', (logical, end)).fetchone() is not None
+
     def _snapshot_from_db(self, file, database, meta, parsed, db):
         metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
+        # A checkpoint can end between tool calls. Carry the join across paging
+        # without depending on whether the last display row is resident.
+        tail = db.execute('''SELECT d.logical,d.last_native,e.stop FROM display d
+            JOIN native n ON n.pos=d.last_native JOIN entries e ON e.id=n.id
+            WHERE d.seq=? AND (d.role='assistant' OR (d.role='notice' AND d.continuation))
+            AND e.kind!='custom' AND NOT e.error AND e.stop NOT IN ('stop','aborted','error')''',
+            (len(metadata) - 1,)).fetchone()
+        open_tool_chain = bool(tail and (tail['stop'] == 'toolUse'
+                               or self._has_tools(db, tail['logical'], tail['last_native'] + 1)))
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
+                        open_tool_chain=open_tool_chain,
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
     def _snapshot(self, file, database, meta, parsed):
@@ -1437,8 +1456,7 @@ class TranscriptRepository:
         previous_notice = bool(prior and prior['kind'] == 'custom')
         has_tools = bool(prior and prior['tools'])
         if prior and previous_role == 'assistant':
-            has_tools = bool(db.execute('''SELECT MAX(e.tools) FROM native n JOIN entries e ON n.id=e.id
-                WHERE n.pos>=(SELECT MIN(first_native) FROM display WHERE logical=?) AND n.pos<?''', (logical, start)).fetchone()[0])
+            has_tools = self._has_tools(db, logical, start)
         group, weight, first, last, stop = [], 0, start, start, prior['stop'] if prior else ''
         group_continuation = False
         rows = db.execute('SELECT n.pos,e.* FROM native n JOIN entries e ON n.id=e.id WHERE n.pos>=? ORDER BY n.pos', (start,)).fetchall()

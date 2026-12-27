@@ -1,11 +1,60 @@
 import copy
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.chat_model import ChatModel
-from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, estimated_height
+from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, TranscriptRepository, estimated_height
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_streaming_across_checkpoint_and_bounded_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'chat.jsonl'
+            entries = [{'type': 'message', 'id': str(i), 'parentId': str(i-1) if i else None,
+                        'message': {'role': 'assistant', 'stopReason': 'toolUse', 'content': [
+                            {'type': 'toolCall', 'name': 'read', 'id': f't{i}', 'arguments': {}}]}}
+                       for i in range(16)]
+            path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries), encoding='utf-8')
+            snapshot = TranscriptRepository(Path(directory) / 'cache').open(path)
+            model = ChatModel()
+            model.suspend(True)
+            self.addCleanup(model.close)
+            model.set_snapshot(snapshot)
+            self.assertEqual(snapshot.count, 1)
+            self.assertFalse(snapshot.row(0)['continuation'])
+            messages = []
+            with patch('app.transcript_index.GROUP_MESSAGES', 16):
+                for i in range(16, 66):
+                    messages.append({'role': 'assistant', 'thinking': 'checking', 'text': 'step'})
+                    for streaming in (True, False):
+                        if not streaming:
+                            messages[-1].update(tools=[{'name': 'read', 'id': f't{i}'}], stopReason='toolUse')
+                        model.update(messages, dirty_from=len(messages)-1)
+                        headers = sum(not model.message(row, synchronous=True).get('continuation')
+                                      for row in range(model.rowCount()))
+                        self.assertEqual(headers, 1, (i + 1, streaming))
+                        self.assertEqual(sum(row.get('segmentLast', True) for row in model.rows), 1)
+            self.assertNotIn('continuation', messages[0])
+            for boundary in ({'role': 'user', 'text': 'next'},
+                             {'role': 'user', 'origin': {'kind': 'group', 'id': 'other'}, 'text': 'next'},
+                             {'role': 'assistant', 'customType': 'umeko-compaction', 'text': ''}):
+                model.update([boundary, {'role': 'assistant', 'text': 'new answer'}])
+                self.assertFalse(model.rows[-1].get('continuation'))
+            # The checkpoint may advance to a tool-free step in the same reply.
+            for content, stop, continues in (([{'type': 'thinking', 'thinking': 'checking'}], '', True),
+                                             ('progress', '', True), ('done', 'stop', False)):
+                entry = {'type': 'message', 'id': str(len(entries)), 'parentId': entries[-1]['id'],
+                         'message': {'role': 'assistant', 'content': content, 'stopReason': stop}}
+                entries.append(entry)
+                with path.open('a', encoding='utf-8') as stream:
+                    stream.write(json.dumps(entry) + '\n')
+                model.set_snapshot(snapshot.repository.open(path))
+                model.update([{'role': 'assistant', 'text': 'next step'}])
+                self.assertEqual(bool(model.rows[0].get('continuation')), continues, content)
+
     def test_continuous_work_uses_one_header_despite_hidden_text_or_step_count(self):
         for name, count, reasoning, result in (
                 ('bash', 10, 800, 3000), ('analyze_image', 13, 1350, 4700),

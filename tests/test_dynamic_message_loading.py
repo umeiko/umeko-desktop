@@ -16,8 +16,14 @@ sys.path.insert(0, str(ROOT))
 
 class DynamicMessageLoadingTests(unittest.TestCase):
     def test_mixed_history_fast_scroll_and_retained_controls(self):
+        self.run_child('history')
+
+    def test_long_turn_headers_across_checkpoints(self):
+        self.run_child('headers')
+
+    def run_child(self, scenario):
         with tempfile.TemporaryDirectory(prefix='umeko-dynamic-loading-') as directory:
-            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--child', directory],
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--child', scenario, directory],
                 cwd=ROOT, env=dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software',
                                    QT_QUICK_CONTROLS_STYLE='Basic', UMEKO_DATA_DIR=str(Path(directory) / 'profile')),
                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120,
@@ -26,7 +32,7 @@ class DynamicMessageLoadingTests(unittest.TestCase):
             print(result.stdout.strip())
 
 
-def run_history(base):
+def run_history(base, scenario):
     from PySide6.QtCore import QObject, Signal, QMetaObject, Q_ARG, Qt
     from PySide6.QtTest import QTest
     import shiboken6
@@ -176,8 +182,67 @@ def run_history(base):
         source.write_text('\n'.join(json.dumps(entry) for entry in entries) + '\n', encoding='utf-8')
         backend._sessions.append({'id': name, 'file': str(source), 'title': name, 'workspace': str(base)})
 
+    def check_headers():
+        from app.transcripts import preview
+
+        def avatars():
+            view = find('conversation')
+            count = backend.messageModel.rowCount()
+            def ready():
+                rows = visible(view)
+                return len(rows) == count and all(row[1] for row in rows)
+            assert wait(ready), visible(view)
+            headers = [item for item in items(view) if item.objectName().startswith('assistantAvatar_')]
+            assert len(headers) == count, (len(headers), count)
+            return [item.objectName() for item in headers if item.isVisible()]
+
+        results = {}
+        for calls in (17, 33, 65, 257):
+            backend.newSession()
+            record = backend._view
+            source = base / f'turn-{calls}.jsonl'
+            entries = [{'type': 'message', 'id': 'q', 'message': {'role': 'user', 'content': 'inspect'}}]
+            for i in range(calls - 1):
+                entries.append({'type': 'message', 'id': f'a{i}', 'parentId': entries[-1]['id'],
+                    'message': {'role': 'assistant', 'stopReason': 'toolUse', 'content': [
+                        {'type': 'thinking', 'thinking': 'checking'},
+                        {'type': 'toolCall', 'id': f't{i}', 'name': 'read', 'arguments': {}}]}})
+            source.write_text(''.join(json.dumps(entry) + '\n' for entry in entries), encoding='utf-8')
+            record.file, record.phase = str(source), 'running'
+            prefix = preview(source)[0]
+            record.messages = prefix
+            backend.chatChanged.emit()
+            # Smaller fixtures exercise the same index handoff directly.
+            if len(record.messages) > 256:
+                backend._handle_pi_event(record, {'type': 'history_checkpoint', 'leafId': entries[-1]['id']})
+            else:
+                backend._queue_transcript_index(record, entries[-1]['id'])
+            assert wait(lambda: record.transcript is not None and not record.messages)
+            for event in ({'type': 'assistant_start'}, {'type': 'thinking_delta', 'text': 'last check'},
+                          {'type': 'delta', 'text': 'reading'}):
+                backend._handle_pi_event(record, event)
+            assert wait(lambda: backend.messageModel.rows and backend.messageModel.rows[-1]['text'] == 'reading')
+            streaming = avatars()
+            backend._handle_pi_event(record, {'type': 'tool', 'id': 'last', 'name': 'read', 'state': 'running'})
+            live = avatars()
+            for event in ({'type': 'tool', 'id': 'last', 'name': 'read', 'state': 'done'},
+                          {'type': 'assistant_start'}, {'type': 'delta', 'text': 'finished'},
+                          {'type': 'message', 'role': 'assistant', 'text': 'finished', 'stopReason': 'stop'}):
+                backend._handle_pi_event(record, event)
+            backend._handle_pi_event(record, {'type': 'done'})
+            settled = avatars()
+            backend._handle_pi_event(record, {'type': 'state', 'session': {'id': source.stem},
+                'messages': prefix + record.messages, 'tree': [], 'resources': {}, 'sessions': []})
+            results[calls] = (streaming, live, settled, avatars())
+        print('Visible avatars (streaming, tool, settled, rebuilt):', results, flush=True)
+        assert all(names == ['assistantAvatar_1'] for stages in results.values() for names in stages)
+
     try:
         backend._sessions = []
+        if scenario == 'headers':
+            check_headers()
+            assert not warnings, warnings[:10]
+            return
         make_history('normal', False)
         make_history('mixed', True)
         backend.chatChanged.emit()
@@ -237,6 +302,6 @@ def run_history(base):
 
 if __name__ == '__main__':
     if '--child' in sys.argv:
-        run_history(Path(sys.argv[-1]))
+        run_history(Path(sys.argv[-1]), sys.argv[-2])
     else:
         unittest.main()
