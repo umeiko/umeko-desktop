@@ -539,7 +539,8 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if hook in text and 'readTextRange' in text:
+    streaming = hook in text and 'readTextRange' in text
+    if streaming and 'Zero-based Unicode code point offset' in text:
         return
     replacements = {} if hook in text else {
         'const readSchema = Type.Object({':
@@ -591,7 +592,30 @@ def patch_read_tool(release: Path, bridge_source: Path):
     }
     # Upgrade already prepared kernels too. Pi has the first line buffered
     # through the chunk crossing the cap, so reuse it and close the stream.
+    if not streaming:
+        replacements.update(_streaming_read_replacements())
     replacements.update({
+        'Zero-based Unicode character offset within the line selected by offset; reads only that line':
+            'Zero-based Unicode code point offset within one line (offset defaults to 1). '
+            'Either character parameter selects only that line and ignores limit.',
+        'Maximum characters to return from one line, also bounded by the byte cap':
+            'Maximum Unicode code points from that line (charOffset defaults to 0), capped at 50 KiB of UTF-8.',
+    })
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
+        text = text.replace(original, replacement, 1)
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as output:
+            output.write(text)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _streaming_read_replacements():
+    return {
         'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
         'import { readDecodedText, readLineSlice, withEncodingNote }':
             'import { readTextRange, readLineSlice, firstLinePage, withEncodingNote }',
@@ -617,18 +641,7 @@ def patch_read_tool(release: Path, bridge_source: Path):
                                 return;
                             }
                             const { totalFileLines, truncation } = value;''',
-    })
-    for original, replacement in replacements.items():
-        if text.count(original) != 1:
-            raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
-        text = text.replace(original, replacement, 1)
-    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as output:
-            output.write(text)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    }
 
 
 def _stat_signature(path: Path):

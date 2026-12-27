@@ -13,20 +13,31 @@ function tryDecode(bytes, encoding, stream) {
 
 // Without a BOM, prefer valid UTF-8. Look for consistent ASCII zero padding
 // or a CJK run that makes sense in only one byte order, not just any NUL.
-function inferUtf16(bytes, stream) {
+function inferUtf16(bytes, stream, utf8) {
   if (bytes.length < 4 || (!stream && bytes.length % 2)) return;
+  // ASCII pairs can look like Han in either byte order. A long printable
+  // prefix followed by legacy text is not evidence of wide characters.
+  if (/^[\t\r\n -~]{16}/.test(bytes.subarray(0, 16).toString("latin1"))) return;
   const matches = [];
   for (const encoding of ["utf-16le", "utf-16be"]) {
     const text = tryDecode(bytes, encoding, stream);
     if (!text || binaryControls.test(text)) continue;
     const padded = text.match(/[\t\r\n -~]/g)?.length ?? 0;
+    const supplementary = /[\u{10000}-\u{10ffff}]/u.test(text);
+    // A stray NUL in otherwise valid UTF-8 must not turn binary into CJK.
+    if (utf8?.includes("\0") && padded < 2 && !supplementary) continue;
     // A string of legacy lead bytes (0x81..0x9f) in the high lane
     // also looks like Han. Require evidence outside that range.
-    if (!padded && !/[\u3000-\u30ff\u4e00-\u7fff]/.test(text)) continue;
+    if (!padded && !supplementary && !/[\u3000-\u30ff\u4e00-\u7fff]/.test(text)) continue;
     const other = text.replace(/[\t\r\n -~\u3000-\u30ff\u4e00-\u9fff\uff01-\uff60]|\p{Extended_Pictographic}/gu, "");
-    if (other.length <= text.length / 5) matches.push(encoding);
+    if (other.length <= text.length / 5) matches.push({ encoding, padded, supplementary });
   }
-  if (matches.length === 1) return matches[0];
+  if (matches.length === 1) return matches[0].encoding;
+  if (matches.length === 2) {
+    const [le, be] = matches;
+    if (le.padded !== be.padded) return le.padded > be.padded ? le.encoding : be.encoding;
+    if (le.supplementary !== be.supplementary) return le.supplementary ? le.encoding : be.encoding;
+  }
 }
 
 function legacyEncoding(bytes, stream) {
@@ -39,8 +50,16 @@ function legacyEncoding(bytes, stream) {
   return "gb18030";
 }
 
-function detectEncoding(bytes, stream) {
+function detectEncoding(bytes, stream, atStart) {
   const [a, b, c, d] = bytes;
+  if (!atStart) {
+    // Only ASCII has been emitted. BOMs and UTF-16 are meaningful at byte zero.
+    return { encoding: tryDecode(bytes, "utf-8", stream) === undefined ? legacyEncoding(bytes, stream) : "utf-8" };
+  }
+  if ((a === 0x50 && b === 0x4b && ((c === 3 && d === 4) || (c === 5 && d === 6) || (c === 7 && d === 8))) ||
+      (a === 0x89 && b === 0x50 && c === 0x4e && d === 0x47)) {
+    throw new Error("Cannot read binary data as text.");
+  }
   if ((a === 0xff && b === 0xfe && c === 0 && d === 0) ||
       (a === 0 && b === 0 && c === 0xfe && d === 0xff)) {
     throw new Error("UTF-32 text is not supported by read.");
@@ -50,7 +69,7 @@ function detectEncoding(bytes, stream) {
   if (a === 0xef && b === 0xbb && c === 0xbf) return { encoding: "utf-8", bom: true };
   const utf8 = tryDecode(bytes, "utf-8", stream);
   if (utf8 !== undefined && !binaryControls.test(utf8)) return { encoding: "utf-8" };
-  const wide = inferUtf16(bytes, stream);
+  const wide = inferUtf16(bytes, stream, utf8);
   if (wide) return { encoding: wide };
   if (utf8 !== undefined) throw new Error("File contains binary control characters. Cannot read it as text.");
   return { encoding: legacyEncoding(bytes, stream) };
@@ -67,15 +86,16 @@ async function* decodedChunks(source, state, fallback) {
   let decoder;
   let encoding;
   let bom;
+  let atStart = true;
 
-  function start(bytes, stream) {
-    ({ encoding, bom } = fallback ?? detectEncoding(bytes, stream));
+  function start(detected) {
+    ({ encoding, bom } = detected);
     decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: encoding === "utf-8" });
     if (encoding !== "utf-8") state.encoding = encoding;
     state.bom = bom;
   }
 
-  function decode(bytes, stream) {
+  function decode(bytes, stream, first = false) {
     let text;
     try {
       text = decoder.decode(bytes, { stream });
@@ -90,7 +110,10 @@ async function* decodedChunks(source, state, fallback) {
     if (binaryControls.test(text)) {
       throw new Error("File contains binary control characters. Cannot read it as text.");
     }
-    return encoding === "utf-8" ? bytes : Buffer.from(text);
+    if (encoding !== "utf-8") return Buffer.from(text);
+    // Pi edit matches against text without the leading BOM. Ignore only
+    // that signature, before measuring the first line or counting offsets.
+    return first && bom ? bytes.subarray(3) : bytes;
   }
 
   // Coalesce even byte-at-a-time input without retaining a list of chunks.
@@ -98,13 +121,29 @@ async function* decodedChunks(source, state, fallback) {
   let used = 0;
   for await (const bytes of source()) {
     let offset = 0;
-    if (!decoder) {
-      offset = Math.min(bytes.length, probe.length - used);
-      probe.set(bytes.subarray(0, offset), used);
-      used += offset;
+    while (!decoder && offset < bytes.length) {
+      const take = Math.min(bytes.length - offset, probe.length - used);
+      probe.set(bytes.subarray(offset, offset + take), used);
+      offset += take;
+      used += take;
       if (used < probe.length) continue;
-      start(probe, true);
-      yield decode(probe, true);
+      const detected = fallback ?? detectEncoding(probe, true, atStart);
+      // Keep a split legacy lead byte with its successors. Pure ASCII is
+      // common to all three narrow encodings and can be paged immediately.
+      if (!fallback && !detected.bom && !detected.encoding.startsWith("utf-16")) {
+        const first = probe.toString("latin1").search(/[^\t\n\v\f\r -~]/);
+        const ascii = first < 0 ? used : first;
+        if (ascii >= PROBE_BYTES / 2) {
+          if (detected.encoding !== "utf-8") state.encoding = detected.encoding;
+          yield Buffer.from(probe.subarray(0, ascii));
+          used -= ascii;
+          probe.copyWithin(0, ascii);
+          atStart = false;
+          continue;
+        }
+      }
+      start(detected);
+      yield decode(probe, true, true);
     }
     for (; offset < bytes.length; offset += PROBE_BYTES) {
       yield decode(bytes.subarray(offset, offset + PROBE_BYTES), true);
@@ -112,8 +151,8 @@ async function* decodedChunks(source, state, fallback) {
   }
   if (!decoder) {
     const prefix = probe.subarray(0, used);
-    start(prefix, false);
-    yield decode(prefix, false);
+    start(fallback ?? detectEncoding(prefix, false, atStart));
+    yield decode(prefix, false, true);
   } else {
     const tail = decode(undefined, false);
     if (tail?.length) yield tail;
