@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.chat_model import ChatModel, fork_entry_id
@@ -28,6 +29,58 @@ class TranscriptIndexTests(unittest.TestCase):
 
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
+
+    def append_metadata(self, snapshot):
+        entry = dict(type='thinking_level_change', id=f'meta{snapshot.revision}',
+                     parentId=snapshot.leaf, thinkingLevel='off')
+        with self.file.open('a', encoding='utf-8') as out:
+            print(json.dumps(entry), file=out)
+        return self.repo.open(self.file)
+
+    def can_restore(self, previous, current):
+        from app.controller import _can_restore_viewport
+        record = SessionState(transcript=current, scroll_index=1, scroll_y=12.5, follow_tail=False)
+        return _can_restore_viewport(record, SimpleNamespace(snapshot=previous, rows=[]))
+
+    def test_reading_anchor_survives_one_and_two_metadata_updates(self):
+        self.write([self.message(str(i), str(i-1) if i else None, 'user', str(i)) for i in range(120)])
+        original = self.repo.open(self.file)
+        first = self.append_metadata(original)
+        second = self.append_metadata(first)
+        self.assertEqual([s.revision for s in (original, first, second)], [1, 2, 3])
+        self.assertEqual(second.count, 120)
+        self.assertTrue(self.can_restore(original, first))
+        self.assertTrue(self.can_restore(original, second))
+
+    def test_reading_anchor_survives_metadata_after_fragmented_reply(self):
+        self.write([self.message('q', None, 'user', 'question'),
+                    self.message('a', 'q', 'assistant', 'x' * 60000)])
+        original = self.repo.open(self.file)
+        self.assertGreaterEqual(original.count, 4)
+        updated = self.append_metadata(original)
+        self.assertTrue(self.can_restore(original, updated))
+        self.assertEqual(updated.prefix_rows, original.count)
+
+    def test_reading_anchor_rejected_after_body_changes(self):
+        entries = [self.message(str(i), str(i-1) if i else None, 'user', str(i)) for i in range(4)]
+        self.write(entries)
+        original = self.repo.open(self.file)
+        with self.file.open('a', encoding='utf-8') as out:
+            print(json.dumps(self.message('4', '3', 'assistant', 'reply')), file=out)
+        appended = self.repo.open(self.file)
+        self.assertEqual(appended.count, original.count + 1)
+        self.assertFalse(self.can_restore(original, appended))
+        self.write(entries + [self.message('4', '3', 'assistant', 'edit')])
+        edited = self.repo.open(self.file)
+        self.assertEqual(edited.count, appended.count)
+        self.assertEqual(edited.row(4)['text'], 'edit')
+        self.assertFalse(self.can_restore(appended, edited))
+        self.assertFalse(self.can_restore(appended, self.append_metadata(edited)))
+        self.write(entries)
+        truncated = self.repo.open(self.file)
+        self.assertEqual(truncated.count, original.count)
+        self.assertFalse(self.can_restore(edited, truncated))
+        self.assertFalse(self.can_restore(original, truncated))
 
     def test_global_agent_bubbles_survive_reopening_and_indexing(self):
         tasks = [

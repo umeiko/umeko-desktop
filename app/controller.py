@@ -101,9 +101,13 @@ GREETINGS = (
 def _stable_display_prefix(previous, snapshot):
     if (previous is not None and snapshot is not None
             and snapshot.database == previous.database
-            and snapshot.prefix_revision == previous.revision
+            and snapshot.row_offset == previous.row_offset
             and snapshot.active_compactions == previous.active_compactions):
-        return snapshot.prefix_rows
+        # Several metadata refreshes may have occurred while the pane was hidden.
+        if snapshot.body_revision >= 0 and snapshot.body_revision == previous.body_revision:
+            return min(previous.count, snapshot.count)
+        if snapshot.prefix_revision == previous.revision:
+            return snapshot.prefix_rows
     return 0
 
 
