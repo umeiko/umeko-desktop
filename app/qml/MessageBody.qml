@@ -16,6 +16,52 @@ Column {
     property var preparedBlocks: null
     readonly property var blocks: root.text.length ? (preparedBlocks || Markdown.blocks(root.text, root.markdown, root.compact)) : []
     spacing: compact ? 6 : 12
+    // Keep one delegate per position. An integer Repeater model resets every
+    // document (and its highlighter) whenever another fence is appended.
+    ListModel {
+        id: rows
+        // Resolve the initial message and its prepared history together.
+        property bool ready: false
+        Component.onCompleted: ready = true
+        readonly property var sourceBlocks: ready ? root.blocks : []
+        readonly property var owner: root.selectionController?.view?.model ?? root.selectionController
+        onSourceBlocksChanged: reconcile()
+        onOwnerChanged: resetRows()
+
+        function resetRows() {
+            if (!count) return
+            clear()
+            reconcile()
+        }
+        function matches(index, block) {
+            const old = get(index).block
+            return old.code === block.code && old.text === block.text && old.language === block.language
+                && old.indent === block.indent && old.incomplete === block.incomplete && old.html === block.html
+        }
+        function reconcile() {
+            const next = sourceBlocks
+            let start = 0, oldEnd = count, newEnd = next.length
+            while (start < oldEnd && start < newEnd && matches(start, next[start])) ++start
+            // Preserve the suffix across insertions/deletions in the middle.
+            while (oldEnd > start && newEnd > start && matches(oldEnd - 1, next[newEnd - 1])) {
+                --oldEnd
+                --newEnd
+            }
+            const sharedEnd = Math.min(oldEnd, newEnd)
+            for (let i = start; i < sharedEnd; ++i) {
+                if (i === start || !matches(i, next[i])) set(i, {block: next[i]})
+            }
+            if (oldEnd > newEnd) remove(newEnd, oldEnd - newEnd)
+            if (newEnd > oldEnd) {
+                const added = []
+                for (let i = oldEnd; i < newEnd; ++i) added.push({block: next[i]})
+                insert(oldEnd, added)
+            }
+        }
+    }
+    onMessageIndexChanged: rows.resetRows()
+    onBlockOffsetChanged: rows.resetRows()
+
     // Formulas become images once rendered; until then they stay as source.
     // The binding only follows the renderer while one of its formulas is missing.
     function markup(text, editor) {
@@ -46,13 +92,13 @@ Column {
         return result.html
     }
     Repeater {
-        model: root.blocks.length
+        model: rows
         Loader {
             id: part
             required property int index
-            property var modelData: root.blocks[index] || ({code:false, text:"", language:""})
+            required property var block
             width: root.width
-            sourceComponent: modelData.code ? code : prose
+            sourceComponent: part.block.code ? code : prose
             Component {
                 id: prose
                 SelectableText {
@@ -62,16 +108,16 @@ Column {
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})
                     readonly property string nativeHtml: {
-                        if (part.modelData.html !== undefined || !root.markdown || !backend.renderMarkdownHtml) return ""
-                        const source = root.markup(part.modelData.text, proseText)
+                        if (part.block.html !== undefined || !root.markdown || !backend.renderMarkdownHtml) return ""
+                        const source = root.markup(part.block.text, proseText)
                         return backend.renderMarkdownHtml(source, Theme.dark, proseText.font.pixelSize)
                     }
-                    text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText)
+                    text: part.block.html !== undefined ? root.prepared(part.block.html, proseText)
                         : nativeHtml.length ? nativeHtml
-                        : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
+                        : root.markdown ? root.markup(part.block.text, proseText) : part.block.text
                     color: root.textColor
                     wrapMode: TextEdit.Wrap
-                    textFormat: (part.modelData.html !== undefined || nativeHtml.length) ? TextEdit.RichText
+                    textFormat: (part.block.html !== undefined || nativeHtml.length) ? TextEdit.RichText
                               : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
                     readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
@@ -153,10 +199,10 @@ Column {
                 id: code
                 Item {
                     id: codeShell
-                    readonly property real indentPx: Math.min(48, (part.modelData.indent || 0) * 16)
+                    readonly property real indentPx: Math.min(48, (part.block.indent || 0) * 16)
                     property bool wrapCode: false
-                    readonly property bool diagram: (part.modelData.language || "").toLowerCase() === "mermaid"
-                        && !part.modelData.incomplete && typeof mermaidRenderer !== "undefined"
+                    readonly property bool diagram: (part.block.language || "").toLowerCase() === "mermaid"
+                        && !part.block.incomplete && typeof mermaidRenderer !== "undefined"
                     readonly property bool preview: !!diagramLoader.item?.preview
                     readonly property bool overflowsX: !preview && !wrapCode && codeText.implicitWidth > codeViewport.width + 2
                     height: codeCard.height
@@ -179,7 +225,7 @@ Column {
                             Text {
                                 visible: !codeShell.diagram
                                 x: 14; anchors.verticalCenter: parent.verticalCenter
-                                text: part.modelData.language || I18n.t("代码")
+                                text: part.block.language || I18n.t("代码")
                                 font.pixelSize: Theme.font(10, visible, root.selectionController)
                                 font.weight: Font.Medium
                                 color: Theme.muted; font.family: Theme.monoFont
@@ -205,7 +251,7 @@ Column {
                                     text: codeShell.diagram && codeCard.width < Theme.control(380) ? "" : copied ? I18n.t("已复制") : I18n.t("复制")
                                     hint: codeShell.diagram ? I18n.t("复制代码") : ""
                                     glyph: copied ? "check" : "copy"; quiet: true
-                                    onClicked: { backend.copy(part.modelData.text); copied = true; resetCopy.restart() }
+                                    onClicked: { backend.copy(part.block.text); copied = true; resetCopy.restart() }
                                     Timer { id: resetCopy; interval: 1600; onTriggered: copyButton.copied = false }
                                 }
                             }
@@ -220,7 +266,7 @@ Column {
                             width: codeCard.width
                             sourceComponent: Component {
                                 MermaidPreview {
-                                    sourceText: part.modelData.text
+                                    sourceText: part.block.text
                                     selectionController: root.selectionController
                                     headerHeight: codeHeader.height
                                     rightInset: codeActions.width + 6
@@ -257,7 +303,7 @@ Column {
                                 id: codeText; objectName: "codeBlock_" + part.index
                                 readonly property var syntaxColors: codeColors
                                 width: codeShell.wrapCode ? codeViewport.width : Math.max(codeViewport.width, implicitWidth)
-                                text: part.modelData.text; color: Theme.ink
+                                text: part.block.text; color: Theme.ink
                                 wrapMode: codeShell.wrapCode ? TextEdit.WrapAtWordBoundaryOrAnywhere : TextEdit.NoWrap
                                 textFormat: TextEdit.PlainText
                                 font.family: Theme.monoFont; font.pixelSize: Theme.font(12, visible, root.selectionController)
@@ -265,7 +311,7 @@ Column {
                                     id: diffBackdrop
                                     objectName: "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index)
                                     document: codeText.textDocument
-                                    active: (part.modelData.language || "").toLowerCase() === "diff"
+                                    active: (part.block.language || "").toLowerCase() === "diff"
                                     dark: Theme.dark
                                 }
                                 Item {
@@ -285,7 +331,7 @@ Column {
                                 SyntaxHighlighter {
                                     id: codeColors
                                     objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)
-                                    document: codeText.textDocument; language: part.modelData.language || ""; dark: Theme.dark
+                                    document: codeText.textDocument; language: part.block.language || ""; dark: Theme.dark
                                     visiblePosition: {
                                         if (codeText.lineCount <= 1000 || !root.selectionController?.view) return 0
                                         const view = root.selectionController.view
