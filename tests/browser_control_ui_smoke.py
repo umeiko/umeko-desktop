@@ -26,10 +26,20 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header("Location", "/other")
             self.end_headers()
             return
+        if self.path.startswith("/diagnostic-fail"):
+            self.send_error(503)
+            return
         page = "Second" if self.path == "/next" else "First"
         data = f"""<!doctype html><meta charset="utf-8"><title>{page}</title>
             <h1>{page}</h1><label>Search <input aria-label="Search" id="q"></label>
-            <button onclick="document.querySelector('h1').textContent=q.value">Apply</button>
+            <script>function applySearch() {{
+                document.querySelector("h1").textContent = q.value
+                console.warn("fixture warning")
+                console.log("Authorization: Bearer do-not-return")
+                fetch("/diagnostic-fail?key=do-not-return")
+                setTimeout(() => {{ throw new Error("fixture error") }}, 0)
+            }}</script>
+            <button onclick="applySearch()">Apply</button>
             <p><a href="/next">Next</a></p>
             <select aria-label="Color"><option>Blue</option><option>Red</option></select>
             <button style="position:fixed;bottom:10px;left:45%">Footer</button>
@@ -102,6 +112,9 @@ def smoke(base_url):
         QTest.mouseClick(button.window() if popup else window, mouse_button, Qt.NoModifier, point)
         QTest.qWait(150)
 
+    def diagnostics(mode, expected=True, **params):
+        return run("diagnostics", expected, tabId=tab, mode=mode, **params)
+
     def element(label):
         snapshot = run("snapshot", tabId=tab)
         return next(row["ref"] for row in snapshot["elements"] if row["name"] == label)
@@ -131,6 +144,12 @@ def smoke(base_url):
             window.grabWindow().save(str(ROOT / "build/browser-control-toolbar.png"))
         assert run("open", url=url)["tabId"] == tab
         assert len(run("tabs")["tabs"]) == 1
+        assert not diagnostics("read")["active"]
+        diagnostics("start", False, url=url)
+        run("snapshot", tabId=tab)
+        diagnostics("start", False, url=url + "other")
+        run("snapshot", tabId=tab)
+        assert diagnostics("start", url=url)["active"] and pointer.property("diagnosing")
         # The confirmation dialog temporarily hides the WebView. It must not
         # invalidate the target or allow actions to run through the dialog.
         search = element("Search")
@@ -145,6 +164,20 @@ def smoke(base_url):
         assert pointer.isVisible() and pointer.property("position") == resting
         run("click", tabId=tab, ref=apply, url=url)
         assert "hello" in run("snapshot", tabId=tab)["text"]
+        deadline = monotonic() + 5
+        while True:
+            logs = diagnostics("read")
+            if {"console", "network", "errors"} <= {e["kind"] for e in logs["entries"]}:
+                break
+            assert monotonic() < deadline, logs
+            QTest.qWait(50)
+        assert "do-not-return" not in str(logs) and "fixture warning" in str(logs)
+        requests = diagnostics("read", kind="network", limit=1)["entries"]
+        assert requests[0]["status"] == 503 and requests[0]["url"] == url + "diagnostic-fail", requests
+        assert diagnostics("clear")["active"] and not diagnostics("read")["entries"]
+        assert not diagnostics("stop")["active"] and not pointer.property("diagnosing")
+        run("snapshot", tabId=tab)
+        assert diagnostics("start", url=url)["active"]
         run("press", tabId=tab, ref=element("Search"), url=url, key="Tab")
         run("select", tabId=tab, ref=element("Color"), url=url, value="Red")
         colors = run("snapshot", tabId=tab)["elements"]
@@ -170,10 +203,14 @@ def smoke(base_url):
         assert pointer.isVisible() and find("browserControlFrame").isVisible()
         run("snapshot", False, tabId=tab)
         run("switch", tabId=tab)
+        assert not diagnostics("read")["active"]
         run("click", False, tabId=tab, ref=old, url=url)
         run("click", False, tabId=tab, ref=element("Apply"), url=url + "different")
+        run("snapshot", tabId=tab)
+        assert diagnostics("start", url=url)["active"]
         result = run("click", tabId=tab, ref=element("Next"), url=url)
         assert result["url"] == url + "next" and result["navigated"], result
+        assert not diagnostics("read")["active"]
         assert run("back", tabId=tab)["url"] == url
         assert run("forward", tabId=tab)["url"] == url + "next"
         old = element("Apply")
@@ -200,7 +237,11 @@ def smoke(base_url):
         assert not find("browserControlFrame").isVisible()
         turn = "read-only"
         assert "Second" in run("snapshot", tabId=tab)["text"]
+        assert diagnostics("start", url=url + "next")["active"]
         assert backend.saveDesktopSettings('{"browserUseReadOnly":true}')
+        assert not diagnostics("read")["active"]
+        run("snapshot", tabId=tab)
+        diagnostics("start", False, url=url + "next")
         run("click", False, tabId=tab, ref=element("Apply"), url=url + "next")
         click("webTab_0", Qt.RightButton)
         menu = find("webTabMenu")
@@ -231,7 +272,7 @@ def smoke(base_url):
         backend.close()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-    print("PASS browser control: tabs, native WebView, DOM, history, invalidation, cancel and stop")
+    print("PASS browser control: tabs, native WebView, DOM, diagnostics, history, invalidation, cancel and stop")
 
 
 if __name__ == "__main__":

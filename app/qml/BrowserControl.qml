@@ -1,5 +1,6 @@
 import QtQuick
 import "BrowserDom.js" as BrowserDom
+import "BrowserDiagnostics.js" as Diagnostics
 
 // The host owns tab identity, the current document and approval. Only the
 // fixed operations in BrowserDom run in the page's untrusted JS context.
@@ -20,7 +21,24 @@ Item {
     readonly property bool active: !!bridge && bridge.active
     property var job: null
     property var snapshot: null
+    property var capture: null
+    readonly property bool readOnly: backend.desktopSettings.browserUseReadOnly === true
     signal openRequested()
+
+    // Capture is opt-in per document, never a persistent WebView preference.
+    // Revoke the host handle before requesting cleanup in the untrusted page.
+    function releaseCapture() {
+        const old = capture
+        capture = null
+        if (old?.view)
+            old.view.runJavaScript(Diagnostics.script({mode:"stop", token:old.token}))
+    }
+    Connections {
+        target: control.capture?.view ?? null
+        function onDocumentEpochChanged() { control.releaseCapture() }
+    }
+    onReadOnlyChanged: if (readOnly) releaseCapture()
+    onAvailableChanged: if (!available) releaseCapture()
 
     // A single native pointer survives page loads, reads, and model think time.
     Loader {
@@ -28,6 +46,7 @@ Item {
         active: control.active && !!control.controlledTabs.length
         sourceComponent: BrowserPointer {
             viewport: control.viewport
+            diagnosing: !!control.capture
             visible: control.currentControlled && control.available && control.host.live
         }
     }
@@ -43,6 +62,7 @@ Item {
     Connections {
         target: control.host
         function onCurrentChanged() {
+            control.releaseCapture()
             control.snapshot = null
             if (control.job && control.host.opened) control.fail("The active tab changed. List tabs and take a fresh snapshot.")
         }
@@ -51,6 +71,7 @@ Item {
         }
     }
     onActiveChanged: if (!active) {
+        releaseCapture()
         job = null
         snapshot = null
         target = null
@@ -64,7 +85,10 @@ Item {
         job = null
         send(id, data)
     }
-    function fail(error) { finish({ok:false, error}) }
+    function fail(error) {
+        if (job?.params.action === "diagnostics") releaseCapture()
+        finish({ok:false, error})
+    }
 
     // Never coerce file paths, custom schemes or credential-bearing URLs to
     // HTTPS. Native WebViews may add a slash when displaying a bare origin.
@@ -161,6 +185,7 @@ Item {
         if (action === "open" || action === "switch") return finish(Object.assign(info, {ok:true}))
         task.epoch = view.documentEpoch
         task.url = info.url
+        if (action === "diagnostics") return diagnose(task, view)
         if (["back", "forward", "reload"].includes(action)) {
             if ((action === "back" && !view.canGoBack) || (action === "forward" && !view.canGoForward))
                 return fail("No history entry in that direction.")
@@ -185,6 +210,43 @@ Item {
         task.view = view
         execute(task, info, action !== "snapshot")
     }
+    function diagnose(task, view) {
+        const {mode, kind, limit} = task.params
+        const previous = task.previous
+        const tabId = task.target.controlId
+        if (mode === "start") {
+            if (readOnly || !previous || previous.target !== task.target || previous.epoch !== task.epoch
+                    || previous.url !== task.url || task.params.url !== task.url)
+                return fail("Take a fresh snapshot before requesting diagnostics on this page.")
+            releaseCapture()
+            capture = {view, token:task.id, epoch:task.epoch, url:task.url}
+        }
+        const session = capture
+        if (!session || session.view !== view || session.epoch !== task.epoch || session.url !== task.url || readOnly) {
+            releaseCapture()
+            return finish({ok:true, tabId, active:false, entries:[], truncated:false})
+        }
+        task.phase = "script"
+        const script = Diagnostics.script({mode, kind, limit, url:task.url, token:session.token})
+        view.runJavaScript(script, raw => {
+            if (task !== job) return
+            if (capture !== session || readOnly || !available || !active || !host.live
+                    || task.target !== host.current || task.target.item !== view || view.loading
+                    || view.documentEpoch !== task.epoch || location(task.target) !== task.url)
+                return fail("Page changed during diagnostics.")
+            let result
+            try {
+                if (typeof raw === "string" && raw.length <= 65536) result = JSON.parse(raw)
+            } catch (error) { /* The webpage controls its own JS environment. */ }
+            if (result?.ok !== true || typeof result.active !== "boolean" ||
+                    (mode === "start" && !result.active) || (mode === "stop" && result.active))
+                return fail("Page diagnostics unavailable.")
+            if (!result.active) capture = null
+            finish({ok:true, tabId, active:result.active, entries:result.entries,
+                    truncated:result.truncated, performance:result.performance})
+        })
+    }
+
     function execute(task, info, locateOnly) {
         task.phase = "script"
         const view = task.view, tab = task.target, action = task.params.action
