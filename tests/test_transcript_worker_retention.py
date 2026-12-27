@@ -137,6 +137,95 @@ class TranscriptReaderTests(unittest.TestCase):
             report.assert_called_once()
             self.assertNotIn(sentinel, str(report.call_args))
 
+    def test_reply_published_between_wait_and_timeout_wins(self):
+        def cancelled():
+            if not self.sent.empty():
+                self.reply(self.sent.get_nowait()['id'], 't')
+                clock.monotonic = lambda: 1.0
+            return False
+
+        clock = SimpleNamespace(monotonic=lambda: 0.0)
+        with patch.object(transcript_worker, 'time', clock):
+            result = self.worker.scan_entries('active', timeout=0.1, cancelled=cancelled)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['text'], 't' * (1024 * 1024))
+        self.assertTrue(self.sent.empty())
+        self.assertEqual(self.worker._consecutive_failures, 0)
+
+    def test_early_cancel_releases_both_slice_lists_with_retained_future(self):
+        class Slices(list):
+            pass
+
+        refs = []
+        request = self.worker._request
+
+        def observe(op, params, **kwargs):
+            params['slices'] = Slices(params['slices'])
+            refs.append(weakref.ref(params['slices']))
+            try:
+                return request(op, params, **kwargs)
+            finally:
+                del params
+
+        self.worker._request = observe
+        slices = Slices([(0, 1)] * 100_000)
+        refs.append(weakref.ref(slices))
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.worker.read_compact, 'old', slices, cancelled=lambda: True)
+            self.assertIsInstance(job.exception(timeout=3), Cancelled)
+        del slices
+        gc.collect()
+        self.assertEqual(len(refs), 2)
+        self.assertTrue(all(ref() is None for ref in refs))
+        self.assertTrue(self.sent.empty())
+
+    def test_cancel_racing_delivery_does_not_pin_result_in_future_traceback(self):
+        def cancelled():
+            if self.sent.empty():
+                return False
+            self.reply(self.sent.get_nowait()['id'], 'c')
+            return True
+
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.worker.scan_entries, 'old', cancelled=cancelled)
+            self.assertIsInstance(job.exception(timeout=3), Cancelled)
+        gc.collect()
+        self.assertTrue(self.decoded[-1]() is None, 'cancel race retained reply')
+
+    def test_worker_cancelled_reply_released_while_exception_is_retained(self):
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.worker.scan_entries, 'old')
+            req_id = self.sent.get(timeout=3)['id']
+            self.feed(json.dumps({'id': req_id, 'cancelled': True,
+                                  'result': {'text': 'x' * (1024 * 1024)}}).encode())
+            self.assertIsInstance(job.exception(timeout=3), Cancelled)
+        gc.collect()
+        self.assertTrue(self.decoded[-1]() is None, 'worker cancellation retained reply')
+
+    def test_raising_cancellation_callback_detaches_waiter(self):
+        def cancelled():
+            if not self.sent.empty():
+                raise RuntimeError('callback failed')
+            return False
+
+        with self.assertRaisesRegex(RuntimeError, 'callback failed'):
+            self.worker.scan_entries('old', cancelled=cancelled)
+        self.assertFalse(self.worker._pending)
+        self.assert_discarded(self.sent.get_nowait()['id'])
+
+    def test_exited_worker_drains_final_reply_before_replacement(self):
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.worker.scan_entries, 'active', timeout=1.0)
+            req_id = self.sent.get(timeout=3)['id']
+            self.proc.poll = lambda: 0
+            with patch.object(transcript_worker.subprocess, 'Popen', side_effect=OSError):
+                self.assertFalse(self.worker._ensure_started())
+            self.reply(req_id, 'f')
+            self.pipe.close()
+            result = job.result(timeout=3)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['text'], 'f' * (1024 * 1024))
+
     def test_rapid_switches_discard_stale_replies_and_preserve_active_requests(self):
         with ThreadPoolExecutor(5) as pool:
             flags = [threading.Event() for _ in range(3)]
@@ -167,6 +256,7 @@ class TranscriptReaderTests(unittest.TestCase):
         event, box = threading.Event(), []
         self.worker._pending[1] = (event, box)
         self.feed(b'{"text":"' + b'x' * (1024 * 1024))
+        self.feed(b'[' * 10000 + b']' * 10000 + b'\n')
         self.feed(b'[]\n')
         self.assert_discarded('1')
         self.assert_discarded(True)

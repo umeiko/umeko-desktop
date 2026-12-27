@@ -108,8 +108,13 @@ class TranscriptWorker:
                 or self._recycles >= MAX_RECYCLES
             ):
                 return False
-            if self._process is not None and self._process.poll() is None:
-                return True
+            if self._process is not None:
+                if self._process.poll() is None:
+                    return True
+                # Exit can precede the reader draining buffered replies. Let EOF
+                # detach this process before replacing it with requests in flight.
+                if self._pending:
+                    return False
             try:
                 self._process = subprocess.Popen(
                     [str(self.executable)],
@@ -145,7 +150,7 @@ class TranscriptWorker:
     def _deliver_reply(self, proc: subprocess.Popen, raw: bytes) -> None:
         try:
             msg = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(msg, dict):
             return
@@ -156,10 +161,12 @@ class TranscriptWorker:
             if self._process is not proc:
                 return
             entry = self._pending.pop(req_id, None)
-        if entry is not None:
+            if entry is None:
+                return
+            # Publish under the same lock that arbitrates timeout and cancellation.
             event, box = entry
             box.append(msg)
-            event.set()
+        event.set()
 
     def _read_loop(self, proc: subprocess.Popen):
         stdout = proc.stdout
@@ -199,6 +206,8 @@ class TranscriptWorker:
                 else:
                     pending = []
                     failures = 0
+            for event, _ in pending:
+                event.set()
             if was_current and not closed:
                 code = proc.poll()
                 if code not in (None, 0) or pending:
@@ -209,8 +218,6 @@ class TranscriptWorker:
                         reason=f'Worker exited unexpectedly (code={code})',
                         detail=f'pending_requests={len(pending)}, consecutive_failures={failures}',
                     )
-            for event, _ in pending:
-                event.set()
 
     def _send(self, payload: dict, *, proc: subprocess.Popen | None = None) -> bool:
         data = (json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
@@ -273,24 +280,47 @@ class TranscriptWorker:
 
     def _request(self, op: str, params: dict, *, cancelled=lambda: False, timeout: float = SCAN_ENTRIES_TIMEOUT):
         from .transcript_index import Cancelled
-        if cancelled():
-            raise Cancelled()
-        if not self._ensure_started():
-            return None
-        event = threading.Event()
+        req_id = None
         box: list = []
-        with self._lock:
-            proc = self._process
-            if proc is None:
+        try:
+            if cancelled():
+                raise Cancelled()
+            if not self._ensure_started():
                 return None
-            req_id = self._next_id
-            self._next_id += 1
-            self._pending[req_id] = (event, box)
-        payload = {'id': req_id, 'op': op, **params}
-        if not self._send(payload, proc=proc):
+            event = threading.Event()
             with self._lock:
-                self._pending.pop(req_id, None)
-            return None
+                proc = self._process
+                if proc is None:
+                    return None
+                req_id = self._next_id
+                self._next_id += 1
+                self._pending[req_id] = (event, box)
+            if not self._send({'id': req_id, 'op': op, **params}, proc=proc):
+                return None
+            params = None
+            self._wait_for_reply(proc, req_id, event, op, cancelled, timeout)
+            if not box:
+                return None
+            if box[0].get('cancelled'):
+                raise Cancelled()
+            if not box[0].get('ok'):
+                return None
+            with self._lock:
+                if self._process is proc:
+                    self._consecutive_failures = 0
+                    self._recycles = 0
+            return box[0].get('result')
+        finally:
+            # A Future can keep this frame via a cancellation or callback traceback.
+            # Detach before clearing so a late delivery cannot refill the box.
+            del params
+            if req_id is not None:
+                with self._lock:
+                    self._pending.pop(req_id, None)
+                box.clear()
+
+    def _wait_for_reply(self, proc, req_id, event, op, cancelled, timeout) -> None:
+        from .transcript_index import Cancelled
         deadline = time.monotonic() + max(0.05, float(timeout))
         step = 0.01
         while True:
@@ -304,7 +334,9 @@ class TranscriptWorker:
                 raise Cancelled()
             if time.monotonic() >= deadline:
                 with self._lock:
-                    self._pending.pop(req_id, None)
+                    # A reply may have won after event.wait() returned False.
+                    if self._pending.pop(req_id, None) is None:
+                        return
                     is_current = self._process is proc
                     if is_current:
                         self._consecutive_failures += 1
@@ -323,18 +355,7 @@ class TranscriptWorker:
                 # pile onto a wedged pipe before hitting MAX_CONSECUTIVE_FAILURES.
                 if is_current and failures >= 2:
                     self._recycle_wedged(proc)
-                return None
-        if not box:
-            return None
-        reply = box[0]
-        if reply.get('cancelled'):
-            raise Cancelled()
-        if not reply.get('ok'):
-            return None
-        with self._lock:
-            self._consecutive_failures = 0
-            self._recycles = 0
-        return reply.get('result')
+                return
 
     def cancel_prefetch(self) -> bool:
         """Interrupt any running low-priority prefetch inside the worker without starting it."""
@@ -394,12 +415,16 @@ class TranscriptWorker:
     def read_compact(self, file: str, slices: list[tuple[int, int]], *, cancelled=lambda: False, timeout: float = READ_COMPACT_TIMEOUT):
         if not slices:
             return []
-        return self._request(
-            'read_compact',
-            {'file': str(file), 'slices': [[int(off), int(ln)] for off, ln in slices]},
-            cancelled=cancelled,
-            timeout=timeout,
-        )
+        try:
+            return self._request(
+                'read_compact',
+                {'file': str(file), 'slices': [[int(off), int(ln)] for off, ln in slices]},
+                cancelled=cancelled,
+                timeout=timeout,
+            )
+        finally:
+            # Do not retain the caller's original slice list on a cancelled Future.
+            del slices
 
     def warmup(self):
         """Pre-spawn the persistent Rust worker asynchronously off the GUI thread."""
