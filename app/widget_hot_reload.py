@@ -18,9 +18,13 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from .git_install import _is_link_or_junction
 
-IGNORED_DIRS = frozenset({'__pycache__', '.git', '.venv', 'venv', '.mypy_cache', '.pytest_cache'})
-IGNORED_FILES = frozenset({'.DS_Store', 'Thumbs.db'})
-IGNORED_SUFFIXES = frozenset({'.pyc', '.pyo', '.tmp', '.swp', '.swx'})
+IGNORED_DIRS = frozenset({
+    '__pycache__', '.git', '.venv', 'venv', '.mypy_cache', '.pytest_cache',
+    'node_modules', '.cache', '.next', 'coverage',
+})
+BUILD_DIRS = frozenset({'build', 'dist', 'out'})
+IGNORED_FILES = frozenset({'.ds_store', 'thumbs.db'})
+IGNORED_SUFFIXES = ('.pyc', '.pyo', '.tmp', '.swp', '.swx')
 
 CIRCUIT_WINDOW_SECONDS = 5.0
 CIRCUIT_MAX_RELOADS = 5
@@ -95,6 +99,8 @@ STATIC_WEB_SUFFIXES = frozenset(
     'woff woff2 ttf otf eot wasm csv tsv txt mp4 webm mp3 ogg wav'.split()
 )
 SMALL_HASH_LIMIT = 512 * 1024
+RECENT_ASSET_LIMIT = 256
+SOURCE_SUFFIXES = ('.qml', '.js', '.mjs', '.css', '.html', '.htm', '.py', '.pyi', '.json', '.qss')
 MAX_WATCH_FILES = 2048
 MAX_WEB_ASSET_BYTES = 32 * 1024 * 1024
 MAX_WEB_POST_BYTES = 128 * 1024
@@ -142,76 +148,126 @@ def classify_widget_changes(changed_paths, entry=None) -> str:
     return 'ui'
 
 
-def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] | None = None) -> dict[str, tuple[int, int, str]]:
+def _declared_build_dirs(entry: dict) -> set[str]:
+    """A declared page such as dist/index.html makes dist a source directory."""
+    folders = set()
+    for key in ('page', 'settingsPage', 'entrypoint', 'config', 'configSchema'):
+        path = entry.get(key)
+        if isinstance(path, str):
+            parts = path.partition(':')[0].replace('\\', '/').removeprefix('./').casefold().split('/')
+            for index, part in enumerate(parts[:-1]):
+                if part in BUILD_DIRS:
+                    folders.add('/'.join(parts[:index + 1]) + '/')
+    return folders
+
+
+def _recent_digest(path: Path, mtime: int, size: int) -> str | None:
+    """Defer a locked or replaced file to the next poll."""
+    try:
+        # The directory entry may have been replaced since enumeration.
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with path.open('rb') as stream:
+            data = stream.read(size + 1)
+            current = os.fstat(stream.fileno())
+    except OSError:
+        return None
+    if (current.st_mtime_ns, current.st_size) != (mtime, size) or len(data) != size:
+        return None
+    return hashlib.sha1(data).hexdigest()
+
+
+def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] | None = None,
+                         *, entry: dict | None = None) -> dict[str, tuple[int, int, str]]:
     """Take a lock-free recursive snapshot of files under ``root``.
 
     Uses ``os.scandir`` inside ``with`` blocks so directory handles close
     immediately (never locking folders on Windows) and tracks newly added
-    subdirectories and deleted files automatically.  To avoid repeated
-    main-thread disk reads during idle polls, files are hashed only when new,
-    when their ``(mtime_ns, size)`` signature changes, or when modified within
-    the last ~2 seconds (catching rapid same-tick edits).
+    subdirectories and deleted files automatically. Only recent small files
+    need content reads to catch rapid same-tick edits. Keep their last digest
+    when they age out, independent of changes to traversal order.
     """
     result: dict[str, tuple[int, int, str]] = {}
-    root = Path(root)
-    if not root.is_dir() or _is_link_or_junction(root):
-        return result
     previous = previous or {}
     now_ns = time.time_ns()
-    stack = [('', root)]
-    count = 0
-    ignored_dirs_lower = {d.casefold() for d in IGNORED_DIRS}
-    ignored_files_lower = {f.casefold() for f in IGNORED_FILES}
+    stack = [('', Path(root))]
+    declared = _declared_build_dirs(entry or {})
+    new_assets = 0
+
+    def retain_subtree(prefix):
+        # A sharing violation or permission failure is not a mass deletion.
+        for rel, signature in previous.items():
+            if len(result) >= MAX_WATCH_FILES:
+                break
+            if rel.startswith(prefix):
+                result[rel] = signature
+
     while stack:
         prefix, folder = stack.pop()
         try:
+            # Check at descent time: a queued directory can become a junction.
+            folder_info = os.lstat(folder)
+            if not stat.S_ISDIR(folder_info.st_mode):
+                continue
+            if os.name == 'nt' and folder_info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                continue
             with os.scandir(folder) as entries:
                 items = sorted(entries, key=lambda entry: entry.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except OSError:
+            retain_subtree(prefix)
             continue
         subdirs = []
         for item in items:
+            if len(result) >= MAX_WATCH_FILES:
+                return result
             name = item.name
-            entry_path = Path(item.path)
-            if _is_link_or_junction(entry_path):
-                continue
+            lower = name.casefold()
+            rel = prefix + name
+            prev = previous.get(rel)
             try:
-                is_dir = item.is_dir(follow_symlinks=False)
-            except OSError:
-                continue
-            if is_dir:
-                if name in IGNORED_DIRS or name.casefold() in ignored_dirs_lower:
+                if item.is_dir(follow_symlinks=False):
+                    if lower in IGNORED_DIRS:
+                        continue
+                    # Some widgets explicitly serve their page from dist/.
+                    if lower in BUILD_DIRS and rel.casefold() + '/' not in declared:
+                        continue
+                    subdirs.append((rel + '/', item.path))
                     continue
-                subdirs.append((f'{prefix}{name}/', entry_path))
-                continue
-            if name in IGNORED_FILES or name.casefold() in ignored_files_lower:
-                continue
-            if any(name.casefold().endswith(suffix) for suffix in IGNORED_SUFFIXES):
-                continue
-            try:
+                if lower in IGNORED_FILES or lower.endswith(IGNORED_SUFFIXES):
+                    continue
+                # On Windows this uses FindFirst/NextFile data without a path lookup.
                 info = item.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
             except OSError:
+                if prev is not None:
+                    result[rel] = prev
+                else:
+                    retain_subtree(rel + '/')
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
-            count += 1
-            if count > MAX_WATCH_FILES:
-                return result
-            rel = prefix + name
-            prev = previous.get(rel)
-            stat_sig = (info.st_mtime_ns, info.st_size)
-            recently_modified = abs(now_ns - info.st_mtime_ns) <= RECENT_MTIME_WINDOW_NS
-            if info.st_size <= SMALL_HASH_LIMIT and count <= 256:
-                if prev is not None and prev[:2] == stat_sig and not recently_modified:
-                    digest = prev[2]
-                else:
-                    try:
-                        digest = hashlib.sha1(entry_path.read_bytes()).hexdigest()
-                    except OSError:
-                        continue
-            else:
-                digest = ''
-            result[rel] = (info.st_mtime_ns, info.st_size, digest)
+            mtime, size = info.st_mtime_ns, info.st_size
+            recent = size <= SMALL_HASH_LIMIT and abs(now_ns - mtime) <= RECENT_MTIME_WINDOW_NS
+            if prev is not None and prev[0] == mtime and prev[1] == size:
+                # Never add or drop a digest just because another file moved
+                # this path across the initial asset read budget.
+                if not recent or not prev[2]:
+                    result[rel] = prev
+                    continue
+            if recent and prev is None and not lower.endswith(SOURCE_SUFFIXES):
+                new_assets += 1
+                recent = new_assets <= RECENT_ASSET_LIMIT
+            digest = ''
+            if recent:
+                digest = _recent_digest(Path(item.path), mtime, size)
+                if digest is None:
+                    if prev is not None:
+                        result[rel] = prev
+                    continue
+            result[rel] = (mtime, size, digest)
         # Push subdirs in reverse so alphabetical order is preserved on LIFO pop.
         for sub in reversed(subdirs):
             stack.append(sub)
@@ -259,7 +315,7 @@ class WidgetHotReloadWatcher(QObject):
         self._watched[identifier] = {
             'path': folder,
             'entry': dict(entry),
-            'snapshot': snapshot_widget_tree(folder),
+            'snapshot': snapshot_widget_tree(folder, entry=entry),
         }
         self._reload_history[identifier] = deque()
         self._pending.pop(identifier, None)
@@ -281,13 +337,28 @@ class WidgetHotReloadWatcher(QObject):
             self._watched[identifier] = {
                 'path': folder,
                 'entry': dict(entry),
-                'snapshot': snapshot_widget_tree(folder),
+                'snapshot': snapshot_widget_tree(folder, entry=entry),
             }
             self._pending.pop(identifier, None)
             if identifier in self._timers:
                 self._timers[identifier].stop()
         else:
-            # Preserve snapshot and pending edits so concurrent saves during reload are never swallowed.
+            # A manifest edit can make a build directory enter/leave scope.
+            # Baseline only those paths, preserving concurrent saves elsewhere.
+            old = _declared_build_dirs(record['entry'])
+            new = _declared_build_dirs(entry)
+            removed, added = tuple(old - new), tuple(new - old)
+            if removed:
+                baseline = record['snapshot']
+                for rel in list(baseline):
+                    if rel.casefold().startswith(removed):
+                        del baseline[rel]
+            if added:
+                baseline = record['snapshot']
+                visible = snapshot_widget_tree(folder, previous=baseline, entry=entry)
+                for rel, signature in visible.items():
+                    if rel.casefold().startswith(added):
+                        baseline[rel] = signature
             record['entry'] = dict(entry)
 
     def unwatch(self, identifier: str):
@@ -297,19 +368,16 @@ class WidgetHotReloadWatcher(QObject):
         timer = self._timers.pop(identifier, None)
         if timer is not None:
             timer.stop()
+            # The timeout lambda owns a reference to this watcher. Release it
+            # now, not inside Qt's deferred destruction of the child timer.
+            timer.timeout.disconnect()
             timer.deleteLater()
         if not self._watched and self._poll.isActive():
             self._poll.stop()
 
     def close(self):
-        self._poll.stop()
-        for timer in list(self._timers.values()):
-            timer.stop()
-            timer.deleteLater()
-        self._timers.clear()
-        self._pending.clear()
-        self._reload_history.clear()
-        self._watched.clear()
+        for identifier in list(self._watched):
+            self.unwatch(identifier)
 
     def poll_now(self):
         """Force an immediate directory scan (useful for deterministic tests)."""
@@ -318,7 +386,7 @@ class WidgetHotReloadWatcher(QObject):
     def _scan(self):
         for identifier, record in list(self._watched.items()):
             previous = record['snapshot']
-            current = snapshot_widget_tree(record['path'], previous=previous)
+            current = snapshot_widget_tree(record['path'], previous=previous, entry=record['entry'])
             if current == previous:
                 continue
             changed = {

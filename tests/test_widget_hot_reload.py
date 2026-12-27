@@ -40,7 +40,7 @@ from umeko_plugin_sdk.packages import export_package, inspect_archive, scaffold_
 
 from app.desktop_plugins import DesktopPlugins
 from app.git_install import GitSource, _command as git_command, clone_git_source, parse_git_source
-from app.widget_hot_reload import classify_widget_changes, snapshot_widget_tree
+from app.widget_hot_reload import WidgetHotReloadWatcher, classify_widget_changes, snapshot_widget_tree
 from app.widget_market import (
     MarketCatalog,
     MarketError,
@@ -241,13 +241,13 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
             with self.assertRaisesRegex(PluginError, '128 MiB'):
                 inspect_archive(bomb_zip)
 
-        # I3: snapshot_widget_tree reuses cached hashes on idle polls without re-reading unchanged older files.
+        # I3: idle polls must not reopen unchanged older files.
         old_time = time.time() - 60
         for p in src.rglob('*'):
             if p.is_file():
                 os.utime(p, (old_time, old_time))
         first_snap = snapshot_widget_tree(src)
-        with patch.object(Path, 'read_bytes', side_effect=AssertionError('should not re-read unchanged old files')):
+        with patch.object(Path, 'open', side_effect=AssertionError('should not re-read unchanged old files')):
             second_snap = snapshot_widget_tree(src, previous=first_snap)
         self.assertEqual(first_snap, second_snap)
 
@@ -279,6 +279,217 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
                     self.assertTrue(json.loads(res.stdout)['ok'])
                 self.assertTrue(out_zip.is_file())
                 self.assertEqual(inspect_archive(out_zip)['id'], f'cli-{ui}-widget')
+
+
+class WidgetScanTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.watcher = WidgetHotReloadWatcher(poll_ms=35, debounce_ms=25)
+        self.addCleanup(self.watcher.close)
+        self.events = []
+        self.watcher.reloadTriggered.connect(lambda *args: self.events.append(args))
+
+    def test_live_add_edit_rename_delete_ignores_noise_across_digest_boundary(self):
+        assets = self.root / 'assets'
+        assets.mkdir()
+        for index in range(260):
+            path = assets / f'{index:03}.svg'
+            path.write_bytes(b'<svg/>')
+            os.utime(path, (1700000000, 1700000000))
+        self.watcher.watch('demo', self.root, {})
+        for name in ('node_modules', '__pycache__', '.git', 'Build', 'dist', 'out', '.cache'):
+            folder = assets / name
+            folder.mkdir()
+            (folder / 'junk.py').write_bytes(b'ignored')
+        (self.root / 'save.tmp').write_bytes(b'ignored')
+        QTest.qWait(140)
+        self.assertEqual(self.events, [])
+
+        def expect(*paths):
+            deadline = time.monotonic() + 2
+            while not self.events and time.monotonic() < deadline:
+                QTest.qWait(10)
+            QTest.qWait(120)  # let subsequent polls and debounce timers run
+            self.assertEqual(self.events, [('demo', 'ui', sorted(paths))])
+            self.events.clear()
+
+        page = self.root / 'main.qml'
+        page.write_bytes(b'Item {}')
+        (assets / '002.svg').write_bytes(b'<svg width="8"/>')
+        (assets / '259.svg').unlink()
+        expect('main.qml', 'assets/002.svg', 'assets/259.svg')
+        page.write_bytes(b'Item { width: 2 }')
+        expect('main.qml')
+        page.rename(assets / 'card.qml')
+        expect('main.qml', 'assets/card.qml')
+        (assets / 'card.qml').unlink()
+        expect('assets/card.qml')
+
+    def test_recent_equal_size_saves_beyond_256_and_digest_expiry(self):
+        for index in range(256):
+            asset = self.root / f'{index}.svg'
+            asset.touch()
+            os.utime(asset, (1700000000, 1700000000))
+        stamp = time.time_ns()
+        paths = ['view.qml', 'app.js', 'worker.py', 'manifest.json']
+        for rel in paths:
+            path = self.root / rel
+            path.write_bytes(b'v1')
+            os.utime(path, ns=(stamp, stamp))
+        with patch('app.widget_hot_reload.time.time_ns', return_value=stamp):
+            self.watcher.watch('demo', self.root, {})
+            self.watcher._poll.stop()
+            for rel in paths:
+                path = self.root / rel
+                path.write_bytes(b'v2')
+                os.utime(path, ns=(stamp, stamp))
+                self.watcher.poll_now()
+                QTest.qWait(80)
+                kind = 'ui' if rel.endswith(('.qml', '.js')) else 'full'
+                self.assertEqual(self.events, [('demo', kind, [rel])])
+                self.events.clear()
+        with patch('app.widget_hot_reload.time.time_ns', return_value=stamp + 3_000_000_000):
+            self.watcher.poll_now()
+        self.assertFalse(self.watcher._pending)
+
+    def test_prunes_outputs_before_descent_but_watches_declared_page(self):
+        for name in ('node_modules', 'build', 'dist'):
+            folder = self.root / name
+            folder.mkdir()
+            (folder / 'index.html').touch()
+        with patch('os.scandir', wraps=os.scandir) as scan:
+            snapshot = snapshot_widget_tree(self.root, entry={'page': 'dist/index.html'})
+        self.assertEqual([Path(call.args[0]) for call in scan.call_args_list],
+                         [self.root, self.root / 'dist'])
+        self.assertEqual(list(snapshot), ['dist/index.html'])
+
+    def test_manifest_scope_change_keeps_concurrent_edits_without_reloading_twice(self):
+        (self.root / 'dist').mkdir()
+        page = self.root / 'dist/index.html'
+        page.touch()
+        self.watcher.watch('demo', self.root, {})
+        self.watcher._poll.stop()
+        (self.root / 'worker.py').touch()
+        self.watcher.refresh_baseline('demo', self.root, {'page': 'dist/index.html'})
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        page.write_bytes(b'edit')
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        self.watcher.refresh_baseline('demo', self.root, {})
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        self.assertEqual(self.events, [
+            ('demo', 'full', ['worker.py']), ('demo', 'ui', ['dist/index.html']),
+        ])
+
+    def test_recent_assets_keep_their_digest_policy_when_siblings_move(self):
+        with patch('app.widget_hot_reload.RECENT_ASSET_LIMIT', 1):
+            for name in ('b.svg', 'c.svg'):
+                (self.root / name).write_bytes(b'icon')
+            before = snapshot_widget_tree(self.root)
+            self.assertTrue(before['b.svg'][2])
+            self.assertFalse(before['c.svg'][2])
+            (self.root / 'a.svg').touch()
+            inserted = snapshot_widget_tree(self.root, before)
+            self.assertEqual(inserted['b.svg'], before['b.svg'])
+            (self.root / 'a.svg').unlink()
+            (self.root / 'b.svg').unlink()
+            removed = snapshot_widget_tree(self.root, inserted)
+            self.assertEqual(removed, {'c.svg': before['c.svg']})
+
+    def test_transient_failures_preserve_previous_files_without_masking_other_edits(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        worker = scripts / 'worker.py'
+        page = self.root / 'page.qml'
+        worker.write_bytes(b'v1')
+        page.write_bytes(b'v1')
+        before = snapshot_widget_tree(self.root)
+        worker.write_bytes(b'updated')
+        (self.root / 'new.js').touch()
+        scandir = os.scandir
+
+        def deny_scripts(path):
+            if Path(path) == scripts:
+                raise PermissionError
+            return scandir(path)
+
+        with patch('os.scandir', deny_scripts), patch.object(Path, 'open', side_effect=PermissionError):
+            blocked = snapshot_widget_tree(self.root, before)
+        self.assertEqual(blocked, before)
+        with patch('os.scandir', deny_scripts):
+            partial = snapshot_widget_tree(self.root, blocked)
+        self.assertEqual(partial['scripts/worker.py'], before['scripts/worker.py'])
+        self.assertIn('new.js', partial)
+        recovered = snapshot_widget_tree(self.root, partial)
+        self.assertNotEqual(recovered['scripts/worker.py'], before['scripts/worker.py'])
+        self.assertEqual(recovered['page.qml'], before['page.qml'])
+
+    def test_atomic_replace_during_read_never_publishes_mixed_metadata(self):
+        page = self.root / 'main.qml'
+        page.write_bytes(b'v1')
+        before = snapshot_widget_tree(self.root)
+        replacement = self.root / 'save.tmp'
+        replacement.write_bytes(b'new version')
+        original_open = Path.open
+
+        def replace_then_open(path, *args, **kwargs):
+            replacement.replace(page)
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', replace_then_open):
+            self.assertEqual(snapshot_widget_tree(self.root, before), before)
+        after = snapshot_widget_tree(self.root, before)
+        self.assertEqual(after['main.qml'][1], len(b'new version'))
+
+    def test_directory_link_is_never_traversed(self):
+        widget = self.root / 'widget'
+        widget.mkdir()
+        external = self.root / 'external'
+        external.mkdir()
+        (external / 'outside.py').touch()
+        link = widget / 'assets'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(external), str(link))
+        else:
+            link.symlink_to(external, target_is_directory=True)
+        self.assertEqual(snapshot_widget_tree(widget), {})
+
+    def test_release_watcher_between_event_loops(self):
+        # Isolate native timer destruction: a regression can abort the process.
+        script = '''
+import sys
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+from app.widget_hot_reload import WidgetHotReloadWatcher
+
+app = QCoreApplication([])
+root = Path(sys.argv[1])
+events = []
+for i in range(3):
+    watcher = WidgetHotReloadWatcher(debounce_ms=20)
+    watcher.watch('demo', root, {})
+    watcher.reloadTriggered.connect(lambda *args: events.append(args))
+    (root / f'{i}.qml').touch()
+    watcher.poll_now()
+    loop = QEventLoop()
+    QTimer.singleShot(100, loop.quit)
+    loop.exec()
+    watcher.close()
+    del watcher
+assert len(events) == 3, events
+'''
+        result = subprocess.run(
+            [sys.executable, '-X', 'faulthandler', '-c', script, str(self.root)],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
