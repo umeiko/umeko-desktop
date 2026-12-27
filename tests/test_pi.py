@@ -215,7 +215,8 @@ class PiTests(unittest.TestCase):
         requests = []
         self.desktop_control = lambda event: requests.append(event) or {'ok':True,'status':'shown'}
         def response(_model, messages, tools, _tokens):
-            self.assertEqual({tool['name'] for tool in tools}, {'super_agent','umeko_desktop','send_to_user'})
+            # The text-only fixture also offers image analysis setup to the desktop assistant.
+            self.assertEqual({tool['name'] for tool in tools}, {'super_agent','umeko_desktop','send_to_user','analyze_image'})
             if messages[-1]['role'] == 'tool': return Completion('已通知用户。')
             return Completion(tool_calls=[{'id':'pet-speech','name':'send_to_user','arguments':{'text':'任务完成啦。'}}])
         self.response_fn = response

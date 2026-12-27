@@ -15,6 +15,7 @@ WebView {
     property bool followLinksInPlace: false
     property bool openLinksInTabs: false
     signal newTabRequested(string url)
+    property bool pageReady: false
     property string siteIcon: ""
     property int iconVersion: 0
     property int backgroundChecks: 0
@@ -61,6 +62,7 @@ WebView {
     onLoadingChanged: request => {
         if (request.status === WebView.LoadFailedStatus) errorMessage = request.errorString
         else if (request.status === WebView.LoadStartedStatus) {
+            pageReady = false
             errorMessage = ""
             siteIcon = ""
             iconVersion = 0
@@ -68,7 +70,9 @@ WebView {
             eventsReady = false
             pageEpoch++
             readingEvents = false
-        } else if (request.status === WebView.LoadSucceededStatus && (openLinksInTabs || followLinksInPlace)) {
+        } else if (request.status === WebView.LoadSucceededStatus) {
+            pageReady = true
+            if (!openLinksInTabs && !followLinksInPlace) return
             const loadedUrl = String(view.url)
             runJavaScript(WebPage.install(followLinksInPlace, openLinksInTabs), value => {
                 if (loadedUrl === String(view.url) && !loading) eventsReady = openLinksInTabs && value === "ready"

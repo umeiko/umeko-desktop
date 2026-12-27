@@ -662,6 +662,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
+        from .briefing_playback import BriefingPlayback
+        self._briefing_playback = BriefingPlayback(self)
         self._subagents = Subagents(self)
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
@@ -989,6 +991,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
+
+    @Property(QObject, constant=True)
+    def briefingPlayback(self):
+        return self._briefing_playback
 
     @Property(QObject, constant=True)
     def subagents(self):
@@ -4703,7 +4709,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'briefing-playback:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -5291,6 +5297,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except OSError:
                 pass
         self._closing = True
+        self._briefing_playback.stop()
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()
