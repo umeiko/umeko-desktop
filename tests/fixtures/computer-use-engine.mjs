@@ -18,11 +18,15 @@ for await (const line of createInterface({input:process.stdin})) {
     ok(id, 'reset complete');
   } else if (method === 'approvalResult') {
     assert.equal(params.requestId, String(pending.id));
+    if (pending.appId === 'session-control') assert.equal(params.sessionControl, true);
+    else assert.equal('sessionControl' in params, false);
     if (params.allowed === true) {
       grants.add(pending.appId);
       ok(pending.id, 'approved ' + pending.appId, true);
     } else output({id:pending.id, error:{code:'DENIED', message:'Access denied'}});
     pending = undefined;
+  } else if (params.code === 'native-stop') {
+    output({id, error:{code:'denied', message:'Stopped by user'}});
   } else if (params.code === 'hang') {
     continue;
   } else if (params.code === 'bad-id') {
@@ -40,6 +44,7 @@ for await (const line of createInterface({input:process.stdin})) {
   } else {
     assert.equal(method, 'run');
     pending = {id, appId:params.code};
-    output({method:'approval', params:{requestId:String(id), appId:params.code, name:'示例编辑器'}});
+    output({method:'approval', params:{requestId:String(id), appId:params.code, name:'示例编辑器',
+      ...(params.code === 'session-control' ? {supportsSessionControl:true} : {})}});
   }
 }

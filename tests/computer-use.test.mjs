@@ -36,7 +36,9 @@ test('desktop guidance distinguishes Wayland, X11 and macOS input', () => {
   const mac = desktopActions('darwin');
   assert.ok(mac.includes('inspect(await win.screenshot())'));
   assert.ok(mac.includes('await win.click([x,y])'));
-  assert.match(mac, /manual confirmation/);
+  assert.doesNotMatch(mac, /manual confirmation/);
+  assert.match(mac, /win\.readScreen/);
+  assert.match(mac, /win\.clickText/);
   assert.doesNotMatch(mac, /win\.(typeText|pressKey)/);
 });
 
@@ -98,6 +100,19 @@ test('grants belong to one desktop session across apps, require strict consent a
   assert.match((await run({reset:true})).content[0].text, /reset complete/);
   await run({code:'editor:1'});
   assert.equal(approvals.length, 2);
+});
+
+test('session grants are negotiated, Stop revokes consent until reset', async t => {
+  let asks = 0;
+  const run = harness(t, () => { asks++; return true; });
+  await run({code:'session-control'});
+  await run({code:'legacy-app'});
+  await assert.rejects(run({code:'native-stop'}), /Stopped by user/);
+  await assert.rejects(run({code:'session-control'}), /DENIED/);
+  assert.equal(asks, 1);
+  await run({reset:true});
+  await run({code:'session-control'});
+  assert.equal(asks, 2);
 });
 
 test('interrupt, timeout and protocol failure discard the process and clear an outstanding prompt', async t => {

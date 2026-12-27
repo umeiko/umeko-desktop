@@ -149,7 +149,7 @@ Column {
             }
             LabelText { text: I18n.t("首次访问每个应用前都会询问你。授权仅在当前会话内有效。") }
             LabelText { text: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。") }
-            LabelText { visible: Qt.platform.os === "osx"; text: I18n.t("蓝框标出正在操作的窗口。需要前台点击时，请核对黑色箭头的位置，再选择「仅允许这次」或「停止」。") }
+            LabelText { visible: Qt.platform.os === "osx"; text: I18n.t("蓝框标出正在操作的窗口。会话授权后无需逐次确认点击，操作时可点「停止」撤销授权。") }
             LabelText {
                 visible: Qt.platform.os === "linux"
                 text: I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
