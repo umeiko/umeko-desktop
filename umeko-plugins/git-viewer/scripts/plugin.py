@@ -65,6 +65,35 @@ class GitViewer(Plugin):
         path=self.context.resolve_workspace(value)
         if path==self.context.workspace.resolve():raise PluginError('请选择单个仓库文件')
         return path.relative_to(self.context.workspace.resolve()).as_posix()
+    def _status_location(self):
+        root=prefix=branch=''
+        if not self.context.is_remote:
+            # --abbrev-ref uses Git's disambiguation for same-named tags and branches.
+            probe=self._exec_git(['rev-parse','--show-toplevel','--abbrev-ref','--verify','--quiet','HEAD'])
+            lines=probe['text'].replace('\r\n','\n').rstrip('\n').split('\n')
+            if not probe['truncated']:
+                if probe['code']==0 and len(lines)==2 and all(lines):
+                    root,branch=lines
+                elif probe['code']==1 and len(lines)==1:
+                    # --verify can still emit the root before failing on an unborn HEAD.
+                    root=lines[0]
+                elif probe['code']==128 and len(lines)==1:
+                    # Repository discovery failed before Git printed a root.
+                    return None
+        if not root:
+            probe=self._exec_git(['rev-parse','--show-toplevel'])
+            if probe['code']:return None
+            root=probe['text'].strip()
+        if self.context.is_remote:
+            prefix_res=self._exec_git(['rev-parse','--show-prefix'])
+            if prefix_res['code']==0:prefix=prefix_res['text'].strip()
+        if not branch:
+            result=self._exec_git(['symbolic-ref','--short','-q','HEAD'])
+            branch=result['text'].strip() if result['code']==0 else 'HEAD'
+        if branch=='HEAD':
+            head=self._exec_git(['rev-parse','--short','HEAD'])
+            branch=head['text'].strip() if head['code']==0 else 'HEAD'
+        return root,prefix,branch
     def handle(self,method,args):
         self.context.require('git.read')
         hooks_null='core.hooksPath=NUL' if self._is_windows_target() else 'core.hooksPath=/dev/null'
@@ -73,28 +102,22 @@ class GitViewer(Plugin):
             self.context.publish('git.diff',{'path':args['path'],'group':args.get('group','changes'),**result})
             return {'published':True,'path':args['path'],'truncated':result.get('truncated',False)}
         if method=='status':
-            probe=self._exec_git(['rev-parse','--show-toplevel'])
-            if probe['code']:
+            location=self._status_location()
+            if location is None:
                 return {'repository':False,'branch':'','entries':[],'truncated':False}
-            root=probe['text'].strip()
-            prefix_res=self._exec_git(['rev-parse','--show-prefix'])
-            prefix=prefix_res['text'].strip() if prefix_res['code']==0 else ''
-            # Keep operations in the selected session directory, including subdirectories of a repository.
-            branch_result=self._exec_git(['symbolic-ref','--short','-q','HEAD'])
-            if branch_result['code']==0:
-                branch=branch_result['text'].strip()
-            else:
-                head_res=self._exec_git(['rev-parse','--short','HEAD'])
-                branch=head_res['text'].strip() if head_res['code']==0 else 'HEAD'
+            root,prefix,branch=location
             data=self.git('status','--porcelain=v1','-z','--untracked-files=all',limit=512*1024)
-            parts=data['text'].split('\0');rows=[];index=0
+            # Only NUL-terminated fields are complete at the SDK byte limit.
+            parts=data['text'].split('\0');parts.pop()
+            rows=[];index=0
             while index<len(parts) and len(rows)<2000:
                 line=parts[index];index+=1
                 if len(line)<4:continue
                 x,y,path=line[0],line[1],line[3:]
                 old=''
                 if x in ('R','C') or y in ('R','C'):
-                    old=parts[index] if index<len(parts) else '';index+=1
+                    if index>=len(parts):break
+                    old=parts[index];index+=1
                 # git status paths are relative to repository root, not the current subdirectory.
                 if self.context.is_remote:
                     norm_path=path.replace('\\','/')
