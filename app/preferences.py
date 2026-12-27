@@ -302,14 +302,11 @@ class PreferencesMixin:
             for record in tuple(pool.records.values()):
                 if record.process:
                     pool.write(record, {'type':'compaction_settings', 'settings':agent['compaction']})
-        if any(value[key] != old[key] for key in ('autoOpenSubmissions', 'webDisplay')):
+        web_changed = any(value[key] != old[key] for key in ('autoOpenSubmissions', 'webDisplay'))
+        if web_changed:
             self.documentPreview.refreshWebPolicy()
-            pool = getattr(self, '_pool', None)
-            if pool:
-                policy = configuration(value)
-                for record in tuple(pool.records.values()):
-                    if record.process:
-                        pool.write(record, {'type':'desktop_settings', 'webview':policy})
+        if web_changed or any(value[key] != old.get(key) for key in ('browserUseEnabled', 'browserUseReadOnly')):
+            self._publish_web_policy()
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
             self.localCapabilities.remote_workspace_changed(value['remoteWorkspaceEnabled'])
@@ -349,6 +346,15 @@ class PreferencesMixin:
         if old['webDisplay'] != value['webDisplay'] and value['webDisplay'] == 'embedded' and configuration().get('disabled'):
             self.toast.emit('重启 Umeko 后可使用内置网页预览')
         return True
+
+    def _publish_web_policy(self):
+        from .webview import configuration
+        if pool := getattr(self, '_pool', None):
+            self.agentResourcesChanged.emit()
+            policy = configuration(self.store.data['desktop'])
+            for record in tuple(pool.records.values()):
+                if record.process:
+                    pool.write(record, {'type':'desktop_settings', 'webview':policy})
 
     def _remote_network_settings_changed(self):
         from .remote_environments import network_config

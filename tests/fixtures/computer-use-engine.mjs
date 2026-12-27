@@ -9,10 +9,21 @@ const ok = (id, text, image = false) => output({id, result:{content:[
   {type:'text', text}, ...(image ? [{type:'image', mimeType:'image/png', data:png}] : []),
 ]}});
 const grants = new Set();
-let pending;
+let pending, ended = 0;
 for await (const line of createInterface({input:process.stdin})) {
-  const {id, method, params} = JSON.parse(line);
-  if (method === 'reset') {
+  const {id, method, params, continuousActivity, screenControl} = JSON.parse(line);
+  if (method === 'endActivity') {
+    assert.equal(id, undefined);
+    ended++;
+  } else if (params.code === 'display-grant') {
+    assert.equal('screenControl' in params, false);
+    ok(id, screenControl === true ? 'display' : 'window');
+  } else if (params.code === 'continuous') {
+    assert.equal(continuousActivity, true);
+    output({id, supportsEndActivity:true, result:{content:[{type:'text',text:'active'}]}});
+  } else if (params.code === 'ended') {
+    ok(id, String(ended));
+  } else if (method === 'reset') {
     assert.deepEqual(params, {});
     grants.clear();
     ok(id, 'reset complete');

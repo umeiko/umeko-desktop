@@ -273,6 +273,7 @@ class KernelUpdateTests(unittest.TestCase):
                     self.assertEqual(command.call_args.kwargs["images"], [])
                     # Keep paths available to analyze_image without sending pixels to a text model.
                     self.assertIn("- image: fixture.png", command.call_args.kwargs["text"])
+                    self.assertNotIn("未启用视觉，降级为普通文件路径", notices)
                     self.assertNotIn("synthetic-pixels", command.call_args.kwargs["text"])
                     controller.chatChanged.emit()
                     self.assertEqual(controller.displayMessages[0]["text"], "Look at the fixture")
@@ -295,7 +296,10 @@ class KernelUpdateTests(unittest.TestCase):
                     controller.store.data["providers"][0]["models"][0].update(vision=False, visionAuto=False)
                     record.attachments = [{"kind": "image", "path": "fixture.png", "mime": "image/png", "data": "synthetic-pixels"}]
                     record.draft = "Keep this draft"
+                    record.blocked_tools.append("analyze_image")
                     self.assertFalse(controller._send("Look at the fixture"))
+                    self.assertIn("- file: fixture.png", command.call_args.kwargs["text"])
+                    self.assertEqual(command.call_args.kwargs["images"], [])
                     self.assertEqual(record.draft, "Keep this draft")
                     self.assertEqual(record.attachments[0]["data"], "synthetic-pixels")
                 self.assertIn("未启用视觉，降级为普通文件路径", notices)
