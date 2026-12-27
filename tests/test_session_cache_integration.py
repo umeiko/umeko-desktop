@@ -72,8 +72,14 @@ class ControllerCacheTests(unittest.TestCase):
         self.assertEqual(expected[-1], 'Completed reply')
         wait(lambda: c.messageModel._job is None)
         old_model = c.messageModel
+        record.staged_starter = ('unsent', 'sales', 'project')
+        c.saveViewport(27, 4.5, False)
         c.openSession(self.session('other').id)
+        c.store.data['sessionMeta'].setdefault('large', {})['unread'] = True
         c._pool._expire_idle(record.key)
+        self.assertTrue(c.store.data['sessionMeta']['large']['unread'])
+        self.assertEqual(record.staged_starter, ('unsent', 'sales', 'project'))
+        self.assertEqual((record.scroll_index, record.scroll_y, record.follow_tail), (27, 4.5, False))
         self.assertFalse(c.cachedConversationToken(record.id))
         self.assertIsNone(snapshot.cached(399))
         self.assertIs(record.transcript, snapshot)
@@ -82,12 +88,71 @@ class ControllerCacheTests(unittest.TestCase):
         c.openSession('large')
         self.assertIs(c._view, record)
         self.assertIsNot(c.messageModel, old_model)
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (27, 4.5, False))
+        self.assertEqual(c._database_starter_target(record, record.draft)[0]['sourceId'], 'sales')
         self.assertEqual(record.reasoning_effort, 'high')
         self.assertEqual(c.messageModel.rowCount(), len(expected))
         c.messageModel.requestRange(398, 399)
         wait(lambda: c.messageModel.isReady(399))
         self.assertEqual(c.messageModel.message(399)['text'], expected[399])
         self.assertEqual([c.messageModel.message(i, synchronous=True)['text'] for i in range(401)], expected)
+
+    def _return_during_idle_shutdown(self):
+        from app.pi_runtime import node_executable
+        c = self.controller
+        c._release = self.root
+        bridge = self.root / 'bridge.mjs'
+        bridge.write_text("""import {createInterface} from 'node:readline';
+createInterface({input:process.stdin}).on('line', line => {
+    if (JSON.parse(line).type === 'shutdown') setTimeout(() => process.exit(0), 150);
+    else {
+        console.log(JSON.stringify({type:'ready'}));
+        console.log(JSON.stringify({type:'done'}));
+    }
+});
+""", encoding='utf-8')
+        record = self.session('old', file=str(self.root / 'old.jsonl'))
+        c.openSession(record.id)
+        c._pool.start(record, node_executable(), bridge, {'type': 'inspect'})
+        wait(lambda: record.ready and not record.busy)
+        old = record.process
+        c.openSession(self.session('other').id)
+        c._pool._expire_idle(record.key)
+        self.assertIn(old, c._pool.retiring)
+        c.openSession(record.id)
+        self.assertTrue(c._command_pi('inspect'))
+        self.assertIsNone(record.process)
+        return record, old
+
+    def test_return_and_send_during_idle_shutdown_waits_for_previous_worker(self):
+        c = self.controller
+        record, old = self._return_during_idle_shutdown()
+        wait(lambda: record.ready and not record.busy)
+        self.assertNotIn(old, c._pool.retiring)
+        self.assertIsNot(record.process, old)
+        self.assertFalse(record.crashed)
+
+    def test_cancel_during_shutdown_does_not_replay_on_exit(self):
+        c = self.controller
+        record, old = self._return_during_idle_shutdown()
+        c._stop(record)
+        wait(lambda: old not in c._pool.retiring)
+        self.assertIsNone(record.process)
+        self.assertFalse(record.busy)
+        self.assertFalse(c._pending_pi_starts)
+
+    def test_unacknowledged_child_input_pins_only_its_owner(self):
+        c = self.controller
+        old = self.session('pending', file='saved.jsonl', process=CachedKernel(c._pool), ready=True)
+        other = self.session('other', file='other.jsonl', process=CachedKernel(c._pool), ready=True)
+        c._subagents._pending['input'] = {'key': (old.key, 'child')}
+        c._pool._expire_idle(other.key)
+        self.assertIsNone(other.process)
+        c._pool._expire_idle(old.key)
+        self.assertIsNotNone(old.process)
+        c._subagents._pending.clear()
+        c._pool._expire_idle(old.key)
+        self.assertIsNone(old.process)
 
     def test_startup_defers_optional_services_and_badge_skips_build_metadata(self):
         c = self.controller

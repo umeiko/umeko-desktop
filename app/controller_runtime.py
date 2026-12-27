@@ -610,6 +610,23 @@ class PiControllerMixin:
         self.chatChanged.emit()
 
     def _start_pi(self, record, payload, plugin_policy=None):
+        # A quick return may send a command while the previous worker is
+        # flushing the same native session. Reuse the cancellable startup queue.
+        retiring = getattr(record, 'retiring_process', None)
+        if retiring is not None and retiring.state() != QProcess.NotRunning:
+            item = (record, payload, plugin_policy)
+            self._pending_pi_starts.append(item)
+            record.phase = 'loading'
+
+            def resume():
+                for index, pending in enumerate(self._pending_pi_starts):
+                    if pending is item:
+                        self._pending_pi_starts.pop(index)
+                        self._resume_pi_start(*item)
+                        break
+
+            retiring.finished.connect(resume)
+            return
         if record.external_pi:
             ext_bridge = self.root / "runtime/external-pi-bridge.mjs"
             if not ext_bridge.is_file():

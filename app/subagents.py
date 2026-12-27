@@ -479,6 +479,9 @@ class Subagents(QObject):
             self._roster_needs_sync = True
             self._notify_changed(immediate=True)
 
+    def has_pending_input(self, record):
+        return any(item['key'][0] == record.key for item in self._pending.values())
+
     def _command(self, record, command):
         switching = record.busy and record.action in ("open", "new", "reload", "fork", "navigate", "subagent-open")
         if record.process and record.ready and not switching:

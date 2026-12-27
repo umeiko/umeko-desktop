@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
+import shiboken6
+from PySide6 import QtCore
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
@@ -113,6 +115,7 @@ class SessionState:
     preparing_tools: list = field(default_factory=list)
     pet_activity: str = "thinking"
     process: QProcess | None = None
+    retiring_process: QProcess | None = None
     buffer: bytes = b""
     ready: bool = False
     prewarming: bool = False
@@ -190,6 +193,7 @@ class PiSessionPool(QObject):
         self.current = None
         self.retiring = set()
         self._idle_timers = {}
+        self.has_pending_input = None
         self.closing = False
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
@@ -262,13 +266,15 @@ class PiSessionPool(QObject):
 
     def _cancel_idle(self, key):
         timer = self._idle_timers.pop(key, None)
-        if timer is not None:
+        if timer is not None and shiboken6.isValid(timer):
             timer.stop()
+            timer.timeout.disconnect(self._idle_timeout)
             timer.deleteLater()
 
     def _idle_candidate(self, record):
-        return (not self.closing and record is not None and record is not self.current
+        return (not self.closing and shiboken6.isValid(self) and record is not None and record is not self.current
                 and not (record.global_agent or record.im_channel or record.terminal_owned)
+                and not record.id.startswith('pending-')
                 and (record.transcript is not None or (record.process is not None and bool(record.file))))
 
     def _schedule_idle(self, record):
@@ -276,34 +282,62 @@ class PiSessionPool(QObject):
             return
         key = record.key
         timer = self._idle_timers.get(key)
-        if timer is None:
+        if timer is None or not shiboken6.isValid(timer):
             timer = self._idle_timers[key] = QTimer(self)
-            timer.setTimerType(Qt.PreciseTimer)
+            timer.setTimerType(QtCore.Qt.PreciseTimer)
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda: self._expire_idle(key))
+            timer.setProperty('sessionKey', key)
+            timer.timeout.connect(self._idle_timeout)
         timer.start(self.IDLE_TIMEOUT_MS)
 
-    def _idle_blocked(self, record):
+    def _idle_timeout(self):
+        timer = self.sender()
+        if self.closing or timer is None or not shiboken6.isValid(timer):
+            return
+        key = timer.property('sessionKey')
+        if self._idle_timers.get(key) is timer and not timer.isActive():
+            self._expire_idle(key)
+
+    def _eviction_blocked(self, record):
         if (self.protected(record) or record.terminal_clients or record.compaction_running
-                or record.prewarming or record.warm_command or record.queue or record.active_tool_ids
-                or record.pending_manual_title or record.index_running
+                or record.prewarming or record.speculative or record.warm_command or record.queue or record.active_tool_ids
+                or record.pending_manual_title or record.index_running or record.index_pending
+                or record.recovery_pending_queue or record.resume_queued_inputs or record.resume_inflight_queue
+                or record.resume_followup_after_done or record.optimistic_user or record.stop_token
+                or record.prompt_after_stop or record.buffer or getattr(record, 'data_starting', False)
                 or getattr(record, 'data_learning', None) or getattr(record, 'database_clarification', '')):
+            return True
+        if self.has_pending_input and self.has_pending_input(record):
             return True
         if any(request[0] is record for request in self.catalog_requests.values()):
             return True
         # An admission may already be granted before the first progress event.
         process = record.process
         admission = self.subagent_admission
-        return process is not None and (
-            not record.ready or any(owner is process for owner, _ in admission.active)
-            or any(owner is process for owner, _ in admission.waiting))
+        if process is None:
+            return False
+        if (any(owner is process for owner, _ in admission.active)
+                or any(owner is process for owner, _ in admission.waiting)):
+            return True
+        if isinstance(process, QProcess) and (not shiboken6.isValid(process) or not record.ready
+                                             or process.bytesToWrite() or process.bytesAvailable()):
+            return True
+        output = self._spools.get(process)
+        if output is None:
+            return False
+        # The deadline can precede the next spool pump. Leave any new bytes
+        # queued for normal dispatch, including a partial final event.
+        try:
+            return bool(output.exit_code is not None or output.pending or output.partial or output.fill())
+        except OSError:
+            return True  # The spool pump owns error reporting and cleanup.
 
     def _expire_idle(self, key):
         record = self.records.get(key)
         if not self._idle_candidate(record):
             self._cancel_idle(key)
             return
-        if self._idle_blocked(record):
+        if (record.process and not record.ready) or self._eviction_blocked(record):
             self._schedule_idle(record)
             return
         self._cancel_idle(key)
@@ -317,6 +351,8 @@ class PiSessionPool(QObject):
 
     def write(self, record, payload):
         if record.process:
+            if record.key in self._idle_timers:
+                self._schedule_idle(record)
             record.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
 
     def _send_admission(self, process, payload):
@@ -467,7 +503,7 @@ class PiSessionPool(QObject):
 
     def _dispatch(self, record, process, lines):
         if lines and record.process is process and record.key in self._idle_timers:
-            self._idle_timers[record.key].start()
+            self._schedule_idle(record)
         for line in lines:
             if record.process is not process or self.closing:
                 return
@@ -553,6 +589,8 @@ class PiSessionPool(QObject):
 
     def _finish_record(self, record, process, message=""):
         from .database import release
+        if record.retiring_process is process:
+            record.retiring_process = None
         if record.process is process:
             release(record)
             self._cancel_catalogs(record)
@@ -589,9 +627,12 @@ class PiSessionPool(QObject):
         if record.background_jobs_active:
             self.event.emit(record, {"type": "background_jobs", "jobs": []})
         self.retiring.add(process)
+        if isinstance(process, QProcess) and process.state() != QProcess.NotRunning:
+            record.retiring_process = process
         timer = QTimer(process)
         timer.setSingleShot(True)
-        timer.timeout.connect(lambda: process.kill() if process.state() != QProcess.NotRunning else None)
+        timer.timeout.connect(lambda: process.kill() if not self.closing and shiboken6.isValid(process)
+                              and process in self.retiring and process.state() != QProcess.NotRunning else None)
         timer.start(2500)
 
     @staticmethod
@@ -627,10 +668,13 @@ class PiSessionPool(QObject):
         def idle():
             return [record for record in self.records.values()
                     if self._has_resources(record) and not self.protected(record)]
-        while len(idle()) > max(0, self.limit):
-            oldest = next((record for record in idle() if record is not self.current), None)
+        # A temporarily pinned kernel still occupies a cache slot. Only check
+        # for unread spool data when we actually need to evict a candidate.
+        while len(candidates := idle()) > max(0, self.limit):
+            oldest = next((record for record in candidates
+                           if record is not self.current and not self._eviction_blocked(record)), None)
             if not oldest:
-                break  # The current session is retained even when capacity is zero.
+                break
             self._evict(oldest)
         self.trim_bodies()
 
@@ -644,7 +688,7 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             if total <= self.body_limit:
                 break
-            if (record is self.current or record.terminal_clients or self.protected(record)
+            if (record is self.current or self._eviction_blocked(record)
                     or not (record.file or record.history_only) or not record.loaded):
                 continue
             released = record.body_bytes
@@ -661,10 +705,12 @@ class PiSessionPool(QObject):
     def close(self):
         if self.closing:
             return
+        if not shiboken6.isValid(self):
+            return
         self.closing = True
+        self._spool_timer.stop()
         for key in tuple(self._idle_timers):
             self._cancel_idle(key)
-        self._spool_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():
             self._cancel_catalogs(record)

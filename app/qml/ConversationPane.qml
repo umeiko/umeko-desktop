@@ -110,13 +110,14 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        if (openAtBottom) {
+        if (openAtBottom && pane.controller.followTail) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();
         } else if (!initialized || layoutDirty || conversation.restoring) {
             initialized = true;
             layoutDirty = false;
+            conversation.firstScreenPositioned = false;
             conversation.restoreViewport();
         } else {
             conversation.requestVisibleRange();

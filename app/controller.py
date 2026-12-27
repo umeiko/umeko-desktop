@@ -666,6 +666,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
         self._view.id = ""
@@ -910,24 +911,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if pending_list is not None:
             pending_list.clear()
         self.changed.emit()
-        session_files = getattr(self, "_session_files", None)
-        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
-        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
-        for record, payload, plugin_policy in pending:
-            if (self._closing or record.cancelled or record.process is not None
-                    or record.phase != "loading"
-                    or record.id in pending_ids or record.id in deleted_ids):
-                continue
-            record.tool_status = "正在加载 Pi"
-            try:
-                self._start_pi(record, payload, plugin_policy)
-            except (RuntimeError, OSError) as error:
-                self._pi_start_failed(record, error, plugin_policy)
+        for item in pending:
+            self._resume_pi_start(*item)
         warmup = getattr(self, "_pi_warmup", None)
         view = getattr(self, "_view", None)
         if (warmup is not None and view is not None and not self._closing
                 and view.file and not view.process and not view.busy and not pending):
             warmup.start()
+
+    def _resume_pi_start(self, record, payload, plugin_policy):
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
+        if (self._closing or record.cancelled or record.process is not None
+                or record.phase != "loading"
+                or record.id in pending_ids or record.id in deleted_ids):
+            return
+        record.tool_status = "正在加载 Pi"
+        try:
+            self._start_pi(record, payload, plugin_policy)
+        except (RuntimeError, OSError) as error:
+            self._pi_start_failed(record, error, plugin_policy)
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -1059,8 +1063,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
-        if previous is not None and previous is not record:
-            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -1075,9 +1077,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
-        record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
-        model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
+        model = self._conversation_views.select(record.key, self._view_open_generation,
+                                                staged=self._stage_first_frame and record.follow_tail)
         if model is not self._chat_model:
             self._chat_model = model
             self.messageModelChanged.emit()
@@ -1218,8 +1220,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def saveViewport(self, index, position, follow):
         if index < 0:
             return
-        # Only the active view needs this anchor for geometry changes and
-        # access to earlier history. Opening a session always starts at the end.
+        # Keep a reading anchor for this live record across view eviction.
+        # Freshly loaded records still start at the latest message.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
 
     @Slot(str, float)
