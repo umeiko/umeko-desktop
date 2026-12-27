@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 
@@ -77,6 +77,45 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual([(row["status"], row["activity"]) for row in updates], [("completed", "最新进度")])
         QTest.qWait(35)
         self.assertEqual(len(updates), 1)
+
+    def test_snapshot_is_atomic_and_status_only_updates_the_changed_row(self):
+        record = self.host._view
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.activeCount))
+        rows = [{"id": str(i), "status": "queued"} for i in range(10)]
+        self.hub.handle(record, {"type": "subagents", "agents": rows})
+        self.assertEqual(updates, [10])
+        roster = self.hub.activeModel.sourceModel()
+        roster.sync = Mock(wraps=roster.sync)
+        changed_rows = []
+        roster.dataChanged.connect(lambda first, last, _: changed_rows.append((first.row(), last.row())))
+        for i, status in enumerate(("completed", "error", "aborted", "stopped")):
+            self.hub.merge(record, {"id": str(i), "status": "running"})
+            self.assertEqual(self.hub.rowForId(str(i)).fields["status"], "running")
+            for step in range(50):
+                self.hub.merge(record, {"id": str(i), "activity": step})
+            self.hub.merge(record, {"id": str(i), "status": status})
+            fields = self.hub.rowForId(str(i)).fields
+            self.assertEqual((fields["status"], fields["activity"]), (status, 49))
+            self.assertFalse(self.hub._change_timer.isActive())
+        self.assertEqual(updates, [10, 10, 9, 9, 8, 8, 7, 7, 6])
+        self.assertEqual(changed_rows, [(i, i) for i in range(4) for _ in range(2)])
+        roster.sync.assert_not_called()
+
+    def test_switch_discards_pending_frame_even_when_child_ids_match(self):
+        old = self.host._view
+        self.hub.merge(old, {"id": "same", "status": "running"})
+        self.hub.open("same")
+        self.hub.merge(old, {"id": "same", "activity": "old"})
+        self.host._view = SessionState(id="other", subagents={
+            "same": {"id": "same", "status": "completed", "activity": "new"}})
+        self.host.viewChanged.emit()
+        self.assertEqual(self.hub.selected, {})
+        self.assertEqual(self.hub.rowForId("same").fields["activity"], "new")
+        self.assertFalse(self.hub._change_timer.isActive())
+        self.host._view = old
+        self.host.viewChanged.emit()
+        self.assertEqual(self.hub.rowForId("same").fields["activity"], "old")
 
     def test_file_watermark_replays_live_prefix_and_deltas_once(self):
         import json
@@ -183,6 +222,19 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual(self.hub.activeCount, 1)
         self.assertEqual(self.hub.rowForId("child").fields["activity"], "最新进度")
 
+    def test_deleting_parent_cancels_pending_progress(self):
+        host = Host(self.directory.name)
+        hub = Subagents(host)
+        hub.merge(host._view, {"id": "child", "status": "running"})
+        updates = []
+        hub.changed.connect(lambda: updates.append(True))
+        hub.merge(host._view, {"id": "child", "activity": "pending"})
+        self.assertTrue(hub._change_timer.isActive())
+        host.deleteLater()
+        self.app.sendPostedEvents(host, QEvent.DeferredDelete)
+        QTest.qWait(35)
+        self.assertEqual(updates, [])
+
     def test_closed_hub_leaves_the_notification_timer_inactive(self):
         record = self.host._view
         self.hub.merge(record, {"id": "child", "status": "running"})
@@ -197,6 +249,10 @@ class SubagentPaneTests(unittest.TestCase):
         self.hub._notify_changed()
         self.hub._notify_changed(immediate=True)
         self.hub._emit_changed()
+        self.hub.merge(record, {"id": "child", "status": "completed"})
+        self.hub.handle(record, {"type": "subagents", "agents": [{"id": "late", "status": "running"}]})
+        self.assertFalse(self.hub._save.isActive())
+        self.assertNotIn("late", record.subagents)
         self.assertFalse(self.hub._change_timer.isActive())
         QTest.qWait(25)
         self.assertEqual(updates, [])

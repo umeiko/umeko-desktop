@@ -149,6 +149,38 @@ class ControllerCacheTests(unittest.TestCase):
             c.setLanguage('en' if c.language == 'zh' else 'zh')
             restart.assert_called_once_with()
 
+    def test_subagent_events_share_one_trim_and_approval_flushes_progress(self):
+        c = self.controller
+        record = c._view
+        hub = c.subagents
+        with patch.object(c._pool, 'trim_bodies', wraps=c._pool.trim_bodies) as checks:
+            c._handle_pi_event(record, {'type': 'subagents', 'agents': [{'id': 'a', 'status': 'running'}]})
+            for step in range(100):
+                c._handle_pi_event(record, {'type': 'subagent_event', 'id': 'a',
+                                            'event': {'type': 'delta', 'text': '.'}})
+                hub.merge(record, {'id': 'a', 'activity': step})
+            observed = []
+            c.approvalChanged.connect(lambda: observed.append(hub.rowForId('a').fields['activity']))
+            c._handle_pi_event(record, {'type': 'ui_request', 'subagent': True, 'id': 'question'})
+            hub.merge(record, {'id': 'a', 'activity': 'resuming'})
+            c._handle_pi_event(record, {'type': 'ui_request_cleared', 'id': 'question'})
+            self.assertEqual(observed, [99, 'resuming'])
+            checks.assert_not_called()
+            self.app.processEvents()
+            checks.assert_called_once()
+
+    def test_final_child_tool_releases_idle_kernel_without_another_snapshot(self):
+        c = self.controller
+        c.setSessionCacheSize(0)
+        record = self.session('background', process=CachedKernel(c._pool), subagents_active=True)
+        c.subagents.merge(record, {'id': 'a', 'status': 'running'})
+        c._handle_pi_event(record, {'type': 'tool', 'name': 'subagent', 'id': 'subagent:a', 'state': 'done',
+                                    'subagent': {'id': 'a', 'status': 'completed'}})
+        self.assertFalse(record.subagents_active)
+        self.assertIsNotNone(record.process)
+        self.app.processEvents()
+        self.assertIsNone(record.process)
+
     def test_stale_kernel_with_running_child_is_not_closed(self):
         c = self.controller
         record = self.session('children', stale=True, subagents_active=True)

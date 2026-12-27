@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from PySide6.QtCore import QCoreApplication, QObject, QProcess
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QProcess
 
 from app.pi_runtime import node_executable
 from app.pi_sessions import PiSessionPool, SessionState
@@ -149,6 +149,40 @@ class SessionCacheTests(unittest.TestCase):
             self.pool.touch(record)
         self.assertEqual(self.cached(), ['current'] + [record.id for record in records])
         self.assertFalse(self.retired)
+
+    def test_deferred_trim_uses_latest_protection_and_lru_order(self):
+        current, oldest, middle, newest = [self.kernel_record(name) for name in "abcd"]
+        self.pool.limit = 4
+        for record in (current, oldest, middle, newest):
+            self.pool.touch(record, current=record is current)
+        self.pool.limit = 2
+        newest.subagents_active = True
+        for _ in range(50):
+            self.pool.request_trim()
+        self.assertFalse(self.retired)
+        oldest.approval = {"id": "pending"}
+        newest.subagents_active = False
+        self.app.processEvents()
+        self.assertEqual(self.retired, [middle])
+        self.assertEqual(self.cached(), ["a", "b", "d"])
+
+    def test_touch_close_and_deletion_cancel_pending_trim(self):
+        self.pool.trim_bodies = Mock()
+        self.pool.request_trim()
+        self.pool.touch(self.record("current"), current=True)
+        self.app.processEvents()
+        self.pool.trim_bodies.assert_called_once()
+        self.pool.request_trim()
+        self.pool.close()
+        self.pool.request_trim()
+        self.assertFalse(self.pool._trim_timer.isActive())
+        other = PiSessionPool()
+        other.trim_bodies = Mock()
+        other.request_trim()
+        other.deleteLater()
+        self.app.sendPostedEvents(other, QEvent.DeferredDelete)
+        self.app.processEvents()
+        other.trim_bodies.assert_not_called()
 
     def test_finished_protected_session_is_evicted_when_over_budget(self):
         self.pool.limit = 1

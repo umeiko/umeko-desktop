@@ -1452,7 +1452,7 @@ class PiControllerMixin:
                 self._pool._clear_body(record)
             elif record.stale and not self._pool.protected(record):
                 self._pool.retire(record)
-            self._pool.trim()
+            self._pool.request_trim()
             return
         if kind == 'umeko_request':
             def respond(result):
@@ -1771,7 +1771,10 @@ class PiControllerMixin:
                     cleared_preparing = True
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
+                    was_active = getattr(record, "subagents_active", False)
                     self._subagents.merge(record, event["subagent"])
+                    if was_active and not record.subagents_active:
+                        self._pool.request_trim()
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
@@ -1863,7 +1866,12 @@ class PiControllerMixin:
             # Send-now, Ctrl+S and steering a queued item interrupt the turn
             # in Pi, which resolves the dialog shown here without an answer.
             if record.approval.get("id") == event.get("id"):
+                child_request = record.approval.get("subagent")
                 record.approval = {}
+                if child_request:
+                    if visible:
+                        self._subagents.flush_progress()
+                    self._pool.request_trim()
                 recovery = getattr(self, "_task_recovery", None)
                 if recovery is not None and self._is_recoverable_record(record):
                     recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=False)
@@ -1878,6 +1886,8 @@ class PiControllerMixin:
             if service and service.approval(record, event):
                 return
             record.approval = event
+            if visible and event.get("subagent"):
+                self._subagents.flush_progress()
             recovery = getattr(self, "_task_recovery", None)
             if recovery is not None and self._is_recoverable_record(record):
                 recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=True)

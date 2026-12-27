@@ -199,6 +199,9 @@ class PiSessionPool(QObject):
         self._spool_timer.setInterval(25)
         self._spool_timer.timeout.connect(self._pump_spools)
         self._spools = OrderedDict()
+        self._trim_timer = QTimer(self)
+        self._trim_timer.setSingleShot(True)
+        self._trim_timer.timeout.connect(self.trim)
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -560,7 +563,14 @@ class PiSessionPool(QObject):
         record.tail_characters = 0
         record.projection_dirty_from = None
 
+    def request_trim(self):
+        """Share one capacity check across a burst, using live LRU and protection state."""
+        if not self.closing and not self._trim_timer.isActive():
+            self._trim_timer.start(0)
+
     def trim(self):
+        # A synchronous check (e.g. touch) also satisfies a pending request.
+        self._trim_timer.stop()
         def idle():
             return [record for record in self.records.values()
                     if self._has_resources(record) and not self.protected(record)]
@@ -599,6 +609,7 @@ class PiSessionPool(QObject):
         if self.closing:
             return
         self.closing = True
+        self._trim_timer.stop()
         self._spool_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():
