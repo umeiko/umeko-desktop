@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 
-REVISION = "a950346df87cad489f3bcd6ad97bcda2bfdc3d4b"
+REVISION = "8221ce1dfd6b6b52480d90aeb0a1ccf06023a218"
 # Desktop target -> Node platform, native helper. The architecture must also match.
 PLATFORMS = {
     "windows-x64": ("win32", "bin/umeko-cua-windows.exe"),
