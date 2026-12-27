@@ -268,6 +268,7 @@ async function syncStateAfterTurn() {
         title: state.sessionName || sessionInfo.title,
       };
       if (nextInfo.id || nextInfo.file) {
+        emit.flush?.();
         sessionInfo = nextInfo;
         emit({ type: "session", session: sessionInfo });
       }
@@ -278,6 +279,7 @@ async function syncStateAfterTurn() {
 
 function handleRpcEvent(evt) {
   if (!evt || typeof evt !== "object") return;
+  if (evt.type !== "message_update" || (evt.assistantMessageEvent || evt.event)?.type !== "text_delta") emit.flush?.();
   if (evt.type === "response" && evt.id && rpcPending.has(evt.id)) {
     const waiter = rpcPending.get(evt.id);
     rpcPending.delete(evt.id);
@@ -602,6 +604,7 @@ async function ensureStarted(input) {
 }
 
 async function handleCommand(cmd) {
+  emit.flush?.();
   if (!cmd || typeof cmd !== "object") return;
   const type = cmd.type;
 
@@ -790,6 +793,7 @@ stdinRl.on("line", line => {
   });
 });
 stdinRl.on("close", () => {
+  emit.flush?.();
   shuttingDown = true;
   if (child && !child.killed) {
     try { child.kill(); } catch {}

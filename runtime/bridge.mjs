@@ -625,7 +625,7 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   // that empty row so the next message's image cannot be assigned to it.
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(databaseQueueText),
     imagesByMessage:items.map(item=>item.images || [])}),
-  beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  beforeInterrupt:()=>{writeEvent.flush?.(); currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
@@ -742,6 +742,7 @@ globalThis[Symbol.for("umeko:tool-visibility-host")] = {
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
 async function bindSession(session) {
+  writeEvent.flush?.();
   unsubscribe?.();
   const originalSendCustomMessage = session.sendCustomMessage;
   session.sendCustomMessage = (message, options) => {
@@ -962,6 +963,8 @@ async function bindSession(session) {
     emit({type: "tool_args_preparing", tools: [...preparingToolCalls.values()]});
   }
   const unbind = session.subscribe(event => {
+    // Some native boundaries (including retries) produce no desktop event.
+    if (event.type !== "message_update" || event.assistantMessageEvent?.type !== "text_delta") writeEvent.flush?.();
     // Stream call identity changes only. Arguments stay inside Pi.
     updateToolArgsProgress(event);
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
@@ -1102,14 +1105,14 @@ async function bindSession(session) {
     unbind();
     if (session.agent.onPayload === configurePayload) session.agent.onPayload = originalPayload;
   };
-  await session.bindExtensions({ uiContext: ui, mode: "rpc", abortHandler: () => session.abort(),
+  await session.bindExtensions({ uiContext: ui, mode: "rpc", abortHandler: () => { writeEvent.flush?.(); return session.abort(); },
     shutdownHandler: () => shutdown(), onError: error => emit({ type: "notice", message: error.message }),
     commandContextActions: {
       waitForIdle: () => session.waitForIdle(),
-      newSession: options => runtime.newSession(options),
-      switchSession: (path, options) => runtime.switchSession(path, options),
+      newSession: options => { writeEvent.flush?.(); return runtime.newSession(options); },
+      switchSession: (path, options) => { writeEvent.flush?.(); return runtime.switchSession(path, options); },
       fork: (id, options) => forkSession(id, options),
-      navigateTree: (id, options) => { clearDangerousApproval(); return session.navigateTree(id, options); },
+      navigateTree: (id, options) => { writeEvent.flush?.(); clearDangerousApproval(); return session.navigateTree(id, options); },
       reload: () => reloadSession(session),
     },
   });
@@ -1306,6 +1309,7 @@ function outputContinuationExtension(pi) {
 }
 
 async function reloadSession(session, signal) {
+  writeEvent.flush?.();
   await remoteProject?.refresh(signal);
   if (signal?.aborted) return;
   await session.reload();
@@ -1835,6 +1839,7 @@ function sessionInfo() {
 }
 
 async function forkSession(entryId, options) {
+  writeEvent.flush?.();
   const manager = runtime.session.sessionManager;
   const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
@@ -2272,6 +2277,7 @@ function failPendingRename(error) {
 }
 
 async function execute(input) {
+  writeEvent.flush?.();
   if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
     const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
     const transport = databaseTransports.get(sessionId);
@@ -2694,6 +2700,7 @@ async function execute(input) {
 
 let rl;
 async function shutdown() {
+  writeEvent.flush?.();
   if (closing) return;
   closing = true;
   stopComputerUse();
