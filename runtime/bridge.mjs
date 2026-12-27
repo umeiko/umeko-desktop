@@ -46,6 +46,7 @@ import { createQuickOcr } from "./quick-ocr.mjs";
 import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
+import { createUserHooks, eligibleForHooks } from "./user-hooks.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
@@ -364,6 +365,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
+  canManageHooks: () => eligibleForHooks(config, sideWorker) && currentRun?.hooks,
   isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
@@ -630,7 +632,8 @@ globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
   bind(session,refresh,dispatch) {
-    const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh});
+    const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh,
+      beforeCompact:userHooks.beforeCompact});
     const controller=createAsyncCompactionController({session,compactionApi,getPolicy:()=>policy,
       isEnabled:()=>asyncAutoCompactionEnabled && !closing,emit:dispatch,publishContext:refresh});
     return {policy,controller};
@@ -645,6 +648,12 @@ function stopComputerUse() {
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
+const userHooks = createUserHooks({
+  getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
+  getRun: () => currentRun, getPolicy: () => ({...currentToolPolicy(), windowsSandbox}), emit,
+  shellPath: (shell, ctx) => shell === "powershell" ? getPowerShellConfig().shell :
+    resolveOrdinaryBash({policy:windowsSandbox, shellPath:shellSnapshots.shellPath(ctx.sessionManager.getSessionId()), getShellConfig}).shell,
+});
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
   emit({type:"dangerous_approval_cleared"});
@@ -732,7 +741,8 @@ const ui = {
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
 const childUi = childPermissionUI({...ui, ...dialogActions(true)});
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi };
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi,
+  hooks: () => userHooks.extension(true) };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
@@ -893,6 +903,7 @@ async function bindSession(session) {
   });
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    beforeCompact:userHooks.beforeCompact,
     archiveAvailable: () => archiveToolsActive(session),
     resolveArchiveRef: message => getSessionArchive(session.sessionManager)?.resolveArchiveRef(message),
     summaryModel: () => {
@@ -1379,6 +1390,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
+      userHooks.extension(true),
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
@@ -1672,6 +1684,7 @@ async function init(input, testExtensions = []) {
           { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
+          ...(eligibleForHooks(input, sideWorker) ? [userHooks.extension()] : []),
           ...(!isolatedPlugin && input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,
             factory: createRemoteWorkspaceExtension({
@@ -2353,6 +2366,10 @@ async function execute(input) {
     activeAsyncCompaction?.cancel("cancelled");
     return;
   }
+  if (input.type === "user_hooks") {
+    if (eligibleForHooks(config, sideWorker)) config.userHooks = input.userHooks;
+    return;
+  }
   if (input.type === "desktop_settings") {
     if (config && input.webview && typeof input.webview === "object") config.webview = input.webview;
     if (config && input.remoteNetwork && typeof input.remoteNetwork === "object") {
@@ -2533,6 +2550,7 @@ async function execute(input) {
     petSoulPrompt: typeof input.petSoulPrompt === "string" ? input.petSoulPrompt : "",
     imTurn: (input.type === "prompt" || (input.type === "widget-notify" && input.directImPrompt &&
       input.notification?.widgetId === "global-agents")) && /^[a-f0-9]{32}$/.test(input.imTurn || "") ? input.imTurn : ""};
+  run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);

@@ -17,6 +17,7 @@ from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
 from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
 from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
+from .hook_sources import plugin_sources
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
@@ -84,6 +85,10 @@ OPERATIONS = {
     'pi.remove': ('pi.manage', 'extensions.remove'),
     'pi.job': ('pi.read', None),
     'pi.cancel': ('pi.manage', None),
+    # Hook inspection is intentionally read-only. The backend filters the
+    # result to this Widget's own versioned source and strips approval state.
+    'hooks.list': ('pi.read', None),
+    'hooks.lastRuns': ('pi.read', None),
     'skills.list': ('skills.read', None),
     'skills.details': ('skills.read', None),
     'skills.job': ('skills.read', None),
@@ -377,6 +382,18 @@ class WidgetHost(QObject):
                     raise ValueError('Widget permission is required: ' + permission)
             if getattr(self.b._view, 'cowork', '') and operation.startswith('pi.') and permission == 'pi.manage':
                 raise ValueError('请在 Coworker 编辑器中调整角色工具')
+            if operation in ('hooks.list', 'hooks.lastRuns'):
+                if args:
+                    raise ValueError('Hook inspection does not accept arguments')
+                manager = getattr(self.b, 'user_hooks', None)
+                view = getattr(manager, 'widget_view', None)
+                if not callable(view):
+                    raise ValueError('Hook inspection is unavailable')
+                result = view(identifier, operation)
+                if not isinstance(result, dict):
+                    raise ValueError('Hook inspection returned invalid data')
+                self._reply(request, {'ok': True, 'result': result})
+                return
             if operation in WORKSPACE_OPERATIONS:
                 executor = getattr(self.b, '_workspace_executor', None)
                 if executor is None:

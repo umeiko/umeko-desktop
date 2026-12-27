@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod hooks;
 mod logs;
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -445,6 +446,14 @@ fn serve(endpoint: &Path, token: String, store: Option<Arc<logs::Store>>) -> io:
 
 fn main() -> io::Result<()> {
     let mut arguments = std::env::args_os().skip(1).peekable();
+    if arguments.next_if(|value| value == "--hooks").is_some() {
+        if arguments.next().is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let response = hooks::run(io::stdin().lock());
+        serde_json::to_writer(io::stdout(), &response)?;
+        return Ok(());
+    }
     let endpoint = if arguments.next_if(|value| value == "--serve").is_some() {
         Some(arguments.next().ok_or(io::ErrorKind::InvalidInput)?)
     } else {

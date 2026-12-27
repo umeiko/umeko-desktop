@@ -358,7 +358,7 @@ export function boundedPreparation(api, branch, prep, window, force, report) {
   return selected;
 }
 
-export function registerPolicy(session, {api, config, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
+export function registerPolicy(session, {api, config, beforeCompact, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
   const {agent,sessionManager:manager}=session;
   const archiveIsAvailable=typeof archiveAvailable === "function" ? archiveAvailable : () => Boolean(archiveAvailable);
   const id=manager.getSessionId();
@@ -408,6 +408,8 @@ export function registerPolicy(session, {api, config, summaryModel=()=>session.m
     const model=session.model;
     const window=model.contextWindow;
     if (reason!=="manual" && session.autoCompactionEnabled===false) throw Error("Automatic compaction disabled");
+    const replacement = await beforeCompact?.(session, {preparation, reason, customInstructions, signal});
+    if (replacement) return replacement;
     const branch=branchEntries ?? manager.getBranch();
     const current=snapshot;
     const cwd=manager.getCwd();

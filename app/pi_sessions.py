@@ -107,6 +107,7 @@ class SessionState:
     prompt_started: float | None = None
     prompt_started_at: int = 0
     prepared_task: str = ""
+    hooks_available: bool = False
     task_attempt: int = 0
     task_record_error: bool = False
     tool_status: str = ""

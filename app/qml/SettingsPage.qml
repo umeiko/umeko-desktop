@@ -465,6 +465,7 @@ Item {
                                 { id: 3,  title: I18n.t("权限与工具") },
                                 { header: true, title: I18n.t("扩展与系统") },
                                 { id: 7,  title: I18n.t("插件 (Widgets)") },
+                                { id: 17, title: I18n.t("事件钩子") },
                                 { id: 4,  title: I18n.t("内核与高级") },
                                 { id: 6,  title: I18n.t("关于与更新") }
                             ]
@@ -1034,6 +1035,17 @@ Item {
                             Qt.callLater(() => item.openGitImport())
                         }
                     }
+                }
+
+                // tab 17: 事件钩子
+                Loader {
+                    id: hooksTabLoader
+                    objectName: "hooksTabLoader"
+                    width: parent.width
+                    active: root.tab === 17
+                    visible: root.tab === 17
+                    source: active ? Qt.resolvedUrl("HookSettings.qml") : ""
+                    onLoaded: item.width = Qt.binding(() => hooksTabLoader.width)
                 }
 
                 // tab 8: 桌宠与陪伴
