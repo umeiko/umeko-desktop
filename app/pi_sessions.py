@@ -52,6 +52,7 @@ def saved_viewport(meta):
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
