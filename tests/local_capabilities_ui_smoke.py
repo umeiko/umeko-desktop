@@ -92,6 +92,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         assert dialog.property('packageId') == 'speech-qwen3'
         click('backLocalCapabilityPackages')
         assert offset > 0 and abs(results.property('contentY') - offset) < 1
+        for key, engine in [('irodori-sakiko', 'speech-irodori'), ('qwen3-tts-bangdream', 'speech-qwen3')]:
+            manager._rows[key] = dict(asset(key, engine), kind='weights')
+        manager.changed.emit()
+        search.setProperty('text', '丰川祥子')
+        QTest.qWait(160)
+        assert results.property('count') == 2
+        click('localCapabilityPackage_speech-irodori')
+        assert find('downloadAsset_irodori-sakiko').isVisible()
+        click('backLocalCapabilityPackages')
+        search.setProperty('text', 'mujica_sakiko_tsuki')
+        QTest.qWait(160)
+        assert results.property('count') == 1
+        click('localCapabilityPackage_speech-qwen3')
+        assert find('downloadAsset_qwen3-tts-bangdream').isVisible()
         QTest.keyClick(window, Qt.Key_Escape)
         QTest.qWait(450)
         window.openLocalCapabilities('quotemem')

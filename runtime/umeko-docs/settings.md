@@ -31,8 +31,8 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 | `autoResumeInterruptedTasks` | `true` | 重新打开 Umeko 后自动恢复并续接因关闭、崩溃或更新重启而中断的任务。等待工具确认的任务仅打开原会话，不会自动批准。 |
 | `webDisplay` | `"embedded"` | 网页和本地 HTML 在内置预览打开，或传 `"external"` 使用系统浏览器。以外部模式启动后切回内置预览时，重启应用生效。 |
 | `powerShellEnabled` | `true` | Windows 上提供 PowerShell 工具。修改后重新加载 Pi 工具。 |
-| `preferGitBash` | `false` | Windows 上让普通 Bash 工具使用 Git for Windows。开启时需要找到可用的 Git Bash。 |
-| `gitBashPath` | `""` | Windows Git for Windows 的 `bash.exe` 完整路径。留空搜索 PATH 和常见安装位置。 |
+| `preferGitBash` | `false` | Windows 普通 Bash 默认自动查找 Git Bash。开启后仅允许 Git for Windows，并优先使用下方指定的路径。 |
+| `gitBashPath` | `""` | 开启上述选项后生效。填写 Git for Windows 的 `bash.exe` 完整路径，留空自动查找。 |
 
 输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
 
@@ -126,4 +126,4 @@ Umeko 还提供以下设置操作。先用 `operations.list` 查询当前应用�
 
 沙箱开启后，用 `bash`、`powershell` 或 `background_job` 执行命令。首次执行沙箱 Bash 时，Umeko 下载并校验兼容组件，随后复用本机缓存。沙箱 PowerShell 和内置搜索可独立运行。Agent 可以继续读取共享终端的内容。共享终端里的交互输入由用户操作。
 
-Windows 上，在「设置 → Agent → Umeko Desktop → 命令行工具」管理 Agent 的 PowerShell 工具，并选择普通 Bash 是否使用 Git for Windows。路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。点击「检查 Git Bash」可验证它能否启动，旁边的下载链接会在系统浏览器打开 Git for Windows 官网。
+Windows 上，在「设置 → 内核与高级 → 命令行工具」管理 PowerShell 和普通 Bash。未指定 Shell 时，Umeko 会从 PATH 中的 Git 目录、Git for Windows 注册表和常见安装目录查找 Git Bash，无需把 `Git\bin` 加入 PATH。自动选择会跳过 WSL 启动器。若自动查找失败，可开启「仅使用 Git for Windows 提供的 Bash」，填写完整路径（例如 `D:\Git\bin\bash.exe`），点击「检查 Git Bash」后保存。Windows 沙箱仍使用独立的 Git Bash 组件。

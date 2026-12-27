@@ -1,5 +1,7 @@
 # Generation（多模态工具与语音转写）
 
+需要切换本地语音引擎、部署 Irodori、调整后端或重启语音进程时，请查看[语音合成引擎](speech-engine.md)，也可用 `help` 的 `speech` 主题。
+
 桌面入口是「设置 → 账号与供应商 → 多模态模型选项」。Agent 用 `umeko_desktop` 调用 `help`，传 `{"topic":"generation"}` 即可读取本指南。已安装并配置账号时，直接查询模型，然后选择并启用功能。
 
 ## 查询账号和模型
@@ -49,7 +51,7 @@
 }
 ```
 
-图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
+图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 设置辅助模型和 `analyze_image`。
 
 ## 生图提示词说明
 
@@ -73,7 +75,7 @@
 
 查询和切换只操作本机设置。询问模式下，切换默认音色前会请求确认。
 
-## 推荐本地语音引擎：Irodori-TTS v5（`speech-irodori`）
+## 推荐本地语音引擎：Irodori-TTS v5（`speech-irodori-service`）
 
 `Irodori-TTS` 是 Umeko 的首选推荐本地语音合成引擎（纯 Rust 运行时，支持本机托管 `iro serve` 或直连已有 `iro serve` 服务地址，无需 Python 依赖），取代了原先的 GPT-SoVITS 与 Qwen3-TTS 新建推荐入口（已配置旧引擎的历史配置仍向后兼容）。
 
@@ -139,7 +141,7 @@ Agent 可在活跃会话回合内通过 `umeko_desktop` 连续完成 `configure`
 
 收到 `MODEL_NOT_READY` 时，先检查本地能力管理显示的旧版路径及 Provider 账号中的自定义路径，再按需下载或导入缺少的资产。已有 Haidass ASR All-in-One 包的用户可以用同批发布的 `umeko-asr.zip.sha256` 校验原包，继续使用原来的引擎和权重目录。
 
-- `speech-irodori` 对应 **Irodori-TTS v5（推荐）**，支持本机托管 `iro serve` 或连接已有服务地址，详见上文 `irodoriTts.*` 操作。
+- `speech-irodori-service` 对应 **Irodori-TTS v5（推荐）**，支持本机托管 `iro serve` 或连接已有服务地址，详见上文 `irodoriTts.*` 操作。
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output`（GPT-SoVITS）与 `speech-qwen3`（Qwen3-TTS）为历史本地引擎，已退出新建推荐列表并停止首次启动自动下载；已有旧配置仍可继续正常使用。
 - Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。

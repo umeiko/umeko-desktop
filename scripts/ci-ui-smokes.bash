@@ -208,6 +208,7 @@ smokes=(
   tests/skill_manager_ui_smoke.py
   tests/group_chat_polling_ui_smoke.py
   tests/activity_fold_ui_smoke.py
+  tests/mermaid_ui_smoke.py
   tests/login_startup_ui_smoke.py
   tests/login_startup_launch_smoke.py
   tests/input_method_ui_smoke.py

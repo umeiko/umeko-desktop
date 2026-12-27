@@ -139,18 +139,18 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         }, None)
         QTest.qWait(100)
 
-        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section and hides uninstalled legacy TTS
+        # 1. Verify Local Capabilities shows speech-irodori-service as #1 in speech section and hides uninstalled legacy TTS
         window.openLocalCapabilities('')
         until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
               and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
         dialog = window.findChild(QObject, 'localCapabilitiesDialog')
         overlay = window.contentItem()
-        iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori')
+        iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori-service')
         assert iro_pkg.isVisible()
         assert '推荐' in str(iro_pkg.property('text'))
         assert find(overlay, 'localCapabilityPackage_speech-output') is None
         assert find(overlay, 'localCapabilityPackage_speech-qwen3') is None
-        dialog.setProperty('packageId', 'speech-irodori')
+        dialog.setProperty('packageId', 'speech-irodori-service')
         QTest.qWait(120)
         assert require(overlay, 'configureIrodoriFromLocalCapabilities').isVisible()
         assert QMetaObject.invokeMethod(require(overlay, 'configureIrodoriFromLocalCapabilities'), 'clicked')
@@ -237,7 +237,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         saved_voice_id = [v for v in backend.irodoriTts.voices if v['custom']][0]['id']
         assert backend.irodoriTts.state['voice'] == saved_voice_id
 
-        # Open VoiceCloneDialog for speech-irodori and verify 3-mode UI
+        # Open VoiceCloneDialog for speech-irodori-service and verify 3-mode UI
         clone_btn = require(window.contentItem(), 'openVoiceClone')
         assert QMetaObject.invokeMethod(clone_btn, 'clicked')
         until(lambda: window.findChild(QObject, 'voiceCloneDialog') is not None

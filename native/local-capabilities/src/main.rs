@@ -146,6 +146,15 @@ fn supports_cpu_feature(feature: &str) -> bool {
     }
 }
 
+fn cua_url(platform: &str) -> String {
+    let suffix = if platform == "windows-x64" {
+        "win-x64"
+    } else {
+        platform
+    };
+    format!("bundle://local-capabilities/umeko-cua-{suffix}.zip")
+}
+
 fn platform() -> String {
     let arch = match env::consts::ARCH {
         "x86_64" => "x64",
@@ -538,13 +547,24 @@ impl Store<'_> {
             migrated_base = Some(base);
             files
         } else {
-            let found = if downloading {
+            let found = if downloading && asset.id == "umeko-cua" && source.url == cua_url(platform)
+            {
+                checked_path(self.root, &archive)?;
+                let path = Path::new("local-capabilities").join(source.filename());
+                let package = self.resources.join(&path);
+                let file = if package.is_file() {
+                    package
+                } else {
+                    self.resources.join("build").join(path)
+                };
+                copy_hashed(File::open(file)?, File::create(&archive)?, source.bytes)?
+            } else if downloading {
                 checked_path(self.root, &archive)?;
                 let urls = std::iter::once(&source.url)
                     .chain(&source.mirrors)
                     .map(|s| Url::parse(s))
                     .collect::<Result<Vec<_>, _>>()?;
-                if !urls.iter().all(release_url) {
+                if !urls.iter().all(|url| asset_url(asset, url)) {
                     bail!("Invalid catalog download URL");
                 }
                 if asset.capability == "data-qa" {
@@ -594,14 +614,22 @@ impl Store<'_> {
             if source.format == "zip" {
                 data_qa::space(parent, data_qa::expanded(&archive)?)?;
             }
-            let extracted = archive::extract(
-                &archive,
-                &payload,
-                &source.format,
-                &source.prefix,
-                source.filename(),
-                &source.member,
-            )?;
+            // The verified raw file is already on this volume. Avoid another
+            // multi-GB copy and a second full checksum during installation.
+            let extracted = if source.format == "file" && asset.capability == "speech-irodori" {
+                let name = source.filename();
+                fs::rename(&archive, payload.join(portable_path(name)?))?;
+                BTreeMap::from([(name.to_owned(), found)])
+            } else {
+                archive::extract(
+                    &archive,
+                    &payload,
+                    &source.format,
+                    &source.prefix,
+                    source.filename(),
+                    &source.member,
+                )?
+            };
             if migrating {
                 migrated_sources.push(request.path.clone());
                 migrated_base = request.path.parent().map(Path::to_path_buf);
@@ -618,6 +646,9 @@ impl Store<'_> {
             if source.executable.contains(&name) {
                 executable(&path)?;
             }
+        }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &payload, &files)?;
         }
         let record = Installed {
             schema: 1,
@@ -820,15 +851,18 @@ impl Store<'_> {
             .context("No verifiable package for this platform")?;
         let saved = self.installed(asset, platform, source)?;
         let folder = self.folder(asset, platform);
-        for (relative, info) in saved.files {
-            let path = folder.join(portable_path(&relative)?);
+        for (relative, info) in &saved.files {
+            let path = folder.join(portable_path(relative)?);
             checked_path(&folder, &path)?;
-            if let Err(error) = archive::verify_file(&path, &info) {
+            if let Err(error) = archive::verify_file(&path, info) {
                 let marker = folder.join("asset.invalid");
                 checked_path(&folder, &marker)?;
                 File::create(marker)?;
                 return Err(error);
             }
+        }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &folder, &saved.files)?;
         }
         self.row(asset)
     }
@@ -965,6 +999,33 @@ fn executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn asset_url(asset: &Asset, url: &Url) -> bool {
+    if release_url(url) {
+        return true;
+    }
+    let path: Vec<_> = url.path().split('/').collect();
+    asset.capability == "speech-irodori"
+        && asset.kind == "weights"
+        && url.as_str().starts_with("https://huggingface.co/")
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && path.len() >= 6
+        && path[3] == "resolve"
+        && path[4].len() == 40
+        && path[4].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn weight_redirect(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|host| {
+            matches!(host, "huggingface.co" | "cas-bridge.xethub.hf.co")
+                || host.ends_with(".cdn.hf.co")
+        })
+}
+
 fn release_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
@@ -986,7 +1047,14 @@ fn download_client(proxy: Option<&str>, certificates: &[Certificate]) -> reqwest
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(45))
         .redirect(Policy::custom(|attempt| {
-            if release_url(attempt.url()) && attempt.previous().len() < 8 {
+            let weights =
+                attempt.previous().first().and_then(Url::host_str) == Some("huggingface.co");
+            let trusted = if weights {
+                weight_redirect(attempt.url())
+            } else {
+                release_url(attempt.url())
+            };
+            if trusted && attempt.previous().len() < 8 {
                 attempt.follow()
             } else {
                 attempt.error("Asset download left the trusted release hosts")
@@ -1092,10 +1160,18 @@ fn run(request: Request) -> Result<Value> {
         resources: &request.resources,
         platform: platform(),
     };
+    // Only builds with a pinned offline package advertise this optional engine.
+    if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
+        let asset: Asset = serde_json::from_str(entry)?;
+        if asset.id != "umeko-cua" || !asset.variants.contains_key(&store.platform) {
+            bail!("Incompatible bundled CUA platform");
+        }
+        catalog.assets.push(asset);
+    }
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
         "check-updates" => updates::check(&request, &store, &catalog),
-        "check-quotemem" => updates::check_quotemem(&request, &store, &catalog),
+        "check-quotemem" | "check-cua" => updates::check_release(&request, &store, &catalog),
         "cleanup-quotemem" => updates::cleanup::run(&request, &store, &catalog),
         "initialize" | "list" => {
             if request.operation == "initialize" {
@@ -1224,6 +1300,52 @@ mod tests {
     }
 
     #[test]
+    fn irodori_downloads_only_allow_pinned_weights_and_trusted_redirects() -> Result<()> {
+        let catalog: Catalog = serde_json::from_str(CATALOG)?;
+        let asset = |id| catalog.assets.iter().find(|a| a.id == id).unwrap();
+        let weights = asset("irodori-zh");
+        let url = &weights.variants["all"].url;
+        let pinned = Url::parse(url)?;
+        assert!(asset_url(weights, &pinned));
+        assert!(!asset_url(asset("irodori-engine"), &pinned));
+        let revision = pinned.path().split('/').nth(4).unwrap();
+        assert!(!asset_url(
+            weights,
+            &Url::parse(&url.replace(revision, "main"))?
+        ));
+        assert!(!asset_url(
+            weights,
+            &Url::parse(&url.replace("https:", "http:"))?
+        ));
+        assert!(weight_redirect(&Url::parse(
+            "https://cas-bridge.xethub.hf.co/file"
+        )?));
+        for bad in [
+            "https://cdn.hf.co.example.com/",
+            "https://user@huggingface.co/",
+            "http://x.cdn.hf.co/",
+        ] {
+            assert!(!weight_redirect(&Url::parse(bad)?));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn irodori_tokenizer_uses_the_model_start_token() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("input.json");
+        fs::write(&source, b"{}")?;
+        let files = archive::extract(&source, dir.path(), "irodori-tokenizer", "", "", "")?;
+        assert_eq!(files.len(), 2);
+        assert_eq!(fs::read(dir.path().join("tokenizer.json"))?, b"{}");
+        let config: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("tokenizer_config.json"))?)?;
+        assert_eq!(config["bos_token"], "<s>");
+        assert_eq!(config["pad_token"], "<pad>");
+        Ok(())
+    }
+
+    #[test]
     fn catalog_pins_versioned_release_assets() -> Result<()> {
         let catalog: Catalog = serde_json::from_str(CATALOG)?;
         let ids: BTreeSet<_> = catalog
@@ -1248,7 +1370,7 @@ mod tests {
             assert_eq!(asset.version.split('.').count(), 3);
             for source in asset.variants.values() {
                 for url in std::iter::once(&source.url).chain(&source.mirrors) {
-                    assert!(release_url(&Url::parse(url)?));
+                    assert!(asset_url(asset, &Url::parse(url)?));
                 }
                 assert_eq!(source.sha256.len(), 64, "{}", source.url);
                 assert!(

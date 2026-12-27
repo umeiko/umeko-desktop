@@ -22,6 +22,7 @@ from dataclasses import replace
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
+from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
@@ -32,7 +33,7 @@ from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS
 from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
-from .remote_environments import RemoteEnvironments
+from .remote_environments import RemoteEnvironments, valid_ssh_target
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
@@ -77,7 +78,7 @@ from .image_providers import (
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
-from .auxiliary_vision import AuxiliaryVisionMixin
+from .auxiliary_vision import AuxiliaryVisionMixin, VisionSetup
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 
 
@@ -105,6 +106,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    computerUsePermissionsChecked = Signal('QVariantMap')
     taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
@@ -399,6 +401,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
     approvalChanged = Signal()
+    openVisionSettingsRequested = Signal()
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
@@ -614,6 +617,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
+        self._vision_setup = VisionSetup(self)
         self._pool.event.connect(self._handle_pi_event)
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
@@ -648,6 +652,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._management_jobs = set()
         self._mcp_jobs = {}
         self._closing = False
+        self._checking_cua_permissions = False
         self._transcript_warmup = None
         self._copy_request = 0
         self._side_selection_jobs = deque()
@@ -788,6 +793,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         """Wake deferred warmups immediately when the user opens Settings early."""
         self._startup_scheduler.run_now('local_capabilities_refresh')
         self._startup_scheduler.run_now('windows_sandbox_status')
+
+    @Slot()
+    def checkComputerUsePermissions(self):
+        if self._closing or self._checking_cua_permissions:
+            return
+        from .computer_use_permissions import check_permissions
+        self._checking_cua_permissions = True
+        self._job('computer-use-permissions', check_permissions)
+
+    @Slot(str, result=bool)
+    def openComputerUsePermission(self, permission):
+        from .computer_use_permissions import open_settings
+        return open_settings(permission)
 
     def _schedule_bundled_skills(self, source: Path):
         def run_install():
@@ -1547,7 +1565,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .provider_models import fetch_available_models
         try:
             existing = self.gateway.provider(provider_id) if provider_id else None
-            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            key = (api_key or "").strip() or provider_key(existing)
             if not key:
                 raise ValueError("请先填写或保存 API Key")
             url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
@@ -2948,7 +2966,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval
+        return self._view.approval or self._vision_setup.pending
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -3069,6 +3087,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('visionSetup'):
+            self._vision_setup.answer(allowed)
+            return
         value = allowed if self._view.approval.get("method") == "confirm" else None
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
@@ -3694,9 +3715,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 'keyPath': str(auth.get('keyPath') or ''),
                 'passphrase': str(auth.get('passphrase') or ''),
             }
-        if not host:
+        if not valid_ssh_target(host):
             req_id = uuid.uuid4().hex
-            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入 OpenSSH 主机别名'}))
+            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入有效的 SSH 主机地址或别名，端口范围为 1 到 65535'}))
             return req_id
         if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex
@@ -4220,7 +4241,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
-            if issue := key_issue(kept_key):
+            if not isinstance(kept_key, StoredSecret) and (issue := key_issue(kept_key)):
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
@@ -4606,6 +4627,61 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         return self._command_pi("staged-continue", record=record)
 
+    def _repair_source(self, view_key, row):
+        from .context_diagnosis import failure_evidence
+        source = self._view
+        if (source.key != view_key or not source.id or source.id.startswith('pending-')
+                or source.external_pi or source.agent_task_read_only or self._cowork.active
+                or not self._umeko_control.session_requests.ordinary(source)):
+            return '', None
+        return failure_evidence(self._chat_model.message(row))
+
+    @Slot(str, int, result=str)
+    def repairFailureKey(self, view_key, row):
+        return self._repair_source(view_key, row)[0]
+
+    @Slot(str, int, str, result=bool)
+    def attemptRepair(self, view_key, row, expected):
+        key, info = self._repair_source(view_key, row)
+        if not key or expected != key:
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        if getattr(self, '_pending_repair', None):
+            return False
+        source = self._view
+        if source.busy or source.approval or source.async_compaction_running or self._kernel_busy:
+            self.toast.emit('请等待当前任务结束后再尝试修复。')
+            return False
+        request = (view_key, row, expected)
+        identifier = info.get('诊断记录 ID')
+        if identifier:
+            from .context_diagnosis import report_evidence
+            self._pending_repair = request
+            diagnostics = self.gateway.diagnostics
+            self._job('repair-evidence', lambda: report_evidence(diagnostics.read(identifier)))
+            return True
+        return self._start_repair(request, {})
+
+    def _start_repair(self, request, report):
+        from .context_diagnosis import repair_prompt
+        view_key, row, expected = request
+        key, info = self._repair_source(view_key, row)
+        source = self._view
+        if (not key or key != expected or source.busy or source.approval
+                or source.async_compaction_running or self._kernel_busy):
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        secrets = [cached_provider_key(p) for p in self.store.data['providers']]
+        prompt = repair_prompt(source, info, report, secrets)
+        # Use normal new-chat defaults, including the selected model and tool profile.
+        target = self._new_view(source.workspace)
+        self._activate(target)
+        if self._send(prompt, use_composer=False):
+            return True
+        self._activate(source)
+        self.toast.emit(self._last_send_error or '无法启动修复会话，请稍后重试。')
+        return False
+
     def _job(self, name, fn):
         self.jobStarted.emit(name)
         def run():
@@ -4617,6 +4693,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name == 'computer-use-permissions':
+            self._checking_cua_permissions = False
+            self.computerUsePermissionsChecked.emit(result['value'] if result['ok'] else {})
+            return
+        if name == 'repair-evidence':
+            request, self._pending_repair = self._pending_repair, None
+            self._start_repair(request, result['value'] if result['ok'] else {})
             return
         if name.startswith('common-catalog:'):
             return self._finish_catalog(name.split(':', 1)[1], result)

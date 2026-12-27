@@ -86,12 +86,22 @@ function includesPath(root, target) {
   return suffix !== '..' && !suffix.startsWith('..\\') && !suffix.startsWith('../') && !isAbsolute(suffix);
 }
 
-export function ordinaryGitBash(policy, getShellConfig, platform = process.platform) {
-  if (platform !== 'win32' || policy?.enabled || !policy?.preferGitBash) return undefined;
-  if (!policy.ordinaryBash || !existsSync(policy.ordinaryBash)) {
+function isWslBash(file) {
+  return /(?:^|\\)(?:System32|Sysnative|SysWOW64|WindowsApps)\\bash\.exe$/i.test(win32.normalize(file));
+}
+
+export function resolveOrdinaryBash({ policy, shellPath, getShellConfig, platform = process.platform }) {
+  if (platform !== 'win32' || (shellPath && !policy?.preferGitBash)) return getShellConfig(shellPath);
+  const git = policy?.ordinaryBash;
+  if (git && !isWslBash(git) && existsSync(git)) return getShellConfig(git);
+  if (policy?.preferGitBash) {
     throw new Error('Git Bash from Git for Windows is unavailable. Add it to PATH or set the full bash.exe path in Umeko Desktop settings.');
   }
-  return getShellConfig(policy.ordinaryBash);
+  const config = getShellConfig();
+  if (isWslBash(config.shell)) {
+    throw new Error('Found only a WSL Bash launcher. Install Git for Windows or set the full Git Bash path in Umeko Desktop settings.');
+  }
+  return config;
 }
 
 export async function resolveLocalBash({ shellPath, getShellConfig, policy, prepareBundle, signal,
@@ -103,7 +113,7 @@ export async function resolveLocalBash({ shellPath, getShellConfig, policy, prep
     }
     policy = prepared;
   }
-  return ordinaryGitBash(policy, getShellConfig, platform) || getShellConfig(shellPath);
+  return resolveOrdinaryBash({ policy, shellPath, getShellConfig, platform });
 }
 
 const bashHints = 'Use the bash tool for Unix commands and pipelines on Windows, including grep, tail, head, sed, cat, wc and find. Prefer the grep tool or rg to search file contents.';
@@ -123,7 +133,7 @@ export function windowsShellHints(name, { platform = process.platform, powerShel
 // Prepare a native argv launch. The existing caller continues to own stdio,
 // cancellation, and the Windows Job Object or background job record.
 export function sandboxCommand({ file, args, cwd, env = process.env, workspace, policy, stdinOpen = false }, {platform = process.platform} = {}) {
-  const legacyWslBash = /^.*[\\/]Windows[\\/]System32[\\/]bash\.exe$/i.test(file);
+  const legacyWslBash = platform === 'win32' && isWslBash(file);
   if (platform === 'win32' && policy?.gitRoot && /(?:^|[\\/])bash(?:\.exe)?$/i.test(file)) {
     const packagedBash = join(policy.gitRoot, 'usr', 'bin', 'bash.exe');
     if ((policy.enabled && !legacyWslBash) ||

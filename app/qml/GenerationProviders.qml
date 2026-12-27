@@ -20,7 +20,7 @@ SectionCard {
     }
 
     function editProvider(account) {
-        if (account.presetId === "irodori-tts" || account.localCapability === "speech-irodori") {
+        if (account.presetId === "irodori-tts" || account.localCapability === "speech-irodori-service") {
             backend.toast(I18n.t("请在上方 Irodori-TTS 面板中配置本地目录、服务地址与自定义音色。"))
             return
         }

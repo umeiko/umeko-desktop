@@ -32,7 +32,7 @@ import { createQuoteMemory } from "./quotemem.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
 import { closeCommandHost } from "./command-process.mjs";
-import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
+import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
@@ -43,7 +43,8 @@ import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
-import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
+import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
+import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
@@ -53,6 +54,7 @@ import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
+import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
 import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
@@ -107,6 +109,8 @@ const { resolvePath: resolvePiPath } = await import(new URL("./utils/paths.js", 
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
 const compactionModule = await import(new URL("./core/compaction/index.js", entry));
 const compactionApi = compactionModule;
+const messagesApi = await import(new URL("./core/messages.js", entry));
+const recoveryHandlers = new WeakMap();
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -130,7 +134,7 @@ const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerClean
       const root = windowsSandbox.gitRoot;
       return root ? getShellConfig(join(root, "usr", "bin", "bash.exe")) : null;
     }
-    return ordinaryGitBash(windowsSandbox, getShellConfig) || getShellConfig(shellPath);
+    return resolveOrdinaryBash({ policy: windowsSandbox, shellPath, getShellConfig });
   },
   bundledBin: existsSync(bundledBin) ? bundledBin : undefined,
   bundledNodeDir: existsSync(bundledNodeDir) ? bundledNodeDir : undefined,
@@ -414,11 +418,17 @@ function remoteSessionFs() {
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
 const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
-const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
-  emit:event => {
-  if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
-  emit(event);
-}});
+const auxiliaryVision = createAuxiliaryVision({
+  getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
+  requestSetup(ctx, signal) {
+    const child = ctx.sessionManager.getSessionId() !== runtime?.session.sessionManager.getSessionId();
+    const en = permissionPolicy.language?.startsWith("en");
+    return ask(child, "confirm", en ? "Auxiliary vision" : "辅助视觉", en
+      ? "The model wants to analyze an image, but auxiliary vision is off. Set it up now?"
+      : "模型想要进行图像分析，但辅助视觉功能仍未开启，是否配置？",
+      [], undefined, undefined, {signal, desktopOnly:true, visionSetup:true});
+  },
+});
 const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
@@ -606,7 +616,9 @@ function databaseTurnContext(next) {
   };
 }
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
-  preparingPrompt:()=>!!currentRun?.ocr,
+  preparingPrompt:()=>!!currentRun?.ocr || quoteMemory.preparing,
+  canQueueNative:item=>quoteMemory.canQueue(item.quoteMem),
+  onNativeDelivery:item=>quoteMemory.dequeued(item.quoteMem),
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:databaseQueueText(item),images:item.images || []}),
   // A text-only model can receive an image path without its bytes. Preserve
@@ -626,6 +638,10 @@ globalThis[Symbol.for("umeko:compaction")] = {
 };
 
 const dialogs = new Map();
+const computerUseStops = new WeakMap();
+function stopComputerUse() {
+  computerUseStops.get(runtime?.session.sessionManager)?.();
+}
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
@@ -652,14 +668,24 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup} = {}) {
+  if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (desktopOnly) event.desktopOnly = true;
+    if (visionSetup) event.visionSetup = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
-    dialogs.set(id, { resolve, event });
+    function abort() {
+      const visible = dialogs.keys().next().value === id;
+      if (!dialogs.delete(id)) return;
+      resolve(undefined);
+      if (visible) emit(dialogs.values().next().value?.event || {type:"ui_request_cleared", id});
+    }
+    signal?.addEventListener("abort", abort, {once:true});
+    dialogs.set(id, { resolve(value) { signal?.removeEventListener("abort", abort); resolve(value); }, event });
     if (dialogs.size === 1) emit(event);
   });
 }
@@ -685,7 +711,7 @@ function canonicalPath(path) {
 }
 const dialogActions = subagent => ({
   select: (title, options) => ask(subagent, "select", title, "", options),
-  confirm: async (title, detail) => (await ask(subagent, "confirm", title, detail)) === true,
+  confirm: async (title, detail, opts) => (await ask(subagent, "confirm", title, detail, [], undefined, undefined, opts)) === true,
   confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
   confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
   input: (title, placeholder) => ask(subagent, "input", title, placeholder),
@@ -848,6 +874,23 @@ async function bindSession(session) {
     return configured;
   };
   session.agent.onPayload = configurePayload;
+  recoveryHandlers.set(session, async (request, signal) => {
+    startCompaction("manual");
+    try {
+      const data = await recoverContext({session,request,signal,messagesApi,
+        route:config.models.find(m=>m.id===session.model.id),archive:archiveToolsActive(session),
+        before:activeCompaction.before ?? 0,configurePayload});
+      await policy.committed();
+      publishCompaction({...activeCompaction,...data,state:"success"});
+      publishContext();
+    } catch (error) {
+      const message = signal.aborted ? "已停止恢复" : error.recoveryError ? error.message : "会话恢复失败，请检查模型连接和会话状态。";
+      publishCompaction({...activeCompaction,state:"failure",error:message,recoveryError:error.recoveryError});
+      throw Error(message);
+    } finally {
+      activeCompaction = undefined;
+    }
+  });
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
     archiveAvailable: () => archiveToolsActive(session),
@@ -972,7 +1015,8 @@ async function bindSession(session) {
     }
     if (event.type === "message_start") {
       if (event.message.role === "user")
-        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp,
+          ...(config.globalCoordinator ? {fromPet: currentRun?.fromPet === true} : {}) });
       else if (event.message.role === "custom") {
         const row = widgetMessageView(event.message);
         if (row) emit({type:row.scheduledWake ? "scheduled_wake" : "widget_message", row});
@@ -1069,6 +1113,7 @@ async function bindSession(session) {
       reload: () => reloadSession(session),
     },
   });
+  applyRecoveryBudget(session,config.models.find(m=>m.id===session.model?.id));
   exposeNativeTools(session);
   publishContext();
 }
@@ -1159,7 +1204,7 @@ function exposeNativeTools(session) {
     blocked.add(ARCHIVE_EXPAND);
   }
   if (isExternalImTurn()) {
-    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER]) blocked.add(name);
+    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE, COMPUTER_USE]) blocked.add(name);
     for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
   }
   if (sideWorker) {
@@ -1181,11 +1226,14 @@ function exposeNativeTools(session) {
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(auxiliaryVision.toolAvailable(session.model) ? [ANALYZE_IMAGE] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
-  const declared = session.getAllTools().filter(tool => ["direct", "model-only"].includes(tool.exposure));
+  const declared = session.getAllTools().filter(tool =>
+    !quoteMemory.owns(tool.name) && ["direct", "model-only"].includes(tool.exposure));
+  if (windowsSandbox?.enabled) blocked.add(COMPUTER_USE);
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))
@@ -1605,8 +1653,10 @@ async function init(input, testExtensions = []) {
             name:"widget-tools", builtin:true, replaceable:false, factory:pi => umekoControl.widgetToolsExtension(pi),
           }] : []),
           ...(input.globalCoordinator ? [
+            {name:"desktop-chat-source",hidden:true,replaceable:false,factory:pi => desktopChatExtension(pi, () => currentRun)},
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               isExternalIm: isExternalImTurn,
+              petVision: Boolean(input.petAssistantBinding && auxiliaryVision.toolAvailable(null)),
               petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
@@ -1642,6 +1692,15 @@ async function init(input, testExtensions = []) {
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
+            const computerUseEntry = resolveComputerUseEntry(input.computerUseEntry) ?? previewComputerUseEntry;
+            if (computerUseEntry && localComputerUseSession(input, sideWorker)) {
+              computerUseStops.set(sessionManager, registerComputerUse(pi, {
+                entry: computerUseEntry,
+                language: () => permissionPolicy.language,
+                canRun: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.cancelled &&
+                  !isExternalImTurn() && !windowsSandbox?.enabled && runtime?.session === boundSession,
+              }));
+            }
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
@@ -1794,6 +1853,13 @@ async function state() {
   const session = runtime.session, manager = session.sessionManager;
   const branch = manager.getBranch();
   const omittedRetries = retryOmissions(branch);
+  // Pi omits an overflowing turn before attempting recovery. If it cannot
+  // even start compaction, the edit itself is the leaf. Keep the error
+  // visible in the desktop, without putting it back in the model context.
+  const leaf = branch.at(-1), prior = branch.at(-2);
+  if (leaf?.type === "context_edit" && leaf.targetId === prior?.id &&
+      omittedRetries.has(leaf.targetId) && prior.message?.role === "assistant" && prior.message.stopReason === "error")
+    omittedRetries.delete(leaf.targetId);
   const results = new Map(branch.filter(e => e.type === "message" && e.message.role === "toolResult").map(e => [e.message.toolCallId, e.message]));
   const deliveries = branch.filter(e => e.type === "custom" && e.customType === "umeko-chatbox" && e.data?.version === 1 && typeof e.data.toolCallId === "string" && Array.isArray(e.data.items)).map(e => e.data);
   const compactions = new Map();
@@ -1851,6 +1917,7 @@ async function state() {
       }] };
     }
     const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
+    if (message.role === "user" && typeof message.fromPet === "boolean") row.fromPet = message.fromPet;
     if (row.error) row.errorMessage = message.errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
@@ -1936,6 +2003,7 @@ async function selectModel(alias) {
   if (!model) throw new Error("模型未配置");
   activeAsyncCompaction?.cancel("cancelled");
   await runtime.session.setModel(model);
+  applyRecoveryBudget(runtime.session,config.models.find(m=>m.id===alias));
   selectedModel = model;
   runtime.session.settingsManager?.applyOverrides?.({ retry: { ...NETWORK_RETRY, maxRetries, provider: { maxRetries: 0 } } });
   exposeNativeTools(runtime.session);
@@ -2048,7 +2116,8 @@ async function promptWithInterrupts(first) {
       const databaseContext = databaseTransports.has(runtime.session.sessionManager.getSessionId())
         ? databaseTurnContext(next) : null;
       if (databaseContext) await runtime.session.sendCustomMessage(databaseContext, { triggerTurn: false });
-      await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
+      currentRun.fromPet = Boolean(config.globalCoordinator && config.petAssistantBinding && next.fromPet === true);
+      await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash && !currentRun.fromPet });
       for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
         const reports = await piCommands.flush();
         if (!reports.length || closing || generation !== commandCancellation || inputQueue.hasInterrupts) break;
@@ -2060,6 +2129,7 @@ async function promptWithInterrupts(first) {
       }
       });
     } finally {
+      currentRun.fromPet = false;
       activeDatabaseOrdinaryFiles = new Set();
       activeDatabaseIndexedDocuments = new Set();
       activeDatabaseIndexedPaths = new Set();
@@ -2124,6 +2194,7 @@ function adoptAgentRun(session) {
 function stopRun() {
   if (stopWork) return stopWork;
   const session = runtime?.session;
+  stopComputerUse();
   activeAsyncCompaction?.cancel("cancelled");
   policyFor(session)?.cancel();
   session?.abortBash();
@@ -2131,6 +2202,7 @@ function stopRun() {
   if (currentRun) currentRun.cancelled = true;
   remoteWaitStop.abort();
   currentRun?.ocr?.abort();
+  currentRun?.recovery?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
@@ -2320,6 +2392,10 @@ async function execute(input) {
     return;
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+    if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
+      currentRun.desktopPrompt = false;
+      stopComputerUse();
+    }
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",messageId:input.messageId,...databaseQueueFields(input)});
       return;
@@ -2353,7 +2429,9 @@ async function execute(input) {
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
     sandboxPreparation.changed();
-    if (runtime && windowsPowerShellEnabled(previous) && !powerShellEnabled()) exposeNativeTools(runtime.session);
+    if (windowsSandbox?.enabled) stopComputerUse();
+    if (runtime && ((windowsPowerShellEnabled(previous) && !powerShellEnabled()) ||
+        ((config?.computerUseEntry || previewComputerUseEntry) && previous?.enabled !== windowsSandbox?.enabled))) exposeNativeTools(runtime.session);
     if (["enabled", "allowNetwork", "elevated", "gitRoot", "preferGitBash", "ordinaryBash"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
       shellSnapshots.invalidate();
     }
@@ -2448,6 +2526,7 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
+    desktopPrompt: input.type === "prompt" && input.desktopComposer === true && !input.imTurn && !input.imInteractive && !input.imExternal,
     imExternal: Boolean(input.imExternal), imInteractive: Boolean(input.imInteractive),
     imWidget: input.imWidget || "", imDirectReply: Boolean(input.imDirectReply),
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
@@ -2545,7 +2624,13 @@ async function execute(input) {
     }
     else if (input.type === "fork") await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
     else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
-    else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
+    else if (input.type === "compact") {
+      activeAsyncCompaction?.cancel("cancelled");
+      if (input.recovery) {
+        run.recovery = new AbortController();
+        await recoveryHandlers.get(runtime.session)(input.recovery,run.recovery.signal);
+      } else await runtime.session.compact(input.customInstructions);
+    }
     else if (input.type === "reload") await reloadSession(runtime.session);
     else if (input.type === "rename") {
       const nextTitle = cleanSessionRenameTitle(input.title);
@@ -2611,6 +2696,7 @@ let rl;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  stopComputerUse();
   activeAsyncCompaction?.dispose();
   activeAsyncCompaction = null;
   sandboxPreparation.close();

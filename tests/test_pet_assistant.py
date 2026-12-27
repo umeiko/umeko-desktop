@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QImage
 from app.desktop_plugins import DesktopPlugins
 from app.pi_sessions import SessionState
@@ -50,6 +50,30 @@ class PetAssistantTests(unittest.TestCase):
 
     def speak(self, record, text='任务完成啦。', binding=None):
         return self.helper.send(record, {'text':text, 'binding':self.helper.binding if binding is None else binding})
+
+    def test_desktop_chat_keeps_pixels_for_new_and_busy_pets_without_a_provider_id(self):
+        from app.controller import Controller
+        record = self.bind()
+        record.provider = 'umeko'
+        self.host._file_attachment = Controller._file_attachment.__get__(self.host)
+        self.host._image_data = Controller._image_data
+        path = Path(self.temp.name) / '桌面 照片.jpg'
+        image = QImage(8, 8, QImage.Format_RGB32)
+        image.fill(0xff336699)
+        self.assertTrue(image.save(str(path)))
+        url = QUrl.fromLocalFile(str(path)).toString()
+        self.assertTrue(self.helper.submit('这个很触动我', record.global_agent, [url])['ok'])
+        payload = self.host._command_pi.call_args.kwargs
+        self.assertTrue(payload['fromPet'])
+        self.assertIn('- image: ' + str(path.resolve()), payload['text'])
+        self.assertEqual(payload['images'][0]['mimeType'], 'image/png')
+        self.assertTrue(payload['images'][0]['data'])
+        record.ready, record.phase = True, 'running'
+        self.host._pool.write = Mock()
+        self.assertEqual(self.helper.submit('', record.global_agent, [url])['status'], 'queued')
+        queued = self.host._pool.write.call_args.args[1]
+        self.assertTrue(queued['fromPet'])
+        self.assertEqual(queued['images'], payload['images'])
 
     def test_tool_status_uses_the_bound_pet_identity_and_visibility(self):
         record = self.bind()
@@ -97,8 +121,9 @@ class PetAssistantTests(unittest.TestCase):
                          {'ok': True, 'status': 'accepted'})
         overlay = self.host._command_pi.call_args.kwargs['petSoulPrompt']
         self.assertIn('SOUL.md', overlay)
-        self.host._command_pi.assert_called_once_with('prompt', record, text='(input from pet)\n检查当前任务', petSoulPrompt=overlay)
-        self.assertEqual(record.messages[0], {'role':'user', 'text':'(input from pet)\n检查当前任务'})
+        self.host._command_pi.assert_called_once_with('prompt', record, text='检查当前任务', fromPet=True, petSoulPrompt=overlay)
+        self.assertEqual(record.messages[0], {'role':'user', 'text':'检查当前任务', 'fromPet':True})
+        self.assertNotIn('(input from pet)', self.bus.prompt(record))
         self.assertIs(self.host._view, visible)
         self.assertEqual(self.bus.selected_conversation, 'another-agent')
 
@@ -107,7 +132,7 @@ class PetAssistantTests(unittest.TestCase):
         self.assertEqual(self.pet.sendTask('继续检查', record.global_agent),
                          {'ok':True, 'status':'queued'})
         self.assertEqual(self.host._pool.writes[-1],
-                         (record.key, {'type':'steer', 'text':'(input from pet)\n继续检查'}))
+                         (record.key, {'type':'steer', 'text':'继续检查', 'fromPet':True}))
         self.host._command_pi.assert_not_called()
 
     def test_desktop_chat_marker_is_display_metadata_and_not_copied(self):
@@ -120,7 +145,8 @@ class PetAssistantTests(unittest.TestCase):
         self.host.copy = Mock()
         view.copyDisplayMessage(0)
         self.host.copy.assert_called_once_with(text)
-        self.assertEqual(record.messages[0]['text'], '(input from pet)\n' + text)
+        self.assertEqual(record.messages[0]['text'], text)
+        self.assertTrue(self.bus.messages(record.messages)[0]['fromPet'])
         self.host.characterPacks = [{'id':'yanami', 'portrait':''}]
         self.assertEqual(self.bus.snapshot(record.global_agent)['messages'][0]['text'], text)
 
@@ -252,9 +278,24 @@ class PetAssistantTests(unittest.TestCase):
     def test_pet_source_marker_keeps_input_limit_and_leaves_normal_chat_unchanged(self):
         record=self.bind();text='字'*16000
         self.assertTrue(self.pet.sendTask(text,record.global_agent)['ok'])
-        self.assertEqual(self.host._command_pi.call_args.kwargs['text'],'(input from pet)\n'+text)
+        self.assertEqual(self.host._command_pi.call_args.kwargs['text'],text)
         self.bus.handle('send',{'id':record.global_agent,'text':'普通聊天'})
         self.assertEqual(self.host._command_pi.call_args.kwargs['text'],'普通聊天')
+        self.assertNotIn('fromPet', self.host._command_pi.call_args.kwargs)
+
+    def test_legacy_pet_prefix_only_removed_on_read_of_untagged_history(self):
+        record = self.bind()
+        old = '(input from pet)\n以前的话'
+        record.messages = [{'role':'user', 'text':old}]
+        self.assertEqual(self.helper._recent_pet_transcript(), '用户: 以前的话')
+        self.assertEqual(record.messages[0]['text'], old)
+        self.bus.handle('send', {'id':record.global_agent, 'text':old, 'fromPet':True})
+        self.assertNotIn('fromPet', self.host._command_pi.call_args.kwargs)
+        view = self.bus.select_conversation(record.global_agent)
+        self.assertTrue(view.displayMessage(0)['fromPet'])
+        self.assertFalse(view.displayMessage(1).get('fromPet'))
+        self.assertEqual(view.displayMessage(1)['text'], old)
+        self.assertTrue(self.helper._recent_pet_transcript().endswith(old))
 
     def test_reading_duration_tracks_text_and_visible_graphemes(self):
         record=self.bind()

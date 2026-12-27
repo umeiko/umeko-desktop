@@ -14,7 +14,7 @@ from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
-from . import local_capability_updates as updates
+from . import irodori, local_capability_updates as updates, qwen_bangdream as bangdream
 from .quotemem_updates import CHECK_FAILED, SERVICE, QuoteMemUpdates
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
@@ -235,6 +235,7 @@ class LocalCapabilities(QObject):
         self._pins = updates.read_pins(self.config_file)
         self._online = {}
         self._checked = False
+        self._cua_latest = ''
         self._platform = ''
         self._error = ''
         self._pending = None
@@ -351,7 +352,12 @@ class LocalCapabilities(QObject):
     def displayAssets(self):
         required = [r for r in self.rows if r['capability'] == 'data-qa']
         supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
-        return [{**updates.managed_copy(row), 'optional': self._deployment.optional(row),
+        speakers = {
+            bangdream.ASSET: [[key, en, zh] for key, (en, zh) in bangdream.VOICES.items()],
+            irodori.SAKIKO: [[irodori.SAKIKO, irodori.SAKIKO_VOICE['name'], irodori.SAKIKO_VOICE['nameZh']]],
+        }
+        return [{**updates.managed_copy(row), 'speakers': speakers.get(row['id'], []),
+                 'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
@@ -522,21 +528,61 @@ class LocalCapabilities(QObject):
     def quote_mem_ready(self, paths, stop):
         self._quote_updates.service_ready(paths, stop)
 
+    @Property(str, notify=changed)
+    def cuaLatest(self):
+        return self._cua_latest
+
+    def _cua_release(self, root):
+        return self._request(root, 'check-cua', systemProxy=system_proxy('https://api.github.com/'), timeout=32)
+
+    @Slot()
+    def checkCuaUpdate(self):
+        if self.busy or self.b._closing:
+            return
+        self._checked = False
+        self._cua_latest = ''
+        self._online.pop('umeko-cua', None)
+        self._start('', lambda root: {'cuaRelease': self._cua_release(root)}, operation='checkCuaUpdate')
+
+    @Slot()
+    def restoreBundledCua(self):
+        if self.busy or self.b._closing or 'umeko-cua' not in self._pins:
+            return
+        pins = {key: pin for key, pin in self._pins.items() if key != 'umeko-cua'}
+
+        def restore(root, report):
+            # Keep the active pin until the offline package passes verification.
+            self.prepare('umeko-cua', root, publish=False, report=report, pins=pins)
+            row = self._request(root, 'verify', id='umeko-cua', updates=pins)
+            if row['state'] != 'installed' or not row['source']['url'].startswith('bundle:'):
+                raise ValueError('本地能力版本已变化，请重新检查更新')
+            return {'snapshot': self._request(root, 'list', updates=pins), 'restoredCua': pins}
+
+        self._start('umeko-cua', restore, operation='download')
+
     @Slot()
     def checkUpdates(self):
         if self.busy or self.b._closing:
             return
         self._checked = False
         include_memory = bool(self._quote_updates.installed)
+        include_cua = self._rows.get('umeko-cua', {}).get('state') == 'installed'
+        self._cua_latest = ''
+        self._online.pop('umeko-cua', None)
 
         def check(root):
             try:
                 proxy = system_proxy('https://raw.githubusercontent.com/')
                 result = self._request(root, 'check-updates', systemProxy=proxy, timeout=32)
             except (OSError, RuntimeError, ValueError) as exc:
-                if not include_memory:
+                if not include_memory and not include_cua:
                     raise
                 result = {'message': str(exc)}
+            if include_cua:
+                try:
+                    result['cuaRelease'] = self._cua_release(root)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    result['message'] = result.get('message') or str(exc)
             if include_memory:
                 try:
                     result['quoteRelease'] = self._quote_updates.fetch(root)
@@ -619,14 +665,14 @@ class LocalCapabilities(QObject):
             if root is None and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating'):
                 raise ValueError('正在迁移本地能力，请稍后重试')
             root = root or self._root
-            overrides = {'updates': pins} if pins else {}
+            overrides = {'updates': pins} if pins is not None else {}
             catalog = self._request(root, 'list', **overrides)
             rows = [row for row in catalog['assets'] if selector in (row['capability'], row['id'])]
             if not rows:
                 raise ValueError('Unknown local capability or asset')
             if selector == 'speech-output':
                 rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
-            elif selector == 'speech-qwen3':
+            elif selector in ('speech-qwen3', 'speech-irodori'):
                 rows = [row for row in rows if not self._deployment.optional(row)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')
@@ -1256,6 +1302,15 @@ class LocalCapabilities(QObject):
                 if 'updates' in value:
                     self._online = value.pop('updates')
                     self._checked = True
+                if release := value.pop('cuaRelease', None):
+                    self._online.update(release['updates'])
+                    self._cua_latest = release['latest']
+                if 'restoredCua' in value:
+                    pins = value.pop('restoredCua')
+                    self._write_settings(self._root, self._disabled_startup, pins=pins)
+                    self._pins = pins
+                    self._online.pop('umeko-cua', None)
+                    self._cua_latest = ''
                 if release := value.pop('quoteRelease', None):
                     self._quote_updates.receive(release)
                 if error := value.pop('quoteError', ''):
@@ -1341,6 +1396,9 @@ class LocalCapabilities(QObject):
                 if paths := self._rows.get(identifier, {}).get('legacyPaths'):
                     rows[identifier] = {**row, 'legacyPaths': paths}
         old = self._rows
+        if selected_root or rows.get('umeko-cua', {}).get('state') != 'installed':
+            self._cua_latest = ''
+            self._online.pop('umeko-cua', None)
         self._platform = platform
         self._rows = rows
         if all(rows.get(key, {}).get('state') in READY for key in ('data-qa-engine','data-qa-bge-base-zh')):

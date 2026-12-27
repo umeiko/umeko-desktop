@@ -610,7 +610,21 @@ ApplicationWindow {
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
+    Connections {
+        target: backend
+        function onOpenVisionSettingsRequested() {
+            window.settings(13)
+            window.runSettingsAction(page => page.openMultimodalCategory("vision"))
+        }
+        function onApprovalChanged() {
+            if (!backend.pendingApproval.visionSetup) return
+            if (!window.visible || window.visibility === Window.Minimized) window.showNormal()
+            window.raise()
+            window.requestActivate()
+        }
+    }
     onPageChanged: {
+        if (page !== "settings") backend.cancelVisionSetup()
         if (videoViewer.visible) videoViewer.close()
         if (page === "settings") {
             settingsVisited = true
@@ -984,7 +998,8 @@ ApplicationWindow {
                             I18n.t("快捷键设置"),
                             I18n.t("多模态能力"),
                             I18n.t("长期记忆（QuoteMem）"),
-                            I18n.t("数据库")
+                            I18n.t("数据库"),
+                            I18n.t("电脑操作")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
@@ -997,10 +1012,7 @@ ApplicationWindow {
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                readonly property real availableTitleSpace: Math.max(0, rightEdge - headerTitleRow.x - prefixWidth)
-                readonly property bool showHeaderRenameButton: window.canRenameActiveSession && availableTitleSpace >= 76
-                readonly property real renameReserve: showHeaderRenameButton ? headerRenameButton.width + headerTitleRow.spacing : 0
-                readonly property real maxTitleWidth: Math.max(0, Math.min(320, availableTitleSpace - renameReserve))
+                readonly property real maxTitleWidth: Math.max(0, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
                 width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(Math.min(40, maxTitleWidth), Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
                 MouseArea {
@@ -1017,21 +1029,6 @@ ApplicationWindow {
                     active: headerTitleMouse.containsMouse && window.canRenameActiveSession
                     text: I18n.t("双击重命名会话（F2）")
                 }
-            }
-            ActionButton {
-                id: headerRenameButton
-                objectName: "headerRenameSessionButton"
-                visible: workspacePageTitleText.showHeaderRenameButton
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.control(26); height: Theme.control(26)
-                implicitWidth: width; implicitHeight: height
-                quiet: true
-                glyph: "edit"
-                hint: I18n.t("重命名会话（F2）")
-                Accessible.name: I18n.t("重命名会话")
-                opacity: (headerTitleMouse.containsMouse || hovered || activeFocus) ? 1.0 : 0.45
-                Behavior on opacity { NumberAnimation { duration: 120 } }
-                onClicked: window.openActiveSessionRename()
             }
         }
 

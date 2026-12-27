@@ -19,6 +19,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Pi dependency installation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi search tool preparation failed' }
+& '.venv/Scripts/python.exe' scripts/build-local-capabilities.py --optional
+if ($LASTEXITCODE -ne 0) { throw 'Local capability manager build failed' }
 & '.venv/Scripts/python.exe' scripts/build-pet-speech.py --optional
 & '.venv/Scripts/python.exe' scripts/build-pet-soul.py --optional
 & '.venv/Scripts/python.exe' scripts/build-umeko-core.py --optional

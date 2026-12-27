@@ -1,4 +1,4 @@
-"""Offscreen QML UI smoke for Issue #538: sidebar elapsed time & persistent status/timer badges."""
+"""Offscreen QML UI smoke for Issue #538: sidebar elapsed time, unread dots and timer badges."""
 import json
 import os
 from pathlib import Path
@@ -120,7 +120,7 @@ def run(screenshot_dir=None):
                 {"id": "s-stopped", "title": "手动中断的长推理会话", "workspace": str(workspace), "file": ""},
                 {"id": "s-legacy-unread", "title": "旧版未读对话", "workspace": str(workspace), "file": ""},
                 {"id": "s-blank", "title": "从未运行的新空白任务", "workspace": str(workspace), "file": ""},
-                {"id": "s-long-pin-ext", "title": "这是一个非常非常长的标题用来测试侧栏省略与置顶和外Pi和已完成图标不重叠", "workspace": str(workspace), "file": "", "runtime": "external-pi"},
+                {"id": "s-long-pin-ext", "title": "这是一个非常非常长的标题用来测试侧栏省略与置顶和外Pi和失败图标不重叠", "workspace": str(workspace), "file": "", "runtime": "external-pi"},
                 {"id": "s-future-skew", "title": "时钟漂移保护测试", "workspace": str(workspace), "file": ""},
             ]
             backend._sessions = sessions
@@ -133,7 +133,7 @@ def run(screenshot_dir=None):
             meta["s-failed"] = {"lastTurn": {"state": "failed", "elapsed": 6.0}, "lastRunAt": now_ms - 14 * 86400_000, "unread": False}
             meta["s-stopped"] = {"lastTurn": {"state": "stopped", "elapsed": 21.0}, "lastRunAt": now_ms - 95 * 86400_000, "unread": False}
             meta["s-legacy-unread"] = {"unread": True, "lastRunAt": now_ms - 25_000}
-            meta["s-long-pin-ext"] = {"lastTurn": {"state": "finished", "elapsed": 8.0}, "lastRunAt": now_ms - 18 * 60_000, "pinned": True, "runtime": "external-pi", "unread": False}
+            meta["s-long-pin-ext"] = {"lastTurn": {"state": "failed", "elapsed": 8.0}, "lastRunAt": now_ms - 18 * 60_000, "pinned": True, "runtime": "external-pi", "unread": False}
             meta["s-future-skew"] = {"lastTurn": {"state": "finished", "elapsed": 4.0}, "lastRunAt": now_ms + 120_000, "unread": False}
 
             # Live running & approval records in the pool.
@@ -238,19 +238,17 @@ def run(screenshot_dir=None):
             assert not must_find("taskStatusIcon", st_unread).isVisible()
 
             st_read = must_find("sessionStatus_s-read-done")
-            assert st_read.isVisible() and st_read.property("unread") is False
+            assert not st_read.isVisible() and st_read.property("unread") is False
+            assert st_read.property("fullWidth") == 0
             assert not must_find("taskStatusDot", st_read).isVisible()
-            read_icon = must_find("taskStatusIcon", st_read)
-            assert read_icon.isVisible() and read_icon.property("name") == "check"
+            assert not must_find("taskStatusIcon", st_read).isVisible()
             assert not must_find("taskStatusText", st_read).isVisible()
-            assert "已完成" in st_read.property("tooltipText")
 
             st_sa = must_find("sessionStatus_s-sched-active")
             assert st_sa.isVisible()
             sa_clock = must_find("taskScheduledClock", st_sa)
-            sa_check = must_find("taskStatusIcon", st_sa)
-            assert sa_clock.isVisible() and sa_check.isVisible() and sa_check.property("name") == "check"
-            assert_left_of(sa_clock, sa_check, "active clock vs check")
+            assert sa_clock.isVisible() and not must_find("taskStatusIcon", st_sa).isVisible()
+            assert st_sa.width() == sa_clock.width()
             sa_tip = st_sa.property("tooltipText")
             assert "2 个定时任务" in sa_tip and "下次" in sa_tip and "已完成" in sa_tip, sa_tip
 
@@ -258,9 +256,8 @@ def run(screenshot_dir=None):
             assert st_sp.isVisible()
             assert not must_find("taskScheduledClock", st_sp).isVisible()
             sp_paused = must_find("taskScheduledPaused", st_sp)
-            sp_check = must_find("taskStatusIcon", st_sp)
-            assert sp_paused.isVisible() and sp_check.isVisible() and sp_check.property("name") == "check"
-            assert_left_of(sp_paused, sp_check, "paused clock vs check")
+            assert sp_paused.isVisible() and not must_find("taskStatusIcon", st_sp).isVisible()
+            assert st_sp.width() == sp_paused.width()
             assert "定时任务已暂停" in st_sp.property("tooltipText")
 
             st_fail = must_find("sessionStatus_s-failed")
@@ -387,7 +384,7 @@ def run(screenshot_dir=None):
             backend.setLanguage("en")
             settle(160)
             assert "Last run: " in must_find("sidebarElapsedTip_s-unread-done").property("text")
-            assert "Done" in must_find("sessionStatus_s-read-done").property("tooltipText")
+            assert "Done" in must_find("sessionStatus_s-sched-active").property("tooltipText")
             assert "Timer paused" in must_find("sessionStatus_s-sched-paused").property("tooltipText")
             assert "in 1h" in must_find("sessionStatus_s-running").property("tooltipText")
             capture("03-dark-en-244")
@@ -430,7 +427,7 @@ def run(screenshot_dir=None):
                 assert_left_of(must_find("sidebarTitle_" + sid), must_find("sessionStatus_" + sid), f"1.35x title vs status ({sid})")
             capture("06-large-font-135-zh")
 
-            # 7. Cowork grouped view check (left elapsed + right persistent check + draft/session title alignment!).
+            # 7. Cowork grouped view check (elapsed time, hidden read status and draft/session title alignment).
             backend.setFontScale(1.0)
             cowork = backend.cowork
             office_dir = base / "cowork-docs"
@@ -450,7 +447,7 @@ def run(screenshot_dir=None):
             cw_draft_title = must_find("sidebarTitle_" + inst)
             cw_st = must_find("sessionStatus_cw-done")
             assert cw_el.isVisible() and cw_el.property("text") == "4h"
-            assert cw_st.isVisible() and must_find("taskStatusIcon", cw_st).property("name") == "check"
+            assert not cw_st.isVisible() and cw_st.property("fullWidth") == 0
             assert_left_of(cw_el, cw_title, "cowork elapsed vs title")
             assert_left_of(cw_title, cw_st, "cowork title vs status")
             assert abs(rect_x(cw_draft_title)[0] - rect_x(cw_title)[0]) < 0.5, (
@@ -465,7 +462,7 @@ def run(screenshot_dir=None):
             settle(250)
             assert not must_find("sidebarElapsed_cw-done").isVisible()
             assert must_find("sidebarGlyph_cw-done").isVisible()
-            assert must_find("sessionStatus_cw-done").isVisible()
+            assert not must_find("sessionStatus_cw-done").isVisible()
 
             assert not warnings, "QML warnings:\n" + "\n".join(warnings)
             print("SIDEBAR_ELAPSED_STATUS_UI_OK: all tooltips, async backfill, minimize/page clock, 200px/2x, waiting+finished, cowork alignment verified", flush=True)

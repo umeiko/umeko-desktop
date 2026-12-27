@@ -1687,7 +1687,7 @@ class CoworkStudy(QObject):
         def synthesize(text, *, seed=None):
             if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
                 raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
-            if voice.get('capability') == 'speech-irodori':
+            if voice.get('capability') == 'speech-irodori-service':
                 provider = self.b.gateway.provider(voice['providerId'])
                 iro_service = getattr(self.b, 'irodoriTts', None)
                 if not provider or iro_service is None:

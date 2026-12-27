@@ -224,7 +224,7 @@ try:
     assert command.call_count == 1
     args, kwargs = command.call_args
     assert args == ('prompt', record)
-    assert kwargs.get('text') == '(input from pet)\n检查项目状态'
+    assert kwargs.get('text') == '检查项目状态' and kwargs.get('fromPet') is True
     assert isinstance(kwargs.get('petSoulPrompt', ''), str) and len(kwargs.get('petSoulPrompt', '')) > 0
     assert backend._view is before_view and bus.selected_conversation == selected
 
@@ -235,7 +235,7 @@ try:
     click_point = send.mapToScene(QPointF(send.width() / 2, send.height() / 2)).toPoint()
     QTest.mouseClick(native, Qt.LeftButton, Qt.NoModifier, click_point)
     wait(lambda: not composer.property('visible'), 'Send button did not submit')
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n发送按钮验证')
+    command.assert_called_once_with('prompt', record, text='发送按钮验证', fromPet=True)
 
     # Attachment UI button + pasting image, file, and folder path into companion composer
     command.reset_mock()
@@ -280,7 +280,7 @@ try:
     wait(lambda: not field.property('inputMethodComposing'), 'IME commit did not finish')
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: not composer.property('visible'), 'Committed Chinese task was not sent')
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n中文任务')
+    command.assert_called_once_with('prompt', record, text='中文任务', fromPet=True)
 
     command.reset_mock()
     native = open_composer()

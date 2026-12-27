@@ -56,7 +56,10 @@ Column {
                 visible: root.kind !== ""
                 glyph: "arrow-left"; quiet: true; hint: I18n.t("返回")
                 Accessible.name: hint
-                onClicked: root.kind = ""
+                onClicked: {
+                    if (root.kind === "vision") backend.cancelVisionSetup()
+                    root.kind = ""
+                }
             }
             Text {
                 Layout.fillWidth: true

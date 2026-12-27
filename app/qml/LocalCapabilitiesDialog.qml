@@ -29,16 +29,18 @@ PidPopup {
         "data-qa": I18n.t("数据库"),
         "quotemem": I18n.t("QuoteMem 长期记忆服务"),
         "quotemem-embedding": I18n.t("Haidass 本地向量"),
+        "computer-use": "Umeko CUA · " + I18n.t("桌面控制"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
         "presentation-video": I18n.t("演示视频"),
         "html-slides": I18n.t("HTML 演示文稿"),
         "html-preview": I18n.t("内嵌网页预览"),
-        "speech-irodori": I18n.t("Irodori-TTS（推荐）"),
+        "speech-irodori-service": I18n.t("Irodori-TTS（推荐）"),
         "speech-input": "Haidass ASR",
         "speech-output": "Umeko Local TTS · GPT-SoVITS",
         "speech-qwen3": "Haidass Qwen3-TTS",
+        "speech-irodori": "Haidass Irodori-TTS v5",
         "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
         "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16"),
         "remote-engine": I18n.t("远程工作区引擎")
@@ -59,7 +61,7 @@ PidPopup {
             groups.delete("data-qa")
         // Hide superseded legacy TTS engines (GPT-SoVITS / Qwen3-TTS) on fresh installs when Irodori-TTS
         // is registered, unless the user already has installed/legacy assets, an active account, or an active transfer.
-        if (groups.has("speech-irodori")) {
+        if (groups.has("speech-irodori-service")) {
             const providerMap = new Map(manager.providerRows.map(p => [p.id, p]))
             for (const legacyId of ["speech-output", "speech-qwen3"]) {
                 const legacyGroup = groups.get(legacyId)
@@ -85,13 +87,22 @@ PidPopup {
     readonly property bool canUpdate: Object.keys(currentUpdates).length > 0
     readonly property bool updateEnabled: canUpdate && (!providerActivity || providerActivity === "loaded")
         && !downloadPending(packageId) && !components.some(asset => downloadPending(asset.id))
-    readonly property bool checking: ["checkUpdates", "checkQuoteMem"].includes(manager.activeOperation)
+    readonly property bool checking: ["checkUpdates", "checkQuoteMem", "checkCuaUpdate"].includes(manager.activeOperation)
+    readonly property bool checkedUpdates: packageId === "computer-use" ? !!manager.cuaLatest : manager.updatesChecked
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
     readonly property var activity: visible ? manager.activity : ({ providers: {} })
     readonly property string providerActivity: activity.providers[packageId] || ""
     readonly property bool canStop: providerActivity === "running" || providerActivity === "loaded"
-    readonly property var components: currentPackage ? currentPackage.required.concat(currentPackage.extras) : []
+    readonly property var speakerHit: browser.speakerMatch(currentPackage)
+    readonly property var components: {
+        if (!currentPackage) return []
+        const rows = currentPackage.required.concat(currentPackage.extras)
+        // Bring the matching download into view even on small displays.
+        const hit = speakerHit ? rows.findIndex(asset => asset.id === speakerHit.id) : -1
+        if (hit > 0) rows.unshift(rows.splice(hit, 1)[0])
+        return rows
+    }
     readonly property var move: manager.migration
     readonly property bool moving: !!move.state && !["done", "incomplete", "failed"].includes(move.state)
     readonly property var activeGroup: packages.find(group => belongsTo(group, manager.activeAsset))
@@ -254,7 +265,7 @@ PidPopup {
     }
 
     function assetSubtitle(asset) {
-        const kind = I18n.t(asset.kind === "engines" ? "引擎" : "权重")
+        const kind = I18n.t(asset.id === "irodori-sakiko" ? "参考音色 · IROSPK" : asset.kind === "engines" ? "引擎" : "权重")
         const bytes = asset.installedBytes || asset.source?.bytes || 0
         return bytes ? kind + "  ·  " + sizeLabel(bytes) : kind
     }
@@ -621,7 +632,8 @@ PidPopup {
                 objectName: "checkLocalCapabilityUpdates"
                 text: I18n.t(root.checking ? "正在检查…" : "检查更新")
                 enabled: !root.manager.busy && !root.moving
-                onClicked: root.manager.checkUpdates()
+                    && (root.packageId !== "computer-use" || root.components.some(root.ready))
+                onClicked: root.packageId === "computer-use" ? root.manager.checkCuaUpdate() : root.manager.checkUpdates()
             }
             ActionButton {
                 glyph: "refresh"
@@ -682,7 +694,8 @@ PidPopup {
             }
             ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
-                text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
+                text: I18n.t(root.packageId === "computer-use" ? "安装"
+                    : root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
                     : root.packageId === "remote-engine" ? "下载全部组件" : "下载必需组件")
                 visible: !!root.currentPackage && !root.canUpdate
                     && root.currentPackage.required.some(asset => !!asset.source && !root.ready(asset))
@@ -692,7 +705,7 @@ PidPopup {
             }
             ActionButton {
                 objectName: "configureIrodoriFromLocalCapabilities"
-                visible: root.packageId === "speech-irodori"
+                visible: root.packageId === "speech-irodori-service"
                 primary: true
                 text: I18n.t("配置 Irodori-TTS")
                 onClicked: {
@@ -706,7 +719,7 @@ PidPopup {
                 objectName: "installLocalCapabilityProvider"
                 text: I18n.t(root.currentProvider?.state === "upgrade" ? "升级供应商"
                     : root.currentProvider?.removable ? "启用" : "安装供应商")
-                visible: root.packageId !== "speech-irodori" && !root.canUpdate && !!root.currentProvider?.available
+                visible: root.packageId !== "speech-irodori-service" && !root.canUpdate && !!root.currentProvider?.available
                          && root.currentProvider.state !== "enabled" && root.currentProvider.state !== "legacy"
                 enabled: !root.downloadPending(root.packageId)
                 onClicked: root.manager.perform("installProvider", root.packageId, "")
@@ -731,12 +744,27 @@ PidPopup {
         RemovalHint { button: uninstallProvider; objectName: "uninstallProviderReason" }
         Text {
             Layout.fillWidth: true
-            visible: root.packageId === "data-qa" || root.packageId === "presentation-video" || root.packageId === "speech-irodori"
+            visible: root.packageId === "computer-use"
             color: Theme.muted
             font.pixelSize: Theme.font(12)
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: root.packageId === "speech-irodori"
+            text: root.components.some(root.ready)
+                ? I18n.t("CUA 可独立更新。更新后请新建本机对话，已有对话继续使用原版本。")
+                : Qt.platform.os === "osx"
+                ? I18n.t("安装后新建本机对话，首次操作时确认授权。在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。")
+                : Qt.platform.os === "linux"
+                ? I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+                : I18n.t("安装后新建本机对话，首次操作时确认授权。")
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: root.packageId === "data-qa" || root.packageId === "presentation-video" || root.packageId === "speech-irodori-service"
+            color: Theme.muted
+            font.pixelSize: Theme.font(12)
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: root.packageId === "speech-irodori-service"
                 ? I18n.t("推荐本地语音合成引擎：支持在「多模态能力 → 语音生成」中导入本地 iro 可执行文件与模型目录（本机托管 iro serve），或直接填写已有 iro serve 服务地址，支持中文 / 日文、表现力标签与 .irospk 自定义音色。")
                 : root.packageId === "presentation-video"
                 ? I18n.t("视频早报会自动准备缺少的组件。若系统已有 ffmpeg 和 ffprobe，可直接使用，无需在此重复下载。")
@@ -756,14 +784,16 @@ PidPopup {
         }
         Text {
             Layout.fillWidth: true
-            visible: root.manager.error.length > 0 || (root.manager.updatesChecked && !root.manager.busy
+            visible: root.manager.error.length > 0 || (root.checkedUpdates && !root.manager.busy
                 && (!root.packageId || !root.canUpdate))
                 || (root.manager.busy && (!root.moving || root.move.state === "waiting")
                 && !(root.packageId && root.removalReason && (uninstallProvider.visible || root.components.some(item => item.removable))))
             text: {
                 if (root.manager.error) return I18n.t(root.manager.error)
                 if (root.checking) return I18n.t("正在检查…")
-                if (!root.manager.busy && root.manager.updatesChecked) {
+                if (!root.manager.busy && root.checkedUpdates) {
+                    if (root.packageId === "computer-use")
+                        return I18n.t("官方稳定版 v%1 · 暂无可用更新").arg(root.manager.cuaLatest)
                     if (root.packageId) return I18n.t("此能力包暂无可用更新")
                     const count = Object.keys(root.upgrades).length
                     return count ? I18n.t("%1 个能力包可更新").arg(count) : I18n.t("已安装的本地能力均为最新版本")
@@ -911,9 +941,11 @@ PidPopup {
             width: listing.width - 12
             spacing: 8
             Text {
-                visible: componentEntry.index === 0 || (componentEntry.index === root.currentPackage?.required.length
-                    && componentEntry.modelData.optional)
-                text: I18n.t(componentEntry.modelData.optional ? "可选音色"
+                visible: componentEntry.index === 0
+                    || componentEntry.modelData.optional !== root.components[componentEntry.index - 1]?.optional
+                    || componentEntry.modelData.id === "irodori-sakiko"
+                text: I18n.t(componentEntry.index === 0 && root.speakerHit ? "匹配的音色"
+                    : componentEntry.modelData.optional ? (componentEntry.modelData.id === "irodori-ja" ? "可选权重" : "可选音色")
                     : root.packageId === "remote-engine" ? "目标服务器平台组件" : "必需组件")
                 color: Theme.muted
                 font.family: Theme.fontFamily
@@ -925,7 +957,7 @@ PidPopup {
                 readonly property var asset: componentEntry.modelData
                 readonly property bool ready: asset.state === "installed"
                 readonly property bool voiceAction: asset.optional || (asset.defaultVoice && asset.capability === "speech-qwen3")
-                readonly property bool providerSupported: voiceAction && !!root.currentProvider?.available
+                readonly property bool providerSupported: voiceAction && asset.id !== "irodori-ja" && !!root.currentProvider?.available
                                                            && root.currentProvider.state !== "legacy"
                 readonly property bool active: root.manager.busy && root.manager.activeAsset === asset.id
                 readonly property var updateInfo: root.currentUpdates[asset.id]
@@ -956,7 +988,9 @@ PidPopup {
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true
-                            text: row.asset.names[backend.language === "en" ? 1 : 0]
+                            text: row.asset.id === "qwen3-tts-bangdream" && root.speakerHit
+                                ? "BanG Dream! · " + root.speakerHit.names
+                                : row.asset.names[backend.language === "en" ? 1 : 0]
                             elide: Text.ElideRight
                             color: Theme.ink
                             font.family: Theme.fontFamily
@@ -983,7 +1017,7 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "openAssetDownload_" + row.asset.id
-                            visible: !!row.asset.source?.url
+                            visible: !!(row.updateInfo?.url || row.asset.source?.url)?.startsWith("https:")
                             glyph: "external-link"
                             hint: I18n.t("打开下载链接")
                             Accessible.name: hint
@@ -1033,7 +1067,8 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "downloadAsset_" + row.asset.id
-                            text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
+                            text: I18n.t(row.asset.source?.url?.startsWith("bundle:") ? "安装"
+                                : row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
                             visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine"
                                 || row.asset.capability === "presentation-video" || !!row.asset.legacyPaths)
@@ -1076,6 +1111,13 @@ PidPopup {
                             hint: row.updateInfo ? "v" + row.updateInfo.version
                                 + (row.updateInfo.bytes ? "  ·  " + root.sizeLabel(row.updateInfo.bytes) : "") : ""
                             onClicked: root.manager.perform("update", row.asset.id, "")
+                        }
+                        ActionButton {
+                            objectName: "restoreBundledCua"
+                            text: I18n.t("恢复随附版本")
+                            visible: row.asset.id === "umeko-cua" && !!row.asset.source?.url?.startsWith("https:")
+                            enabled: !root.manager.busy
+                            onClicked: root.manager.restoreBundledCua()
                         }
                         ActionButton {
                             objectName: "openAssetDirectory_" + row.asset.id

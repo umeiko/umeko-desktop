@@ -90,8 +90,8 @@ DEFAULTS = {
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
-IRODORI_TTS = 'irodori-tts'
-IRODORI_CAPABILITY = 'speech-irodori'
+IRODORI_SERVICE = 'irodori-tts'
+IRODORI_CAPABILITY = 'speech-irodori-service'
 IRODORI_PROVIDER_ID = 'local-irodori-tts'
 IRODORI_MODELS = (
     'irodori-v5-zh-mf',
@@ -105,6 +105,7 @@ IRODORI_DECODERS = ('fast-24k', 'distilled-48k', 'dacvae-48k')
 IRODORI_FORMATS = ('wav', 'mp3', 'opus', 'pcm')
 LOCAL_TTS_PROVIDER = 'umeko-tts-provider'
 QWEN_TTS = 'haidass-qwen3-tts'
+IRODORI_TTS = 'haidass-irodori-tts'
 QWEN_CUSTOM = 'qwen3-tts-0.6b-customvoice'
 QWEN_BASE = 'qwen3-tts-0.6b-base'
 QWEN_VOICES = ('vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna', 'sohee')
@@ -114,8 +115,8 @@ def is_irodori_provider(provider):
     if not isinstance(provider, dict):
         return False
     return (provider.get('localCapability') == IRODORI_CAPABILITY
-            or provider.get('pluginId') == IRODORI_TTS
-            or provider.get('presetId') == IRODORI_TTS)
+            or provider.get('pluginId') == IRODORI_SERVICE
+            or provider.get('presetId') == IRODORI_SERVICE)
 
 
 def is_generation_plugin(provider):
@@ -219,7 +220,7 @@ def speech_output_limits(provider):
     if provider.get('pluginId') == QWEN_TTS:
         return ('wav',), (1., 1.)
     # The released local TTS worker accepts only WAV and speeds from .5 to 2.
-    if provider.get('pluginId') == LOCAL_TTS_PROVIDER:
+    if provider.get('pluginId') in (LOCAL_TTS_PROVIDER, IRODORI_TTS):
         return ('wav',), (.5, 2)
     return SPEECH_FORMATS, (.25, 4)
 

@@ -106,23 +106,28 @@ class QuoteMem(QObject):
     # indexes or settings. Pi keeps the user timestamp when rebuilding history.
     @Property('QVariantMap', notify=injectionsChanged)
     def injectionKeys(self):
-        return dict.fromkeys(self._injections, True)
+        return {key: kind for key, (kind, _, _) in self._injections.items()}
 
     @Slot(str, result=str)
     def injection(self, key):
-        return self._injections.get(key, '')
+        return self._injections.get(key, (None, ''))[1]
 
     @Slot(str, result=str)
     def injectionPreview(self, key):
         # QuoteMem 0.6.2 escapes these text nodes. Show them without the
         # surrounding model instructions, keeping the full prompt available.
-        raw = self.injection(key)
+        kind, raw, _ = self._injections.get(key, (None, '', []))
         blocks = re.findall(r'^<(said-recently|memory)(?: [^<>\n]*)?>\n([^<]*)\n</\1>$', raw, re.MULTILINE)
-        return '\n\n'.join(unescape(body) for _, body in blocks) or raw
+        return '\n\n'.join(unescape(body) for _, body in blocks) or ('' if kind == 'forget' else raw)
+
+    @Slot(str, result='QVariantList')
+    def forgetReceipts(self, key):
+        return self._injections.get(key, (None, '', []))[2]
 
     def record_injection(self, record, event):
         session, stamp, text = event.get('sessionId'), event.get('timestamp'), event.get('context')
         if (not self._settings['enabled'] or not self._client or event.get('url') != self._client['url']
+                or event.get('instance') != self._client.get('instance')
                 or not session or session != record.id or not isinstance(stamp, int) or stamp <= 0
                 or not isinstance(text, str) or not text.strip() or len(text) > 65536):
             return
@@ -131,7 +136,9 @@ class QuoteMem(QObject):
             return
         if len(self._injections) >= 128:
             del self._injections[next(iter(self._injections))]
-        self._injections[key] = text
+        kind = 'forget' if event.get('kind') == 'forget' else 'recall'
+        receipts = event.get('receipts') if kind == 'forget' else None
+        self._injections[key] = (kind, text, receipts if isinstance(receipts, list) else [])
         self.injectionsChanged.emit()
 
     def clear_injections(self, sessions=None):

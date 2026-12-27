@@ -226,6 +226,31 @@ class PiTests(unittest.TestCase):
         self.assertEqual(requests[0]['arguments'], {'text':'任务完成啦。','binding':'host-private-binding'})
         self.assertTrue(any(e.get('name') == 'send_to_user' and e.get('state') == 'done' for e in events))
 
+    def test_desktop_chat_uses_clean_user_content_and_turn_scoped_routing(self):
+        self.response_fn = lambda *_: Completion('已回复。', input_tokens=10, output_tokens=3)
+        options = {**self.payload, 'globalCoordinator':True, 'agent':{'safeMode':True},
+                   'petAssistantBinding':'host-private-binding'}
+        events = self.command({**options, 'type':'prompt', 'text':'/help', 'fromPet':True})
+        user = next(e for e in events if e['type'] == 'user_start')
+        self.assertTrue(user['fromPet'])
+        self.assertEqual(user['text'], '/help')
+        state = next(e for e in events if e['type'] == 'state')
+        path = Path(state['session']['file'])
+        self.assertTrue(preview(path)[0][0]['fromPet'])
+        self.assertNotIn('(input from pet)', path.read_text(encoding='utf-8'))
+        route = '本轮用户消息来自桌面聊天'
+        self.assertIn(route, str(self.calls[-1][1][0]))
+        self.assertEqual(self.calls[-1][1][-1]['content'], [{'type':'text', 'text':'/help'}])
+
+        self.stop()
+        self.start()
+        events = self.command({**options, 'type':'prompt', 'sessionFile':str(path), 'text':'普通聊天'})
+        rows = next(e['messages'] for e in events if e['type'] == 'state')
+        self.assertEqual([(r['text'], bool(r.get('fromPet'))) for r in rows if r['role'] == 'user'],
+                         [('/help', True), ('普通聊天', False)])
+        self.assertNotIn(route, str(self.calls[-1][1]))
+        self.assertNotIn('fromPet', str(self.calls[-1][1]))
+
     def test_widget_push_reaches_running_native_agent_without_polling(self):
         started,release=threading.Event(),threading.Event()
         def response(_model,messages,*_):

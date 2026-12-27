@@ -92,7 +92,7 @@ try:
         evaluate(tool_list,f'positionViewAtIndex({index}, ListView.Contain)')
         QTest.qWait(100)
         return find('globalTool_'+name)
-    for name in ('umeko_desktop','super_agent','reply_to_groupchat','send_to_user','reminder'):
+    for name in ('umeko_desktop','super_agent','reply_to_groupchat','send_to_user','analyze_image','reminder'):
         automatic=reveal_tool(name)
         assert automatic.property('checked') == (name in ('umeko_desktop','super_agent','reminder')) and not automatic.isEnabled(),name
     window.grabWindow().save(str(out/'automatic-tools.png'))

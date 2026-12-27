@@ -699,6 +699,8 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
+            computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
@@ -709,6 +711,8 @@ class PiControllerMixin:
                            databaseInstalled=database.installed,
                            databasePrivateRoot=str(database.private_root),
                            databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+        if self.store.data['ui'].get('visionSetupDeclined'):
+            payload['auxiliaryVision']['setupDeclined'] = True
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -1024,10 +1028,10 @@ class PiControllerMixin:
         else:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
-        if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
+        if images and not vision_enabled:
             images = []
-            vision = self._auxiliary_vision()
-            if not (vision['model'] and vision['toolEnabled']):
+            # Keep image paths identifiable for analyze_image, never send pixels to text models.
+            if record.external_pi or 'analyze_image' in record.blocked_tools:
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
@@ -1046,6 +1050,18 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
+        # A workflow, terminal client or automatic recovery can also submit a
+        # prompt. Only a local composer turn may use the interactive desktop.
+        if use_composer and not _auto_resume and not record.task_attempt:
+            turn_input["desktopComposer"] = True
+        # A queued desktop message needs the same eligibility check and original
+        # composer text as an idle prompt, before paths and tool hints are added.
+        memory = getattr(self, "quoteMem", None)
+        if (memory and use_composer and not record.task_attempt and not record.prepared_task and user_text
+                and not user_text.startswith(("/", "!"))
+                and not self.store.data.get("sessionMeta", {}).get(record.id, {}).get("pluginSession")):
+            if client := memory.client(record):
+                turn_input["quoteMem"] = {**client, "text": user_text}
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -1122,11 +1138,6 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        memory = getattr(self, "quoteMem", None)
-        if (memory and targeted is None and use_composer and not record.task_attempt
-                and user_text and not user_text.startswith(("/", "!"))):
-            if client := memory.client(record):
-                tracking["quoteMem"] = {**client, "text": user_text}
         if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
         if track_fallback or (is_fresh_turn and record.title):
@@ -1279,6 +1290,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+            self._vision_setup.discard(record, event)
+        if kind in ('ui_request', 'side_approval'):
+            request = event['approval'] if kind == 'side_approval' else event
+            if request.get('visionSetup') and request.get('desktopOnly'):
+                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
@@ -1588,7 +1606,10 @@ class PiControllerMixin:
             if record.optimistic_user:
                 record.optimistic_user = False
             else:
-                record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
+                user = {"role": "user", "text": text, "error": False}
+                if record.global_agent and isinstance(event.get("fromPet"), bool):
+                    user["fromPet"] = event["fromPet"]
+                record.messages.extend([user, {"role": "assistant", "text": "", "error": False}])
                 transcript = True
             if event.get("timestamp"):
                 for message in reversed(record.messages):

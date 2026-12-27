@@ -15,9 +15,9 @@ from umeko_provider_sdk import request_scope
 
 from .pet_voice import _build_envelope
 from .local_generation_assets import TTS
-from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_TTS, QWEN_TTS, is_irodori_provider
+from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_SERVICE, QWEN_TTS, is_irodori_provider
 
-LOCAL_SPEECH = {('speech-output', TTS), ('speech-qwen3', QWEN_TTS), (IRODORI_CAPABILITY, IRODORI_TTS)}
+LOCAL_SPEECH = {('speech-irodori', 'haidass-irodori-tts'), ('speech-output', TTS), ('speech-qwen3', QWEN_TTS), (IRODORI_CAPABILITY, IRODORI_SERVICE)}
 QWEN_SAMPLES = {
     'chinese': '你好，今天过得怎么样？', 'english': 'Hi, how is your day going?',
     'japanese': 'こんにちは、今日はどうだった？', 'korean': '안녕하세요, 오늘 하루 어땠어요?',

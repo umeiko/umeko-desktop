@@ -8,15 +8,18 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 
 - [委派子代理：选择不同模型、正确调用名称、并行任务](delegate-subagents.md)
 - [工具协议、批量与排队](control.md)
+- [使用 computer_use 查看和操作本机应用](computer-use.md)（help 主题 computer-use）
 - [协同办公与 Coworker 搭建、侧栏动作和表单](cowork.md)
 - [添加供应商、模型和网络](providers.md)
-- [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
+- [辅助视觉模型和 analyze_image](auxiliary-vision.md)
+- [语音合成引擎、Irodori 安装与参数调整](speech-engine.md)（help 主题 speech）
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)
 - [Widget 插件：桌面面板与 Agent 交互](widget-plugins.md)
 - [制作和导入主题、生成与设置聊天背景](themes.md)（`help` 的 `themes` 主题）
 - [动画形象、角色资源和第三方形象包](characters.md)
 - [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)
+- [报错排查、SSL 断连与上下文恢复 sessions.recover](sessions.md)（`help` 的 `troubleshooting` 主题）
 - [项目、跨会话提问、执行状态、最终回复、归档与分支](sessions.md)（`help` 的 `sessions` 主题）
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
 - [在远程环境运行命令与传输文件](remote-environments.md)

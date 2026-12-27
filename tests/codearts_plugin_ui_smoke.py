@@ -216,10 +216,14 @@ def main():
             return module
 
         try:
+            # Local helpers may be built by setup. Keep startup offline under the same process guard.
             with secrets_guard, \
                  patch.dict(os.environ, {"TEMP": str(private_temp), "TMP": str(private_temp)}), \
                  patch.object(QDesktopServices, "openUrl", side_effect=lambda url: opened.append(url.toString()) or True), \
                  patch.object(Controller, "loadNativeIndex", new=lambda self: None), \
+                 patch("app.local_capabilities.request_assets", side_effect=ValueError("No native assets in fixture")), \
+                 patch("app.transcript_worker.find_executable", return_value=None), \
+                 patch("app.native_diagnostics.debug_report", return_value=""), \
                  patch("app.project_info.git_output", return_value=""), \
                  patch("subprocess.Popen", side_effect=AssertionError("Smoke attempted a real external process")), \
                  patch("urllib.request.urlopen", side_effect=AssertionError("Smoke attempted a real network request")), \

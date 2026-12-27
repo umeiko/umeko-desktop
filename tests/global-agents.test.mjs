@@ -68,6 +68,13 @@ test('coordinator gate admits direct conversation and safe discovery calls',()=>
  for(const operation of ['super_agent','batch','sessions.send','widgets.call','appearance.fontScale','providers.save','jobs.get'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}).block,true);
  for(const toolName of ['bash','write','read','codemode','tool_search','run_pi_command','subagent'])assert.equal(coordinatorToolGate({toolName,input:{operation:'list'}}).block,true);
 });
+test('image analysis is scoped to the configured desktop assistant and blocked on external IM turns',()=>{
+ const call={toolName:'analyze_image'};
+ const options={petAssistant:true,petVision:true};
+ assert.equal(coordinatorToolGate(call,options),undefined);
+ for(const overrides of [{petAssistant:false},{petVision:false},{isExternalIm:()=>true}])
+  assert.equal(coordinatorToolGate(call,{...options,...overrides}).block,true);
+});
 test('the mandatory extension installs a pre-execution gate',()=>{
  const hooks=[];coordinatorExtension({on:(name,fn)=>hooks.push([name,fn])});assert.equal(hooks.length,1);assert.equal(hooks[0][0],'tool_call');assert.equal(hooks[0][1]({toolName:'bash'}).block,true);
 });

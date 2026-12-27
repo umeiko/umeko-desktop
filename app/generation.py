@@ -22,6 +22,7 @@ import urllib.request
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
+from .credentials import cached_provider_key, provider_key
 from .multimodal_settings import (
     GENERATION_APIS, IRODORI_LANGUAGES, MULTIMODAL_APIS, image_prompt_instructions,
     is_gemini_chat_provider, is_irodori_provider, is_openai_chat_provider, normalize, speech_options,
@@ -141,7 +142,7 @@ def multimodal_tools_config(data):
 
     vid_pid = vision_cfg.get('videoProviderId', '')
     vid_model = vision_cfg.get('videoModel', '')
-    if vid_pid and vid_model and vision_cfg.get('videoToolEnabled', True):
+    if vid_pid and vid_model:
         provider = next((p for p in providers if p.get('id') == vid_pid), None)
         model_row = next((m for m in (provider or {}).get('models', [])
                           if m.get('alias') == vid_model and normalize_video_input(m)['videoInput']), None)
@@ -453,7 +454,7 @@ def _delete_video(provider, url, headers, omitted=()):
 
 
 def _openai_video(provider, base, payload, transport, records, on_progress, poll_interval, headers=None, omitted=()):
-    headers = headers if headers is not None else {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + provider['key'],
+    headers = headers if headers is not None else {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + provider_key(provider),
                'User-Agent': 'Umeko-Desktop'}
     job_id = None
     try:
@@ -698,6 +699,6 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
             raise GenerationCancelled('生成已取消') from None
         failure = gateway.diagnostics.failure(provider, request, records[-1]['response'] if records else {}, exc, records)
         if isinstance(exc, VideoJobFailed):
-            secrets = [provider.get('key', '')] + [value for call in records for value in call.get('request', {}).get('headers', {}).values()]
+            secrets = [cached_provider_key(provider)] + [value for call in records for value in call.get('request', {}).get('headers', {}).values()]
             failure.args = (safe_text(str(exc), secrets) + ' ' + str(failure),)
         raise failure from None

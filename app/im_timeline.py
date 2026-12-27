@@ -25,7 +25,20 @@ def timestamp(value):
     return 0
 
 
-PET_INPUT_PREFIX = '(input from pet)\n'
+# Only untagged user rows from older Super Agent transcripts used a text prefix.
+_LEGACY_PET_PREFIX = '(input from pet)\n'
+
+
+def legacy_pet_input(message, text):
+    return (message.get('role') == 'user' and 'fromPet' not in message
+            and not message.get('origin') and not message.get('scheduledWake')
+            and text.startswith(_LEGACY_PET_PREFIX))
+
+
+def pet_input_text(message, text):
+    return text[len(_LEGACY_PET_PREFIX):] if legacy_pet_input(message, text) else text
+
+
 _SOURCES = {f'【IMBot · {name}私聊】': 'IM_' + key for key, name in DIRECT_CHANNELS.items()}
 
 
@@ -42,7 +55,7 @@ def display_rows(messages, workspace, *, legacy=False, cleared=0):
         if row.get('role') == 'user':
             include = not legacy
             text = row.get('text', '')
-            source = next((value for prefix, value in _SOURCES.items() if text.startswith(prefix)), '')
+            source = '' if row.get('fromPet') else next((value for prefix, value in _SOURCES.items() if text.startswith(prefix)), '')
             if legacy and text.startswith('【外部私聊】'):
                 source = 'IM_weixin'
             if source:
@@ -56,10 +69,8 @@ def display_rows(messages, workspace, *, legacy=False, cleared=0):
                     include = not legacy or not cleared or when > cleared
                     row = dict(message, text=data['message'] + marker + files,
                                timestamp=when, imSource=source)
-            elif (not legacy and not row.get('origin') and not row.get('scheduledWake')
-                  and text.startswith(PET_INPUT_PREFIX)):
-                # Keep the routing marker in Pi's transcript, out of displayed and copied text.
-                row = dict(message, text=text.removeprefix(PET_INPUT_PREFIX), fromPet=True)
+            elif not legacy and legacy_pet_input(message, text):
+                row = dict(message, text=text[len(_LEGACY_PET_PREFIX):], fromPet=True)
         if not include:
             continue
         if any(tool.get('name') == 'IM_reply' for tool in row.get('tools', ())):

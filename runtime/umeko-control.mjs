@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { prepareDocumentation } from './umeko-documents.mjs';
+import { ANALYZE_IMAGE } from './auxiliary-vision.mjs';
 import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
 
@@ -19,7 +20,7 @@ export const coordinatorNativeTools = value => Array.isArray(value)
 let instanceDocs;
 export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('./umeko-docs/', import.meta.url));
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
-  topics:{database:'database.md',cowork:'cowork.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',command_rules:'command-rules.md'}});
+  topics:{database:'database.md',cowork:'cowork.md','computer-use':'computer-use.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',speech:'speech-engine.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',troubleshooting:'sessions.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
 export const UMEKO_PROMPT = 'Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. For creating or editing Coworkers and action cards, read help topic "cowork". Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
@@ -239,7 +240,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
         description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help topic "cowork" for Coworker roles and action cards. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
-          (globalCoordinator ? '' : ' For another desktop chat use sessions.list, sessions.send(id, text), sessions.status(requestId), then sessions.result(requestId, waitSeconds=30). Reuse the requestId until done. See help topic "sessions".') +
+          (globalCoordinator ? '' : ' For another desktop chat use sessions.list, sessions.send(id, text), sessions.status(requestId), then sessions.result(requestId, waitSeconds=30). For context overflow use sessions.recover(id) from another chat, then sessions.result. Reuse the requestId until done. See help topic "sessions".') +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
         execute: async (id, params, signal, onUpdate, ctx) => {
@@ -308,14 +309,15 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
+export function coordinatorToolGate(event, {petAssistant = false, petVision = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
   nativeTools = [], isExternalIm = () => false, getChannelTurn = () => ''} = {}) {
-  if (isExternalIm() && ([SUPER_AGENT, UMEKO_TOOL, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER].includes(event.toolName) ||
+  if (isExternalIm() && ([SUPER_AGENT, UMEKO_TOOL, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE].includes(event.toolName) ||
       boundWidgetTools.some(tool => tool.name === event.toolName && tool.scope === 'private')))
     return {block: true, reason: 'Desktop tools are unavailable in external IM turns.'};
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
+  if (petAssistant && petVision && event.toolName === ANALYZE_IMAGE) return;
   if (petAssistant && (event.toolName === SEND_TO_USER || (petSoulEnabled && event.toolName === SOUL_NOTE))) return;
   if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;

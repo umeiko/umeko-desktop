@@ -37,6 +37,7 @@
 | `localCapabilities.setRoot`（仅 python） | `path: string` | 无 | 是 |
 | `plugins.installBundled`（仅 python） | `plugin: string` | 无 | 否 |
 | `generation.get` | 无 | 无 | 否 |
+| `generation.speechEngine`（仅 python） | `id: string`, `config: json={}` | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `irodoriTts.status`（仅 python） | 无 | 无 | 否 |
 | `irodoriTts.configure`（仅 python） | `config: json` | 无 | 否 |
@@ -96,6 +97,7 @@
 | `sessions.open` | `id: string` | 无 | 否 |
 | `sessions.new` | 无 | 无 | 否 |
 | `sessions.send`（仅 python） | `id: string`, `text: string` | 无 | 是 |
+| `sessions.recover`（仅 python） | `id: string`, `contextWindow: integer=0`, `saveAutomaticLimit: boolean=false` | 无 | 是 |
 | `sessions.status`（仅 python） | `id: string=""`, `requestId: string=""` | 无 | 否 |
 | `sessions.result`（仅 python） | `requestId: string`, `waitSeconds: integer=0` | 无 | 否 |
 | `sessions.rename` | `id: string`, `title: string` | 无 | 是 |
@@ -199,7 +201,7 @@ Widget 只读查询：`widgets.list`、`widgets.status`、`widgets.docs`、`widg
 
 `localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。
 
-`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities` 或 `database`。
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities`、`computer-use` 或 `database`。
 
 ### `system.get`
 

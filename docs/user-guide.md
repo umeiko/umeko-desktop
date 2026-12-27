@@ -35,7 +35,20 @@ On Linux, install your distribution's Qt/X11/Wayland runtime libraries and deskt
 
 Inline audio playback on Linux requires the PulseAudio client library (`libpulse0` on Debian and Ubuntu). If it is missing, you can still open the original audio attachment in a system player.
 
+## Desktop control
+
+Install **Umeko CUA** under **Settings → Agent → Umeko Desktop → Local capability manager → Development**, then start a new local chat. The desktop asks for consent on first use. The component installs from the application bundle. Resetting the tool or ending its session revokes access.
+
+On macOS allow Accessibility in System Settings. Window capture also needs macOS 14 or later and Screen Recording permission. On Linux, install system Python 3, PyGObject and AT-SPI 2 in a graphical D-Bus session. Wayland supports accessible controls. Screenshots and directed pointer and key events require native X11.
+
 ## Build
+
+The build includes the native CUA package. For a source checkout, run `python scripts/build-local-capabilities.py --with-cua` after setup to enable its installer. Use Xcode Command Line Tools with the macOS 14 SDK or later on macOS. On Debian or Ubuntu install the build dependencies with:
+
+```sh
+sudo apt-get install python3-gi gir1.2-atspi-2.0 at-spi2-core g++ pkg-config \
+    libx11-dev libxext-dev libxcomposite-dev libxfixes-dev libxres-dev libpng-dev
+```
 
 Build on the target OS and CPU architecture:
 
@@ -251,7 +264,7 @@ See [preferences and upgrades](preferences-and-upgrades.md) for automatic profil
 | macOS | `~/.umeko/desktop` |
 | Linux | `~/.umeko/desktop` |
 
-`UMEKO_DATA_DIR` overrides the location. Account and supplier credentials use Windows DPAPI or the macOS/Linux system keyring; Unix settings contain opaque keyring references. Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
+`UMEKO_DATA_DIR` overrides the location. Windows protects credentials with DPAPI. Linux stores them in the system keyring. On macOS, Umeko encrypts credentials locally with a key kept in the login Keychain. See [upgrading on macOS](preferences-and-upgrades.md#macos-keychain). Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
 
 ## Validation
 

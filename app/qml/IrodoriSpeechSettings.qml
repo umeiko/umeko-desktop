@@ -245,7 +245,7 @@ ColumnLayout {
                     quiet: true
                     onClicked: {
                         if (root.Window.window && root.Window.window.openLocalCapabilities)
-                            root.Window.window.openLocalCapabilities("speech-irodori")
+                            root.Window.window.openLocalCapabilities("speech-irodori-service")
                     }
                 }
                 ActionButton {
@@ -826,6 +826,6 @@ ColumnLayout {
         id: cloneLoader
         active: false
         sourceComponent: VoiceCloneDialog { onClosed: cloneLoader.active = false }
-        onLoaded: item.start("speech-irodori")
+        onLoaded: item.start("speech-irodori-service")
     }
 }

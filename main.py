@@ -156,6 +156,12 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     formulas = math_renderer()
     engine.rootContext().setContextProperty("mathRenderer", formulas)
     app.aboutToQuit.connect(formulas.close)
+    from app.mermaid_render import MermaidRenderer
+    diagrams = MermaidRenderer(engine, controller.store.directory / 'attachments')
+    diagrams.error.connect(controller.toast.emit)
+    engine.rootContext().setContextProperty("mermaidRenderer", diagrams)
+    app.aboutToQuit.connect(diagrams.close)
+    engine.destroyed.connect(diagrams.close)
     from app.chatbox_audio import ChatboxAudio
     audio = ChatboxAudio(engine)
     engine.rootContext().setContextProperty("chatboxAudio", audio)

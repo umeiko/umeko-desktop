@@ -7,6 +7,7 @@ import time
 import uuid
 from PySide6.QtCore import Property, QTimer, Slot
 
+from .credentials import StoredSecret, cached_provider_key, provider_key
 from .provider_errors import AUTH_FAILURE
 from .provider_models import fetch_available_models
 from .request_headers import key_issue
@@ -21,6 +22,7 @@ def _kimi_subscription(provider):
 
 def _catalog(provider, request_headers):
     try:
+        provider = {**provider, 'key': provider_key(provider)}
         discovered = fetch_available_models(provider, kind='chat', request_headers=request_headers, timeout=8)
     except Exception as error:
         # Never expose an arbitrary response or credential fragments to the form.
@@ -58,7 +60,7 @@ class CommonProvidersMixin:
     @Slot(str, str, result=str)
     def providerKeyIssue(self, identifier, key):
         if not key and identifier:
-            return key_issue((self.gateway.provider(identifier) or {}).get('key', ''))
+            return key_issue(cached_provider_key(self.gateway.provider(identifier)))
         return key_issue(key.strip())
 
     @Slot(str, result=str)
@@ -201,7 +203,12 @@ class CommonProvidersMixin:
             return
         if provider.get('api') not in ('openai', 'anthropic') or not provider.get('key'):
             return
-        if issue := key_issue(provider['key']):
+        key = provider['key']
+        if mode == 'daily' and isinstance(key, StoredSecret) and key.token.startswith('keyring:'):
+            # A legacy account may need a separate password prompt. Wait for
+            # the first interactive use before enabling background requests.
+            return
+        if issue := key_issue(cached_provider_key(provider)):
             if mode == 'manual':
                 self.toast.emit(issue)
             return
