@@ -76,6 +76,7 @@ def offscreen_suite():
 
         def __init__(self, workspace):
             super().__init__()
+            self.workspace = str(workspace)
             self.values = {"language": "en", "busy": False,
                            "fontScale": 1.0,
                            "themeStyle": {"base": "light", "colors": {}},
@@ -83,6 +84,7 @@ def offscreen_suite():
                            "messageText": "", "tools": []}
             self.calls = []
 
+        replyFileWorkspace = Property(str, lambda self: self.workspace, constant=True)
         language = Property(str, lambda self: self.values["language"], notify=changed)
         busy = Property(bool, lambda self: self.values["busy"], notify=changed)
         fontScale = Property(float, lambda self: self.values["fontScale"], notify=changed)
@@ -252,6 +254,9 @@ ApplicationWindow {
         def test_prepared_history_keeps_file_targets_across_refresh(self):
             from app.chat_presentation import HistoryPresentation
             h = self.h
+            report = h.workspace / "docs/My Folder/报告.pdf"
+            report.parent.mkdir(parents=True)
+            report.touch()
             text = "😀 [报告](docs/My Folder/报告.pdf) `README.md` src/app.py:12 main.py"
             blocks = HistoryPresentation().prepare({0: {"role": "assistant", "text": text}})[0]["_rendered"]
             h.find("assistantBody").setProperty("preparedBlocks", blocks)
@@ -271,11 +276,23 @@ ApplicationWindow {
             self.assertEqual(h.anchors(h.prose()), [])
             self.assertEqual(h.anchors(h.find("codeBlock_1")), [])
 
+        def test_missing_and_unsafe_files_never_become_clickable(self):
+            h = self.h
+            h.backend.update(messageText=(
+                r"v1.2.3 foo/bar.ts [missing](foo/bar.ts) [escape](../outside.py) "
+                r"C:app.py //?/C:/file.py https://example.com/a/b.py "
+                "\n\n`cat /etc/passwd` `foo/bar.ts`"))
+            self.assertEqual([(r["info"]["kind"], r["info"]["target"]) for r in h.anchors(h.prose())],
+                             [("url", "https://example.com/a/b.py")])
+
         def test_reply_file_matrix(self):
             h = self.h
             folder = h.workspace / "示例 项目"
             folder.mkdir()
             (h.workspace / "src" / "nested").mkdir()
+            (h.workspace / "src/nested/report.json").touch()
+            (h.workspace / "docs").mkdir()
+            (h.workspace / "docs/说明.md").touch()
             extensions = "md py txt json pdf xlsx docx html png zip exe bat lnk".split()
             layouts = ("{}", "`{}`", "[说明]({})")
             basic, expanded = [], []
@@ -313,11 +330,13 @@ ApplicationWindow {
                         if row and row["text"] == label:
                             href = qml_call(h.window, "linkAtOffset", editor, row["position"] + 1)
                             qml_call(editor, "activateConversationLink", href, 1, 0, 0)
-                        if h.backend.calls != [("file", value)]:
+                        invalid = (value.startswith(("missing/", "../")) or
+                                   Path(value).parent == h.workspace.parent)
+                        if (invalid and row) or h.backend.calls != ([] if invalid else [("file", value)]):
                             failures.append((fmt.format(value), row, h.backend.calls[:]))
                         block = block.next()
                 with self.subTest(size=len(cases)):
-                    self.assertFalse(len(failures), f"{len(cases)-len(failures)}/{len(cases)} clicked: {failures[:3]}")
+                    self.assertFalse(len(failures), f"{len(cases)-len(failures)}/{len(cases)} correct: {failures[:3]}")
 
         def test_only_reply_prose_recognizes_file_paths(self):
             h = self.h
@@ -497,11 +516,14 @@ ApplicationWindow {
             h=self.h
             h.backend.update(messageText='https://example.com/obsolete')
             self.assertEqual(h.anchors(h.prose())[0]['info']['kind'],'url')
-            with patch('app.text_links.resolve_spans',side_effect=AssertionError('No scan during generation')):
+            with patch('app.text_links.resolve_spans',side_effect=AssertionError('No scan during generation')) as scan:
                 h.backend.update(busy=True)
                 self.assertEqual(h.anchors(h.prose())[0]['info']['kind'],'url')
                 h.backend.update(messageText='https://example.com/streamed')
                 self.assertTrue(all(not row['info'] for row in h.anchors(h.prose())))
+                h.backend.update(messageText="src/app.py:12 or missing/path.ts " * 640)
+                self.assertEqual(h.anchors(h.prose()), [])
+                scan.assert_not_called()
 
         def test_unicode_offsets_still_hit_the_decorated_link(self):
             h = self.h
@@ -527,7 +549,8 @@ ApplicationWindow {
 
                 for ext, kind in (("md", "markdown"), ("py", "code"), ("txt", "text"), ("json", "code"),
                                   ("pdf", "pdf"), ("xlsx", "xlsx"), ("html", "code"), ("bat", "code"),
-                                  ("js", "code"), ("ps1", "code"), ("png", "image")):
+                                  ("js", "code"), ("ps1", "code"), ("vbs", "code"), ("cmd", "code"),
+                                  ("sh", "code"), ("png", "image")):
                     file = root / ("sample." + ext)
                     if ext == "png":
                         image = QImage(4, 4, QImage.Format_RGB32)
@@ -540,7 +563,7 @@ ApplicationWindow {
                             item = click(value)
                             self.assertEqual((item.get("path"), item.get("kind")), (str(file), kind))
                 reveal.assert_not_called()
-                for ext in ("docx", "zip", "exe", "lnk", "url", "vbs"):
+                for ext in ("docx", "zip", "exe", "lnk", "url", "msi", "com", "scr"):
                     file = root / ("sample." + ext)
                     file.touch()
                     self.assertEqual(click("./" + file.name), {})
@@ -548,7 +571,9 @@ ApplicationWindow {
                     reveal.reset_mock()
                 for value in ("../outside.md", str(root.parent / "outside.md"), "missing.txt", "sample.txt:stream",
                               "file:////server/share/test.py", "file://server/test.txt", "file:///%5Cserver/x.txt",
-                              r"\\server\share\sample.md", r"\\?\C:\sample.md", "NUL.txt", "https://example.org/x.md"):
+                              r"\\server\share\sample.md", r"\\?\C:\sample.md", "//?/C:/sample.md",
+                              r"..\outside.md", (root.parent / "outside.md").as_uri(), "C:sample.md",
+                              "NUL.txt", "https://example.org/x.md"):
                     fake.toast.reset_mock()
                     self.assertEqual(click(value), {})
                     fake.toast.emit.assert_called_once()
@@ -560,18 +585,25 @@ ApplicationWindow {
         def test_url_only_allows_web_and_never_uses_real_desktop_services(self):
             from app.controller import Controller
             with patch("app.controller.QDesktopServices.openUrl", return_value=True) as opener:
-                fake = SimpleNamespace(openWebPreview=Mock())
+                fake = SimpleNamespace(store=SimpleNamespace(data={"desktop": {"webDisplay": "external"}}),
+                                       webviewAvailable=True, webRequested=Mock())
+                for name in ("openWebPreview", "normalizeWebUrl", "_open_browser"):
+                    setattr(fake, name, getattr(Controller, name).__get__(fake))
                 for value, expected in (("http://example.com/guide", "http://example.com/guide"),
                                         ("https://example.com/guide", "https://example.com/guide"),
                                         ("www.example.org", "https://www.example.org")):
                     Controller.openConversationUrl(fake, value)
-                    fake.openWebPreview.assert_called_with(expected, "")
-                self.assertEqual(fake.openWebPreview.call_count, 3)
+                    self.assertEqual(opener.call_args.args[0].toString(), expected)
+                self.assertEqual(opener.call_count, 3)
                 for value in ("file:///tmp/run.exe", "javascript:alert(1)", "data:text/plain,hello",
                               "example.com", "main.py", "src/app.py:12", r"C:\x\y", "~/notes.md"):
                     Controller.openConversationUrl(fake, value)
-                self.assertEqual(fake.openWebPreview.call_count, 3)
-                opener.assert_not_called()
+                self.assertEqual(opener.call_count, 3)
+                fake.webRequested.emit.assert_not_called()
+                fake.store.data["desktop"]["webDisplay"] = "embedded"
+                Controller.openConversationUrl(fake, "https://example.org/a.py")
+                fake.webRequested.emit.assert_called_once_with("https://example.org/a.py", "")
+                self.assertEqual(opener.call_count, 3)
 
     suite = unittest.TestSuite((unittest.defaultTestLoader.loadTestsFromTestCase(RealQmlActions),
                                unittest.defaultTestLoader.loadTestsFromTestCase(ControllerActions)))

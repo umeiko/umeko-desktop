@@ -1,6 +1,7 @@
 """Decorate web links and reply file references in the rendered document."""
 import queue
 import threading
+from functools import cache
 from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
@@ -8,7 +9,7 @@ from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
 from .conversation_links import fenced_ranges, recognize_links, web_url
-from .reply_files import file_path, file_spans, inline_file
+from .reply_files import file_spans, inline_file, local_stat, workspace_file
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
@@ -36,7 +37,7 @@ def _anchor(href, generated, previous, files):
             target = unquote(source.removeprefix('#reply-file-'))
             if not target.lower().startswith('file:///'):
                 target = unquote(target)
-        if file_path(target, explicit=True):
+        if files(target):
             return {'kind': 'file', 'target': target, '_source': source}
     return {}
 
@@ -87,13 +88,27 @@ def _resolve_native_spans(plain, fragments, previous, cancelled, files):
     return spans
 
 
-def resolve_spans(plain, fragments, previous, cancelled, files=False):
+def resolve_spans(plain, fragments, previous, cancelled, workspace=""):
     """Only plain Python values enter the scanner; no Qt object crosses threads."""
     if cancelled():
         return []
+    if not workspace:
+        return _web_spans(plain, fragments, previous, cancelled, None)
+
+    # Scope both successful and failed lookups to this background scan. A click
+    # always walks the path again, even when the document hasn't changed.
+    lookup = cache(local_stat)
+
+    @cache
+    def files(raw):
+        return workspace_file(workspace, raw, lookup=lookup)
+
     spans = _web_spans(plain, fragments, previous, cancelled, files)
-    if not files or cancelled():
+    if cancelled():
         return spans
+    # Fragments and their file matches are disjoint and in document order.
+    occupied = iter(sorted((a, b) for a, b, _ in spans))
+    current = next(occupied, None)
     for start, end, text, href, generated, inline in fragments:
         if cancelled():
             return []
@@ -110,10 +125,13 @@ def resolve_spans(plain, fragments, previous, cancelled, files=False):
             if offsets is None:
                 offsets = utf16_offsets(text)
             a, b = start + offsets[left], start + offsets[right]
-            if any(a < y and b > x for x, y, _ in spans):
+            while current and current[1] <= a:
+                current = next(occupied, None)
+            if current and current[0] < b:
                 continue
             raw = text[left:right]
-            spans.append((a, b, {'kind': 'file', 'target': raw, '_source': raw}))
+            if files(raw):
+                spans.append((a, b, {'kind': 'file', 'target': raw, '_source': raw}))
     return spans
 
 
@@ -150,7 +168,7 @@ class TextLinks(QObject):
         super().__init__(parent)
         self._quick = self._document = None
         self._enabled, self._active = False, True
-        self._files = False
+        self._workspace = ""
         self._color = QColor('#387756')
         self._applying, self._reading = False, False
         self._links, self._generation, self._pending = {}, 0, None
@@ -185,11 +203,11 @@ class TextLinks(QObject):
             self._enabled = value;self.refresh()
     enabled = Property(bool, get_enabled, set_enabled, notify=changed)
 
-    def set_files(self, value):
-        if self._files != value:
-            self._files = value
+    def set_workspace(self, value):
+        if self._workspace != value:
+            self._workspace = value
             self.refresh()
-    replyFiles = Property(bool, lambda self: self._files, set_files, notify=changed)
+    workspace = Property(str, lambda self: self._workspace, set_workspace, notify=changed)
 
     def get_active(self): return self._active
     def set_active(self, value):
@@ -256,7 +274,7 @@ class TextLinks(QObject):
         if self._reading or self._pending is None: return
         generation, plain, fragments, previous = self._pending
         self._pending, self._reading = None, True
-        lifetime, results, files = self._lifetime, self._results, self._files
+        lifetime, results, workspace = self._lifetime, self._results, self._workspace
         def cancelled():
             return not lifetime['alive'] or lifetime['generation'] != generation
         def read():
@@ -265,7 +283,7 @@ class TextLinks(QObject):
                 while not cancelled():
                     acquired = _SCANNERS.acquire(timeout=.05)
                     if acquired: break
-                result = resolve_spans(plain, fragments, previous, cancelled, files) if acquired and not cancelled() else []
+                result = resolve_spans(plain, fragments, previous, cancelled, workspace) if acquired and not cancelled() else []
             except Exception:
                 result = []
             finally:

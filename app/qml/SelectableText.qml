@@ -33,7 +33,7 @@ TextEdit {
     onLinkActivated: link => { if (conversationLinks && !selectionController) activateConversationLink(link, Qt.LeftButton, 0, 0) }
     TextLinks {
         id: links; objectName: "conversationLinks"
-        replyFiles: root.replyFiles
+        workspace: root.replyFiles ? (backend.replyFileWorkspace || "") : ""
         document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
         active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
         color: Theme.accent

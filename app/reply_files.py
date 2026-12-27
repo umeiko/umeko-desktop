@@ -1,4 +1,4 @@
-"""Recognize reply file references without I/O. Resolve only on explicit click."""
+"""Parse reply file references and validate them in the scanner and again on click."""
 from pathlib import Path, PureWindowsPath
 import re
 import stat
@@ -10,7 +10,7 @@ _DRIVE = re.compile(r"^[a-zA-Z]:/")
 _SPECIAL = {"makefile", "dockerfile", "cmakelists.txt", "readme", "license", ".gitignore", ".env"}
 _TOKEN = re.compile(r"""[^\s<>"'`，。；！？、：【】《》（）,;]+""")
 _ABSOLUTE = re.compile(
-    r"""(?:file:///(?:[a-z]:/)?|[a-z]:[\\/])"""
+    r"""(?:file:///(?:[a-z]:/)?|[a-z]:[\\/]|/(?![\\/]))"""
     r"""(?:[\w@+.-]+(?: +[\w@+.-]+)*[\\/])+""" + _TOKEN.pattern, re.I)
 
 
@@ -69,20 +69,27 @@ def file_spans(text):
     while match := _TOKEN.search(text, offset):
         start, end = _trim(text, *match.span())
         offset = match.end()
-        if "." not in match[0] and not re.match(r"(?:[a-z]:[\\/]|file:///)", text[start:end], re.I):
+        if "." not in match[0] and not re.match(r"(?:[a-z]:[\\/]|file:///|/)", text[start:end], re.I):
             continue
         if file_path(text[start:end]):
             yield start, end
             continue
-        absolute = _ABSOLUTE.match(text, start)
-        if absolute and absolute.end() > end:
+        absolute = _ABSOLUTE.match(text, start, start + 4096)
+        if absolute and end < absolute.end() and not (absolute.end() == start + 4096 < len(text)):
             start, end = _trim(text, start, absolute.end())
             if file_path(text[start:end]):
                 yield start, end
                 offset = max(offset, end)
 
 
-def workspace_file(workspace, raw):
+def local_stat(path):
+    try:
+        return path.lstat()
+    except (OSError, ValueError):
+        return None
+
+
+def workspace_file(workspace, raw, *, lookup=local_stat):
     """Reject non-local roots, traversal and redirection before accessing a file."""
     value = file_path(raw, explicit=True)
     if not value or not workspace or str(workspace).replace("\\", "/").startswith("//"):
@@ -99,10 +106,11 @@ def workspace_file(workspace, raw):
                         for p in parts):
         return None
     current = root
-    for part in parts:
+    for part in ("", *parts):
         current /= part
-        info = current.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        info = lookup(current)
+        if (info is None or stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             return None
     if not stat.S_ISREG(info.st_mode):
         return None

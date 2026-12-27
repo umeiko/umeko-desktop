@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Property, Signal, Slot
 from PySide6.QtGui import QTextDocument, QGuiApplication
 from .document_blocks import DocumentBlocks, parse_markdown, source_blocks
+from .reply_files import workspace_file
 from .syntax_highlight import LANGUAGES, MAX_CHARS, MAX_LINES, MAX_LINE, language_name
 
 READ_LIMIT, TEXT_LIMIT, LINE_LIMIT, LINE_LENGTH = 256 * 1024, 48000, 1000, 2000
@@ -340,6 +341,7 @@ class DocumentPreview(QObject):
         # edits by the agent's tools or other programs reload it instead of leaving
         # a stale copy beside the chat.
         self._shown = None
+        self._reply_workspace = ""
         self._shown_stamp = self._refresh_stamp = None
         self._refresh_generation = -1
         self._retries = 0
@@ -434,6 +436,8 @@ class DocumentPreview(QObject):
             self._state['renderable'] = available
             if self._state['mode'] == 'rendered' and self._state['renderable']:
                 try:
+                    if self._reply_workspace and not workspace_file(self._reply_workspace, self._state['path']):
+                        raise ValueError("Reply file no longer in workspace")
                     if self._static is None:
                         self._static = StaticPreview()
                     self._state['previewUrl'] = self._static.open(self._state['path'], pdf=pdf)
@@ -544,7 +548,9 @@ class DocumentPreview(QObject):
         self.changed.emit()
 
     @Slot(str, str)
-    def load(self, path, kind):
+    @Slot(str, str, str)
+    def load(self, path, kind, reply_workspace=""):
+        self._reply_workspace = reply_workspace
         self._generation += 1
         self._copy_serial += 1
         self._pending = (self._generation, path, kind)
@@ -575,12 +581,16 @@ class DocumentPreview(QObject):
         generation, path, kind = self._pending
         self._pending, self._reading = None, True
         self._reading_generation = generation
+        reply_workspace = self._reply_workspace
         options = {}
         if (Path(path).suffix.lower() in ('.html', '.htm') and self._modes.get('html', 'rendered') == 'rendered'
                 and not (self._state.get('busy') and self._state.get('deferredSource'))):
             options['defer_html'] = True
         def read():
             try:
+                # A saved file or its parent can become a link between reloads.
+                if reply_workspace and not workspace_file(reply_workspace, path):
+                    raise ValueError("Reply file no longer in workspace")
                 try:
                     info = Path(path).stat()
                     key = (path, kind, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)

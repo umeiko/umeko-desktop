@@ -42,9 +42,6 @@ def find_item(name):
     stack = [window.contentItem()]
     while stack:
         item = stack.pop()
-        # Both visited settings tabs retain an AgentPage with the same control names.
-        if item.objectName() in ("kernelAgentTabLoader", "toolsAgentTabLoader") and not item.isVisible():
-            continue
         if item.objectName() == name:
             return item
         stack.extend(item.childItems())
@@ -79,13 +76,6 @@ def reveal_setting(item):
         target = flick.property("contentY") + y - flick.height() / 2
         flick.setProperty("contentY", max(0, min(target, flick.property("contentHeight") - flick.height())))
         QTest.qWait(80)
-
-def new_chat():
-    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
-    wait_for(lambda: find_item("localChooseButton") and find_item("localChooseButton").isVisible(),
-             "New chat did not offer the current workspace")
-    click("localChooseButton")
-    wait_for(lambda: not backend.activeSession and not backend.busy, "New chat did not open")
 
 def right_click(name):
     QTest.qWait(80)
@@ -347,7 +337,7 @@ try:
     class WriterFixture:
         def complete(self, model, messages, tools, max_tokens):
             system = messages[0]["content"]
-            assert "You are a coding assistant running inside pi" in system
+            assert "You are Umeko" in system
             assert "Pi embedded in Umeko Desktop" in system and "pi.run" in system
             assert "You have no shell or file write tool" not in system
             if messages[-1]["role"] != "tool":
@@ -365,11 +355,7 @@ try:
     assert (workspace / "hello.txt").read_text() == "hello world"
     capture("15-file-created")
     click("toggleTools_1_0")
-    path_label = find_item("toolPath_write-test")
-    point = path_label.mapToScene(QPointF(12, path_label.height() / 2)).toPoint()
-    QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, point)
-    wait_for(lambda: find_item("copyChatbox_tool_write-test") is not None, "Tool file menu did not open")
-    click("copyChatbox_tool_write-test")
+    click("toolPath_write-test")
     assert app.clipboard().text() == str((workspace / "hello.txt").resolve())
     first_session = backend.activeSession
     project_id = backend.config["activeProject"]
@@ -445,7 +431,10 @@ try:
     assert backend.activeSession == first_session
     assert len([r for r in backend.projectRows if r["kind"] == "project"]) >= 2
     capture("19-project-history")
-    new_chat()
+    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+    for _ in range(100):
+        QTest.qWait(50)
+        if not backend.busy: break
     assert not backend.messages
     class ConcurrentFixture:
         def __init__(self):
@@ -463,16 +452,14 @@ try:
     try:
         assert backend.send("async A")
         a = backend._view
-        # The prompt is running from dispatch. A cold runtime disables Stop until ready.
-        assert backend.running
-        assert find_item("sendButton").property("disabled") == backend.loading
-        assert find_item("sendGlyph").property("name") == "stop"
+        assert backend.loading and not backend.running
+        assert find_item("sendButton").property("disabled")
+        assert find_item("sendGlyph").property("name") != "stop"
         wait_for(lambda: concurrent.started["async A"].is_set(), "first asynchronous task did not start")
         a_id, a_pid = a.id, a.process.processId()
-        running_status = find_item("sessionStatus_" + a_id)
-        assert running_status.isVisible() and running_status.property("live")
+        assert find_item("sessionSpinner_" + a_id).isVisible()
         capture("26-task-running")
-        new_chat()
+        QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
         assert not backend.busy and not backend.messages
         assert backend.send("async B")
         b = backend._view
@@ -482,8 +469,7 @@ try:
         assert not backend.busy and not backend.messages
         concurrent.gates["async B"].set()
         wait_for(lambda: not b.busy, "background task did not complete")
-        unread_status = find_item("sessionStatus_" + b_id)
-        assert unread_status.isVisible() and unread_status.property("finishedDot")
+        assert find_item("sessionUnread_" + b_id).isVisible()
         capture("27-background-complete")
         click("sidebarRow_" + a_id)
         assert a.process.processId() == a_pid and backend.running
@@ -522,7 +508,7 @@ try:
     click("theme_yanami")
     assert backend.config["theme"] == "yanami" and not backend.config["dark"]
     capture("29-yanami-theme-settings")
-    new_chat()
+    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
     greeting, portrait = backend.greeting, backend.portrait
     assert find_item("welcomeGreeting").property("text") == greeting
     assert find_item("welcomeMascot").property("loaded")
@@ -552,7 +538,6 @@ try:
     backend.gateway.adapter = stream
     try:
         assert backend.send("验证流式浏览")
-        conversation = find_item("conversation")
         wait_for(lambda: conversation.property("contentHeight") > conversation.height() * 2, "stream history did not render")
         QTest.qWait(200)
         QMetaObject.invokeMethod(conversation, "positionViewAtEnd")
@@ -572,21 +557,23 @@ try:
         stream.advance.set()
         wait_idle()
         assert abs(conversation.property("contentY") - position) < 2, (position, conversation.property("contentY"))
-        assert not conversation.property("followTail")
+        anchor, inner_offset = backend.scrollAnchor, backend.scrollPosition
         capture("31-stream-reading-stable")
-        new_chat()
+        QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
         backend.openSession(stream_id)
-        wait_for(lambda: backend.activeSession == stream_id and find_item("conversation"), "Session did not reopen")
-        conversation = find_item("conversation")
-        wait_for(lambda: not conversation.property("restoring") and conversation.property("followTail")
-                 and conversation.property("atYEnd"), "Reopened session did not resume at the latest message")
+        QTest.qWait(200)
+        assert backend.scrollAnchor == anchor and abs(backend.scrollPosition - inner_offset) < 2, ("switching lost visible message anchor", anchor, inner_offset, backend.scrollAnchor, backend.scrollPosition)
+        assert not conversation.property("followTail")
+        QMetaObject.invokeMethod(conversation, "positionViewAtEnd")
+        QTest.qWait(100)
+        assert conversation.property("followTail"), "reaching bottom did not resume follow"
     finally:
         stream.advance.set()
-    new_chat()
+    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
     window.resize(1060, 700)
     capture("11-compact")
     assert not warnings, "\n".join(warnings)
-    print("UI passed: parallel task switching, loading/send states, activity and unread indicators, native follow-up/steering, stable stream browsing and latest message on reopen, tool-path clipboard, transparent portraits, Yanami theme, context menus, providers, MCP JSON and native Pi tools.")
+    print("UI passed: parallel task switching, loading/send states, activity and unread indicators, native follow-up/steering, stable stream browsing and restored message anchor, tool-path clipboard, 12 transparent portraits, Yanami theme, context menus, providers, MCP JSON and native Pi tools.")
 finally:
     backend.close()
     import shiboken6

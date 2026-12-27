@@ -61,6 +61,7 @@ def run(base):
              and not backend.documentPreview.state.get("busy"))
         state = backend.documentPreview.state
         assert Path(state["path"]) == source and "answer = 42" in state["text"], state
+        assert pane.property("replyFile") and not find("openDocumentFileButton", pane)
         QMetaObject.invokeMethod(pane, "returnFromDocument")
 
     try:

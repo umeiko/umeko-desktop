@@ -1767,6 +1767,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             self.openWebPreview(url, "")
 
+    @Property(str, notify=chatChanged)
+    def replyFileWorkspace(self):
+        return "" if self.activeRemoteWorkspace else str(self._view.workspace or "")
+
     @Slot(str, result="QVariantMap")
     def openConversationFile(self, raw):
         """Return only in-app preview items. Never launch a reply's file."""
@@ -1780,9 +1784,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("只能预览当前工作目录中的本地文件")
                 return {}
             suffix = path.suffix.lower()
-            kind = document_kind(path, suffix[1:] if suffix in (".pdf", ".xlsx") else "file")
+            kind = document_kind(path, {".pdf": "pdf", ".xlsx": "xlsx", ".vbs": "code"}.get(suffix, "file"))
             if kind:
-                return {"path": str(path), "kind": kind, "name": path.name, "replyFile": True}
+                return {"path": str(path), "kind": kind, "name": path.name, "replyFile": True,
+                        "replyWorkspace": str(self._view.workspace)}
             if is_image_name(path):
                 items = media_view([{"path": str(path), "kind": "image"}])
                 if items and items[0]["preview"]:
