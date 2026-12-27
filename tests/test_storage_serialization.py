@@ -21,12 +21,12 @@ class StorageSerializationTests(TestCase):
         self.rows = [{"id": "会话一", "title": "字幕 🎬\n新行", "workspace": "D:\\项目",
                       "扩展": {"标签": ["日本語", "한글"], "标记": [None, False, 1.5]}}]
 
-    def test_indented_input_compact_output_and_unknown_fields(self):
+    def test_readable_settings_compact_catalog_and_unknown_fields(self):
         settings = self.store._serialize()
         settings["sessionMeta"] = {"会话一": {"archived": True, "草稿": {"内容": "草稿\t📝"}}}
         settings["未来字段"] = {"键": [True, None, 2**60]}
-        for path, value in [(self.store.path, settings), (self.catalog, self.rows)]:
-            path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.store.path.write_text(json.dumps(settings, separators=(",", ":")), encoding="utf-8")
+        self.catalog.write_text(json.dumps(self.rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
         store = Store(self.root)
         self.assertEqual(store.load_sessions(), self.rows)
@@ -36,9 +36,10 @@ class StorageSerializationTests(TestCase):
         self.assertEqual(expected["未来字段"], settings["未来字段"])
         store.save()
         store.save_sessions(store.load_sessions())
-        for path, value in [(store.path, expected), (self.catalog, self.rows)]:
+        for path, value, options in [(store.path, expected, {"indent": 2}),
+                                     (self.catalog, self.rows, {"separators": (",", ":")})]:
             payload = path.read_bytes()
-            self.assertEqual(payload, json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+            self.assertEqual(payload, json.dumps(value, ensure_ascii=False, **options).encode())
             self.assertEqual(json.loads(payload), value)
         self.assertEqual(Store(self.root).data["sessionMeta"], expected["sessionMeta"])
 
@@ -69,6 +70,17 @@ class StorageSerializationTests(TestCase):
         self.store.path.unlink()
         self.store.save()
         self.assertEqual(json.loads(self.store.path.read_bytes()), self.store._serialize())
+
+    def test_nested_edits_do_not_change_previous_save_or_snapshot(self):
+        hooks = [{"permissions": {"tools": ["read"]}}]
+        self.store.data.update(projects=[{"hooks": hooks}])
+        self.store.save()
+        snapshot = self.store._serialize()
+        hooks[0]["permissions"]["tools"].append("write")
+        for saved in (snapshot, json.loads(self.store.path.read_bytes())):
+            self.assertEqual(saved["projects"][0]["hooks"][0]["permissions"]["tools"], ["read"])
+        self.store.save()
+        self.assertEqual(json.loads(self.store.path.read_bytes())["projects"][0]["hooks"], hooks)
 
     def test_pending_legacy_reference_is_only_in_disk_form(self):
         self.store._pending_server_token = "keyring:pending"
@@ -101,6 +113,35 @@ class StorageSerializationTests(TestCase):
             self.assertEqual(json.loads(payload)["providers"][0]["key"], "opaque-2")
         self.assertEqual(self.store.data["password"], password)
         self.assertEqual(self.store.data["providers"][0]["key"], key)
+
+    @skipUnless(os.name == "nt", "Windows DPAPI")
+    def test_shared_provider_is_protected_once_at_every_reference(self):
+        marker = "synthetic-alias-仅测试"
+        row = {"id": "p", "key": marker, "models": [{"alias": "m"}]}
+        self.store.data.update(providers=[row, row], extension={"nested": [row]})
+        self.store.save()
+        payload = self.store.path.read_bytes()
+        self.assertNotIn(marker.encode(), payload)
+        saved = json.loads(payload)
+        self.assertEqual(saved["providers"], saved["extension"]["nested"] * 2)
+        self.assertEqual(row["key"], marker)
+        self.assertEqual(Store(self.root).data["providers"], [row, row])
+
+    @skipUnless(os.name == "nt", "Windows file sharing")
+    def test_locked_target_is_retried_and_permanent_lock_preserves_catalog(self):
+        self.store.save_sessions(self.rows)
+        with self.catalog.open("rb") as reader:
+            with self.assertRaises(PermissionError):
+                self.store.save_sessions([])
+            self.assertEqual(json.load(reader), self.rows)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+        self.store.data["marker"] = "changed"
+        with self.store.path.open("rb") as reader:
+            # Release the actual Windows file handle at the first backoff.
+            with patch("app.storage.time.sleep", side_effect=lambda _: reader.close()) as wait:
+                self.store.save()
+            wait.assert_called_once()
+        self.assertEqual(json.loads(self.store.path.read_bytes())["marker"], "changed")
 
     @skipUnless(os.name == "nt", "Windows DPAPI")
     def test_real_dpapi_round_trip(self):

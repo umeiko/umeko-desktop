@@ -14,6 +14,7 @@ import shutil
 import hashlib
 import tempfile
 import threading
+import time
 import uuid
 import sys
 from pathlib import Path
@@ -106,18 +107,33 @@ _SETTINGS_LOCK = threading.RLock()
 _SESSIONS_LOCK = threading.Lock()
 
 
+def _retry_windows_lock(operation, *args, **kwargs):
+    # Match the short AV/indexer retry window used by pet_packs.
+    for attempt in range(5):
+        try:
+            return operation(*args, **kwargs)
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
 def _write_atomic(path: Path, text: str):
     payload = text.encode("utf-8")
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    temporary = Path(name)
+    stream = tempfile.NamedTemporaryFile(
+        mode="wb", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
     try:
-        with os.fdopen(fd, "wb") as stream:
+        with stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        _retry_windows_lock(temporary.replace, path)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        try:
+            _retry_windows_lock(temporary.unlink, missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove temporary file %s", temporary)
         raise
 
 
@@ -419,8 +435,12 @@ class Store:
             saved['server'].pop('keys', None)
             saved['server']['token'] = self._pending_server_token
         saved['password'] = self._protect_secret('password', saved.get('password', ''))
+        protected_rows = set()
         for provider in saved['providers']:
+            if id(provider) in protected_rows:
+                continue
             provider['key'] = self._protect_secret('provider:' + provider['id'], provider.get('key', ''))
+            protected_rows.add(id(provider))
 
     def _absorb_external(self, saved):
         """Merge edits another program wrote to settings.json since our last
@@ -489,14 +509,18 @@ class Store:
 
     def save(self):
         with _SETTINGS_LOCK:
-            # Only these branches are modified by _protect_fields. Borrow the
-            # rest for synchronous encoding, never cache or expose the view.
-            saved = self.data.copy()
-            saved['server'] = saved['server'].copy()
-            saved['providers'] = [row.copy() for row in saved['providers']]
-            self._protect_fields(saved)
+            # A provider row can also be referenced by a nested extension.
+            # Deepcopy preserves those aliases so protection covers every path.
+            if self.data['providers'] or self._pending_server_token:
+                saved = self._serialize()
+            else:
+                # Only the top-level password changes in this synchronous view.
+                saved = self.data.copy()
+                saved['providers'] = []
+                self._protect_fields(saved)
             saved, changed, invalid = self._absorb_external(saved)
-            text = json.dumps(saved, ensure_ascii=False, separators=(',', ':'))
+            # Users edit pluginSessionProfiles directly in settings.json.
+            text = json.dumps(saved, ensure_ascii=False, indent=2)
             if not changed and not invalid and text == self._serialized and self.path.exists():
                 return
             _write_atomic(self.path, text)
