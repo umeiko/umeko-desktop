@@ -85,7 +85,7 @@ class KnowledgeColdReadTests(unittest.TestCase):
     def test_quoted_names_owner_isolation_and_full_widget_lookup(self):
         self._db()
         source = "源' OR 1=1 --"
-        table = """报价."明细" [一] O'Brien %_"""
+        table = """报价."明细" [一] O'Brien %_; -- 🧾"""
         with closing(sqlite3.connect(self.home / "knowledge.sqlite3")) as db:
             db.executemany("""INSERT INTO knowledge_items VALUES
                 (?,'description',?,?,?,?,?,'标题','含税金额',0,NULL,2)""", [
@@ -151,6 +151,56 @@ class KnowledgeColdReadTests(unittest.TestCase):
             db.commit()
         self.assertEqual(self.obj.descriptionsFor(*pair, ""), [])
 
+    def test_same_source_follows_external_edits_and_file_replacement(self):
+        self._db()
+        path = self.home / "knowledge.sqlite3"
+        args = ("global", "global", "s1")
+        self.obj.descriptionsFor(*args)
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("UPDATE knowledge_items SET content='edit' WHERE id='d'")
+            writer.commit()
+        self.assertEqual(self.obj.descriptionsFor(*args)[0]["content"], "edit")
+        saved = path.rename(self.home / "saved.sqlite3")
+        self.assertEqual(self.obj.descriptionsFor(*args), [])
+        self._db()
+        self.assertEqual(self.obj.descriptionsFor(*args)[0]["content"], "desc")
+        saved.replace(path)
+        self.assertEqual(self.obj.descriptionsFor(*args)[0]["content"], "edit")
+        path.unlink()
+
+    def test_full_selection_follows_external_wal_commits_and_checkpoint(self):
+        self._db()
+        path = self.home / "knowledge.sqlite3"
+        args = ("global", "global", "")
+        with closing(sqlite3.connect(path)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("UPDATE knowledge_items SET content='first' WHERE id='d'")
+            writer.commit()
+            self.assertEqual(self.obj.descriptionsFor(*args)[0]["content"], "first")
+            writer.execute("DELETE FROM knowledge_items WHERE id='d'")
+            writer.commit()
+            self.assertEqual(self.obj.descriptionsFor(*args), [])
+            self.assertEqual(writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+            writer.execute("INSERT INTO knowledge_items(id, kind, owner_kind, owner_id) "
+                           "VALUES ('new', 'description', 'global', 'global')")
+            writer.commit()
+            self.assertEqual([r["id"] for r in self.obj.descriptionsFor(*args)], ["new"])
+        path.unlink()
+
+    def test_first_field_open_during_daemon_start_keeps_offline_notes(self):
+        self._db()
+        pair = ("global", "global")
+        self.obj.documentsFor(*pair)
+        self.obj.daemon.live.return_value = True
+        self.obj.supportsKnowledge = True
+        self.obj._submit = Mock()
+        self.assertEqual([r["id"] for r in self.obj.descriptionsFor(*pair, "s1")], ["d"])
+        self.obj._submit.assert_called_once()
+        _, done = self.obj._submit.call_args.args
+        done(dict(documents=[], rules=[], descriptions=[]), None)
+        self.assertEqual(self.obj.descriptionsFor(*pair, "s1"), [])
+
     def test_failed_late_read_never_returns_partial_results_or_caches_failure(self):
         self._db()
         pair = ("global", "global")
@@ -166,13 +216,16 @@ class KnowledgeColdReadTests(unittest.TestCase):
         self.assertEqual(self.obj.rulesFor(*pair), [])
         self.assertEqual(self.obj.descriptionsFor(*pair, "s1"), [])
         original.replace(path)
-        self.obj._refresh_knowledge(*pair)
         self.assertEqual(len(self.obj.descriptionsFor(*pair, "")), 1)
 
     def test_cold_refresh_signals_only_when_selected_notes_change(self):
         self._db()
         pair = ("global", "global")
         self.obj.descriptionsFor(*pair, "s1")
+        with closing(sqlite3.connect(self.home / "knowledge.sqlite3")) as db:
+            db.execute("INSERT INTO knowledge_items(id, kind, owner_kind, owner_id) "
+                       "VALUES ('other', 'description', 'project', 'other')")
+            db.commit()
         self.obj._refresh_knowledge(*pair)
         self.obj.knowledgeChanged.emit.assert_not_called()
         with closing(sqlite3.connect(self.home / "knowledge.sqlite3")) as db:
@@ -194,6 +247,8 @@ class KnowledgeColdReadTests(unittest.TestCase):
         with patch("app.database_knowledge.sqlite3.connect", side_effect=AssertionError):
             self.assertEqual(self.obj.descriptionsFor(*pair, "s1"), notes[:1])
             self.assertEqual(self.obj.descriptionsFor(*pair, ""), notes)
+        self.obj.daemon.live.return_value = False
+        self.assertEqual([r["id"] for r in self.obj.descriptionsFor(*pair, "s1")], ["d"])
 
     def test_missing_store_is_quiet(self):
         rows = self.obj._cold_knowledge("global", "global")

@@ -198,6 +198,21 @@ class KnowledgeOperations(QObject):
         except (OSError, sqlite3.Error):
             return {"documents": [], "rules": [], "descriptions": []}
 
+    def _description_stamp(self):
+        path = Path(self.daemon.home) / "knowledge.sqlite3"
+        try:
+            info = path.stat()
+            # An open WAL may reuse frames without growing, and Windows can
+            # defer timestamp updates until the writer closes its handle.
+            try:
+                if path.with_name(path.name + "-wal").stat().st_size:
+                    return None
+            except FileNotFoundError:
+                pass
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        except OSError:
+            return None
+
     def _cold_descriptions(self, scope, key, source_id):
         query = """SELECT * FROM knowledge_items
                    WHERE kind='description' AND owner_kind=? AND owner_id=?"""
@@ -218,21 +233,30 @@ class KnowledgeOperations(QObject):
         except (OSError, sqlite3.Error):
             return None
 
+    def _load_cold_library(self, scope, key):
+        pair = (scope, key)
+        rows = self._cold_knowledge(scope, key)
+        if "descriptions" in rows:
+            # The empty fallback on read failure must not become a live snapshot.
+            self._knowledge_rows.pop(pair, None)
+        else:
+            self._knowledge_rows[pair] = rows
+        return rows
+
     def _refresh_knowledge(self, scope, key):
         if not key:
             return
         pair = (scope, key)
         if not getattr(self.daemon, "live", lambda: False)():
-            rows = self._cold_knowledge(scope, key)
             previous = self._knowledge_rows.get(pair, {})
+            rows = self._load_cold_library(scope, key)
             # Refresh the last selection too, even when only its notes changed.
             if "cold_selection" in previous and "descriptions" not in rows:
                 source_id, _ = previous["cold_selection"]
-                notes = self._cold_descriptions(scope, key, source_id)
-                if notes is not None:
-                    rows["cold_selection"] = (source_id, notes)
-            if rows != previous:
-                self._knowledge_rows[pair] = rows
+                self._selected_descriptions(rows, scope, key, source_id)
+            # Commits for another owner can change the stamp alone.
+            if any(rows.get(k) != previous.get(k)
+                   for k in ("documents", "rules", "descriptions", "cold_selection")):
                 self.knowledgeChanged.emit()
             return
         if not (getattr(self, "supportsDocuments", False) or getattr(self, "supportsKnowledge", False)):
@@ -276,12 +300,14 @@ class KnowledgeOperations(QObject):
         if not key:
             return {"documents": [], "rules": [], "descriptions": []}
         pair = (scope, key)
-        if pair not in self._knowledge_rows:
-            if self.daemon.live():
+        rows = self._knowledge_rows.get(pair)
+        if self.daemon.live():
+            if rows is None:
                 self._refresh_knowledge(scope, key)
-            else:
-                # Do not notify QML from inside the binding that reads this property.
-                self._knowledge_rows[pair] = self._cold_knowledge(scope, key)
+        elif rows is None or "descriptions" in rows:
+            # Don't keep a daemon snapshot after it stops, or cache a failed read.
+            # Do not notify QML from inside the binding that reads this property.
+            return self._load_cold_library(scope, key)
         return self._knowledge_rows.get(pair, {"documents": [], "rules": [], "descriptions": []})
 
     @Slot(str, str, result="QVariantList")
@@ -296,25 +322,30 @@ class KnowledgeOperations(QObject):
     def descriptionsFor(self, scope, scope_id, source_id):
         key = self._knowledge_key(scope, scope_id)
         rows = self._knowledge_rows_for_key(scope, key)
-        live = "descriptions" not in rows and self.daemon.live()
-        if live:
-            # The daemon may have started since the library was opened.
+        if "descriptions" not in rows and self.daemon.live():
+            # The field dialog reads once on open. Keep the cold view usable
+            # until the asynchronous daemon response replaces it.
             self._refresh_knowledge(scope, key)
             rows = self._knowledge_rows.get((scope, key), rows)
         if "descriptions" in rows:
             return [r for r in rows["descriptions"] if not source_id or r.get("logical_source_id") == source_id]
+        return self._selected_descriptions(rows, scope, key, source_id)
 
+    def _selected_descriptions(self, rows, scope, key, source_id):
         # Keep only the last cold selection with its owner. An empty source
         # requests the complete Widget view, including unbound descriptions.
         cached_source, notes = rows.get("cold_selection", (None, None))
-        if notes is not None and cached_source == source_id:
+        stamp = self._description_stamp()
+        if (notes is not None and cached_source == source_id
+                and stamp is not None and stamp == rows.get("cold_stamp")):
             return list(notes)
-        if live:
-            return []  # Await the pending daemon refresh.
         notes = self._cold_descriptions(scope, key, source_id)
         if notes is None:
+            rows.pop("cold_selection", None)
+            rows.pop("cold_stamp", None)
             return []
         rows["cold_selection"] = (source_id, notes)
+        rows["cold_stamp"] = stamp
         return list(notes)
 
     # ---- synchronous document admin operations ---------------------------
