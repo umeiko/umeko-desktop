@@ -580,7 +580,7 @@ ApplicationWindow {
         else backend.openWebPreview(url, title)
     }
     function previewChatDocument(item, sourceWidget, conversation) {
-        if (backend.openExternalHtml(item.path)) return
+        if (!item.replyFile && backend.openExternalHtml(item.path)) return
         if (!groupPageOpen) window.page = "chat"
         webPane.showDocument(item, sourceWidget || "", conversation)
     }

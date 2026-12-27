@@ -20,13 +20,13 @@ Column {
     // The binding only follows the renderer while one of its formulas is missing.
     function markup(text, editor) {
         const spans = Markdown.mathSpans(text)
-        if (!spans.length || typeof mathRenderer === "undefined") return Markdown.forQt(text)
+        if (!spans.length || typeof mathRenderer === "undefined") return Markdown.forQt(text, null, null, true)
         mathRenderer.styleRevision
         const table = mathRenderer.table(Markdown.mathRequests(spans), editor.font.pixelSize, root.textColor)
         for (const span of spans) {
             if (!(((span.display ? "D" : "I") + span.tex) in table)) { mathRenderer.revision; break }
         }
-        const markup = Markdown.forQt(text, table, editor.mathHeld)
+        const markup = Markdown.forQt(text, table, editor.mathHeld, true)
         if (mathRenderer.tracing) {
             let states = ""
             for (const span of spans) {
@@ -58,6 +58,7 @@ Column {
                 SelectableText {
                     id: proseText
                     conversationLinks: true
+                    replyFiles: root.markdown
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})

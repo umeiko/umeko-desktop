@@ -1,12 +1,14 @@
-"""Decorate explicit web links in the unchanged rendered document."""
+"""Decorate web links and reply file references in the rendered document."""
 import queue
 import threading
+from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
 from .conversation_links import fenced_ranges, recognize_links, web_url
+from .reply_files import file_path, file_spans, inline_file
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
@@ -23,7 +25,23 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
-def _resolve_native_spans(plain, fragments, previous, cancelled):
+def _anchor(href, generated, previous, files):
+    source = previous.get(href, {}).get('_source', href) if generated else href
+    target = web_url(source)
+    if target:
+        return {'kind': 'url', 'target': target, '_source': source}
+    if files:
+        target = source
+        if source.startswith('#reply-file-'):
+            target = unquote(source.removeprefix('#reply-file-'))
+            if not target.lower().startswith('file:///'):
+                target = unquote(target)
+        if file_path(target, explicit=True):
+            return {'kind': 'file', 'target': target, '_source': source}
+    return {}
+
+
+def _resolve_native_spans(plain, fragments, previous, cancelled, files):
     from . import native_core
     raw_fences = native_core.fenced_ranges(plain)
     if raw_fences is None:
@@ -36,9 +54,7 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
         if any(start < b and end > a for a, b in fences):
             continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind': 'url', 'target': target, '_source': original} if target else {}
+            info = _anchor(href, generated, previous, files)
             spans.append((start, end, info))
             occupied.append((start, end))
         elif inline:
@@ -71,11 +87,38 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
     return spans
 
 
-def resolve_spans(plain, fragments, previous, cancelled):
+def resolve_spans(plain, fragments, previous, cancelled, files=False):
     """Only plain Python values enter the scanner; no Qt object crosses threads."""
     if cancelled():
         return []
-    native = _resolve_native_spans(plain, fragments, previous, cancelled)
+    spans = _web_spans(plain, fragments, previous, cancelled, files)
+    if not files or cancelled():
+        return spans
+    for start, end, text, href, generated, inline in fragments:
+        if cancelled():
+            return []
+        if href:
+            continue
+        if inline and inline_file(text):
+            matches = [(0, len(text))]
+        else:
+            matches = file_spans(text)
+        offsets = None
+        for left, right in matches:
+            if cancelled():
+                return []
+            if offsets is None:
+                offsets = utf16_offsets(text)
+            a, b = start + offsets[left], start + offsets[right]
+            if any(a < y and b > x for x, y, _ in spans):
+                continue
+            raw = text[left:right]
+            spans.append((a, b, {'kind': 'file', 'target': raw, '_source': raw}))
+    return spans
+
+
+def _web_spans(plain, fragments, previous, cancelled, files):
+    native = _resolve_native_spans(plain, fragments, previous, cancelled, files)
     if native is not None:
         return native
     units = utf16_offsets(plain)
@@ -85,9 +128,7 @@ def resolve_spans(plain, fragments, previous, cancelled):
         if cancelled(): return []
         if any(start < b and end > a for a,b in fences): continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind':'url','target':target,'_source':original} if target else {}
+            info = _anchor(href, generated, previous, files)
             spans.append((start, end, info));occupied.append((start,end))
         elif inline:
             offsets = utf16_offsets(text)
@@ -109,6 +150,7 @@ class TextLinks(QObject):
         super().__init__(parent)
         self._quick = self._document = None
         self._enabled, self._active = False, True
+        self._files = False
         self._color = QColor('#387756')
         self._applying, self._reading = False, False
         self._links, self._generation, self._pending = {}, 0, None
@@ -142,6 +184,12 @@ class TextLinks(QObject):
         if value != self._enabled:
             self._enabled = value;self.refresh()
     enabled = Property(bool, get_enabled, set_enabled, notify=changed)
+
+    def set_files(self, value):
+        if self._files != value:
+            self._files = value
+            self.refresh()
+    replyFiles = Property(bool, lambda self: self._files, set_files, notify=changed)
 
     def get_active(self): return self._active
     def set_active(self, value):
@@ -208,7 +256,7 @@ class TextLinks(QObject):
         if self._reading or self._pending is None: return
         generation, plain, fragments, previous = self._pending
         self._pending, self._reading = None, True
-        lifetime, results = self._lifetime, self._results
+        lifetime, results, files = self._lifetime, self._results, self._files
         def cancelled():
             return not lifetime['alive'] or lifetime['generation'] != generation
         def read():
@@ -217,7 +265,7 @@ class TextLinks(QObject):
                 while not cancelled():
                     acquired = _SCANNERS.acquire(timeout=.05)
                     if acquired: break
-                result = resolve_spans(plain, fragments, previous, cancelled) if acquired and not cancelled() else []
+                result = resolve_spans(plain, fragments, previous, cancelled, files) if acquired and not cancelled() else []
             except Exception:
                 result = []
             finally:

@@ -22,6 +22,7 @@ Item {
     FloatingMenu {
         id: sharedLinkMenu; objectName: "conversationLinkMenu"
         property var link: ({})
+        ContextAction { visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
         ContextAction { objectName: "copyConversationUrl"; visible: sharedLinkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
     }
     property var editors: []

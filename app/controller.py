@@ -1765,7 +1765,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .conversation_links import web_url
         url = web_url(raw)
         if url:
-            QDesktopServices.openUrl(QUrl(url))
+            self.openWebPreview(url, "")
+
+    @Slot(str, result="QVariantMap")
+    def openConversationFile(self, raw):
+        """Return only in-app preview items. Never launch a reply's file."""
+        from .document_preview import document_kind
+        from .plugin_file_actions import reveal_file
+        from .remote_previews import is_image_name
+        from .reply_files import workspace_file
+        try:
+            path = None if self.activeRemoteWorkspace else workspace_file(self._view.workspace, raw)
+            if path is None:
+                self.toast.emit("只能预览当前工作目录中的本地文件")
+                return {}
+            suffix = path.suffix.lower()
+            kind = document_kind(path, suffix[1:] if suffix in (".pdf", ".xlsx") else "file")
+            if kind:
+                return {"path": str(path), "kind": kind, "name": path.name, "replyFile": True}
+            if is_image_name(path):
+                items = media_view([{"path": str(path), "kind": "image"}])
+                if items and items[0]["preview"]:
+                    return items[0]
+            if not reveal_file(path):
+                self.toast.emit("无法打开文件或文件夹")
+        except (OSError, ValueError):
+            self.toast.emit("文件已移动或不存在")
+        return {}
 
     @Slot(str, bool, int, result=str)
     def renderMarkdownHtml(self, text, dark, base_px):
