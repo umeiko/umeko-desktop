@@ -27,7 +27,7 @@ async function fixture(t) {
 async function readAllSlices(f, path, params = {}) {
   let assembled = "";
   let offset = 0;
-  for (let page = 0; page < 32; page++) {
+  for (let page = 0; page < 64; page++) {
     const request = page === 0 ? params : { ...params, charOffset: offset };
     const result = await f.read(path, request);
     const metadata = result.details.lineSlice;
@@ -37,6 +37,7 @@ async function readAllSlices(f, path, params = {}) {
       .replace(/^\[Encoding: [^\n]*\]\n\n/, "")
       .replace(/\n\n\[Line [^\n]*\]$/, "");
     assert.equal([...text].length, metadata.characters);
+    assert.ok(text.isWellFormed());
     assert.ok(Buffer.byteLength(text, "utf8") <= 50 * 1024);
     assembled += text;
     if (metadata.nextCharOffset === undefined) return assembled;
@@ -54,6 +55,39 @@ test("the native read reconstructs a minified 300 KiB JSON file without a shell"
   assert.match((await f.baseline("超长 JSON.json")).structuredContent, /Use bash: sed/);
   const rebuilt = await readAllSlices(f, "超长 JSON.json");
   assert.deepEqual(Buffer.from(rebuilt), await f.bytes("超长 JSON.json"));
+});
+
+test("a >2 MiB minified line round-trips across byte caps, decoder blocks and the probe boundary", async t => {
+  const f = await fixture(t);
+  const json = JSON.stringify({ data: "a".repeat(51199 - 9) + "中" + "b".repeat(65536 - 51202 - 1) + "🙂" +
+    "c".repeat(65536 - 4) + "文" + "🙂xyz".repeat(310000) });
+  await f.put("large.json", json);
+  assert.equal(await readAllSlices(f, "large.json"), json);
+});
+
+test("automatic and explicit windows close a long stream without fetching its tail", async () => {
+  let closed = 0;
+  const tool = createReadToolDefinition(".", { operations: {
+    access: async () => {},
+    readFile: async () => assert.fail("must stream"),
+    async *createReadStream() {
+      try {
+        yield Buffer.alloc(65536, 65);
+        yield Buffer.alloc(65536, 66);
+        assert.fail("page read past the encoding probe");
+      } finally {
+        closed++;
+      }
+    },
+  } });
+  const first = await tool.execute("first", { path: "huge.csv" });
+  assert.equal(first.details.lineSlice.nextCharOffset, 51200);
+  assert.match(first.structuredContent, /Continue with offset=1, charOffset=51200/);
+  const next = await tool.execute("next", { path: "huge.csv", charOffset: 65535, charLimit: 2 });
+  assert.match(next.structuredContent, /^AB\n\n/);
+  const fractional = await tool.execute("range", { path: "huge.csv", limit: 1.5 });
+  assert.equal(fractional.details.lineSlice.nextCharOffset, 51200);
+  assert.equal(closed, 3);
 });
 
 test("character windows use Unicode code points and advance to the next line after a CRLF", async t => {
@@ -91,6 +125,67 @@ test("GBK-compatible and UTF-16 BOM files preserve Chinese, line ranges and orig
     assert.equal(await readAllSlices(f, name, { offset: 2, charLimit: 2 }), chinese + "\r");
     assert.deepEqual(await f.bytes(name), bytes);
   }
+});
+
+test("BOM-less UTF-16 in either byte order preserves CJK, CRLF and supplementary characters", async t => {
+  const f = await fixture(t);
+  for (const text of ["Hello 中文🙂\r\nsecond", "中文文件读取测试", "你好世界"]) {
+    for (const order of ["LE", "BE"]) {
+      const bytes = Buffer.from(text, "utf16le");
+      await f.put("wide.txt", order === "LE" ? bytes : bytes.swap16());
+      const result = await f.read("wide.txt");
+      assert.ok(result.structuredContent.startsWith("[Encoding: UTF-16 " + order + " (inferred, no BOM)"));
+      assert.ok(result.structuredContent.endsWith(text));
+      assert.equal(await readAllSlices(f, "wide.txt", { charLimit: 3 }), text.split("\n")[0]);
+    }
+  }
+});
+
+test("legacy encodings distinguish GB18030 four-byte sequences and Shift-JIS from wide text", async t => {
+  const f = await fixture(t);
+  for (const [hex, encoding, text] of [
+    ["9532823695308532", "gb18030", "𠀀🙂"],
+    ["93fa967b8cea836583588367", "shift_jis", "日本語テスト"],
+    ["82b182f182c982bf82cd90a28a45", "shift_jis", "こんにちは世界"],
+    ["93fa967b8cea", "shift_jis", "日本語"],
+  ]) {
+    await f.put("legacy.txt", Buffer.from(hex, "hex"));
+    const result = await f.read("legacy.txt");
+    assert.equal(result.details.encoding, encoding);
+    assert.match(result.structuredContent, /^\[Encoding: (Shift-JIS|GB18030).*Preserve the original encoding/);
+    assert.ok(result.structuredContent.endsWith(text));
+    assert.equal(await readAllSlices(f, "legacy.txt", { charLimit: 1 }), text);
+  }
+});
+
+test("reject binary data even when it is valid UTF-8", async t => {
+  const f = await fixture(t);
+  for (const bytes of [Buffer.alloc(64), Buffer.from("text\0binary"), Buffer.from([65, 0, 1, 2, 3, 4]),
+    Buffer.from("504b030414000000080000000000", "hex"), Buffer.from("4d5a90000300000004000000", "hex")]) {
+    await f.put("binary.bin", bytes);
+    await assert.rejects(f.read("binary.bin"), /binary/);
+  }
+});
+
+test("an oversized encoded second line keeps its label and next-line hint", async t => {
+  const f = await fixture(t);
+  const line = "🙂中文".repeat(15000);
+  await f.put("long.txt", Buffer.from("\uFEFFhead\n" + line + "\nend", "utf16le"));
+  const first = await f.read("long.txt", { offset: 2 });
+  assert.match(first.structuredContent, /^\[Encoding: UTF-16 LE \(BOM\)/);
+  assert.equal(first.details.lineSlice.nextCharOffset, 15360);
+  const last = await f.read("long.txt", { offset: 2, charOffset: 30720 });
+  assert.equal(last.details.lineSlice.nextLine, 3);
+  assert.ok(last.structuredContent.includes("\n\n" + line.slice(40960) + "\n\n[Line 2,"));
+});
+
+test("legacy bytes beyond the probe restart decoding at a valid boundary", async t => {
+  const f = await fixture(t);
+  const prefix = "x".repeat(128 * 1024);
+  await f.put("delayed.txt", Buffer.concat([Buffer.from(prefix), gbk]));
+  const tail = await f.read("delayed.txt", { charOffset: prefix.length });
+  assert.equal(tail.details.encoding, "gb18030");
+  assert.ok(tail.structuredContent.includes("\n\n" + chinese + "\n\n[Line 1,"));
 });
 
 test("strict decoding detects invalid UTF-8 after the first chunk and rejects malformed input", async t => {

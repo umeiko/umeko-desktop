@@ -539,9 +539,9 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if hook in text:
+    if hook in text and 'readTextRange' in text:
         return
-    replacements = {
+    replacements = {} if hook in text else {
         'const readSchema = Type.Object({':
             'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
             f'import {{ readDecodedText, readLineSlice, withEncodingNote }} {hook}\n'
@@ -589,13 +589,42 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
+    # Upgrade already prepared kernels too. Pi has the first line buffered
+    # through the chunk crossing the cap, so reuse it and close the stream.
+    replacements.update({
+        'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
+        'import { readDecodedText, readLineSlice, withEncodingNote }':
+            'import { readTextRange, readLineSlice, firstLinePage, withEncodingNote }',
+        '''const streamable = isStreamableRange(offset, limit);
+                            const chunks = ops.createReadStream && (streamable || characterRange)''':
+            'const chunks = ops.createReadStream',
+        '''const { value, encoding } = await readDecodedText(chunks, streamable
+                                ? source => selectLinesFromStream(source, startLine, limit, signal)
+                                : async source => selectLinesFromBuffer(await collectReadBytes(source), startLine, limit));''':
+            '''const { value, encoding, bom } = await readTextRange(chunks, selectLinesFromStream, startLine, limit, signal);''',
+        'withEncodingNote(outputText, encoding)': 'withEncodingNote(outputText, encoding, bom)',
+        '        select(decoder.decode(chunk, { stream: true }));':
+            '''        select(decoder.decode(chunk, { stream: true }));
+        if (firstLineBytes > DEFAULT_MAX_BYTES || (selectedLines === 0 && lineBytes > DEFAULT_MAX_BYTES)) {
+            return { firstLinePrefix: storedLines[0] ?? pieces.join("") };
+        }''',
+        'const { totalFileLines, truncation } = value;':
+            '''if (value.firstLinePrefix !== undefined) {
+                                const page = firstLinePage(value.firstLinePrefix, Math.floor(startLineDisplay), DEFAULT_MAX_BYTES, encoding, bom);
+                                if (aborted) return;
+                                signal?.removeEventListener("abort", onAbort);
+                                resolve({ content: [{ type: "text", text: page.text }], details: page.details });
+                                return;
+                            }
+                            const { totalFileLines, truncation } = value;''',
+    })
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
         text = text.replace(original, replacement, 1)
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as output:
             output.write(text)
         os.replace(temporary, path)
     finally:
