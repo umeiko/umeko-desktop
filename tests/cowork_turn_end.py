@@ -12,36 +12,6 @@ import threading
 import time
 from unittest.mock import patch
 
-os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', QT_QUICK_CONTROLS_STYLE='Basic',
-                  UMEKO_PET_TEST_MUTE='1', PI_OFFLINE='1')
-ROOT = Path.cwd()
-sys.path.insert(0, str(ROOT))
-
-from PySide6.QtCore import QEventLoop, QTimer, QUrl
-from PySide6.QtGui import QFontDatabase
-from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtWidgets import QApplication
-
-from app.controller import Controller
-from app.syntax_highlight import register_text_types
-from app.transcripts import present
-
-
-class Meter(QApplication):
-    """Time outermost GUI event dispatches, excluding time asleep in Qt."""
-    measuring = inside = False
-
-    def notify(self, receiver, event):
-        if not self.measuring or self.inside or threading.current_thread() is not threading.main_thread():
-            return super().notify(receiver, event)
-        self.inside = True
-        start = time.perf_counter()
-        try:
-            return super().notify(receiver, event)
-        finally:
-            self.inside = False
-            self.times.append((time.perf_counter() - start) * 1000)
-
 
 def turn(i, lines):
     call = f'tool{i}'
@@ -59,6 +29,9 @@ def turn(i, lines):
 
 
 def load_pane(controller, files):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+
     study = controller.cowork.study
     study._on_instance()
     workspace = Path(study.workspacePath)
@@ -70,7 +43,7 @@ def load_pane(controller, files):
             data[group].append(dict(id=folder + str(n), title=f'Report {n}', path=name, kind='file', selected=True))
     assert study._save(workspace, data)
     engine = QQmlApplicationEngine()
-    qml = ROOT / 'app/qml'
+    qml = controller.root / 'app/qml'
     engine.addImportPath(str(qml))
     engine.rootContext().setContextProperty('backend', controller)
     engine.load(QUrl.fromLocalFile(str(qml / 'StudyBuddyPane.qml')))
@@ -82,6 +55,9 @@ def load_pane(controller, files):
 
 
 def replay(app, controller, root, check):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from app.transcripts import present
+
     controller._startup_scheduler.close()
     controller.store.data['desktop'].update(coworkEnabled=True, taskCompletionSoundEnabled=False)
     record = controller._view
@@ -115,6 +91,9 @@ def replay(app, controller, root, check):
     if check:
         workspace = Path(study.workspacePath)
         reads = []
+        pane = engine.rootObjects()[0]
+        busy = []
+        pane.filesBusyChanged.connect(lambda: busy.append(pane.property('filesBusy')))
 
         def audit(event, args):
             if (app.measuring and event in ('open', 'os.scandir') and isinstance(args[0], str)
@@ -163,17 +142,56 @@ def replay(app, controller, root, check):
             rows.assert_not_called()
             assert not resets
             assert not reads, reads
+            assert busy == [True, False], busy
+
+    if check:
+        (workspace / 'reference' / 'report0.csv').unlink()
+        study.refreshFiles('reference')
+        QTimer.singleShot(2000, loop.quit)
+        controller.jobDone.connect(lambda name, result: loop.quit() if name.startswith('study-images:') else None)
+        loop.exec()
+        assert pane.property('selectedCount') == files - 1
+        assert not pane.property('filesBusy') and not study.images._jobs
 
 
-if __name__ == '__main__':
+def main():
+    os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', QT_QUICK_CONTROLS_STYLE='Basic',
+                      UMEKO_PET_TEST_MUTE='1', PI_OFFLINE='1')
+    root = Path.cwd()
+    sys.path.insert(0, str(root))
+
+    from PySide6.QtGui import QFontDatabase
+    from PySide6.QtWidgets import QApplication
+    from app.controller import Controller
+    from app.syntax_highlight import register_text_types
+
+    class Meter(QApplication):
+        """Time outermost GUI event dispatches, excluding time asleep in Qt."""
+        measuring = inside = False
+
+        def notify(self, receiver, event):
+            if not self.measuring or self.inside or threading.current_thread() is not threading.main_thread():
+                return super().notify(receiver, event)
+            self.inside = True
+            start = time.perf_counter()
+            try:
+                return super().notify(receiver, event)
+            finally:
+                self.inside = False
+                self.times.append((time.perf_counter() - start) * 1000)
+
     app = Meter([])
     if not QFontDatabase.families() and os.name == 'nt':
         QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts/msyh.ttc'))
     register_text_types()
     with tempfile.TemporaryDirectory() as tmp:
         os.environ['UMEKO_DATA_DIR'] = str(Path(tmp) / 'profile')
-        backend = Controller(ROOT)
+        backend = Controller(root)
         try:
             replay(app, backend, Path(tmp).resolve(), '--check' in sys.argv)
         finally:
             backend.close()
+
+
+if __name__ == '__main__':
+    main()

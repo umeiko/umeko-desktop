@@ -1069,8 +1069,9 @@ class CoworkStudy(QObject):
         if scope is None or self.b._closing:
             return
         workspace, _, original = scope
+        revision = None
+        published = False
         if not result['ok']:
-            self.refreshingChanged.emit()
             self._notify('无法刷新工作目录', 'Could not refresh the workspace folder')
         else:
             state = self._state(workspace)
@@ -1082,16 +1083,16 @@ class CoworkStudy(QObject):
                             if row['path'] in found or row['path'] not in original[name]]
                 paths = {row['path'] for row in retained}
                 updated[group] = retained + [row for path, row in found.items() if row and path not in paths]
-            # A successful save already notifies every binding. On an unchanged
-            # scan, still pick up feeds or schedules edited by the running task.
-            if updated == state or not self._save(workspace, updated):
-                self.refreshingChanged.emit()
-                if (revision and revision != self._briefing_revision
-                        and self.workspaceType == 'briefing' and str(workspace) == self.workspacePath):
-                    self.briefingChanged.emit()
-            if revision:
-                self._briefing_revision = revision
-            self._images.refresh(workspace)
+            published = updated != state and self._save(workspace, updated)
+        # A successful save already notified every binding. A failed scan or a
+        # switch into this workspace during the scan leaves the revision unknown.
+        if not published:
+            self.refreshingChanged.emit()
+        if self.workspaceType == 'briefing' and str(workspace) == self.workspacePath:
+            if not published and (revision is None or revision != self._briefing_revision):
+                self.briefingChanged.emit()
+            self._briefing_revision = revision
+        self._images.refresh(workspace)
         if workspace in self._refresh_again:
             self._refresh_again.discard(workspace)
             self._refresh_files(workspace, tuple(FILE_GROUPS))

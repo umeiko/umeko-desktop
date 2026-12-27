@@ -56,6 +56,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
                        check=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def test_turn_refresh_preserves_files_feeds_and_completion(self):
+        from PIL import Image
         from app.cowork_briefing import save_briefing_schedule
         from tests.test_session_files import wait
 
@@ -112,6 +113,40 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         saved = json.loads((workspace / 'index.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['sources'], [])
         self.assertEqual(saved['artifacts'][0]['path'], 'output/report.md')
+
+        # A broken file directory must not hide an independent briefing edit.
+        save_briefing_schedule(workspace, ROOT, {'local_time': '12:40'})
+        reference.parent.rmdir()
+        reference.parent.touch()
+        Image.new('RGB', (140, 100), 'blue').save(workspace / 'output' / 'chart.png')
+        finish()
+        self.assertEqual(feeds[-1], '12:40')
+        self.assertEqual(study.artifacts[0]['name'], 'report.md')
+        self.assertEqual(study.images.images[0]['sources'], ['output/chart.png'])
+
+    def test_background_cowork_exit_publishes_unread_without_start_time(self):
+        from tests.test_session_files import wait
+
+        backend = self.backend
+        backend._view.cowork = 'office'
+        backend._view.workspace = str(self.root)
+        self.cowork.profiles['office'] = self.cowork._instance('office', 'office', ('Office', 'Office'), str(self.root))
+        record = backend._new_view(str(self.root))
+        record.id, record.cowork = 'background', 'office'
+        record.phase, record.action = 'running', 'prompt'
+        backend._pool.touch(record)
+        backend._index_record(record)
+        saved = []
+        backend.taskFinished.connect(lambda *_: saved.append(Store().data['sessionMeta'][record.id]['unread']))
+        with patch.object(self.cowork, 'refresh_rows', wraps=self.cowork.refresh_rows) as sidebar:
+            backend._pool.event.emit(record, {'type': 'exit'})
+            sidebar.assert_called_once()
+        self.assertEqual(saved, [True])
+        row = next(row for row in self.cowork.recent if row['id'] == record.id)
+        self.assertTrue(row['unread'])
+        self.assertFalse(row['running'])
+        study = self.cowork.study
+        wait(lambda: not study._refreshes and not study.images._jobs)
 
     def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
         folders = set()
