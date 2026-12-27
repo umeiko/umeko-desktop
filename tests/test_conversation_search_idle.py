@@ -330,6 +330,12 @@ class IdleSearchTest(unittest.TestCase):
         worker = m._worker
         if worker.state() == QProcess.Starting:
             self.assertTrue(worker.waitForStarted(5000))
+        # Starting the child doesn't flush Qt's write buffer. Killing it with
+        # a pending write can trigger the intentional broken-pipe retry.
+        if worker.bytesToWrite():
+            self.assertTrue(worker.waitForBytesWritten(5000))
+        self.assertEqual(worker.bytesToWrite(), 0)
+        self.assertTrue(m.busy)
         worker.kill()
         self.until(lambda: not m.busy, m.changed)
         self.assertTrue(m.error)
