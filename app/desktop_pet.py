@@ -604,6 +604,9 @@ class DesktopPet(QObject):
     def load_packs(self):
         self._clean_removed(8)
         self._input_mask.clear()
+        # Imports can atomically replace an entire pack at the same file URLs.
+        # Keep one cache identity across motion changes and appearance switches.
+        self._pack_revision = uuid.uuid4().hex
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
         # Shaders are ALWAYS loaded from the host's trusted built-in bundle, never from imported ZIPs.
         shaders_dir = assets / 'yanami' / 'live' / 'shaders'
@@ -1073,6 +1076,7 @@ class DesktopPet(QObject):
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
         return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not rare_active),
                 'rareIdle': rare_active,
+                'imageRevision': '' if pack.get('builtin') else self._pack_revision,
                 'liveVersion': 2 if use_live else 1,
                 'spineDirectory': live['dir_url'] if use_live else '',
                 'shaderDirectory': self._shader_directory if use_live else '',
