@@ -16,6 +16,12 @@ Item {
         readonly property int index: strip.host.tabs.indexOf(target)
         onIndexChanged: if (index < 0) close()
         ContextAction {
+            objectName: "stopBrowserControl"
+            text: I18n.t("停止网页操作")
+            visible: strip.host.controlActive
+            onTriggered: strip.host.stopControl()
+        }
+        ContextAction {
             objectName: "webCloseTab"
             text: I18n.t("关闭标签页")
             onTriggered: strip.host.closeTab(tabMenu.target)
@@ -96,30 +102,18 @@ Item {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 background: Rectangle {
                     radius: 8
-                    color: cell.controlled ? "transparent" : cell.selected ? Theme.accentBg
-                        : tabButton.hovered || closeButton.hovered ? Theme.hover : "transparent"
-                    Rectangle {
-                        id: highlight
-                        visible: cell.controlled
-                        anchors.fill: parent; radius: parent.radius
-                        readonly property real tint: cell.selected ? .16 : tabButton.hovered ? .11 : .06
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0; color: Qt.alpha(strip.host.controlBlue, highlight.tint) }
-                            GradientStop { position: 1; color: Qt.alpha(strip.host.controlViolet, highlight.tint) }
-                        }
-                        border.color: Qt.alpha(strip.host.controlViolet, cell.selected ? .38 : .19)
-                    }
+                    color: cell.selected ? Theme.accentBg : tabButton.hovered || closeButton.hovered ? Theme.hover : "transparent"
                 }
                 contentItem: Item {
                     Item {
                         id: icon
                         x: 9; anchors.verticalCenter: parent.verticalCenter
-                        visible: parent.width >= Theme.control(cell.controlled ? 132 : 98)
+                        visible: parent.width >= Theme.control(98) || (cell.controlled && parent.width >= closeButton.width + width + 18)
                         width: Theme.icon(15); height: width
                         Image {
                             id: logo
                             objectName: "webTabIcon_" + cell.index
+                            visible: !cell.controlled
                             anchors.fill: parent
                             source: cell.modelData.item?.siteIcon || ""
                             sourceSize: Qt.size(32, 32)
@@ -127,43 +121,30 @@ Item {
                         }
                         Glyph {
                             anchors.fill: parent
-                            visible: logo.status !== Image.Ready
+                            visible: !cell.controlled && logo.status !== Image.Ready
                             name: cell.modelData.item?.errorMessage ? "alert-triangle" : "globe"
                             color: cell.selected ? Theme.ink : Theme.muted
                         }
-                    }
-                    Rectangle {
-                        id: mark
-                        objectName: "browserControlMark_" + cell.index
-                        visible: cell.controlled && parent.width > width + closeButton.width + 16
-                        x: parent.width - width - closeButton.width - 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.control(21); height: Theme.control(15); radius: 5
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0; color: cell.targeted ? "#2875e3" : Qt.alpha(strip.host.controlBlue, .13) }
-                            GradientStop { position: 1; color: cell.targeted ? "#7650df" : Qt.alpha(strip.host.controlViolet, .16) }
-                        }
-                        Text {
-                            anchors.centerIn: parent
-                            text: "AI"; color: cell.targeted ? "#ffffff" : strip.host.controlInk
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(9); font.weight: Font.Bold
+                        StyledIcon {
+                            objectName: "browserControlMark_" + cell.index
+                            anchors.fill: parent
+                            visible: cell.controlled
+                            assetName: "YanamiCursor"; lineStyle: true
+                            tint: Theme.dark ? "#ffffff" : "#141b2b"
+                            opacity: cell.targeted ? 1 : .55
                         }
                     }
                     Text {
                         x: icon.visible ? icon.x + icon.width + 7 : 6
-                        width: Math.max(0, (mark.visible ? mark.x - 5 : parent.width - closeButton.width - 6) - x)
+                        width: Math.max(0, parent.width - x - closeButton.width - 6)
                         anchors.verticalCenter: parent.verticalCenter
                         text: cell.modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight
-                        color: cell.controlled && cell.selected ? strip.host.controlInk : cell.selected ? Theme.accent : Theme.ink
+                        color: cell.selected ? Theme.accent : Theme.ink
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
                         font.weight: cell.selected ? Font.DemiBold : Font.Normal
                     }
                 }
-                HoverTip {
-                    active: tabButton.hovered && !closeButton.hovered
-                    text: cell.controlled ? cell.description + " · " + cell.modelData.label : cell.modelData.label
-                }
+                HoverTip { active: tabButton.hovered && !closeButton.hovered; text: cell.modelData.label }
                 onClicked: strip.host.select(cell.modelData)
                 TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: strip.host.closeTab(cell.modelData) }
             }

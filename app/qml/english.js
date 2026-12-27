@@ -26,7 +26,7 @@ var strings = {
   "滚动页面": "Scroll page",
   "正在操作网页": "Controlling this tab",
   "本轮已操作": "Used during this turn",
-  "操作中": "Browsing",
+  "Umeko · 正在操作": "Umeko · Browsing",
   "停止网页操作": "Stop browser control",
   "只读模式": "Read-only mode",
   "仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。": "Controls only Umeko’s built-in browser. No CUA installation or system permissions required.",

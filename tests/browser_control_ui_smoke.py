@@ -32,6 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
             <button onclick="document.querySelector('h1').textContent=q.value">Apply</button>
             <p><a href="/next">Next</a></p>
             <select aria-label="Color"><option>Blue</option><option>Red</option></select>
+            <button style="position:fixed;bottom:10px;left:45%">Footer</button>
             <div style="height:1500px"></div><p>End</p>""".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html;charset=utf-8")
@@ -94,11 +95,11 @@ def smoke(base_url):
         assert obj is not None, name
         return obj
 
-    def click(name):
+    def click(name, mouse_button=Qt.LeftButton, *, popup=False):
         button = find(name)
         assert button.isVisible() and button.isEnabled()
         point = button.mapToScene(button.boundingRect().center()).toPoint()
-        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.mouseClick(button.window() if popup else window, mouse_button, Qt.NoModifier, point)
         QTest.qWait(150)
 
     def element(label):
@@ -116,7 +117,10 @@ def smoke(base_url):
         first = run("open", url=base_url)
         tab, url = first["tabId"], first["url"]
         assert url == base_url + "/" and first["title"] == "First", first
-        assert find("stopBrowserControl").isVisible()
+        assert not window.findChild(QObject, "browserControlActivity")
+        assert not find("webTabIcon_0").isVisible()
+        strip = find("browserControlStrip")
+        assert strip.isVisible() and strip.property("window").flags() & Qt.WindowTransparentForInput
         assert find("browserControlFrame").isVisible() and find("browserControlMark_0").isVisible()
         pointer = find("browserPointer")
         assert pointer.isVisible() and pointer.parentItem() == find("webSurfaceLoader")
@@ -147,7 +151,12 @@ def smoke(base_url):
         assert next(row for row in colors if row["name"] == "Color")["options"][1]["selected"]
         run("scroll", tabId=tab, url=url, direction="bottom")
         assert "End" in run("snapshot", tabId=tab)["text"]
+        # The native status label must leave the next click target clear.
+        run("click", tabId=tab, ref=element("Footer"), url=url)
+        assert strip.y() + strip.height() < pointer.property("tipY")
+        assert "End" in run("snapshot", tabId=tab)["text"]
         run("scroll", tabId=tab, url=url, direction="top")
+        assert strip.isVisible() and strip.y() > pointer.property("tipY")
         old = element("Apply")
         other = run("open", url=url + "redirect")
         assert other["url"] == url + "other"
@@ -155,7 +164,7 @@ def smoke(base_url):
         QTest.qWait(150)
         assert all(find(f"browserControlMark_{index}").isVisible() for index in (0, 1))
         click("newWebTab")
-        assert not pointer.isVisible() and not find("browserControlFrame").isVisible()
+        assert not pointer.isVisible() and not strip.isVisible() and not find("browserControlFrame").isVisible()
         assert not find("browserControlMark_2").isVisible()
         click("closeWebTab_2")
         assert pointer.isVisible() and find("browserControlFrame").isVisible()
@@ -175,6 +184,7 @@ def smoke(base_url):
         QTest.qWait(250)
         assert "cancel" not in results and not bridge.active
         assert not find("browserControlFrame").isVisible() and not find("browserControlMark_0").isVisible()
+        assert find("webTabIcon_0").isVisible()
         run("tabs")
         assert not find("browserControlFrame").isVisible()
         # Stopping in flight must cancel the pending click, not just hide its feedback.
@@ -184,7 +194,7 @@ def smoke(base_url):
         while not pointer.property("moving"):
             assert monotonic() < deadline, results.get("in-flight")
             QTest.qWait(5)
-        click("stopBrowserControl")
+        bridge.stop()
         QTest.qWait(600)
         assert "in-flight" not in results and not bridge.active
         assert not find("browserControlFrame").isVisible()
@@ -192,8 +202,15 @@ def smoke(base_url):
         assert "Second" in run("snapshot", tabId=tab)["text"]
         assert backend.saveDesktopSettings('{"browserUseReadOnly":true}')
         run("click", False, tabId=tab, ref=element("Apply"), url=url + "next")
-        click("stopBrowserControl")
-        assert len(revoked) == 2 and not bridge.active and not find("stopBrowserControl").isVisible()
+        click("webTab_0", Qt.RightButton)
+        menu = find("webTabMenu")
+        deadline = monotonic() + 3
+        while not menu.property("opened"):
+            assert monotonic() < deadline, (menu.property("visible"), window.isActive(), bridge.active)
+            QTest.qWait(15)
+        assert find("stopBrowserControl").isVisible()
+        click("stopBrowserControl", popup=True)
+        assert len(revoked) == 2 and not bridge.active and not menu.property("opened")
         run("open", False, url=url)
         assert not bridge.active
         turn = "second"

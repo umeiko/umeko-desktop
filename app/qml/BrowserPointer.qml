@@ -10,7 +10,7 @@ WindowContainer {
     required property Item viewport
     property point position: Qt.point(32, 58)
     property point origin
-    property point goal
+    property point goal: Qt.point(32, 58)
     property var trajectory: null
     property real elapsed: 0
     readonly property bool moving: trajectory !== null
@@ -52,8 +52,46 @@ WindowContainer {
         }
     }
 
+    readonly property int overlayFlags: Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint
+    // Like the native CUA strip, keep the label outside the target area.
+    // Choose its edge once per destination so PID overshoot cannot flip it.
+    WindowContainer {
+        id: strip
+        objectName: "browserControlStrip"
+        parent: pointer.viewport
+        z: 99
+        visible: pointer.visible && parent.height >= 2 * height + 40 && width >= 80
+        width: Math.max(0, Math.min(parent.width - 20, Math.ceil(label.implicitWidth) + 30))
+        height: Math.max(Theme.control(32), Math.ceil(label.implicitHeight) + 12)
+        x: Math.round((parent.width - width) / 2)
+        readonly property bool avoidBottom: pointer.goal.y > parent.height - height - 84
+            && pointer.goal.x > x - 68 && pointer.goal.x < x + width + 68
+        y: avoidBottom ? 10 : parent.height - height - 10
+        window: Window {
+            flags: pointer.overlayFlags
+            color: "transparent"
+            Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                color: Qt.rgba(.08, .13, .28, .97)
+                Text {
+                    id: label
+                    anchors.centerIn: parent
+                    width: Math.max(0, parent.width - 24)
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: "✦  " + I18n.t("Umeko · 正在操作")
+                    color: "white"
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(13)
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+    }
+
     window: Window {
-        flags: Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint
+        flags: pointer.overlayFlags
         color: "transparent"
         // Use the original umeko-cua native/macos artwork and CursorArt hot spot.
         Item {

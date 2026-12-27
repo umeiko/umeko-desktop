@@ -14,9 +14,9 @@ Only interactive local main chats using the bundled Pi can use `browser_use`. It
 
 The first request in each session asks for permission, even if automatic desktop control is enabled. Tab URLs, titles and page content may reach the selected model, including content from signed-in pages. **Read-only mode** allows opening and switching tabs, navigating, reading and scrolling. With read-only mode off, each click, text entry, selection or key press still requires separate confirmation. Enter passwords, verification codes and payment details yourself.
 
-An **AI** badge marks each tab used during this turn. The solid badge identifies the latest target. On a marked page, the colored border and virtual pointer remain visible between actions. Switching to an untouched tab hides both. The pointer never moves your system cursor. All indicators clear when the turn ends or you stop control.
+During a turn, a small pointer replaces the site icon on each tab the assistant uses. The selected page shows a blue outline, an Umeko status label and a virtual pointer that stays in place between actions. These indicators leave the system cursor free and clear when the turn ends. Other tabs retain their own site icons.
 
-While the assistant is using a page, choose **Stop** in the browser bar to revoke access. Declining either prompt or turning off Browser control also revokes access. The assistant must stop using the browser for that turn. Stopping cannot undo actions already completed. A later request needs fresh permission.
+Right-click a tab and choose **Stop browser control** to revoke access. Declining either prompt or turning off Browser control also revokes access. The assistant must stop using the browser for that turn. Stopping cannot undo actions already completed. A later request needs fresh permission.
 
 The tool uses the current tab’s visible text and element references from a fresh snapshot. It does not accept arbitrary scripts or selectors. For the action list, see [the built-in computer use guide](../runtime/umeko-docs/computer-use.md).
 

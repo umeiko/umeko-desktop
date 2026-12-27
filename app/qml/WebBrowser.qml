@@ -145,94 +145,17 @@ FocusScope {
     Shortcut { sequence: "Ctrl+Tab"; enabled: browser.live && browser.activeFocus; onActivated: browser.step(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: browser.live && browser.activeFocus; onActivated: browser.step(-1) }
 
-    readonly property color controlBlue: Theme.dark ? "#6ec6ff" : "#328af8"
-    readonly property color controlViolet: Theme.dark ? "#ae9cff" : "#7957ec"
-    readonly property color controlInk: Theme.dark ? "#c1ceff" : "#384cba"
-    readonly property real headerSpace: Math.max(0, width - leftInset - Theme.control(28) - 18)
     readonly property Item controlTarget: control.target
+    readonly property bool controlActive: control.active
     function controlled(tab) { return control.controlled(tab) }
+    function stopControl() { control.bridge.stop() }
 
     BrowserTabBar {
         id: strip
         host: browser
         x: browser.leftInset
-        width: Math.max(0, browser.headerSpace - (activity.visible ? activity.width + 8 : 0))
+        width: Math.max(0, browser.width - x - Theme.control(28) - 18)
         height: browser.headerHeight
-    }
-    // Keep the full address field available for checking the destination.
-    // Compact the indicator before it crowds the tabs or their close buttons.
-    Rectangle {
-        id: activity
-        objectName: "browserControlActivity"
-        visible: control.active
-        x: browser.leftInset + browser.headerSpace - width
-        y: (strip.height - height) / 2
-        height: Theme.control(30)
-        width: stop.width + (status.visible ? status.implicitWidth + 30 : 0)
-        radius: height / 2
-        readonly property real budget: browser.headerSpace - (browser.count > 1 ? 254 : 164)
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: Qt.alpha(browser.controlBlue, .10) }
-            GradientStop { position: 1; color: Qt.alpha(browser.controlViolet, .08) }
-        }
-        border.color: Qt.alpha(browser.controlViolet, .18)
-        Rectangle {
-            visible: status.visible
-            x: 9; anchors.verticalCenter: parent.verticalCenter
-            width: 12; height: width; radius: width / 2
-            color: Qt.alpha(browser.controlViolet, .16)
-            Rectangle {
-                anchors.centerIn: parent
-                width: 6; height: width; radius: width / 2
-                color: browser.controlViolet
-            }
-        }
-        Text {
-            id: status
-            x: 24; anchors.verticalCenter: parent.verticalCenter
-            visible: activity.budget >= implicitWidth + 30 + stop.fullWidth
-            text: I18n.t("操作中")
-            color: browser.controlInk
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); font.weight: Font.DemiBold
-        }
-        ActionButton {
-            id: stop
-            objectName: "stopBrowserControl"
-            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-            height: parent.height
-            readonly property int fullWidth: Math.ceil(stopText.implicitWidth) + 34
-            width: activity.budget >= fullWidth ? fullWidth : Math.min(height, 36)
-            hint: I18n.t("停止网页操作")
-            Accessible.name: hint
-            onClicked: control.bridge.stop()
-            background: Rectangle {
-                radius: height / 2
-                color: stop.hovered || stop.visualFocus ? Qt.alpha(Theme.danger, .13) : "transparent"
-                Rectangle {
-                    visible: status.visible
-                    height: parent.height * .48; width: 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Qt.alpha(browser.controlViolet, .22)
-                }
-            }
-            contentItem: Item {
-                Row {
-                    anchors.centerIn: parent; spacing: 6
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 9; height: width; radius: 2
-                        color: Theme.danger
-                    }
-                    Text {
-                        id: stopText
-                        visible: stop.width >= stop.fullWidth
-                        text: I18n.t("停止"); color: Theme.danger
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); font.weight: Font.DemiBold
-                    }
-                }
-            }
-        }
     }
     Row {
         id: toolbar
@@ -301,25 +224,12 @@ FocusScope {
         id: controlFrame
         objectName: "browserControlFrame"
         visible: control.currentControlled && browser.opened && !browser.failed
-        anchors.fill: surface; anchors.margins: -4
-        radius: 9
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: browser.controlBlue }
-            GradientStop { position: .48; color: Theme.dark ? "#9cabff" : "#6867fc" }
-            GradientStop { position: 1; color: browser.controlViolet }
-        }
-        Rectangle {
-            anchors.fill: parent; anchors.margins: -2
-            radius: parent.radius + 2
-            color: "transparent"
-            border.color: Qt.alpha(browser.controlViolet, .12); border.width: 2
-        }
-        Rectangle {
-            anchors.fill: parent; anchors.margins: 2
-            radius: parent.radius - 2
-            color: Theme.surface
-        }
+        anchors.fill: surface; anchors.margins: -5
+        // Match the native CUA rim, leaving the WebView size unchanged.
+        radius: 13
+        color: "transparent"
+        border.color: Qt.rgba(.24, .51, 1, .84)
+        border.width: 3
     }
     Item {
         id: surface
