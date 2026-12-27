@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -265,7 +266,40 @@ ApplicationWindow {
                 h.backend.update(themeStyle={"base": theme, "colors": {}})
                 rows = h.anchors(h.prose())
                 self.assertEqual([row["info"]["target"] for row in rows],
-                                 ["docs/My Folder/报告.pdf", "README.md", "src/app.py:12"])
+                                 ["docs/My Folder/报告.pdf", "README.md", "src/app.py:12", "main.py"])
+
+        def test_bare_workspace_files_and_web_url_in_reply(self):
+            h = self.h
+            for name in ("notes.py", "说明文档.md", "sample.bat", "github.io", "v1.2.3"):
+                (h.workspace / name).touch()
+            h.backend.update(useRenderer=True, messageText=(
+                "请查看 README.md 和 notes.py:1，说明文档.md、sample.bat。missing.py "
+                "example.com github.io v1.2.3 Python 3.12 user@example.com https://a.com/README.md"))
+            editor = h.prose()
+            rows = h.anchors(editor)
+            files = ["README.md", "notes.py:1", "说明文档.md", "sample.bat"]
+            self.assertEqual([(r["info"]["kind"], r["info"]["target"]) for r in rows],
+                             [("file", name) for name in files] + [("url", "https://a.com/README.md")])
+            for row in rows[:-1]:
+                self.assertEqual(qml_call(h.window, "linkAtOffset", editor, row["position"] + 1), row["href"])
+                h.activate(editor, row, 1)
+            self.assertEqual(h.backend.calls, [("file", name) for name in files])
+
+        def test_bare_symlink_is_not_clickable(self):
+            from app.reply_files import local_stat
+            h = self.h
+            link = h.workspace / "escape.py"
+
+            def lookup(path):
+                if path == link:
+                    return SimpleNamespace(st_mode=stat.S_IFLNK)
+                return local_stat(path)
+
+            with patch("app.text_links.local_stat", side_effect=lookup) as probe:
+                h.backend.update(messageText="escape.py escape.py:1 README.md")
+                rows = h.anchors(h.prose())
+                probe.assert_any_call(link)
+            self.assertEqual([r["info"]["target"] for r in rows], ["README.md"])
 
         def test_network_paths_and_fences_are_inert(self):
             h = self.h
@@ -352,8 +386,9 @@ ApplicationWindow {
                     self.assertTrue(all(value in h.document(editor).toPlainText() for value in values))
                     anchors = h.anchors(editor)
                     if editor == h.prose():
-                        file = anchors.pop(0)["info"]
-                        self.assertEqual((file["kind"], file["target"]), ("file", "src/app.py:12"))
+                        for name in ("src/app.py:12", "main.py", "README.md", "app.py"):
+                            file = anchors.pop(0)["info"]
+                            self.assertEqual((file["kind"], file["target"]), ("file", name))
                     # Qt's Markdown importer supplies http for reply www
                     # anchors; plain tool-output scanning supplies https.
                     www_target = ("http://www.example.org/guide" if editor.objectName() == "selectText_0_0"
@@ -392,8 +427,9 @@ ApplicationWindow {
             h = self.h
             h.backend.update(messageText="main.py https://example.com/guide")
             editor = h.prose()
-            url, = h.anchors(editor)
-            self.assertEqual(qml_call(h.window, "linkAtOffset", editor, 2), "")
+            file, url = h.anchors(editor)
+            self.assertEqual(qml_call(h.window, "linkAtOffset", editor, 2), file["href"])
+            self.assertEqual(qml_call(h.window, "linkAtOffset", editor, 7), "")
             self.assertEqual(qml_call(h.window, "linkAtOffset", editor, url["position"] + 2), url["href"])
             selection = h.find("chatSelection")
 
@@ -456,7 +492,7 @@ ApplicationWindow {
             self.assertFalse(any(row["href"].startswith("umeko-conversation:")
                                  for row in streaming_anchors))
             h.backend.update(busy=False)
-            self.assertEqual([a["info"]["kind"] for a in h.anchors(editor)], ["file", "url"])
+            self.assertEqual([a["info"]["kind"] for a in h.anchors(editor)], ["file", "file", "url"])
             self.assertEqual(appearance(), before)
 
         def test_theme_updates_link_accent_without_font_size_change(self):
@@ -521,7 +557,7 @@ ApplicationWindow {
                 self.assertEqual(h.anchors(h.prose())[0]['info']['kind'],'url')
                 h.backend.update(messageText='https://example.com/streamed')
                 self.assertTrue(all(not row['info'] for row in h.anchors(h.prose())))
-                h.backend.update(messageText="src/app.py:12 or missing/path.ts " * 640)
+                h.backend.update(messageText="README.md notes.py:1 src/app.py:12 or missing/path.ts " * 640)
                 self.assertEqual(h.anchors(h.prose()), [])
                 scan.assert_not_called()
 

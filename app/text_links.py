@@ -1,7 +1,6 @@
 """Decorate web links and reply file references in the rendered document."""
 import queue
 import threading
-from functools import cache
 from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
@@ -13,6 +12,7 @@ from .reply_files import file_spans, inline_file, local_stat, workspace_file
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
+_MAX_SCAN_STATS = 128
 
 
 def utf16_offsets(text):
@@ -97,11 +97,23 @@ def resolve_spans(plain, fragments, previous, cancelled, workspace=""):
 
     # Scope both successful and failed lookups to this background scan. A click
     # always walks the path again, even when the document hasn't changed.
-    lookup = cache(local_stat)
+    stats = {}
 
-    @cache
+    def lookup(path):
+        if path not in stats:
+            if len(stats) >= _MAX_SCAN_STATS or cancelled():
+                return None
+            stats[path] = local_stat(path)
+        return stats[path]
+
+    resolved = {}
+
     def files(raw):
-        return workspace_file(workspace, raw, lookup=lookup)
+        # Once the I/O budget is spent, reuse earlier hits without constructing
+        # Path objects for the rest of a long list of unfamiliar filenames.
+        if raw not in resolved and len(stats) < _MAX_SCAN_STATS:
+            resolved[raw] = workspace_file(workspace, raw, lookup=lookup)
+        return resolved.get(raw)
 
     spans = _web_spans(plain, fragments, previous, cancelled, files)
     if cancelled():

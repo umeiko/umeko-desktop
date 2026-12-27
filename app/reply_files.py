@@ -4,6 +4,22 @@ import re
 import stat
 from urllib.parse import unquote
 
+from .remote_previews import IMAGE_SUFFIXES
+
+
+# Keep implicit filenames in sync with the in-app preview formats.
+CODE_EXTENSIONS = set((
+    'c h cpp hpp cxx cc cs java kt go rs py pyw js mjs cjs jsx ts tsx json jsonc yaml yml toml '
+    'ini cfg conf css scss html htm xml svg sh bash zsh fish ps1 bat cmd sql diff patch vue '
+    'svelte qml cmake rb php lua dart swift r asm'
+).split())
+TEXT_EXTENSIONS = {'txt', 'log', 'csv', 'tsv', 'rst', 'text'}
+MARKDOWN_EXTENSIONS = {'md', 'markdown', 'mdown'}
+_BARE_EXTENSIONS = (CODE_EXTENSIONS | TEXT_EXTENSIONS | MARKDOWN_EXTENSIONS
+                    | {'pdf', 'xlsx', 'vbs'} | {s[1:] for s in IMAGE_SUFFIXES})
+# Preserve location-qualified references to files only shown in the file manager.
+_LOCATED_EXTENSIONS = _BARE_EXTENSIONS | {'docx', 'zip', 'exe', 'lnk', 'msi', 'scr', 'url'}
+_BARE_NAME = re.compile(r"[\w+.-]+")
 
 _LOCATION = re.compile(r"(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L?\d+)?)$")
 _DRIVE = re.compile(r"^[a-zA-Z]:/")
@@ -37,9 +53,14 @@ def file_path(raw, *, explicit=False):
             or path.lower().startswith(("www.", "~/"))
             or (not drive and not uri and re.match(r"[\w-]+(?:\.[\w-]+)+/", path))):
         return None
-    if not (drive or uri or explicit or "/" in path or path != value):
-        return None
     name = tail.rsplit("/", 1)[-1]
+    if not explicit and "/" not in path:
+        # Match the entire token, never the filename inside an email or URL.
+        if not _BARE_NAME.fullmatch(name):
+            return None
+        suffix = name.rsplit(".", 1)[-1].lower()
+        if suffix not in (_BARE_EXTENSIONS if path == value else _LOCATED_EXTENSIONS):
+            return None
     if "/" not in path and name.lower().endswith((".com", ".net", ".org", ".edu", ".gov", ".io")):
         return None
     if explicit and name.lower() in _SPECIAL and not uri:

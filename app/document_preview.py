@@ -12,14 +12,12 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Property, Signal, Slot
 from PySide6.QtGui import QTextDocument, QGuiApplication
 from .document_blocks import DocumentBlocks, parse_markdown, source_blocks
-from .reply_files import workspace_file
+from .reply_files import CODE_EXTENSIONS, MARKDOWN_EXTENSIONS, TEXT_EXTENSIONS, workspace_file
 from .syntax_highlight import LANGUAGES, MAX_CHARS, MAX_LINES, MAX_LINE, language_name
 
 READ_LIMIT, TEXT_LIMIT, LINE_LIMIT, LINE_LENGTH = 256 * 1024, 48000, 1000, 2000
 CODE_LIMIT = 16 * 1024 * 1024  # Only the decoded source view. WebView streams the original.
 MARKDOWN_LIMIT = 32 * 1024 * 1024
-CODE_EXTENSIONS = set('c h cpp hpp cxx cc cs java kt go rs py pyw js mjs cjs jsx ts tsx json jsonc yaml yml toml ini cfg conf css scss html htm xml svg sh bash zsh fish ps1 bat cmd sql diff patch vue svelte qml cmake rb php lua dart swift r asm'.split())
-TEXT_EXTENSIONS = {'txt', 'log', 'csv', 'tsv', 'rst', 'text'}
 
 
 def document_kind(path, kind=''):
@@ -31,7 +29,7 @@ def document_kind(path, kind=''):
         return ''
     name = Path(path).name.lower()
     suffix = Path(path).suffix.lower().lstrip('.')
-    if suffix in ('md', 'markdown', 'mdown'):
+    if suffix in MARKDOWN_EXTENSIONS:
         return 'markdown'
     if suffix in TEXT_EXTENSIONS and name != 'cmakelists.txt':
         return 'text'
