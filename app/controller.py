@@ -1138,11 +1138,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif record.file and not record.process:
             self._pi_warmup.start()
 
-    def _sidebar_stream_inputs(self, *, snapshot):
+    def _sidebar_records(self):
+        # Match PiSessionPool.find's first match, including during ID promotion.
+        records = {}
+        for record in self._pool.records.values():
+            if record.id:
+                records.setdefault(record.id, record)
+        return records
+
+    def _sidebar_stream_inputs(self, rows, *, snapshot):
         """Compare live inputs directly with the last full projection's snapshot."""
         # Prime the comparison on the running notification, not during idle
         # navigation. An unexpected stream without a snapshot rebuilds once.
-        if not self._stream_projection and self._view.phase != "running":
+        if self._closing or (not self._stream_projection and self._view.phase != "running"):
             return None
         data = self.store.data
         metadata = data.get("sessionMeta")
@@ -1150,22 +1158,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return None
         projects = data["projects"]
         sessions = self._sessions
-        live = {record.id for record in self._pool.records.values() if record.id}
-        dynamic = {}
+        # Visibility changes invalidate the structural snapshot below. Reading
+        # hidden flags can otherwise enqueue transcript scans for collapsed rows.
+        visible = {row["id"] for row in rows if row["kind"] == "session"}
+        records = self._sidebar_records()
+        flags = {}
         for session in sessions:
             if not isinstance(session, dict) or not isinstance(session.get("id"), str):
                 return None
             sid = session["id"]
             # Background records can finish while the current view streams.
             # Legacy inline histories also supply mutable activity timestamps.
-            if not session.get("cowork") and (sid in live or session.get("messages") or session.get("history")):
-                dynamic[sid] = session
-        previous_lookup = self._session_lookup
-        self._session_lookup = dynamic
-        try:
-            flags = {sid: self._session_flags(sid) for sid in dynamic}
-        finally:
-            self._session_lookup = previous_lookup
+            if sid in visible and (sid in records or session.get("messages") or session.get("history")):
+                flags[sid] = self._session_row_flags(sid, session, records.get(sid))
         # Lists and their entries are edited in place. Copy only on a full
         # refresh, never per text delta. lastTurn is itself a mutable mapping.
         if snapshot:
@@ -1196,10 +1201,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if (self._stream_projection and self._last_sidebar_rows is not None
                 and self._sidebar_inputs is not None
-                and self._sidebar_stream_inputs(snapshot=False) == self._sidebar_inputs):
+                and self._sidebar_stream_inputs(self._last_sidebar_rows, snapshot=False) == self._sidebar_inputs):
             return
         rows = self._project_rows()
-        self._sidebar_inputs = self._sidebar_stream_inputs(snapshot=True)
+        self._sidebar_inputs = self._sidebar_stream_inputs(rows, snapshot=True)
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
             self._project_model.update(rows)
@@ -1432,10 +1437,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _session_flags(self, session_id):
         pool = getattr(self, "_pool", None)
         record = pool.find(session_id) if pool is not None else None
+        lookup = getattr(self, "_session_lookup", None)
+        sessions_list = getattr(self, "_sessions", ())
+        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
+                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
+        return self._session_row_flags(session_id, session_row, record)
+
+    def _session_row_flags(self, session_id, session_row, record):
         store = getattr(self, "store", None)
         store_data = getattr(store, "data", {}) if store is not None else {}
         meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
-        status = self._turn_status(record) if record else meta.get('lastTurn', {})
+        status = self._turn_status(record) if record else meta.get('lastTurn')
+        if not isinstance(status, dict):
+            status = {}
         running = bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping')))
         waiting = bool(record and record.approval)
         waiting_subagent = bool(running and status.get('waitingSubagent'))
@@ -1446,10 +1460,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
                 started_at = int(round(status['startedAt']))
                 record.prompt_started_at = started_at
-        lookup = getattr(self, "_session_lookup", None)
-        sessions_list = getattr(self, "_sessions", ())
-        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
-                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
         last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
         mgmt_jobs = getattr(self, "_management_jobs", ())
         session_files = getattr(self, "_session_files", None)
@@ -1991,7 +2001,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _ensure_project_rows(self):
         if self._last_sidebar_rows is None:
             self._last_sidebar_rows = self._project_rows()
-            self._sidebar_inputs = self._sidebar_stream_inputs(snapshot=True)
+            self._sidebar_inputs = self._sidebar_stream_inputs(self._last_sidebar_rows, snapshot=True)
             self._project_model.update(self._last_sidebar_rows)
 
     @Property(QObject, constant=True)
@@ -2069,6 +2079,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             parts = [part for part in re.split(r"[\\/]+", trimmed) if part]
             return parts[-1] if parts else raw_path
 
+        records = self._sidebar_records()
+
+        def session_row(session, project_id):
+            sid = session["id"]
+            return {
+                "id": sid, "title": session["title"], "historyOnly": is_history_only(session),
+                "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")),
+                "kind": "session", "projectId": project_id, "pinned": session["pinned"],
+                "archived": session["archived"], "selected": self._view.id == sid,
+                "externalPi": session.get("runtime") == "external-pi" or metadata.get(sid, {}).get("runtime") == "external-pi",
+                **self._session_row_flags(sid, session, records.get(sid)),
+            }
+
         def _append_project_group(group_projects):
             for project in sorted(group_projects, key=lambda p: not p.get("pinned", False)):
                 if project.get('archived') and not self._show_archived:
@@ -2091,28 +2114,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 for session in children:
                     grouped.add(session["id"])
                     if not collapsed:
-                        is_ext = session.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(session["id"], {}).get("runtime") == "external-pi"
-                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], "externalPi": is_ext, **self._session_flags(session["id"])})
-
+                        rows.append(session_row(session, project["id"]))
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
-        previous_lookup = getattr(self, "_session_lookup", None)
-        self._session_lookup = {s["id"]: s for s in self._sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]}
-        try:
-            _append_project_group(local_projects)
-            remote_rows_start = len(rows)
-            if remote_projects:
-                rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
-                _append_project_group(remote_projects)
-                if len(rows) == remote_rows_start + 1:
-                    rows.pop()
-            ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
-            if ungrouped:
-                rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-                rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
-            return rows
-        finally:
-            self._session_lookup = previous_lookup
+        _append_project_group(local_projects)
+        remote_rows_start = len(rows)
+        if remote_projects:
+            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+            _append_project_group(remote_projects)
+            if len(rows) == remote_rows_start + 1:
+                rows.pop()
+        ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
+        if ungrouped:
+            rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
+            rows.extend(session_row(s, s["projectId"]) for s in ungrouped)
+        return rows
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):
@@ -5350,6 +5366,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except OSError:
                 pass
         self._closing = True
+        self._sidebar_inputs = None
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()

@@ -82,6 +82,62 @@ class SidebarStreamTests(unittest.TestCase):
         c._publish_stream()
         self.assertTrue(self.sessions()[1]["busy"])
 
+    def test_hidden_history_does_not_queue_scans_or_interrupt_refresh(self):
+        c = self.c
+        c.toggleProject(self.project["id"])
+        self.meta["b"]["lastTurn"] = None
+        c._sessions[1].update(history=[{"role": "user"}], file="hidden.jsonl")
+        self.project["name"] = "Collapsed"
+        c._refresh_sidebar()
+        c._publish_stream()
+        self.assertEqual(c.projectRows[0]["title"], "Collapsed")
+        self.assertNotIn("b", c._session_run_time_queue)
+        c._sessions[1]["history"][0]["timestamp"] = 1766650000000
+        c.toggleProject(self.project["id"])
+        self.assertEqual(self.sessions()[1]["lastRunAt"], 1766650000000)
+        c._sessions[1]["history"][0]["timestamp"] += 5000
+        c._publish_stream()
+        self.assertEqual(self.sessions()[1]["lastRunAt"], 1766650005000)
+
+    def test_stream_indexes_records_once_and_tracks_removal(self):
+        c = self.c
+        other = c._new_view()
+        other.id, other.phase = "b", "running"
+        c._pool.touch(other)
+        with patch.object(c._pool, "find", wraps=c._pool.find) as find:
+            c._refresh_sidebar()
+            self.assertTrue(self.sessions()[1]["running"])
+            with patch.object(c, "_project_rows", wraps=c._project_rows) as build:
+                c._publish_stream()
+                build.assert_not_called()
+            c._pool.records.pop(other.key)
+            c._publish_stream()
+            self.assertFalse(self.sessions()[1]["running"])
+            find.assert_not_called()
+        c._sessions = [dict(c._sessions[0], title="Reloaded")]
+        c._publish_stream()
+        self.assertEqual([row["title"] for row in self.sessions()], ["Reloaded"])
+        c.close()
+        self.assertIsNone(c._sidebar_inputs)
+
+    def test_remote_group_and_terminal_status_during_stream(self):
+        c = self.c
+        remote = c._ensure_project(str(Path(c._view.workspace) / "remote"), reopen=True)
+        remote.update(environment="dev", remotePath="/work/demo", remotePlatform="linux")
+        c._sessions[1]["workspace"] = remote["path"]
+        c._publish_stream()
+        self.assertEqual(c.projectRows[-2]["displayTitle"], "demo")
+        self.assertEqual(self.sessions()[1]["projectId"], remote["id"])
+        remote["remotePath"] = "/work/renamed"
+        self.meta["b"]["lastTurn"].update(state="failed", elapsed=11)
+        c._publish_stream()
+        self.assertEqual(c.projectRows[-2]["displayTitle"], "renamed")
+        self.assertEqual(self.sessions()[1]["outcome"], "failed")
+        c.store.data["projects"].remove(remote)
+        c.store.data["removedProjects"].append(remote["id"])
+        c._publish_stream()
+        self.assertEqual([row["id"] for row in self.sessions()], ["a"])
+
     def test_order_selection_and_visibility_invalidate_cached_rows(self):
         c = self.c
         self.meta["a"] = {"sidebarOrder": 1}
