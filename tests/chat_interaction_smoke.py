@@ -78,18 +78,29 @@ def scenario():
     def tail_gap():
         return view.property("bottomY") - view.property("contentY")
 
+    # A height estimate alone must not satisfy the scroll assertions.
+    marker = find("messageBubble_32")
+    def marker_y():
+        return marker.mapToItem(view, QPointF(0, 0)).y()
+
     before = tail_gap()
+    y = marker_y()
     wheel()
     yield 80
     assert tail_gap() >= before + 50, "ordinary wheel did not move history"
+    assert marker_y() >= y + 50, "ordinary wheel did not move the visible message"
     before = tail_gap()
+    y = marker_y()
     wheel(0, 19)
     yield 80
     assert tail_gap() >= before + 15, "touchpad pixel wheel did not move history"
+    assert marker_y() >= y + 15, "pixel wheel did not move the visible message"
     before = tail_gap()
+    y = marker_y()
     wheel(-120)
     yield 80
     assert tail_gap() < before - 50, ("downward wheel did not move history", before, tail_gap())
+    assert marker_y() < y - 50, "downward wheel did not move the visible message"
     assert QMetaObject.invokeMethod(view, "jumpToMessage", Qt.DirectConnection, Q_ARG("QVariant", 0))
     for _ in range(100):
         yield 20

@@ -89,11 +89,15 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     state = find("toolState_live")
     icon = find("toolIcon_live")
     assert state.isVisible() and state.property("name") == "hourglass"
-    selection.setProperty("anchor", {"row": 1, "block": 1, "offset": 0})
-    selection.setProperty("cursor", {"row": 1, "block": 1, "offset": 6})
+    start = detail.property("text").index("first line")
+    selection.setProperty("anchor", {"row": 1, "block": 1, "offset": start})
+    selection.setProperty("cursor", {"row": 1, "block": 1, "offset": start + 10})
     QMetaObject.invokeMethod(selection, "refresh")
     selected = detail.property("selectedText")
-    assert selected
+    assert selected == "first line"
+    call["result"] += "\nnext line"
+    publish(stream)
+    assert detail.property("text").endswith("next line") and detail.property("selectedText") == selected
     reply["entryId"] = "saved"
     reply["tools"].append({"id": "second", "name": "super_agent", "state": "queued",
                            "arguments": {"action": "create", "name": "Review"}})
@@ -105,24 +109,33 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     QMetaObject.invokeMethod(selection, "clear")
     badge = find("toolIcon_second")
     assert badge.property("badgeName") == "tool-badge-create"
-    assert find("toolState_second").property("name") == "hourglass"
+    second_state = find("toolState_second")
+    assert second_state.property("name") == "hourglass"
+    tip = next(item for item in second_state.childItems() if item.property("text") == "排队中")
     call.update(state="done", arguments={"command": "check final"}, result="finished")
     reply["tools"][1].update(state="running", arguments={"action": "chat"})
     publish(stream)
     assert find("toolState_live") is state and not state.isVisible()
     assert find("toolIcon_live") is icon and find("toolIcon_second") is badge
     assert badge.property("badgeName") == "tool-badge-chat"
+    assert tip.property("text") == "运行中"
     assert detail.isVisible() and "check final" in detail.property("text") and "finished" in detail.property("text")
     assert any(item.property("text") == "check final" for item in icon.parentItem().childItems())
     reply["tools"][1].update(state="error", result="failed")
     stream.pop()
     publish(stream)
-    assert find("toolState_second").property("name") == "x"
+    assert find("toolState_second") is second_state and second_state.property("name") == "x"
+    assert second_state.isVisible() and tip.property("text") == "出错"
     assert find("toolDetail_live") is detail
     color = detail.property("color")
     backend.setTheme("dark" if backend.store.data["theme"] != "dark" else "light")
     wait_for(lambda: detail.property("color") != color, "open tool follows the theme")
     assert find("toolDetail_live") is detail and detail.isVisible()
+    size = detail.property("font").pixelSize()
+    backend.setFontScale(1.25)
+    wait_for(lambda: detail.property("font").pixelSize() > size, "open tool follows font scale")
+    assert find("toolDetail_live") is detail and detail.isVisible()
+    backend.setFontScale(1)
     reply["tools"].pop()
     publish(stream)
     assert lookup("toolIcon_second") is None and find("toolDetail_live") is detail
@@ -347,12 +360,25 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     original = backend._view
     other = backend._new_view(original.workspace)
     other.messages = list(messages)
+    other.messages[-2] = dict(messages[-2], tools=[dict(messages[-2]["tools"][0], result="Other session output")])
     backend._activate(other)
     wait_for(lambda: any(item.objectName() == "toggleActivityProcess_1_0" and item.isVisible()
                          for item in descendants(window.contentItem())) and not vision_editor.isVisible(),
              "other session has its own process header")
     assert not any(item.objectName() == "toggleTools_1_210000" and item.isVisible()
                    for item in descendants(window.contentItem()))
+    def visible_item(name):
+        return wait_for(lambda: next((item for item in descendants(window.contentItem())
+                                     if item.objectName() == name and item.isVisible()), None), name)
+
+    click(visible_item("toggleActivityProcess_1_0"), 15, 10)
+    window.grabWindow()
+    click(visible_item("toggleTools_1_210000"), 12, 10)
+    window.grabWindow()
+    click(visible_item("toggleToolDetail_inspect"), 80, 10)
+    other_editor = visible_item("toolDetail_inspect")
+    assert other_editor is not vision_editor and other_editor.property("text").endswith("Other session output")
+    assert "Updated vision result" not in other_editor.property("text")
     backend._activate(original)
     wait_for(vision_editor.isVisible, "retained tool editor returns with its session")
     assert vision_editor.property("text").endswith("Updated vision result")

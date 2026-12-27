@@ -461,13 +461,15 @@ try:
         assert backend.send("async A")
         a = backend._view
         # Prompt time starts on submission, even while a cold kernel loads.
-        assert backend.busy and backend.running
-        assert find_item("sendButton").property("disabled") == backend.loading
+        assert backend.busy and backend.loading and backend.running
+        assert find_item("sendButton").property("disabled")
         assert find_item("sendGlyph").property("name") == "stop"
         wait_for(lambda: concurrent.started["async A"].is_set(), "first asynchronous task did not start")
+        assert backend.running and not backend.loading and not find_item("sendButton").property("disabled")
         a_id, a_pid = a.id, a.process.processId()
         status = find_item("sessionStatus_" + a_id)
         assert status.isVisible() and status.property("state") == "running"
+        assert status.findChild(QQuickItem, "taskStatusSpinner").isVisible()
         capture("26-task-running")
         new_session()
         assert backend.send("async B")
@@ -480,6 +482,7 @@ try:
         wait_for(lambda: not b.busy, "background task did not complete")
         status = find_item("sessionStatus_" + b_id)
         assert status.isVisible() and status.property("unread")
+        assert status.findChild(QQuickItem, "taskStatusDot").isVisible()
         capture("27-background-complete")
         click("sidebarRow_" + a_id)
         assert a.process.processId() == a_pid and backend.running
@@ -556,19 +559,32 @@ try:
         before_wheel = conversation.property("contentY")
         point = conversation.mapToScene(QPointF(conversation.width()/2, conversation.height()/2))
         global_point = window.mapToGlobal(point.toPoint())
-        event = QWheelEvent(point, QPointF(global_point), QPoint(0, 0), QPoint(0, 720), Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
-        app.sendEvent(window, event)
+        def wheel(delta):
+            event = QWheelEvent(point, QPointF(global_point), QPoint(0, 0), QPoint(0, delta),
+                                Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+            app.sendEvent(window, event)
+
+        wheel(720)
         QTest.qWait(350)
         assert not conversation.property("followTail"), "wheel browsing did not pause follow"
         position = conversation.property("contentY")
         assert position < before_wheel - 20, ("wheel changed follow mode but did not scroll", before_wheel, position)
-        offset = position - conversation.property("originY")
         assert position < conversation.property("contentHeight") - conversation.height() - 30
         stream_id = backend.activeSession
         stream.advance.set()
         wait_idle()
         assert abs(conversation.property("contentY") - position) < 2, (position, conversation.property("contentY"))
+        assert not conversation.property("followTail"), "stream completion resumed follow while browsing"
         capture("31-stream-reading-stable")
+        # Scrolling back down resumes follow independently of reopening.
+        def scroll_to_end():
+            wheel(-720)
+            return conversation.property("followTail") and conversation.property("atYEnd")
+
+        wait_for(scroll_to_end, "reaching bottom did not resume follow")
+        wheel(720)
+        wait_for(lambda: not conversation.property("followTail") and not conversation.property("atYEnd"),
+                 "must be browsing away from the tail before switching")
         new_session()
         backend.openSession(stream_id)
         wait_for(lambda: backend.activeSession == stream_id and find_item("conversation") is conversation

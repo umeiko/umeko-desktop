@@ -15,11 +15,15 @@ Column {
     }
     property var selectionController: null
     property int messageIndex: -1
+    property string viewKey: ""
     property string messageId: ""
     property string previousMessageId: ""
     property bool initialized: false
     Component.onCompleted: initialized = true
-    onMessageIndexChanged: resetHistory()
+    // Completing a partial transcript renumbers existing rows in place.
+    // A saved entry keeps its identity across that prepend.
+    onMessageIndexChanged: if (!messageId) resetHistory()
+    onViewKeyChanged: resetHistory()
     onMessageIdChanged: {
         // A live reply receives its first native entry ID after streaming starts.
         if (previousMessageId) resetHistory()
