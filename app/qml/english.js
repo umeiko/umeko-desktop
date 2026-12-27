@@ -747,6 +747,7 @@ var strings = {
   "随应用提供": "Bundled with Umeko",
   "操作时可点「停止」撤销本次授权。": "Choose Stop during an action to revoke access for this session.",
   "在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。": "Allow Accessibility under System Settings → Privacy & Security. Window capture requires macOS 14 or later and Screen Recording permission.",
+  "需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。": "System Python 3, PyGObject and AT-SPI are required. Wayland supports accessible controls without screen capture, mouse events or key presses.",
   "X11 整屏操作需要 GTK 3 和 XTest。Wayland 仅支持无障碍控件。": "Full display control on X11 requires GTK 3 and XTest. Wayland supports accessible controls only.",
   "桌面控制": "Desktop control",
   "在本机聊天中查看和操作桌面应用，首次使用时确认": "Read and control local apps after confirming once per chat",
