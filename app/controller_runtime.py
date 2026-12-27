@@ -19,7 +19,7 @@ from .message_attachments import attachment_prompt, split_attachments
 from .database import TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
-from .task_recovery import sanitize_queued_inputs
+from .task_recovery import is_batch_prompt, sanitize_queued_inputs
 
 log = logging.getLogger(__name__)
 STOP_RECEIPT_DEADLINE_MS = 6500
@@ -927,7 +927,7 @@ class PiControllerMixin:
             return False
         text = text.strip()
         use_composer = use_composer and targeted is None
-        if use_composer and text.split(maxsplit=1)[:1] == ["/batch"]:
+        if use_composer and is_batch_prompt(text):
             if record.busy or not any(row["id"] == "batch" for row in self.slashCommands.entries):
                 self.toast.emit("请在空闲的本地项目会话中使用 /batch。 / Use /batch in an idle local project chat.")
                 return False

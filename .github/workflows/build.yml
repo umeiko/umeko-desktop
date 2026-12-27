@@ -196,6 +196,7 @@ jobs:
             tests/im-bot.test.mjs \
             tests/widget-messages.test.mjs \
             tests/subagents.test.mjs \
+            tests/batch.test.mjs \
             tests/subagent-context.test.mjs \
             tests/subagent-ui.test.mjs \
             tests/subagent-queue.test.mjs \

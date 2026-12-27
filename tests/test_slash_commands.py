@@ -51,6 +51,8 @@ class SlashCommandTests(unittest.TestCase):
         en = next(row for row in self.commands.entries if row['id'] == 'batch')
         translations = (app / 'qml/english.js').read_text(encoding='utf-8')
         self.assertIn(f'"{batch["description"]}": "{en["description"]}"', translations)
+        self.assertIn('"本批次并发上限": "Batch concurrency limit"', translations)
+        self.assertIn('"确认批量切片": "Confirm batch"', translations)
         self.b._remote_project_for_workspace = lambda _: True
         self.commands.invalidate()
         self.assertFalse(any(row['id'] == 'batch' for row in self.commands.entries))

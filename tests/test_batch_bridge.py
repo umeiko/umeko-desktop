@@ -57,7 +57,10 @@ class BatchBridgeTest(unittest.TestCase):
     def test_isolation_even_when_automatic_worktrees_are_disabled(self):
         self.run_batch(False)
 
-    def run_batch(self, automatic):
+    def test_reject_in_auto_mode_does_not_launch_or_merge(self):
+        self.run_batch(False, approve=False)
+
+    def run_batch(self, automatic, approve=True):
         with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.requests = []
             Thread(target=server.serve_forever, daemon=True).start()
@@ -86,7 +89,7 @@ class BatchBridgeTest(unittest.TestCase):
                     if event.get("batchLimit"):
                         confirmations.append((len(server.requests), (base / "batch-worktrees").exists()))
                     pool.write(owner, dict(type="ui_response", id=event["id"],
-                                           value="2" if event.get("batchLimit") else True))
+                                           value=("2" if event.get("batchLimit") else True) if approve else False))
                 if event["type"] in ("done", "exit", "error"):
                     loop.quit()
             pool.event.connect(receive)
@@ -103,6 +106,14 @@ class BatchBridgeTest(unittest.TestCase):
                 pool.close()
                 server.shutdown()
             results = [e["text"] for e in events if e["type"] == "batch_result"]
+            if not approve:
+                self.assertEqual(confirmations, [(1, False)])
+                self.assertTrue(any(e["type"] == "done" for e in events))
+                self.assertFalse(results)
+                self.assertEqual(max(grants), 1)
+                self.assertFalse((base / "batch-worktrees").exists())
+                self.assertEqual(GitWorktrees.git(repo, "branch", "--format=%(refname:short)").stdout.strip(), "main")
+                return
             self.assertTrue(results, [(e["type"], e.get("message", e.get("result", ""))) for e in events][-20:])
             self.assertEqual(confirmations, [(1, False)])
             self.assertEqual(max(grants), 2)

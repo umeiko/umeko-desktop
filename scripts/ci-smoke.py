@@ -447,6 +447,8 @@ def main():
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
     for folder in (runtime, resources / 'runtime'):
+        if not (folder / 'skills/batch/SKILL.md').is_file():
+            raise RuntimeError('Bundled batch skill is missing')
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
     for name in ("fd", "rg"):

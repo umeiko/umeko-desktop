@@ -121,6 +121,29 @@ class BatchTest(unittest.TestCase):
         self.request("remove", 2)
         self.assertFalse(paths[2].exists())
 
+    def test_locally_deleted_files_hidden_from_status_are_not_recreated(self):
+        self.prepare()
+        for index, flag in enumerate(("--assume-unchanged", "--skip-worktree")):
+            name = "ab"[index]
+            self.git("update-index", flag, name)
+            (self.repo / name).unlink()
+            self.assertEqual(self.request("merge", index)["status"], "failed")
+            self.assertFalse((self.repo / name).exists())
+        self.assertEqual(self.request("merge", 2)["status"], "merged")
+
+    def test_pending_user_merge_keeps_head_and_staged_resolution(self):
+        self.git("switch", "-c", "peer")
+        peer = self.advance("user")
+        self.git("switch", "main")
+        self.prepare()
+        self.git("merge", "--no-ff", "--no-commit", "peer")
+        result = self.request("merge")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.batch.expected)
+        self.assertEqual(self.git("rev-parse", "MERGE_HEAD"), peer)
+        self.assertEqual(self.git("show", ":user"), "outside")
+        self.assertEqual((self.repo / "a").read_bytes(), b"base\n")
+
     def test_movement_between_precompute_and_checkout(self):
         self.prepare()
         advance = self.batch.trees._advance

@@ -218,16 +218,31 @@ class GitWorktrees:
                 step("start")
                 step(f"update {ref} {commit} {head}\nprepare")
                 self.target(info, head)
+                # A resolved but uncommitted merge can have a perfectly valid
+                # index. Unlike git merge, read-tree does not guard this state.
+                git_dir = Path(self.git(repo, "rev-parse", "--absolute-git-dir").stdout.strip())
+                operations = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                              "rebase-apply", "rebase-merge", "sequencer", "BISECT_LOG")
+                if any((git_dir / name).exists() for name in operations):
+                    raise WorktreeError("原目录有未完成的 Git 操作，已保留任务分支。")
                 # read-tree can replace ignored files. Check the actual merge
                 # delta, including paths produced by rename resolution.
                 changed = self.git(repo, "diff", "--name-only", "--no-renames", "-z", head, commit)
                 paths = {Path(name) for name in changed.stdout.split("\0") if name}
                 parents = {parent for path in paths for parent in path.parents}
+                # Git status can omit local deletions on these index entries,
+                # and read-tree may then recreate the file without warning.
+                tracked = self.git(repo, "ls-files", "-v", "-z")
+                for entry in tracked.stdout.split("\0"):
+                    if entry and (entry[0].islower() or entry[0] == "S") and Path(entry[2:]) in paths:
+                        raise WorktreeError(f"原目录中有 Git 跳过检查的文件，已保留任务分支。\n{entry[2:]}")
                 dirty = self.git(repo, "status", "--porcelain=v1", "-z", "--no-renames",
                                  "--untracked-files=all", "--ignored=matching")
                 for entry in dirty.stdout.split("\0"):
                     if not entry:
                         continue
+                    if entry[:2] in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
+                        raise WorktreeError("原目录有未解决的冲突，已保留任务分支。")
                     path = Path(entry[3:])
                     if path in paths or path in parents or not paths.isdisjoint(path.parents):
                         raise WorktreeError(f"原目录有未提交的改动，已保留任务分支。\n{path}")
