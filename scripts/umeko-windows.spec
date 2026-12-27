@@ -57,6 +57,7 @@ runtime_files = (
     'apply-patch.mjs',
     'read-text.mjs',
     'subagents.mjs',
+    'batch.mjs',
     'subagent-admission.mjs',
     'subagent-sdk.mjs',
     'subagent-settings.mjs',

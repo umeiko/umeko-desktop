@@ -38,6 +38,23 @@ class Backend(QObject):
 
 
 class SlashCommandTests(unittest.TestCase):
+    def test_batch_is_a_local_command_with_a_unified_icon_and_translation(self):
+        self.b._view.workspace = 'project'
+        self.commands.invalidate()
+        batch = next(row for row in self.commands.entries if row['id'] == 'batch')
+        self.assertEqual(batch['command'], '/batch')
+        self.assertEqual(batch['group'], '命令')
+        app = Path(__file__).resolve().parents[1] / 'app'
+        self.assertTrue((app / 'icons' / (batch['icon'] + '.svg')).is_file())
+        self.b.language = 'en'
+        self.b.appearanceChanged.emit()
+        en = next(row for row in self.commands.entries if row['id'] == 'batch')
+        translations = (app / 'qml/english.js').read_text(encoding='utf-8')
+        self.assertIn(f'"{batch["description"]}": "{en["description"]}"', translations)
+        self.b._remote_project_for_workspace = lambda _: True
+        self.commands.invalidate()
+        self.assertFalse(any(row['id'] == 'batch' for row in self.commands.entries))
+
     def setUp(self):
         self.b = Backend()
         self.commands = SlashCommands(self.b)

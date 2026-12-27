@@ -306,7 +306,15 @@ def present(entries, cwd, active_compactions=()):
         and isinstance(data.get("toolCallId"), str) and isinstance(data.get("subagentId"), str)
         and data["subagentId"].startswith("subagent:")
     }
+    batches = {data["id"]: entry for entry in valid_entries if entry.get("type") == "custom"
+               and entry.get("customType") == "umeko-batch" and isinstance(data := entry.get("data"), dict)
+               and isinstance(data.get("id"), str) and isinstance(data.get("text"), str)}
     for entry in valid_entries:
+        if entry.get("customType") == "umeko-batch":
+            data = entry.get("data")
+            if isinstance(data, dict) and isinstance(data.get("id"), str) and batches.get(data["id"]) is entry:
+                messages.append({"role": "assistant", "text": data["text"], "entryId": entry["id"], "error": False})
+            continue
         wake = widget_message_view(entry)
         if wake:
             messages.append(wake)

@@ -189,7 +189,7 @@ Item {
                     }
                 }
                 // "/btw <question>" sends the side question instead of picking a menu row.
-                onSubmitted: if (root.slashVisible && !/^\/(btw|side)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
+                onSubmitted: if (root.slashVisible && !/^\/(btw|side|batch)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
             }
         }
         Item {

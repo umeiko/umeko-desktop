@@ -1129,7 +1129,7 @@ class TranscriptRepository:
                         title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
                     raw_data = entry.get('data')
                     data = raw_data if isinstance(raw_data, dict) else {}
-                    raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
+                    raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link', 'umeko-batch') else ''
                     tool = raw_tool if isinstance(raw_tool, str) else ''
                     if receipt and data.get('version') == 2:
                         tool = 'umeko-compaction:' + data['eventId']

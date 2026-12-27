@@ -8,6 +8,9 @@ import sys
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from weakref import WeakValueDictionary
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +19,7 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signa
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
+from .batch import Batch
 
 
 def clean_blocked_tools(value):
@@ -178,6 +182,7 @@ class SessionState:
 
 class PiSessionPool(QObject):
     event = Signal(object, object)
+    batchReply = Signal(object, object, object)
     bodyDiscarded = Signal(str)
 
     def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
@@ -190,6 +195,10 @@ class PiSessionPool(QObject):
         self.closing = False
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
+        self._batch_io = ThreadPoolExecutor(thread_name_prefix="batch-git")
+        self._batch_locks = WeakValueDictionary()
+        self._batches = {}
+        self.batchReply.connect(self._batch_reply)
         self._admission_broken = set()
         self._command_host = None
         self._command_host_directory = None
@@ -355,6 +364,21 @@ class PiSessionPool(QObject):
         record.process, record.buffer, record.ready = process, b"", False
         record.crashed = False
         payload = {**payload, "desktopSubagentAdmission": True}
+        if (payload.get("workspace") and payload.get("dataDir") and not record.global_agent
+                and not record.external_pi and not record.cowork and not record.agent_task_id
+                and not payload.get("remoteWorkspace")
+                and not payload.get("pluginSessionPolicy") and not payload.get("terminalOwned")):
+            alive = Event()
+            alive.set()
+            self._batches[process] = Batch(payload["workspace"], Path(payload["dataDir"]) / "batch-worktrees",
+                                           self._batch_locks, lambda: alive.is_set() and not self.closing)
+
+            def release_batch():
+                alive.clear()
+                self._batches.pop(process, None)
+
+            process.finished.connect(release_batch)
+            payload["desktopBatch"] = True
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if key.upper() in ("NODE_OPTIONS", "NODE_PATH") or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN")):
@@ -404,6 +428,24 @@ class PiSessionPool(QObject):
         *lines, record.buffer = (record.buffer + data).split(b"\n")
         self._dispatch(record, process, lines)
 
+    def _batch_reply(self, record, process, reply):
+        if record.process is process and not self.closing:
+            self.write(record, reply)
+
+    def _batch_request(self, record, process, event):
+        batch = self._batches.get(process)
+
+        def work():
+            reply = dict(type="batch-reply", id=event.get("id"))
+            try:
+                if batch is None:
+                    raise ValueError("Batch requires a local session")
+                reply["value"] = batch.request(event)
+            except Exception as error:
+                reply["error"] = str(error)[:1500] or "Batch operation failed"
+            self.batchReply.emit(record, process, reply)
+        self._batch_io.submit(work)
+
     def _dispatch(self, record, process, lines):
         for line in lines:
             if record.process is not process or self.closing:
@@ -416,6 +458,8 @@ class PiSessionPool(QObject):
                 continue
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
+            elif event.get('type') == 'batch-request':
+                self._batch_request(record, process, event)
             elif event.get('type') == 'subagent_admission':
                 if process not in self._admission_broken and process.state() != QProcess.NotRunning:
                     self.subagent_admission.event(process, event)
@@ -601,6 +645,7 @@ class PiSessionPool(QObject):
         self.closing = True
         self._spool_timer.stop()
         self.subagent_admission.close()
+        self._batch_io.shutdown(wait=False, cancel_futures=True)
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)

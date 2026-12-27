@@ -19,6 +19,10 @@ class WorktreeError(ValueError):
     pass
 
 
+class TargetChanged(WorktreeError):
+    """The approved branch or commit is no longer checked out."""
+
+
 class WorktreeConflict(WorktreeError):
     def __init__(self, files):
         self.files = files
@@ -53,17 +57,21 @@ class GitWorktrees:
         self.creation_lock = Lock()
 
     @staticmethod
-    def git(cwd, *args, accepted=(0,)):
+    def git_env():
         env = {key: value for key, value in os.environ.items() if key not in {
             "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
             "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
         }}
         env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+        return env
+
+    @staticmethod
+    def git(cwd, *args, accepted=(0,)):
         try:
             from .windows_job import run_managed
             result = run_managed(
                 ["git", "-c", "core.quotepath=false", "-C", str(cwd), *args],
-                env=env, capture_output=True, encoding="utf-8", errors="replace",
+                env=GitWorktrees.git_env(), capture_output=True, encoding="utf-8", errors="replace",
                 timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except FileNotFoundError:
@@ -91,6 +99,9 @@ class GitWorktrees:
         result = self.git(repo, "rev-parse", "--verify", "HEAD", accepted=(0, 128))
         if result.returncode:
             raise WorktreeError("Git 仓库需要至少一次提交。")
+        return self.checkout_info(repo, working_directory, ref, result.stdout.strip(), identifier, member, task)
+
+    def checkout_info(self, repo, working_directory, ref, commit, identifier, member, task):
         stem = f"{name_part(member, 'member')}-{name_part(task, 'task')}-{identifier[:8]}"
         name = stem
         attempt = 1
@@ -102,14 +113,16 @@ class GitWorktrees:
             name = f"{stem}-{attempt}"
         path = self.directory / name
         return {
-            "repository": str(repo), "baseRef": ref, "baseCommit": result.stdout.strip(),
+            "repository": str(repo), "baseRef": ref, "baseCommit": commit,
             "branch": f"umeko/{name}", "path": str(path),
             "cwd": str(path / working_directory.relative_to(repo)),
         }
 
     def create(self, info):
+        # Resolve the child only after its parent exists. On Windows a sibling
+        # creating the directory midway through resolve() can change the result.
+        self.directory.mkdir(parents=True, exist_ok=True)
         path = self.managed_path(info)
-        path.parent.mkdir(parents=True, exist_ok=True)
         self.git(info["repository"], "worktree", "add", "-b", info["branch"],
                  str(path), info["baseCommit"])
         if not Path(info["cwd"]).is_dir():
@@ -148,15 +161,24 @@ class GitWorktrees:
             self.git(path, "-c", "user.name=Umeko", "-c", "user.email=umeko@users.noreply.github.com",
                      "commit", "-m", f"Save {worktree_display(info)['branch']}")
 
-    def merge(self, info):
+    def target(self, info, expected=None):
         repo = info["repository"]
         ref = self.git(repo, "symbolic-ref", "-q", "HEAD", accepted=(0, 1)).stdout.strip()
         if ref != info["baseRef"]:
-            raise WorktreeError("原目录已切换分支。任务分支已保留。")
+            raise TargetChanged("原目录已切换分支。任务分支已保留。")
         head = self.git(repo, "rev-parse", "--verify", "HEAD").stdout.strip()
+        if expected is not None and head != expected:
+            raise TargetChanged("目标分支已更新，请重新确认。")
+        return head
+
+    def merge(self, info, *, expected=None, checked=None):
+        repo = info["repository"]
+        head = self.target(info, expected)
         branch = self.git(repo, "rev-parse", "--verify", f'refs/heads/{info["branch"]}').stdout.strip()
+        if checked is not None and checked != branch:
+            raise WorktreeError("任务分支在检查后发生了变化。")
         if self.git(repo, "merge-base", "--is-ancestor", branch, head, accepted=(0, 1)).returncode == 0:
-            return
+            return head
         if self.git(repo, "merge-base", "--is-ancestor", head, branch, accepted=(0, 1)).returncode:
             # Compute the merge without writing to the original index or files.
             merged = self.git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages",
@@ -167,11 +189,53 @@ class GitWorktrees:
             branch = self.git(repo, "-c", "user.name=Umeko", "-c",
                               "user.email=umeko@users.noreply.github.com", "commit-tree", tree,
                               "-p", head, "-p", branch, "-m", f'Merge {info["branch"]}').stdout.strip()
+        if expected is not None:
+            self._advance(info, head, branch)
+            return branch
         try:
             # Git refuses to overwrite colliding user files. No stash, clean or reset.
             self.git(repo, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", branch)
         except WorktreeError as error:
             raise WorktreeError(f"原目录无法安全合并。任务分支已保留。\n{error}") from error
+
+    def _advance(self, info, head, commit):
+        # prepare locks the branch and its current HEAD alias, comparing the old
+        # oid atomically. Check the alias under lock before touching the index.
+        from .windows_job import assign_subprocess
+        repo, ref = info["repository"], info["baseRef"]
+        with subprocess.Popen(["git", "update-ref", "--stdin"], cwd=repo, env=self.git_env(),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            assign_subprocess(proc)
+
+            def step(command):
+                proc.stdin.write((command + "\n").encode())
+                proc.stdin.flush()
+                if proc.stdout.readline().strip() != command.splitlines()[-1].encode() + b": ok":
+                    raise TargetChanged(proc.stderr.read().decode(errors="replace")[:1000])
+
+            try:
+                step("start")
+                step(f"update {ref} {commit} {head}\nprepare")
+                self.target(info, head)
+                # read-tree can replace ignored files. Check the actual merge
+                # delta, including paths produced by rename resolution.
+                changed = self.git(repo, "diff", "--name-only", "--no-renames", "-z", head, commit)
+                paths = {Path(name) for name in changed.stdout.split("\0") if name}
+                parents = {parent for path in paths for parent in path.parents}
+                dirty = self.git(repo, "status", "--porcelain=v1", "-z", "--no-renames",
+                                 "--untracked-files=all", "--ignored=matching")
+                for entry in dirty.stdout.split("\0"):
+                    if not entry:
+                        continue
+                    path = Path(entry[3:])
+                    if path in paths or path in parents or not paths.isdisjoint(path.parents):
+                        raise WorktreeError(f"原目录有未提交的改动，已保留任务分支。\n{path}")
+                self.git(repo, "read-tree", "-m", "-u", head, commit)
+                step("commit")
+            finally:
+                # EOF rolls back an uncommitted transaction, including on checkout failure.
+                proc.stdin.close()
 
     def files(self, info):
         path = self.check_checkout(info)

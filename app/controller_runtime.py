@@ -927,6 +927,10 @@ class PiControllerMixin:
             return False
         text = text.strip()
         use_composer = use_composer and targeted is None
+        if use_composer and text.split(maxsplit=1)[:1] == ["/batch"]:
+            if record.busy or not any(row["id"] == "batch" for row in self.slashCommands.entries):
+                self.toast.emit("请在空闲的本地项目会话中使用 /batch。 / Use /batch in an idle local project chat.")
+                return False
         attachments = record.attachments if use_composer else []
         if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
             return False
@@ -1497,6 +1501,9 @@ class PiControllerMixin:
             if record.file and (len(record.messages) > 256 or record.tail_characters > 1024 * 1024):
                 self._queue_transcript_index(record, event.get('leafId'))
             return
+        elif kind == "batch_result":
+            record.messages.append({"role": "assistant", "text": event["text"] + "\n\n", "error": False})
+            transcript = True
         elif kind == "background_job_receipt":
             row = event["row"]
             if any(message.get("entryId") == row["entryId"] for message in record.messages[-16:]):

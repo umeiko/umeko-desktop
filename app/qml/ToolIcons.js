@@ -27,6 +27,7 @@ const artwork = {
     umeko_desktop: "tool-desktop",
     super_agent: "tool-agent",
     subagent: "tool-subagent",
+    batch_plan: "tool-subagent",
     steer_subagent: "tool-steer",
     get_subagent_result: "tool-result",
     spec_main_chat: "widget-chat",
