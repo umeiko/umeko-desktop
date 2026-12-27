@@ -24,6 +24,7 @@ Column {
         if (tool.video) return tool.name + " · " + videoProgress(tool.video)
         if (tool.name === "analyze_image" && tool.arguments?.model) return preview(tool)
         if (tool.name === "ocr_image" && tool.arguments?.engine) return preview(tool)
+        if (tool.name === "browser_use") return preview(tool) || action(tool.name)
         return tool.name === "super_agent" ? action(tool.name) : tool.name
     }).join(", ")
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
@@ -63,6 +64,7 @@ Column {
             read: I18n.t("读取"), write: I18n.t("写入"), edit: I18n.t("编辑"), apply_patch: I18n.t("应用补丁"),
             bash: I18n.t("运行"), powershell: I18n.t("运行"), grep: I18n.t("搜索"), find: I18n.t("查找"),
             ls: I18n.t("浏览"), codemode: I18n.t("执行代码"), tool_search: I18n.t("查找工具"),
+            browser_use: I18n.t("浏览器操纵"),
             submit_to_chatbox: I18n.t("展示附件"), super_agent: I18n.t("全局智能体"), subagent: I18n.t("子代理")
         }
         return Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name
@@ -122,6 +124,7 @@ Column {
         case "apply_patch": return I18n.t("正在准备应用补丁")
         case "bash": return I18n.t("正在准备使用 Bash")
         case "powershell": return I18n.t("正在准备使用 PowerShell")
+        case "browser_use":
         case "super_agent": return I18n.t("正在准备调用 %1").arg(action(name))
         default: return name ? I18n.t("正在准备调用 %1").arg(name) : I18n.t("正在准备调用工具")
         }
@@ -140,6 +143,22 @@ Column {
     function agentActivity(value) { return value === "Continuing" ? I18n.t("继续执行中") : value || "" }
     function preview(tool) {
         const args = tool.arguments || {}
+        if (tool.name === "browser_use") {
+            if (args.action === "diagnostics") {
+                if (args.mode === "start") return I18n.t("开始网页诊断")
+                if (args.mode === "clear") return I18n.t("清空诊断日志")
+                if (args.mode === "stop") return I18n.t("结束网页诊断")
+                if (args.kind === "network") return I18n.t("查看网络请求")
+                if (args.kind === "errors") return I18n.t("查看网页错误")
+                if (args.kind === "console") return I18n.t("查看控制台日志")
+                return I18n.t("读取网页诊断")
+            }
+            const labels = {tabs: I18n.t("查看标签页"), open: I18n.t("打开网页"), switch: I18n.t("切换标签页"),
+                back: I18n.t("后退"), forward: I18n.t("前进"), reload: I18n.t("刷新网页"), snapshot: I18n.t("读取网页"),
+                click: I18n.t("点击控件"), fill: I18n.t("填写表单"), select: I18n.t("选择选项"),
+                press: I18n.t("按下按键"), scroll: I18n.t("滚动页面")}
+            return Object.prototype.hasOwnProperty.call(labels, args.action) ? labels[args.action] : ""
+        }
         if (tool.name === "super_agent") {
             switch (args.action) {
             case "create": return I18n.t("创建") + (args.name ? " · " + args.name : "")
@@ -255,7 +274,7 @@ Column {
                     x: toolMark.width + 8
                     width: Math.min(implicitWidth, Math.max(0, parent.width - x - Theme.control(42)))
                     anchors.verticalCenter: parent.verticalCenter
-                    text: toolRow.tool.name === "super_agent" ? root.action(toolRow.tool.name) : toolRow.tool.label || root.toolAction(toolRow.tool)
+                    text: ["super_agent", "browser_use"].includes(toolRow.tool.name) ? root.action(toolRow.tool.name) : toolRow.tool.label || root.toolAction(toolRow.tool)
                     textFormat: Text.PlainText; elide: Text.ElideMiddle
                     color: Theme.muted; font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12, visible, root.selectionController)

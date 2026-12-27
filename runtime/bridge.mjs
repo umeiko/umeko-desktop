@@ -43,7 +43,8 @@ import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
-import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
+import { BROWSER_USE, browserUseAvailable, registerBrowserUse } from "./browser-use.mjs";
+import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localControlSession, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
@@ -204,6 +205,7 @@ let asyncAutoCompactionEnabled = false;
 let activeAsyncCompaction = null;
 const powerShellEnabled = () => windowsPowerShellEnabled(windowsSandbox);
 const desktopBlockedTools = () => powerShellEnabled() ? [] : ["powershell"];
+const browserBlocked = () => windowsSandbox?.enabled || !browserUseAvailable(config?.webview);
 const shellHints = name => windowsShellHints(name, { powerShellEnabled: powerShellEnabled() });
 const sandboxPreparation = createSandboxPreparation({
   getPolicy: () => windowsSandbox,
@@ -639,7 +641,10 @@ globalThis[Symbol.for("umeko:compaction")] = {
 
 const dialogs = new Map();
 const computerUseStops = new WeakMap();
+const browserSessions = new WeakMap();
+const activeBrowser = () => browserSessions.get(runtime?.session.sessionManager);
 function stopComputerUse() {
+  activeBrowser()?.revoke();
   computerUseStops.get(runtime?.session.sessionManager)?.();
 }
 let permissionPolicy = { mode: "auto", language: "en" };
@@ -668,13 +673,14 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup} = {}) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, computerUse} = {}) {
   if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
     if (desktopOnly) event.desktopOnly = true;
     if (visionSetup) event.visionSetup = true;
+    if (computerUse && currentRun?.acpPrompt && !subagent) event.acpComputerUse = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
@@ -1204,7 +1210,7 @@ function exposeNativeTools(session) {
     blocked.add(ARCHIVE_EXPAND);
   }
   if (isExternalImTurn()) {
-    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE, COMPUTER_USE]) blocked.add(name);
+    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER, ANALYZE_IMAGE, COMPUTER_USE, BROWSER_USE]) blocked.add(name);
     for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
   }
   if (sideWorker) {
@@ -1234,6 +1240,7 @@ function exposeNativeTools(session) {
   const declared = session.getAllTools().filter(tool =>
     !quoteMemory.owns(tool.name) && ["direct", "model-only"].includes(tool.exposure));
   if (windowsSandbox?.enabled) blocked.add(COMPUTER_USE);
+  if (browserBlocked()) blocked.add(BROWSER_USE);
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))
@@ -1692,10 +1699,20 @@ async function init(input, testExtensions = []) {
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
+            if (!input.terminalOwned && !input.acpSession && localControlSession(input, sideWorker)) {
+              browserSessions.set(sessionManager, registerBrowserUse(pi, {
+                emit, language: () => permissionPolicy.language, policy: () => config?.webview,
+                currentTurn: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.acpPrompt &&
+                  !currentRun.cancelled && !isExternalImTurn() && !windowsSandbox?.enabled &&
+                  runtime?.session === boundSession ? currentRun.id : undefined,
+              }));
+            }
             const computerUseEntry = resolveComputerUseEntry(input.computerUseEntry) ?? previewComputerUseEntry;
             if (computerUseEntry && localComputerUseSession(input, sideWorker)) {
               computerUseStops.set(sessionManager, registerComputerUse(pi, {
                 entry: computerUseEntry,
+                model: selectedModel,
+                autoApprove: () => currentRun?.computerUseAutoApprove === true,
                 language: () => permissionPolicy.language,
                 canRun: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.cancelled &&
                   !isExternalImTurn() && !windowsSandbox?.enabled && runtime?.session === boundSession,
@@ -1974,7 +1991,8 @@ async function capabilities() {
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
     toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure,shortName})),
-    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools()]),
+    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools(),
+      ...(browserBlocked() ? [BROWSER_USE] : [])]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
     extensions: session.resourceLoader.getExtensions().extensions.map(e => ({ name: extensionName(e.path, session.resourceLoader.resourceMetadataByPath?.get(e.path)), path: e.path })),
     prompts: session.resourceLoader.getPrompts().prompts.map(p => ({ name: p.name, description: p.description, path: p.filePath })),
@@ -2354,7 +2372,16 @@ async function execute(input) {
     return;
   }
   if (input.type === "desktop_settings") {
-    if (config && input.webview && typeof input.webview === "object") config.webview = input.webview;
+    if (config && input.webview && typeof input.webview === "object") {
+      const previous = config.webview;
+      config.webview = {...previous, ...input.webview};
+      const changed = ["available", "display", "browserUseEnabled", "browserUseReadOnly"]
+        .some(key => previous?.[key] !== config.webview[key]);
+      if (changed) {
+        activeBrowser()?.revoke();
+        if (runtime) exposeNativeTools(runtime.session);
+      }
+    }
     if (config && input.remoteNetwork && typeof input.remoteNetwork === "object") {
       config.remoteNetwork = input.remoteNetwork;
       remoteEnvironments.refreshNetwork();
@@ -2362,6 +2389,8 @@ async function execute(input) {
     return;
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
+  if (input.type === "browser_response") { activeBrowser()?.receive(input); return; }
+  if (input.type === "browser_revoke") { activeBrowser()?.revoke(); return; }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
   if (input.type === "system_subagent_counts") {
     emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
@@ -2431,7 +2460,7 @@ async function execute(input) {
     sandboxPreparation.changed();
     if (windowsSandbox?.enabled) stopComputerUse();
     if (runtime && ((windowsPowerShellEnabled(previous) && !powerShellEnabled()) ||
-        ((config?.computerUseEntry || previewComputerUseEntry) && previous?.enabled !== windowsSandbox?.enabled))) exposeNativeTools(runtime.session);
+        previous?.enabled !== windowsSandbox?.enabled)) exposeNativeTools(runtime.session);
     if (["enabled", "allowNetwork", "elevated", "gitRoot", "preferGitBash", "ordinaryBash"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
       shellSnapshots.invalidate();
     }
@@ -2526,7 +2555,9 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
-    desktopPrompt: input.type === "prompt" && input.desktopComposer === true && !input.imTurn && !input.imInteractive && !input.imExternal,
+    acpPrompt: input.type === "prompt" && input.acpPrompt === true,
+    computerUseAutoApprove: input.computerUseAutoApprove === true,
+    desktopPrompt: input.type === "prompt" && (input.desktopComposer === true || input.acpPrompt === true) && !input.imTurn && !input.imInteractive && !input.imExternal,
     imExternal: Boolean(input.imExternal), imInteractive: Boolean(input.imInteractive),
     imWidget: input.imWidget || "", imDirectReply: Boolean(input.imDirectReply),
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
