@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import select
+import socket
 import ssl
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from app.gateway import Gateway, LocalServer
 from umeko_provider_sdk import request_scope
 from umeko_provider_sdk._connection_pool import ConnectionPool
 from umeko_provider_sdk.network import (
-    RequestCancellation, SplitTimeoutHTTPHandler, SplitTimeoutHTTPSHandler,
+    RequestCancellation, RequestCancelled, SplitTimeoutHTTPHandler, SplitTimeoutHTTPSHandler,
     TracedResponse, network_scope, proxy_handler, set_response_timeout, tls_context,
 )
 
@@ -35,6 +36,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         self.server.tunnels.append((self.path, self.headers.get('Proxy-Authorization')))
+        if getattr(self.server, 'reject_auth', False):
+            self.send_response_only(407, self.headers['Proxy-Authorization'])
+            self.end_headers()
+            self.close_connection = True
+            return
         self.send_response_only(200)
         self.end_headers()
         self.close_connection = True
@@ -45,6 +51,15 @@ class Handler(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get('Content-Length', 0)))
         calls = self.server.calls
         calls.append((self.client_address[1], self.path, self.headers.get('Proxy-Authorization')))
+        if getattr(self.server, 'reject_auth', False):
+            auth = self.headers['Proxy-Authorization']
+            self.send_response(407, auth)
+            self.send_header('X-Proxy-Error', auth)
+            self.send_header('Connection', 'close')
+            self.send_header('Content-Length', str(len(auth)))
+            self.end_headers()
+            self.wfile.write(auth.encode())
+            return
         if self.path == '/v1/chat/completions':
             if len(calls) == 1:
                 self.send_response(200)
@@ -66,7 +81,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == '/parallel':
             self.server.barrier.wait(5)
+        if self.path in ('/204', '/304', '/400', '/503'):
+            status = int(self.path[1:])
+            self.send_response(status)
+            if status >= 400:
+                self.send_header('Content-Length', '2')
+            self.end_headers()
+            if status >= 400:
+                self.wfile.write(b'no')
+            return
+        if self.path == '/old':
+            self.protocol_version = 'HTTP/1.0'
         self.send_response(200)
+        if self.path in ('/old', '/double-close'):
+            self.send_header('Connection', 'keep-alive')
+        if self.path == '/double-close':
+            self.send_header('Connection', 'close')
+        if self.path == '/ambiguous':
+            self.send_header('Content-Length', '2')
+            self.send_header('Content-Length', '7')
+        if self.path == '/chunked-sse':
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(b'e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n')
+            return
         if self.path == '/chunked':
             self.send_header('Transfer-Encoding', 'chunked')
             self.end_headers()
@@ -89,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '10' if self.path == '/short' else '2')
         self.end_headers()
         self.wfile.write(b'ok')
+        if self.path == '/stale':
+            self.server.finish.wait(3)
         if self.path in ('/stale', '/short'):
             self.close_connection = True
 
@@ -149,11 +190,184 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(len({row[0] for row in self.server.calls}), 3)
 
     def test_idle_fin_before_post_uses_fresh_connection(self):
-        self.get('/stale')
+        self.server.finish = threading.Event()
+        self.get('/stale', data=b'warmup')
         sock = self.pool._idle[0][2].sock
+        self.server.finish.set()
         self.assertTrue(select.select([sock], [], [], 2)[0])
         self.get(data=b'send once')
         self.assertEqual([row[1] for row in self.server.calls], ['/stale', '/'])
+
+    def test_only_unambiguous_http11_can_return_to_pool(self):
+        for path in ('/old', '/double-close', '/ambiguous', '/204'):
+            with self.subTest(path=path), self.open(path) as response:
+                response.read(2)
+            with self.subTest(idle=path):
+                self.assertFalse(self.pool._idle)
+            self.pool.close()
+        for status in (304, 400, 503):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.open('/' + str(status))
+            with caught.exception as error:
+                self.assertEqual(error.code, status)
+                error.read(1)
+            self.assertFalse(self.pool._idle)
+
+    def test_chunked_sse_requires_end_of_chunks(self):
+        with self.open('/chunked-sse') as response:
+            self.assertEqual(response.readline(), b'data: [DONE]\n')
+        self.assertFalse(self.pool._idle)
+        with self.open('/chunked-sse') as response:
+            self.assertEqual(response.read(), b'data: [DONE]\n\n')
+        self.get()
+        first, second, third = self.server.calls
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(second[0], third[0])
+
+    def test_auth_and_custom_headers_partition_connections(self):
+        for key, tenant in [('a', 'one'), ('a', 'one'), ('b', 'one'), ('b', 'two')]:
+            self.get(headers={'Authorization': 'Bearer ' + key, 'X-Tenant': tenant})
+        self.assertEqual(len({row[0] for row in self.server.calls}), 3)
+
+    def test_direct_and_bypass_never_forward_proxy_credentials(self):
+        headers = {'Proxy-Authorization': 'Basic fixture'}
+        self.get(headers=headers)
+        with patch.dict(os.environ, {'http_proxy': self.start().url, 'no_proxy': '127.0.0.1'}):
+            self.get(settings={'mode': 'system'}, headers=headers)
+        self.assertEqual([row[2] for row in self.server.calls], [None, None])
+
+    def test_long_lived_opener_observes_system_proxy_changes(self):
+        first, second = self.start(), self.start()
+        with network_scope({'mode': 'system'}, pool=self.pool), patch.dict(
+                os.environ, {'http_proxy': first.url, 'no_proxy': ''}):
+            opener = urllib.request.build_opener(proxy_handler(), SplitTimeoutHTTPHandler())
+            for address in (first.url, second.url):
+                os.environ['http_proxy'] = address
+                with opener.open(self.server.url + '/', timeout=3) as response:
+                    response.read()
+        self.assertEqual([len(s.calls) for s in (first, second)], [1, 1])
+
+    def test_unsupported_socks_never_sends_http_connect(self):
+        target = self.start(tls=True)
+        settings = dict(DIRECT, mode='custom', url=self.server.url.replace('http:', 'socks5:'))
+        with self.assertRaises(urllib.error.URLError):
+            self.get(server=target, settings=settings)
+        self.assertFalse(self.server.tunnels)
+
+    def test_proxy_rejection_cannot_echo_credentials_in_exception(self):
+        self.server.reject_auth = True
+        settings = dict(DIRECT, mode='custom', url=self.server.url)
+        with self.assertRaises(urllib.error.URLError) as caught:
+            self.get(server=self.start(tls=True), settings=settings,
+                     headers={'Proxy-Authorization': 'Basic synthetic-proxy-token'})
+        self.assertNotIn('synthetic-proxy-token', str(caught.exception))
+        self.assertFalse(self.pool._idle)
+
+    def test_forward_proxy_auth_error_is_redacted(self):
+        self.server.reject_auth = True
+        proxy = self.server.url.replace('://', '://fixture:proxy-password@')
+        with patch.dict(os.environ, {'http_proxy': proxy, 'no_proxy': ''}):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.get(server=self.start(), settings={'mode': 'system'})
+        with caught.exception as error:
+            self.assertEqual(error.code, 407)
+            report = str(error) + str(error.headers) + error.read().decode()
+        self.assertNotIn(self.server.calls[0][2], report)
+        self.assertFalse(self.pool._idle)
+
+    def test_cancellation_interrupts_reused_tls_read(self):
+        server = self.start(tls=True)
+        self.get(server=server)
+        cancel, ready = RequestCancellation(), threading.Event()
+
+        def request():
+            with request_scope(cancel), self.open('/sse', server=server) as response:
+                response.read(13)
+                ready.set()
+                response.read(1)
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            future = workers.submit(request)
+            self.assertTrue(ready.wait(2))
+            cancel.set()
+            with self.assertRaises(RequestCancelled):
+                future.result(timeout=1)
+        self.assertFalse(cancel._sockets)
+        self.assertFalse(self.pool._idle)
+        self.assertEqual(self.context.session_stats()['accept_good'], 1)
+
+    def test_cancel_while_tls_handshake_pending(self):
+        cancel = RequestCancellation()
+        with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as workers:
+            listener.bind(('127.0.0.1', 0))
+            listener.settimeout(3)
+            listener.listen()
+            server = SimpleNamespace(url=f'https://127.0.0.1:{listener.getsockname()[1]}')
+
+            def request():
+                with request_scope(cancel):
+                    self.get(server=server)
+
+            future = workers.submit(request)
+            with listener.accept()[0] as peer:
+                peer.settimeout(2)
+                self.assertTrue(peer.recv(1))  # ClientHello, no ServerHello
+                cancel.set()
+                with self.assertRaises(RequestCancelled):
+                    future.result(timeout=1)
+        self.assertFalse(cancel._sockets)
+        self.assertFalse(self.pool._idle)
+
+    def test_cancel_while_tcp_connection_pending(self):
+        # Saturate a loopback listener's accept queue without accepting clients.
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            address = listener.getsockname()
+            with socket.create_connection(address, timeout=2) as first:
+                pending = threading.Event()
+                cancel = RequestCancellation()
+                def request():
+                    with request_scope(cancel):
+                        pending.set()
+                        self.get(server=SimpleNamespace(url=f'http://127.0.0.1:{address[1]}'), timeout=4)
+                with ThreadPoolExecutor(max_workers=1) as workers:
+                    future = workers.submit(request)
+                    self.assertTrue(pending.wait(2))
+                    threading.Event().wait(0.15)
+                    cancel.set()
+                    with self.assertRaises(RequestCancelled):
+                        future.result(timeout=1)
+                self.assertFalse(cancel._sockets)
+
+    def test_cancel_does_not_depend_on_peer_fin(self):
+        for phase in ('connect', 'headers', 'body'):
+            with self.subTest(phase=phase), socket.socket() as listener, ThreadPoolExecutor(1) as workers:
+                listener.bind(('127.0.0.1', 0))
+                listener.settimeout(3)
+                listener.listen()
+                url = f'http://127.0.0.1:{listener.getsockname()[1]}'
+                cancel = RequestCancellation()
+                settings = dict(DIRECT, mode='custom', url=url) if phase == 'connect' else DIRECT
+                server = SimpleNamespace(url='https://localhost' if phase == 'connect' else url)
+
+                def request():
+                    with request_scope(cancel), self.open(server=server, settings=settings) as response:
+                        response.read(1)
+
+                future = workers.submit(request)
+                with listener.accept()[0] as peer:
+                    peer.settimeout(2)
+                    self.assertTrue(peer.recv(4096))
+                    if phase == 'body':
+                        peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n')
+                    # Keep this end open until after the blocked worker exits.
+                    threading.Event().wait(0.1)
+                    cancel.set()
+                    with self.assertRaises(RequestCancelled):
+                        future.result(timeout=1)
+                self.assertFalse(cancel._sockets)
+                self.assertFalse(self.pool._idle)
 
     def test_reset_before_status_retries_safe_request_once(self):
         for path in ('/once', '/bad', '/drop'):
@@ -170,10 +384,11 @@ class PoolTests(unittest.TestCase):
                 self.assertNotEqual(stale[0], fresh[0])
 
     def test_post_processed_without_response_is_never_replayed(self):
-        self.get()
+        self.get(data=b'warmup')
         with self.assertRaises(http.client.RemoteDisconnected):
             self.get('/drop', data=b'charged')
         self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual(self.server.calls[0][0], self.server.calls[1][0])
         self.assertFalse(self.pool._idle)
 
     def test_cancel_reused_tls_stream_and_abort_or_timeout(self):

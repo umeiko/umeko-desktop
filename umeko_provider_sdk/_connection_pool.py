@@ -1,6 +1,8 @@
 """HTTP/1.1 connections owned by one gateway. No pipelining or body draining."""
 from dataclasses import dataclass
+import errno
 import http.client
+import io
 import select
 import socket
 import ssl
@@ -20,6 +22,7 @@ class _Route:
     origin: tuple
     proxy: tuple
     tls: tuple
+    headers: tuple
 
 
 def _route(handler, req, headers, context):
@@ -30,9 +33,13 @@ def _route(handler, req, headers, context):
     proxies = tuple(tuple(sorted(h.proxies.items())) for h in handler.parent.handlers
                     if isinstance(h, urllib.request.ProxyHandler))
     proxy = ((policy.get() or {}).get('mode'), proxies, req.type, req.host,
-             req._tunnel_host, headers.get('Proxy-Authorization'))
-    tls = (context, context.verify_mode, context.check_hostname) if context else ()
-    return _Route(origin, proxy, tls)
+             req.has_proxy(), req._tunnel_host)
+    tls = (id(context), context, context.verify_mode, context.check_hostname,
+           context.verify_flags) if context else ()
+    # Custom provider credentials can have arbitrary header names. Body size
+    # is per message and must not prevent reuse for different prompts.
+    identity = tuple(sorted((k, v) for k, v in headers.items() if k != 'Content-Length'))
+    return _Route(origin, proxy, tls, identity)
 
 
 def _stale(sock):
@@ -129,6 +136,24 @@ class ConnectionPool:
             self._condition.notify_all()
 
 
+def _reusable(raw):
+    # HTTPResponse.will_close only looks at the first Connection field and
+    # permits HTTP/1.0 keep-alive. Reject ambiguous message boundaries.
+    if (raw.version != 11 or raw.will_close or not 200 <= raw.status < 300
+            or raw.status == 204 or raw.headers.defects):
+        return False
+    for name in ('Connection', 'Proxy-Connection'):
+        if any('close' in value.lower() for value in raw.headers.get_all(name, [])):
+            return False
+    lengths = raw.headers.get_all('Content-Length', [])
+    transfers = raw.headers.get_all('Transfer-Encoding', [])
+    if transfers:
+        return (not lengths and len(transfers) == 1 and raw.chunked
+                and raw.isclosed() and raw.chunk_left is None)
+    return (len(lengths) == 1 and lengths[0].strip().isascii()
+            and lengths[0].strip().isdigit() and raw.length == 0)
+
+
 class _Response:
     def __init__(self, raw, conn, pool, route, generation, cancelled, handles):
         self._raw, self._conn, self._pool = raw, conn, pool
@@ -149,9 +174,13 @@ class _Response:
 
     def _read(self, method, *args, **kwargs):
         try:
-            return method(*args, **kwargs)
+            check_cancelled(self._cancelled)
+            result = method(*args, **kwargs)
+            check_cancelled(self._cancelled)
+            return result
         except BaseException:
             self.close(failed=True)
+            check_cancelled(self._cancelled)
             raise
 
     def read(self, *args, **kwargs):
@@ -180,16 +209,14 @@ class _Response:
         failed = failed or sys.exc_info()[0] is not None
         # isclosed() alone also means premature EOF. Do not drain a stream
         # after [DONE]: a missing chunk terminator might block indefinitely.
-        complete = raw.length == 0 or (raw.chunked and raw.isclosed() and raw.chunk_left is None)
         try:
             try:
+                complete = self._pool and not failed and _reusable(raw)
                 raw.close()
             finally:
                 if self._handles:
                     self._cancelled.release(self._handles)
-            if (self._pool and not failed and complete and not raw.will_close
-                    and 200 <= raw.status < 300 and conn.sock is not None
-                    and not self._cancelled.is_set()):
+            if complete and not self._cancelled.is_set() and not _stale(conn.sock):
                 self._pool.put(self._generation, self._route, conn)
                 conn = None
         finally:
@@ -200,12 +227,120 @@ class _Response:
         self.close(failed=True)
 
 
+def _wait_ready(sock, deadline, cancelled, *, reading=False):
+    # On Windows shutdown() on a duplicate socket need not wake select()
+    # until the peer also closes. Bound the cancellation latency ourselves.
+    while True:
+        check_cancelled(cancelled)
+        remaining = 0.05 if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('timed out')
+        if any(select.select([sock] if reading else [], [] if reading else [sock],
+                             [sock], min(0.05, remaining))):
+            return
+
+
+class _CancellableReader(io.RawIOBase):
+    """Keep makefile's lifetime semantics, including close-delimited bodies."""
+    def __init__(self, source, cancelled):
+        self._source = source
+        self._sock = source._sock
+        self._cancelled = cancelled
+
+    def readable(self):
+        return True
+
+    def fileno(self):
+        return self._source.fileno()
+
+    def close(self):
+        self._source.close()
+        super().close()
+
+    def readinto(self, buffer):
+        sock = self._sock
+        timeout = sock.gettimeout()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        sock.setblocking(False)
+        try:
+            while True:
+                check_cancelled(self._cancelled)
+                try:
+                    return sock.recv_into(buffer)
+                except (BlockingIOError, ssl.SSLWantReadError):
+                    _wait_ready(sock, deadline, self._cancelled, reading=True)
+                except ssl.SSLWantWriteError:
+                    _wait_ready(sock, deadline, self._cancelled)
+        finally:
+            sock.settimeout(timeout)
+
+
+def _response_factory(cancelled):
+    def response(*args, **kwargs):
+        raw = http.client.HTTPResponse(*args, **kwargs)
+        raw.fp = io.BufferedReader(_CancellableReader(raw.fp.detach(), cancelled))
+        return raw
+    return response
+
+
+def _connect_tcp(address, timeout, source_address, cancelled):
+    """Like socket.create_connection, but cancellation also covers a pending SYN."""
+    if timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
+        timeout = socket.getdefaulttimeout()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    last_error = OSError('getaddrinfo returned no addresses')
+    for family, kind, proto, _, peer in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+        check_cancelled(cancelled)
+        sock = socket.socket(family, kind, proto)
+        try:
+            if source_address:
+                sock.bind(source_address)
+            sock.setblocking(False)
+            code = sock.connect_ex(peer)
+            if code in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, errno.EINTR):
+                _wait_ready(sock, deadline, cancelled)
+                code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if code:
+                raise OSError(code, 'TCP connection failed')
+            sock.settimeout(timeout)
+            return sock
+        except OSError as error:
+            sock.close()
+            check_cancelled(cancelled)
+            last_error = error
+        except BaseException:
+            sock.close()
+            raise
+    raise last_error
+
+
+def _connect_https(conn, cancelled):
+    # Same CONNECT and SNI selection as HTTPSConnection.connect, but keep
+    # control of the handshake while the server is silent.
+    http.client.HTTPConnection.connect(conn)
+    timeout = conn.sock.gettimeout()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    conn.sock = conn._context.wrap_socket(conn.sock, server_hostname=conn._tunnel_host or conn.host,
+                                         do_handshake_on_connect=False)
+    conn.sock.setblocking(False)
+    while True:
+        check_cancelled(cancelled)
+        try:
+            conn.sock.do_handshake()
+            conn.sock.settimeout(timeout)
+            return
+        except ssl.SSLWantReadError:
+            _wait_ready(conn.sock, deadline, cancelled, reading=True)
+        except ssl.SSLWantWriteError:
+            _wait_ready(conn.sock, deadline, cancelled)
+
+
 def _connect(conn, timeout, limit, cancelled, handles):
     create = conn._create_connection
 
-    def connect(*args, **kwargs):
+    def connect(address, timeout, source_address):
         check_cancelled(cancelled)
-        sock = create(*args, **kwargs)
+        sock = _connect_tcp(address, timeout, source_address, cancelled)
         try:
             handles.append(cancelled.track(sock))
         except BaseException:
@@ -218,7 +353,10 @@ def _connect(conn, timeout, limit, cancelled, handles):
     if limit is not None:
         conn.timeout = min(limit, timeout) if isinstance(timeout, (int, float)) else limit
     try:
-        conn.connect()
+        if isinstance(cancelled, RequestCancellation) and isinstance(conn, http.client.HTTPSConnection):
+            _connect_https(conn, cancelled)
+        else:
+            conn.connect()
     finally:
         conn._create_connection = create
         conn.timeout = timeout
@@ -231,11 +369,21 @@ def open_request(handler, http_class, req, pool, **kwargs):
     cancelled = current_request_cancelled()
     check_cancelled(cancelled)
     headers = {k.title(): v for k, v in {**req.headers, **req.unredirected_hdrs}.items()}
+    if not req._tunnel_host and not req.has_proxy():
+        headers.pop('Proxy-Authorization', None)
+        req.remove_header('Proxy-authorization')
+    if req.type == 'https' and (not kwargs.get('context') or kwargs['context'].verify_mode == ssl.CERT_NONE):
+        pool = None
     route = _route(handler, req, headers, kwargs.get('context')) if pool else None
     tunnel = {}
     if req._tunnel_host and 'Proxy-Authorization' in headers:
-        tunnel['Proxy-Authorization'] = headers.pop('Proxy-Authorization')
-    if not pool or 'close' in headers.get('Connection', '').lower():
+        auth = headers.pop('Proxy-Authorization')
+        # http.client builds CONNECT separately from normal putheader().
+        if not isinstance(auth, str) or '\r' in auth or '\n' in auth:
+            raise urllib.error.URLError('无效的代理认证头')
+        tunnel['Proxy-Authorization'] = auth
+    if (not pool or 'close' in headers.get('Connection', '').lower()
+            or 'Upgrade' in headers or req.get_method() in ('HEAD', 'CONNECT')):
         headers['Connection'] = 'close'
         pool = None
     generation, conn = pool.take(route) if pool else (0, None)
@@ -253,6 +401,9 @@ def open_request(handler, http_class, req, pool, **kwargs):
                 conn = http_class(req.host, timeout=req.timeout, **kwargs)
                 if req._tunnel_host:
                     conn.set_tunnel(req._tunnel_host, headers=tunnel)
+            if isinstance(cancelled, RequestCancellation):
+                conn.response_class = _response_factory(cancelled)
+            if not reused:
                 _connect(conn, req.timeout, getattr(handler, '_connect_timeout', None), cancelled, handles)
             elif isinstance(cancelled, RequestCancellation):
                 handles.append(cancelled.track(conn.sock))
@@ -267,12 +418,30 @@ def open_request(handler, http_class, req, pool, **kwargs):
                 sent()
             waiting_headers = True
             raw = conn.getresponse()
+            if isinstance(cancelled, RequestCancellation):
+                del conn.response_class
+            if cancelled.is_set():
+                raw.close()
+                check_cancelled(cancelled)
+            if raw.status == 407 and req.has_proxy():
+                # System credentials are injected after tracing starts, so
+                # no part of a proxy auth challenge can be trusted for logs.
+                raw.close()
+                raise urllib.error.HTTPError(req.full_url, 407, 'Proxy authentication required',
+                                             http.client.HTTPMessage(), None)
         except BaseException as error:
             if conn is not None:
                 conn.close()
             if handles:
                 cancelled.release(handles)
             check_cancelled(cancelled)
+            # http.client includes the proxy's untrusted reason phrase in
+            # tunnel errors. It can echo credentials into the request report.
+            if req._tunnel_host and not writing:
+                if isinstance(error, OSError) and str(error).startswith('Tunnel connection failed:'):
+                    raise urllib.error.URLError('Proxy CONNECT failed') from None
+                if isinstance(error, http.client.BadStatusLine):
+                    raise urllib.error.URLError('Invalid proxy CONNECT response') from None
             # Once request() starts, even a failed sendall may have delivered
             # a POST. Only replay a bodyless, safe method after that point.
             safe = method in ('GET', 'HEAD', 'OPTIONS') and req.data is None

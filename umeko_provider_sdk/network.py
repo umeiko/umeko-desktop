@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import http.client
 import socket
 import threading
+import urllib.error
 import urllib.request
 import urllib.parse
 import re
@@ -207,24 +208,51 @@ def network_scope(settings=None, records=None, *, pool=None):
         policy.reset(p)
 
 
+class _ProviderProxy(urllib.request.ProxyHandler):
+    def __init__(self, address=None):
+        # A session may outlive a change in the system proxy configuration.
+        super().__init__({})
+        self.address = address
+
+    def http_open(self, request):
+        protocol = request.type
+        proxy = self.address
+        if proxy is None:
+            proxy = urllib.request.getproxies().get(protocol)
+            if not proxy or urllib.request.proxy_bypass(request.host):
+                return None
+        # urllib would send a plaintext CONNECT even for SOCKS or an HTTPS
+        # proxy. Never silently downgrade or send credentials to that peer.
+        if '://' not in proxy:
+            proxy = 'http://' + proxy
+        url = urllib.parse.urlsplit(proxy)
+        if url.scheme != 'http' or not url.hostname:
+            raise urllib.error.URLError('此连接仅支持 HTTP 代理，HTTPS 目标使用 CONNECT 隧道')
+        if self.address is None:
+            # Keep urllib's credential parsing, but do not forward proxy
+            # credentials to a redirected request (possibly bypassed).
+            super().proxy_open(request, proxy, protocol)
+        else:
+            if url.username is not None:
+                raise urllib.error.URLError('自定义代理地址不能包含凭据')
+            request.set_proxy(url.netloc, 'http')
+        auth = request.get_header('Proxy-authorization')
+        if auth is not None:
+            request.remove_header('Proxy-authorization')
+            if request.has_proxy() or request._tunnel_host:
+                request.add_unredirected_header('Proxy-authorization', auth)
+
+    https_open = http_open
+
+
 def proxy_handler(settings=None, environment_proxy=True):
     settings = policy.get() if settings is None else settings
     mode = (settings or {}).get('mode', 'system' if environment_proxy else 'direct')
     if mode == 'direct':
         return urllib.request.ProxyHandler({})
     if mode == 'custom':
-        address = settings.get('url', '')
-        class ExplicitProxy(urllib.request.ProxyHandler):
-            def proxy_open(self, request, proxy, protocol):
-                # A custom provider proxy is explicit; system NO_PROXY must not
-                # silently override it. Credentials belong to the system proxy.
-                url = urllib.parse.urlsplit(proxy)
-                original = request.type
-                request.set_proxy(url.netloc, url.scheme)
-                if original != url.scheme and original != 'https':
-                    return self.parent.open(request, timeout=request.timeout)
-        return ExplicitProxy({'http': address, 'https': address})
-    return urllib.request.ProxyHandler()
+        return _ProviderProxy(settings.get('url', ''))
+    return _ProviderProxy()
 
 
 class TracedResponse:
