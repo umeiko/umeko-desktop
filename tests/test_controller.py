@@ -271,17 +271,20 @@ class KernelUpdateTests(unittest.TestCase):
                     command.return_value = True
                     self.assertTrue(controller._send("Look at the fixture"))
                     self.assertEqual(command.call_args.kwargs["images"], [])
-                    self.assertIn("- file: fixture.png", command.call_args.kwargs["text"])
+                    # Keep paths available to analyze_image without sending pixels to a text model.
+                    self.assertIn("- image: fixture.png", command.call_args.kwargs["text"])
                     self.assertNotIn("synthetic-pixels", command.call_args.kwargs["text"])
                     controller.chatChanged.emit()
                     self.assertEqual(controller.displayMessages[0]["text"], "Look at the fixture")
                     self.assertEqual(controller.displayMessages[0]["attachments"][0]["name"], "fixture.png")
                     self.assertFalse(record.attachments)
                     record.phase = "running"
+                    record.blocked_tools.append("analyze_image")
                     for steering in (False, True):
                         record.attachments = [{"kind": "image", "path": "fixture.png", "mime": "image/png", "data": "synthetic-pixels"}]
                         self.assertTrue(controller._send("Look at the fixture", steering=steering))
                         self.assertEqual(write.call_args.args[0]["images"], [])
+                        self.assertIn("- file: fixture.png", write.call_args.args[0]["text"])
                         self.assertEqual(write.call_args.args[0]["type"], "steer" if steering else "follow-up")
                     record.phase = "idle"
                     controller.store.data["providers"][0]["models"][0].update(vision=True, visionAuto=False)
