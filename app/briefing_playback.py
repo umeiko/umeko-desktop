@@ -4,7 +4,7 @@ import os
 import re
 from threading import Event
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, Property, Signal, Slot
+from PySide6.QtCore import QBuffer, QIODevice, QObject, Property, QThreadPool, Signal, Slot
 from umeko_provider_sdk import request_scope
 
 from .briefing_video import MAX_CAPTION, narrators
@@ -13,25 +13,34 @@ from .voice_cloning import QWEN_LANGUAGES
 
 
 _URL = re.compile(r'(?:(?:https?|ftp)://|www\.)(?:[^\s<>\[\]()，。！？、；：“”【】（）]|\([^\s()]*\))+', re.I)
+_TAG = re.compile(r'</?[a-zA-Z][\w-]*(?:\s[^<>]*)?/?>')
 _NAVIGATION = re.compile(
     r'(?:返回头版|上一篇|下一篇|关闭|阅读全文|展开完整报道|阅读原文|查看原文|查看原始出处|'
-    r'front page|previous|next|close|read (?:more|story|full (?:story|article|dispatch))|original source)', re.I)
+    r'进入本版|复制 Markdown|front page|previous|next|close|open section|copy markdown|'
+    r'read (?:more|story|full (?:story|article|dispatch))|original source)', re.I)
 
 
 def speech_text(value):
     """Parse Markdown without fetching linked resources or reading image alt text."""
     def navigation(text):
-        return _NAVIGATION.fullmatch(text.strip(' \t←→↗✕|·'))
+        text = _TAG.sub('', text)
+        return all(_NAVIGATION.fullmatch(part.strip(' \t←→↗✕·*_')) for part in text.split('|'))
 
     # Markdown merges soft line breaks. Drop standalone controls before that
     # happens, and preserve the labels of ordinary editorial links.
+    def drop_control(match):
+        return '' if navigation(match['label']) else match[0]
+
+    value = re.sub(r'<nav\b[^>]*>.*?</nav>', ' ', value, flags=re.I | re.S)
+    value = re.sub(r'<(?P<tag>a|button)\b[^>]*>(?P<label>.*?)</(?P=tag)>', drop_control, value, flags=re.I)
+    value = re.sub(r'\[(?P<label>[^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)', drop_control, value)
     value = '\n'.join(line for line in value.splitlines() if not navigation(line))
-    value = re.sub(r'\[([^\]\n]+)\]\([^)]+\)', lambda m: '' if navigation(m[1]) else m[0], value)
     document = LocalDocument()
     document.setMarkdown(value)
     lines = []
     for line in document.toPlainText().replace('\ufffc', '').splitlines():
-        line = re.sub(r'[(（]\s*[)）]', '', _URL.sub('', line))
+        # Markdown code spans and fenced examples can still contain literal tags.
+        line = re.sub(r'[(（]\s*[)）]', '', _URL.sub('', _TAG.sub('', line)))
         line = re.sub(r'\s+', ' ', line).strip().lstrip('。，、； ')
         if line and not navigation(line) and re.search(r'\w', line):
             lines.append(line)
@@ -53,6 +62,7 @@ def speech_queue(parts):
 
 class BriefingPlayback(QObject):
     changed = Signal()
+    _completed = Signal(object, object)
 
     def __init__(self, backend):
         super().__init__(backend)
@@ -61,9 +71,12 @@ class BriefingPlayback(QObject):
         self._state = 'idle'
         self._player = None
         self._cancelled = Event()
-        self._job = ''
+        self._closed = False
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._pool.setExpiryTimeout(0)
         self._queue = None
-        backend.jobDone.connect(self._finished)
+        self._completed.connect(self._finished)
 
     @Property(str, notify=changed)
     def state(self):
@@ -79,6 +92,8 @@ class BriefingPlayback(QObject):
 
     @Slot('QStringList', str, result=int)
     def play(self, parts, language):
+        if self._closed:
+            return self._session
         self.stop()
         self._session += 1
         voices = narrators(self._backend.store.data)
@@ -108,43 +123,54 @@ class BriefingPlayback(QObject):
                 return None
             # Revalidate the local plugin and voice before every segment. Never
             # fall back to the general speech route, which may select a cloud API.
-            if not any(row['key'] == voice['key'] for row in narrators(backend.store.data)):
+            if not any(row['key'] == voice['key'] and row['capability'] == voice['capability']
+                       for row in narrators(backend.store.data)):
                 raise ValueError('Local voice unavailable')
             options = {'voice': voice['id'], 'format': 'wav'}
             if voice['capability'] == 'speech-qwen3':
                 options['language'] = QWEN_LANGUAGES.get(language, 'auto')
             with request_scope(cancelled):
-                items = backend.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text, options)
+                items = backend.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text,
+                                                         options, local_speech=voice['capability'])
             audio = items[0]['data']
             if not audio or not audio.startswith(b'RIFF'):
                 raise ValueError('Missing WAV audio')
             return audio
 
-        self._job = f'briefing-playback:{self._session}'
-        backend._job(self._job, synthesize)
+        def run():
+            try:
+                audio = synthesize()
+            except Exception:
+                audio = b''
+            if not cancelled.is_set():
+                self._completed.emit(cancelled, audio)
 
-    def _finished(self, name, result):
-        if not self._job or name != self._job:
+        self._pool.start(run)
+
+    @Slot(object, object)
+    def _finished(self, cancelled, audio):
+        if cancelled.is_set() or cancelled is not self._cancelled:
             return
-        self._job = ''
-        if not result['ok']:
-            self._finish('unavailable')
-        elif result['value'] is None:
+        if audio is None:
             self._finish('idle' if self._started else 'empty')
+        elif not audio:
+            self._finish('unavailable')
         else:
             try:
                 self._started = True
-                self._load(result['value'])
+                self._load(audio)
             except (ImportError, OSError, RuntimeError):
                 self._finish('failed')
 
     def _load(self, audio):
-        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaPlayer
 
         player = self._player = QMediaPlayer(self)
-        output = QAudioOutput(player)
-        output.setMuted(os.environ.get('UMEKO_PET_TEST_MUTE') == '1')
-        player.setAudioOutput(output)
+        if os.environ.get('UMEKO_PET_TEST_MUTE') == '1':
+            # Exercise the real decoder and playback clock without opening a device.
+            player.setAudioBufferOutput(QAudioBufferOutput(player))
+        else:
+            player.setAudioOutput(QAudioOutput(player))
         buffer = QBuffer(player)
         buffer.setData(audio)
         buffer.open(QIODevice.ReadOnly)
@@ -186,7 +212,7 @@ class BriefingPlayback(QObject):
 
     def _finish(self, state):
         self._cancelled.set()
-        self._job = ''
+        self._pool.clear()
         self._queue = None
         self._release_player()
         self._set_state(state)
@@ -194,3 +220,9 @@ class BriefingPlayback(QObject):
     @Slot()
     def stop(self):
         self._finish('idle')
+
+    def close(self):
+        self._closed = True
+        self.stop()
+        # Drain cooperative provider cancellation before Qt or the plugin manager goes away.
+        self._pool.waitForDone()

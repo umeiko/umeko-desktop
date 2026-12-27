@@ -4709,7 +4709,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'briefing-playback:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -5297,7 +5297,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except OSError:
                 pass
         self._closing = True
-        self._briefing_playback.stop()
+        self._briefing_playback.close()
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()

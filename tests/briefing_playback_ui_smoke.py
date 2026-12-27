@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ from PySide6.QtQml import QJSValue, QQmlComponent, QQmlEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWebEngineCore import QWebEnginePage
+from umeko_provider_sdk import current_request_cancelled
 
 from app.controller import Controller
 from app.syntax_highlight import register_text_types
@@ -114,7 +116,7 @@ def smoke(directory, backend):
         generate.return_value = [dict(data=long)]
         QMetaObject.invokeMethod(play, 'click')
         wait(lambda: audio._player and audio._player.position() > 100, 'muted playback')
-        assert audio._player.audioOutput().isMuted()
+        assert audio._player.audioOutput() is None and audio._player.audioBufferOutput() is not None
         assert play.property('text') == '暂停' and stop.property('visible')
         QMetaObject.invokeMethod(play, 'click')
         assert play.property('text') == '继续'
@@ -162,12 +164,36 @@ def smoke(directory, backend):
         assert audio.state == 'idle'
         browser.web.runJavaScript('document.querySelector(".lead-column").click()')
         wait(lambda: play.property('text') == 'Read article', 'English reader')
+        entered, stopped = Event(), Event()
+
+        def synthesize(*args, **kwargs):
+            entered.set()
+            if current_request_cancelled().wait(5):
+                stopped.set()
+            return [dict(data=short)]
+
+        generate.side_effect = synthesize
+        QMetaObject.invokeMethod(play, 'click')
+        wait(entered.is_set, 'article synthesis')
+        browser.web.runJavaScript('document.getElementById("closeReaderBtn").click()')
+        wait(lambda: stopped.is_set() and play.property('text') == 'Listen to briefing' and bar.isVisible(),
+             'closing article cancels synthesis')
+        assert audio.state == 'idle' and audio._player is None
+        generate.side_effect = None
         QMetaObject.invokeMethod(play, 'click')
         wait(lambda: audio.state == 'playing', 'play before closing preview')
         surface.deleteLater()
         QGuiApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         assert audio.state == 'idle'
+        entered.clear()
+        stopped.clear()
+        generate.side_effect = synthesize
+        audio.play(['Closing'], 'en')
+        wait(entered.is_set, 'pending synthesis')
+        backend.close()
+        assert stopped.is_set() and audio._pool.activeThreadCount() == 0 and audio.state == 'idle'
         send.assert_not_called()
+        assert all(call.kwargs.get('local_speech') == 'speech-qwen3' for call in generate.call_args_list)
     assert not warnings, warnings
     print('PASS: offline DAILY reader, muted media, QML warnings: 0')
 
@@ -183,4 +209,5 @@ if __name__ == '__main__':
         try:
             smoke(Path(temp), controller)
         finally:
-            controller.close()
+            if not controller._closing:
+                controller.close()
