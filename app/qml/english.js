@@ -1,5 +1,17 @@
 .pragma library
 var strings = {
+  "macOS 权限": "macOS permissions",
+  "辅助功能": "Accessibility",
+  "屏幕录制": "Screen Recording",
+  "已授权": "Granted",
+  "未授权": "Not granted",
+  "不支持": "Unsupported",
+  "无法检测": "Unknown",
+  "读取窗口、点击控件和填写表单时需要。": "Required to read windows, click controls and fill in forms.",
+  "窗口截图需要 macOS 14 或更高版本。": "Window capture requires macOS 14 or later.",
+  "仅在截取窗口或按图定位点击时需要。": "Only needed to capture windows or click using a screenshot.",
+  "无法打开系统设置，请在「隐私与安全性」中手动查看对应权限。": "Could not open System Settings. Check the permission under Privacy & Security.",
+  "请在系统设置中允许 Umeko。若更新后开关已打开却仍未授权，请移除旧授权条目，重新添加当前应用并重启 Umeko。": "Allow Umeko in System Settings. If access is still missing after an update despite the switch being on, remove the old entry, add the current app and restart Umeko.",
   "电脑操作": "Computer use",
   "在新建的本机对话中启用": "Enable in new local chats",
   "通过 Umeko CUA 查看窗口、填写表单和操作应用控件。": "Use Umeko CUA to inspect windows, fill in forms and interact with app controls.",

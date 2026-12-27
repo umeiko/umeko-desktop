@@ -106,6 +106,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    computerUsePermissionsChecked = Signal('QVariantMap')
     taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
@@ -642,6 +643,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._management_jobs = set()
         self._mcp_jobs = {}
         self._closing = False
+        self._checking_cua_permissions = False
         self._transcript_warmup = None
         self._copy_request = 0
         self._side_selection_jobs = deque()
@@ -782,6 +784,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         """Wake deferred warmups immediately when the user opens Settings early."""
         self._startup_scheduler.run_now('local_capabilities_refresh')
         self._startup_scheduler.run_now('windows_sandbox_status')
+
+    @Slot()
+    def checkComputerUsePermissions(self):
+        if self._closing or self._checking_cua_permissions:
+            return
+        from .computer_use_permissions import check_permissions
+        self._checking_cua_permissions = True
+        self._job('computer-use-permissions', check_permissions)
+
+    @Slot(str, result=bool)
+    def openComputerUsePermission(self, permission):
+        from .computer_use_permissions import open_settings
+        return open_settings(permission)
 
     def _schedule_bundled_skills(self, source: Path):
         def run_install():
@@ -4666,6 +4681,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name == 'computer-use-permissions':
+            self._checking_cua_permissions = False
+            self.computerUsePermissionsChecked.emit(result['value'] if result['ok'] else {})
             return
         if name == 'repair-evidence':
             request, self._pending_repair = self._pending_repair, None

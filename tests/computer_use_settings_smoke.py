@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -75,6 +76,25 @@ try:
     QTest.qWait(350)
     if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
         window.grabWindow().save(str(ROOT / "build/cua-installed.png"))
+    if sys.platform == "darwin":
+        from app import computer_use_permissions as permissions
+        with patch.object(permissions, "check_permissions") as probe, patch.object(permissions, "open_settings") as open_pane:
+            probe.return_value = {"accessibility": "granted", "screenCapture": "missing"}
+            open_pane.return_value = True
+            click("cuaPermissionsRefresh")
+            assert find("cuaPermissionState_accessibility").property("text") == "已授权"
+            assert find("cuaPermissionState_screenCapture").property("text") == "未授权"
+            click("cuaPermissionOpen_accessibility")
+            open_pane.assert_called_with("accessibility")
+            open_pane.return_value = False
+            click("cuaPermissionOpen_screenCapture")
+            open_pane.assert_called_with("screenCapture")
+            assert find("cuaPermissions").property("openFailed")
+            probe.return_value = {"accessibility": "unknown", "screenCapture": "unsupported"}
+            click("cuaPermissionsRefresh")
+            assert find("cuaPermissionState_accessibility").property("text") == "无法检测"
+            assert not find("cuaPermissionOpen_screenCapture").isVisible()
+            assert probe.call_count == 2
     click("cuaVerify")
     idle()
     assert not manager.error, manager.error

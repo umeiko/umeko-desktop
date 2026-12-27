@@ -121,6 +121,12 @@ Column {
             }
         }
     }
+    Loader {
+        width: parent.width
+        active: Qt.platform.os === "osx"
+        visible: active
+        source: active ? Qt.resolvedUrl("MacComputerUsePermissions.qml") : ""
+    }
     SectionCard {
         width: parent.width
         padding: 20
@@ -145,10 +151,8 @@ Column {
             LabelText { text: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。") }
             LabelText { visible: Qt.platform.os === "osx"; text: I18n.t("蓝框标出正在操作的窗口。需要前台点击时，请核对黑色箭头的位置，再选择「仅允许这次」或「停止」。") }
             LabelText {
-                visible: Qt.platform.os === "osx" || Qt.platform.os === "linux"
-                text: Qt.platform.os === "osx"
-                    ? I18n.t("安装后新建本机对话，首次操作时确认授权。在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。")
-                    : I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+                visible: Qt.platform.os === "linux"
+                text: I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
             }
         }
     }
