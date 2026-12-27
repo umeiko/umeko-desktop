@@ -668,13 +668,14 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup} = {}) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, computerUse} = {}) {
   if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
     if (desktopOnly) event.desktopOnly = true;
     if (visionSetup) event.visionSetup = true;
+    if (computerUse && currentRun?.acpPrompt && !subagent) event.acpComputerUse = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
@@ -1696,6 +1697,8 @@ async function init(input, testExtensions = []) {
             if (computerUseEntry && localComputerUseSession(input, sideWorker)) {
               computerUseStops.set(sessionManager, registerComputerUse(pi, {
                 entry: computerUseEntry,
+                model: selectedModel,
+                autoApprove: () => currentRun?.computerUseAutoApprove === true,
                 language: () => permissionPolicy.language,
                 canRun: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.cancelled &&
                   !isExternalImTurn() && !windowsSandbox?.enabled && runtime?.session === boundSession,
@@ -2526,7 +2529,9 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
-    desktopPrompt: input.type === "prompt" && input.desktopComposer === true && !input.imTurn && !input.imInteractive && !input.imExternal,
+    acpPrompt: input.type === "prompt" && input.acpPrompt === true,
+    computerUseAutoApprove: input.computerUseAutoApprove === true,
+    desktopPrompt: input.type === "prompt" && (input.desktopComposer === true || input.acpPrompt === true) && !input.imTurn && !input.imInteractive && !input.imExternal,
     imExternal: Boolean(input.imExternal), imInteractive: Boolean(input.imInteractive),
     imWidget: input.imWidget || "", imDirectReply: Boolean(input.imDirectReply),
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",

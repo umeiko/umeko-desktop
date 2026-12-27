@@ -95,6 +95,11 @@ try:
             assert find("cuaPermissionState_accessibility").property("text") == "无法检测"
             assert not find("cuaPermissionOpen_screenCapture").isVisible()
             assert probe.call_count == 2
+    assert not find("cuaAutoApprove").property("checked")
+    click("cuaAutoApprove")
+    assert backend.desktopSettings["computerUseAutoApprove"] is True
+    click("cuaAutoApprove")
+    assert backend.desktopSettings["computerUseAutoApprove"] is False
     click("cuaVerify")
     idle()
     assert not manager.error, manager.error

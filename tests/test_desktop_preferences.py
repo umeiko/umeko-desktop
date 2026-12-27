@@ -30,6 +30,25 @@ class DesktopPreferencesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_patch(patch)
 
+    def test_computer_control_requires_an_explicit_user_preference(self):
+        key = 'computerUseAutoApprove'
+        self.assertFalse(normalize({})[key])
+        for value in (1, 'true', None):
+            self.assertFalse(normalize({key: value})[key])
+            with self.assertRaises(ValueError):
+                validate_patch({key: value})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                result = controller._umeko_control.execute({'operation': 'desktop.configure',
+                                                            'arguments': {'config': {key: True}}})
+                self.assertFalse(result['ok'])
+                self.assertFalse(controller.desktopSettings[key])
+                self.assertTrue(controller.saveDesktopSettings(json.dumps({key: True})))
+                self.assertTrue(Store().data['desktop'][key])
+            finally:
+                controller.close()
+
     def test_custom_completion_sound_persists_a_local_copy(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
             profile = Path(temp)
