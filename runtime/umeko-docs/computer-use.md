@@ -62,7 +62,14 @@
 - macOS 使用辅助功能读取窗口和操作控件。若返回 `permission_required`，请用户在「系统设置 → 隐私与安全性」中允许系统提示的宿主或助手使用「辅助功能」，再重启应用。单窗口截图需要 macOS 14 或更新版本及录屏权限。窗口必须可见、唯一且能核对身份。无法核对时改用控件树。前台窗口优先使用定向鼠标事件，后台按钮可通过辅助功能触发。旧版组件可能仍会单次询问，请勿代为确认。用户点「停止」后立即停止操作，不要通过脚本绕过。
 - Linux 使用当前桌面会话的 D-Bus、AT-SPI 2 和系统的 `/usr/bin/python3`。Debian / Ubuntu 需要 `python3-gi gir1.2-atspi-2.0 at-spi2-core`。目标程序需提供可访问性控件。`win.typeText(text)` 只适用于有焦点的可编辑控件。
 - 原生 X11 可截图和定向发送鼠标、键盘事件，需系统的 libX11、libXext、libXcomposite、libXfixes、libpng16 和 libstdc++。Qt 窗口点击前需有焦点，不支持定向滚轮。Wayland 会话只使用 AT-SPI，无截图、坐标点击、滚动或按键，不能改用 XWayland 绕过限制。
-- Windows 使用 UI Automation，必要时可结合窗口截图与定向输入。
+- Windows 使用 UI Automation、窗口截图和定向输入。后台窗口的定向输入不会移动系统鼠标。
+- CUA 0.0.5 起，Windows 和原生 X11 支持整屏操作。X11 还需安装 `gir1.2-gtk-3.0 python3-gi-cairo libxtst6`。在 Wayland 下仍使用 AT-SPI。
+
+## 整屏操作
+
+单个应用优先使用窗口。需要查看整个桌面时，用 `inspect(await cua.listDisplays())` 查询显示器和截图尺寸。用 `let screen = await cua.getDisplay()` 选主屏，或传入显示器 ID。用 `inspect(await screen.screenshot())` 查看画面，按返回图片的整数像素调用 `await screen.click([x,y])` 或 `await screen.scroll([x,y],-120)`。
+
+Windows 和 X11 下，整屏点击会移动系统鼠标。确认焦点后可用 `await screen.typeText("文本")` 或 `await screen.pressKey("a",["Control"])`。macOS 请用对应窗口的键盘接口。每次整屏输入前都要检查新截图。蓝框和八奈见光标标出操作位置，点「停止」可撤销授权。
 
 ## 先观察，再操作
 

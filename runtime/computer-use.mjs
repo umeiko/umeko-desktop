@@ -21,6 +21,11 @@ export const computerUseEntry = resolveComputerUseEntry(process.env.UMEKO_CUA_EN
 const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   /^(SystemRoot|windir|PATH|PATHEXT|TEMP|TMP|TMPDIR|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|LANG|LC_ALL|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|DBUS_SESSION_BUS_ADDRESS|AT_SPI_BUS_ADDRESS|XAUTHORITY)$/i.test(key)));
 
+export function supportsDisplays(platform = process.platform, env = environment) {
+  return platform === 'darwin' || platform === 'win32' ||
+    (platform === 'linux' && !!env.DISPLAY && !env.WAYLAND_DISPLAY && env.XDG_SESSION_TYPE?.toLowerCase() !== 'wayland');
+}
+
 export function desktopActions(platform = process.platform, env = environment, vision = false) {
   const visual = 'Use your vision first. Inspect the actual image with inspect(await win.screenshot()) and choose coordinates from that frame. Use await win.click([x,y]) in integer screenshot pixels, win.typeText(text) and win.pressKey(key). One frame permits one pointer action. Each click, scroll, key or text input invalidates it. Return a fresh screenshot to check the result before the next click. Use OCR and accessibility only to clarify uncertain details or if capture is unavailable.';
   if (platform === 'darwin') {
@@ -43,11 +48,16 @@ export function desktopActions(platform = process.platform, env = environment, v
   const select = 'Select by exact ID or unique name: let app = await cua.getApp(name); let win = await app.getWindow(). For multiple windows use inspect(await app.getWindows()) then app.getWindow(id). ';
   const controls = 'Use inspect(await win.tree()), win.find({name,role}), win.invoke(id), win.setValue(id,value). ';
   const input = 'Use win.typeText(text) for focused editable fields.';
-  if (platform === 'linux' && (env.XDG_SESSION_TYPE?.toLowerCase() === 'wayland' || env.WAYLAND_DISPLAY || !env.DISPLAY)) {
+  if (platform === 'linux' && !supportsDisplays(platform, env)) {
     return select + controls + 'Use AT-SPI controls only. ' + input + ' Screenshots, pointer actions and key presses are unavailable in this session.';
   }
+  const display = supportsDisplays(platform, env) ? [
+    'For one app use its window. Bring it forward with await win.focus?.() when needed.',
+    'For display tasks on CUA 0.0.5+ use inspect(await cua.listDisplays()) for IDs and screenshotSize, then let screen = await cua.getDisplay(id) (default primary).',
+    'Inspect await screen.screenshot() before each screen.click([x,y]), screen.scroll([x,y],delta), screen.typeText(text) or screen.pressKey("a",["Control"]). Use integer image pixels, positive wheel up, negative down. Screen input affects the visible desktop and the focused control. Use await cua.wait(300) to let the app settle, then verify.',
+  ].join(' ') : '';
   return select + (vision ? visual + ' ' + controls : controls +
-    'Use inspect(await win.screenshot()) before win.click([x,y]). Use win.pressKey(key,modifiers?) for keys. ') + input;
+    'Use inspect(await win.screenshot()) before win.click([x,y]). Use win.pressKey(key,modifiers?) for keys. ') + input + ' ' + display;
 }
 
 export function localControlSession(input, sideWorker) {
@@ -89,7 +99,7 @@ function approvalText(zh, displays) {
 // child instead of merely rejecting the caller's promise.
 export function registerComputerUse(pi, {entry, canRun, language, model, autoApprove = () => false}) {
   let engine, pending, consent, activity = false, sequence = 0;
-  const displays = process.platform === 'darwin';
+  const displays = supportsDisplays();
 
   const granted = () => consent === true || consent === 'automatic';
 

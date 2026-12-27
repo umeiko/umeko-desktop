@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {desktopActions, localComputerUseSession, registerComputerUse, resolveComputerUseEntry} from '../runtime/computer-use.mjs';
+import {desktopActions, supportsDisplays, localComputerUseSession, registerComputerUse, resolveComputerUseEntry} from '../runtime/computer-use.mjs';
 
 const entry = fileURLToPath(new URL('./fixtures/computer-use-engine.mjs', import.meta.url));
 function harness(t, confirm, canRun = () => true, register = registerComputerUse) {
@@ -42,7 +42,8 @@ test('desktop guidance distinguishes Wayland, X11 and macOS input', () => {
   for (const [platform, env] of [['win32', {}], ['linux', {DISPLAY:':1', XDG_SESSION_TYPE:'x11'}]]) {
     const guidance = desktopActions(platform, env, true);
     assert.match(guidance, /Use your vision first.*win\.screenshot.*win\.click.*win\.pressKey.*win\.tree/);
-    assert.doesNotMatch(guidance, /win\.readScreen|getDisplay/);
+    assert.match(guidance, /cua\.listDisplays.*cua\.getDisplay.*screen\.click.*screen\.typeText.*screen\.pressKey/);
+    assert.doesNotMatch(guidance, /win\.readScreen|screen\.readScreen/);
   }
   const mac = desktopActions('darwin');
   const visual = desktopActions('darwin', {}, true);
@@ -60,7 +61,11 @@ test('desktop guidance distinguishes Wayland, X11 and macOS input', () => {
   assert.match(mac, /cua\.listDisplays.*screenshotSize/);
   assert.match(mac, /cua\.getDisplay/);
   assert.match(mac, /screen\.clickText/);
-  assert.doesNotMatch(desktopActions('win32', {}), /getDisplay/);
+  assert.match(desktopActions('win32', {}), /getDisplay/);
+  assert.doesNotMatch(desktopActions('linux', {DISPLAY:':1', WAYLAND_DISPLAY:'wayland-0'}), /getDisplay/);
+  assert.equal(supportsDisplays('linux', {}), false);
+  assert.equal(supportsDisplays('linux', {DISPLAY:':1'}), true);
+  assert.equal(supportsDisplays('win32', {}), true);
   for (const name of ['win.scroll', 'win.typeText', 'win.pressKey', 'cua.wait']) assert.ok(mac.includes(name));
 });
 
@@ -153,7 +158,7 @@ test('model selection refreshes guidance without forgetting Stop or session cons
 test('display grant is a host decision tied to explicit session consent', async t => {
   const approvals = [];
   const run = harness(t, (title, detail, options) => { approvals.push({title,detail,options}); return true; });
-  const expected = process.platform === 'darwin' ? 'display' : 'window';
+  const expected = supportsDisplays() ? 'display' : 'window';
   const check = async () => (await run({code:'display-grant'})).content[0].text;
   assert.equal(await check(), expected);
   assert.equal(await check(), expected);
