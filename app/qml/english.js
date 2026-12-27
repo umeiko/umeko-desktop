@@ -1277,6 +1277,7 @@ var strings = {
   "默认多模态模型": "Default multimodal model",
   "辅助视觉模型": "Auxiliary vision model",
   "不使用辅助视觉": "Do not use auxiliary vision",
+  "请先在「模型与供应商」中添加支持图片的模型，再回到这里选择。": "Add an image-capable model in Models & Providers, then select it here.",
   "启用识图工具": "Enable image analysis tool",
   "语音输入引擎当前不可用": "The voice input engine is currently unavailable.",
   "让 Umeko 帮你部署": "Set up with Umeko",

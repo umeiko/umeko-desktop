@@ -116,7 +116,7 @@ def multimodal_tools_config(data):
 
     vid_pid = vision_cfg.get('videoProviderId', '')
     vid_model = vision_cfg.get('videoModel', '')
-    if vid_pid and vid_model and vision_cfg.get('videoToolEnabled', True):
+    if vid_pid and vid_model:
         provider = next((p for p in providers if p.get('id') == vid_pid), None)
         model_row = next((m for m in (provider or {}).get('models', [])
                           if m.get('alias') == vid_model and normalize_video_input(m)['videoInput']), None)

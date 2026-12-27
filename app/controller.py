@@ -78,7 +78,7 @@ from .image_providers import (
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
-from .auxiliary_vision import AuxiliaryVisionMixin
+from .auxiliary_vision import AuxiliaryVisionMixin, VisionSetup
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 
 
@@ -397,6 +397,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
     approvalChanged = Signal()
+    openVisionSettingsRequested = Signal()
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
@@ -609,6 +610,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
+        self._vision_setup = VisionSetup(self)
         self._pool.event.connect(self._handle_pi_event)
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
@@ -2957,7 +2959,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval
+        return self._view.approval or self._vision_setup.pending
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -3078,6 +3080,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('visionSetup'):
+            self._vision_setup.answer(allowed)
+            return
         value = allowed if self._view.approval.get("method") == "confirm" else None
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)

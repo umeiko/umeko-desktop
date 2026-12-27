@@ -418,7 +418,17 @@ function remoteSessionFs() {
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
 const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
-const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr});
+const auxiliaryVision = createAuxiliaryVision({
+  getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
+  requestSetup(ctx, signal) {
+    const child = ctx.sessionManager.getSessionId() !== runtime?.session.sessionManager.getSessionId();
+    const en = permissionPolicy.language?.startsWith("en");
+    return ask(child, "confirm", en ? "Auxiliary vision" : "辅助视觉", en
+      ? "The model wants to analyze an image, but auxiliary vision is off. Set it up now?"
+      : "模型想要进行图像分析，但辅助视觉功能仍未开启，是否配置？",
+      [], undefined, undefined, {signal, desktopOnly:true, visionSetup:true});
+  },
+});
 const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
@@ -658,12 +668,13 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly} = {}) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup} = {}) {
   if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
     if (desktopOnly) event.desktopOnly = true;
+    if (visionSetup) event.visionSetup = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");

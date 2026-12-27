@@ -711,6 +711,8 @@ class PiControllerMixin:
                            databaseInstalled=database.installed,
                            databasePrivateRoot=str(database.private_root),
                            databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+        if self.store.data['ui'].get('visionSetupDeclined'):
+            payload['auxiliaryVision']['setupDeclined'] = True
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -1028,8 +1030,8 @@ class PiControllerMixin:
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
         if images and not vision_enabled:
             images = []
-            vision = self._auxiliary_vision()
-            if not (vision['model'] and vision['toolEnabled']):
+            # Keep image paths identifiable for analyze_image, never send pixels to text models.
+            if record.external_pi or 'analyze_image' in record.blocked_tools:
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
@@ -1288,6 +1290,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+            self._vision_setup.discard(record, event)
+        if kind in ('ui_request', 'side_approval'):
+            request = event['approval'] if kind == 'side_approval' else event
+            if request.get('visionSetup') and request.get('desktopOnly'):
+                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
