@@ -75,7 +75,7 @@ def runtime_bridge_resources(source):
         if not matches:
             raise RuntimeError(f'No runtime resources found by the {pattern} pattern in app/pi_runtime.py')
 
-    required = {Path('bridge.mjs')}.union(*patterns.values())
+    required = {Path('bridge.mjs'), Path('package.json')}.union(*patterns.values())
     pending = deque(sorted(path for path in required if path.suffix == '.mjs'))
     relative_module = r'''(["'])(\.\.?/[^"'\r\n]+\.mjs)\1'''
     imports = re.compile(r'(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)' + relative_module)
@@ -442,8 +442,6 @@ def main():
         if not (resources / "provider-resources" / name).is_file():
             raise RuntimeError("Provider development resource is missing: " + name)
     runtime = resources / "runtime/releases" / RELEASE_NAME
-    if (resources / "runtime/package.json").read_bytes() != (ROOT / "runtime/package.json").read_bytes():
-        raise RuntimeError("Bundled Pi update dependencies differ from the source")
     if not (resources / "runtime/package-install.mjs").is_file():
         raise RuntimeError("Bundled Pi package installer is missing")
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():

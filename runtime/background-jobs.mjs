@@ -104,9 +104,11 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (disposed) throw new Error("Background job manager is closed");
     if (signal?.aborted) throw new Error("aborted");
     if (typeof command !== "string" || !command.trim()) throw new Error("A command is required");
+    // Pi passes the display name "PowerShell"; policy and command guards use the tool id.
+    shellName = shellName.toLowerCase();
     assertProcessCommandAllowed(command, shellName);
     if (outputEncoding !== undefined && outputEncoding !== "utf8" &&
-        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName.toLowerCase() !== "powershell")) {
+        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName !== "powershell")) {
       throw new Error("GBK output encoding is only supported for local Windows PowerShell commands");
     }
     const { shell, args, commandTransport = "argv" } = shellConfig ||

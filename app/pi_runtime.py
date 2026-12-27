@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 from .filesystem_paths import filesystem_path, ordinary_path
 from .project_info import VERSION as APP_VERSION
@@ -135,6 +134,7 @@ def _update_dependencies(runtime: Path, version: str):
 
 def install_kernel_update(runtime: Path, kernels: Path, version: str, environment: dict) -> Path:
     """Publish a verified, self-contained release without modifying any existing one."""
+    from .data_location import _remove_staging_tree
     from .windows_job import run_managed
 
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version):
@@ -142,8 +142,10 @@ def install_kernel_update(runtime: Path, kernels: Path, version: str, environmen
     runtime, kernels = filesystem_path(runtime), filesystem_path(kernels)
     dependencies = _update_dependencies(runtime, version)
     kernels.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=kernels, prefix="staging-") as temporary:
-        stage = Path(temporary) / "install"
+    temporary = Path(tempfile.mkdtemp(dir=kernels, prefix="staging-"))
+    candidate = None
+    try:
+        stage = temporary / "install"
         stage.mkdir()
         (stage / "package.json").write_text(json.dumps({"private": True, "dependencies": dependencies}), encoding="utf-8")
         result = run_managed([*npm_command(), "install", "--prefix", str(ordinary_path(stage)),
@@ -156,32 +158,35 @@ def install_kernel_update(runtime: Path, kernels: Path, version: str, environmen
             package = stage / "node_modules" / name / "package.json"
             if not package.is_file() or json.loads(package.read_text(encoding="utf-8")).get("version") != expected:
                 raise RuntimeError(f"Pi 内核依赖缺失或版本不匹配：{name}")
-        candidate = Path(temporary) / "candidate"
-        project_runtime(stage, candidate)
-        shutil.rmtree(stage)
+        # Reserve a private destination. Windows may lock files opened by Node
+        # during verification, so never rename or overwrite a release tree.
+        candidate = Path(tempfile.mkdtemp(dir=kernels, prefix="coding-" + version + "-"))
+        _project_modules(stage, candidate)
         factory = runtime / "releases" / RELEASE_NAME
         for name in ("bin", "remote-exec-assets"):
             if (factory / name).is_dir():
                 shutil.copytree(factory / name, candidate / name)
         verify_runtime(candidate, runtime / "bridge.mjs")
-        final = kernels / ("coding-" + version)
-        if final.exists():
-            final = kernels / (final.name + "-" + uuid.uuid4().hex)
-        pointer = Path(temporary) / "active.json"
+        final = ordinary_path(candidate)
+        pointer = temporary / "active.json"
         pointer.write_text(json.dumps({"version": version, "directory": final.name}), encoding="utf-8")
-        candidate.rename(final)
-        try:
-            pointer.replace(kernels / "active.json")
-        except OSError:
-            shutil.rmtree(final)
-            raise
-        return ordinary_path(final)
+        pointer.replace(kernels / "active.json")
+        candidate = None  # Committed. Cleanup must never roll back or mask success.
+        return final
+    finally:
+        if candidate is not None:
+            _remove_staging_tree(candidate)
+        _remove_staging_tree(temporary)
 
 
 def project_runtime(source: Path, destination: Path):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
         raise ValueError("内核目标目录已存在")
+    _project_modules(source, destination)
+
+
+def _project_modules(source: Path, destination: Path):
     modules = source / "node_modules"
     version = json.loads((modules / PACKAGE / "package.json").read_text(encoding="utf-8"))["version"]
     # Preserve the complete upstream SDK, native tools, resource loader and dependencies.

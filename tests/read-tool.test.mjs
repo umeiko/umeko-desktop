@@ -3,9 +3,16 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createReadToolDefinition } from "../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js";
-import { createReadToolDefinition as originalRead } from "../runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+const runtime = fileURLToPath(new URL("../runtime/", import.meta.url));
+const sdk = root => join(root, "node_modules/@earendil-works/pi-coding-agent");
+const release = sdk(process.env.UMEKO_TEST_PI_RELEASE || join(runtime, "releases/coding-1.5.2"));
+const stock = sdk(process.env.UMEKO_TEST_PI_SOURCE || runtime);
+const version = async path => JSON.parse(await readFile(join(path, "package.json"), "utf8")).version;
+const reader = path => import(pathToFileURL(join(path, "dist/core/tools/read.js")));
+const { createReadToolDefinition } = await reader(release);
+const { createReadToolDefinition: originalRead } = await reader(stock);
 const chinese = "中文文件读取测试";
 const gbk = Buffer.from("d6d0cec4cec4bcfeb6c1c8a1b2e2cad4", "hex");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
@@ -109,6 +116,7 @@ test("strict decoding detects invalid UTF-8 after the first chunk and rejects ma
 });
 
 test("UTF-8, BOM, CRLF, line pagination and image behavior match stock Pi", async t => {
+  assert.equal(await version(release), await version(stock), "Set UMEKO_TEST_PI_SOURCE to the matching unpatched Pi installation");
   const f = await fixture(t);
   for (const [path, content, options] of [
     ["empty.txt", "", {}],

@@ -1,5 +1,6 @@
 """Offline npm fixtures for the in-app kernel update transaction."""
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -130,6 +131,41 @@ class KernelUpdateTests(unittest.TestCase):
         release = self.update()
         self.assertTrue((release / "bin/rg").is_file())
         self.assertFalse((release / "remote-exec-assets").exists())
+
+    def test_optional_platform_directories(self):
+        shutil.rmtree(self.factory / "bin/windows-sandbox")
+        release = self.update()
+        self.assertTrue((release / "bin/rg").is_file())
+        self.assertFalse((release / "bin/windows-sandbox").exists())
+        shutil.rmtree(self.factory / "bin")
+        release = self.update()
+        self.assertFalse((release / "bin").exists())
+        self.assertTrue((release / "remote-exec-assets/server").is_file())
+
+    def test_locked_files_do_not_turn_a_committed_update_into_failure(self):
+        def run_with_open_files(args, **kwargs):
+            if args[-1] == "--self-test":
+                self.enterContext((Path(args[-2]).parent / "manifest.json").open("rb"))
+            else:
+                stage = Path(args[args.index("--prefix") + 1])
+                self.enterContext((stage.parent / "busy").open("wb"))
+            return self.run_command(args, **kwargs)
+        self.runner.side_effect = run_with_open_files
+        release = self.update()
+        self.assertEqual(json.loads(self.pointer.read_text())["directory"], release.name)
+        self.assertTrue((release / "manifest.json").is_file())
+        self.assertTrue(self.previous.is_dir())
+
+    def test_open_pointer_is_replaced_atomically_or_kept_on_windows(self):
+        with self.pointer.open() as old:
+            if os.name == "nt":
+                with self.assertRaises(PermissionError):
+                    self.update()
+                self.assert_unchanged()
+            else:
+                release = self.update()
+                self.assertEqual(json.loads(self.pointer.read_text())["directory"], release.name)
+            self.assertEqual(old.read(), '{"version":"1.5.2"}')
 
     def test_npm_timeout_and_bridge_rejection_leave_no_partial_release(self):
         self.runner.side_effect = subprocess.TimeoutExpired("npm", 180)

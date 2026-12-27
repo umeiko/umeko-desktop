@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, writeFileSync, rmSync, watch} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {SessionManager} from '../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const json = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -12,6 +11,7 @@ const json = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
 const release = process.env.UMEKO_TEST_PI_RELEASE || join(root, 'runtime/releases/coding-1.5.2');
 const fromRelease = path => import(pathToFileURL(join(release, path)));
 const sdk = 'node_modules/@earendil-works/pi-coding-agent/dist';
+const {SessionManager} = await fromRelease(sdk + '/index.js');
 const {createBashToolDefinition} = await fromRelease(sdk + '/core/tools/bash.js');
 const {createBackgroundJobsExtension} = await fromRelease('background-jobs.mjs');
 const {closeCommandHost} = await fromRelease('command-process.mjs');
@@ -40,7 +40,7 @@ test('Pi Bash keeps tool identity, cancellation, previews and live command sessi
   assert.equal(running.command_session.id, 'live');
 });
 
-test('managed Bash uses the SDK transport and reaps descendants on timeout', {timeout: 20000}, async t => {
+test('managed Bash uses the SDK transport and reaps descendants on timeout and abort', {timeout: 30000}, async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'pi-bash-'));
   const finished = [];
   const host = process.platform === 'win32' && process.env.UMEKO_TEST_PYTHON;
@@ -62,16 +62,62 @@ test('managed Bash uses the SDK transport and reaps descendants on timeout', {ti
   const result = await tool.execute('normal', {command, timeout: 5});
   assert.equal(result.structuredContent.output, 'complete:unset');
   const node = "'" + process.execPath.replaceAll('\\', '/').replaceAll("'", "'\\''") + "'";
-  const child = node + ' -e \'require("node:fs").writeFileSync("pid", String(process.pid)); setTimeout(()=>{}, 60000)\' & wait';
-  await assert.rejects(tool.execute('cancel', {command: child, timeout: 3}), /timed out/);
-  const pid = Number(readFileSync(join(cwd, 'pid'), 'utf8'));
-  assert.ok(Number.isSafeInteger(pid) && pid > 0);
-  assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
-  assert.equal(finished.at(-1).reason, 'timeout');
-  assert.deepEqual(finished.at(-1).cleanup, {cleanup: 'done', remaining: []});
+  const child = node + ' -e \'const fs = require("node:fs"); fs.writeFileSync("pid.tmp", String(process.pid)); fs.renameSync("pid.tmp", "pid"); setTimeout(()=>{}, 60000)\' & wait';
+  const assertStopped = async reason => {
+    const pid = Number(readFileSync(join(cwd, 'pid'), 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    // Unix descendants can exit just after the shell. Linux may retain an
+    // exited orphan's process-table entry until init reaps it.
+    await t.waitFor(() => {
+      try {
+        process.kill(pid, 0);
+        if (process.platform === 'linux' && /^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) return;
+        assert.fail('Owned descendant is still running');
+      } catch (error) {
+        if (!['ESRCH', 'ENOENT'].includes(error.code)) throw error;
+      }
+    }, {timeout: 5000});
+    assert.equal(finished.at(-1).reason, reason);
+    assert.deepEqual(finished.at(-1).cleanup, {cleanup: 'done', remaining: []});
+  };
+  await assert.rejects(tool.execute('timeout', {command: child, timeout: 3}), /timed out/);
+  await assertStopped('timeout');
+  rmSync(join(cwd, 'pid'));
+  const controller = new AbortController();
+  const watcher = watch(cwd, (_, name) => {
+    if (name === 'pid') controller.abort();
+  });
+  try {
+    await assert.rejects(tool.execute('cancel', {command: child, timeout: 8}, controller.signal), /aborted/);
+    await assertStopped('aborted');
+  } finally {
+    watcher.close();
+  }
   const manager = await jobs.getManager('bash');
   await assert.rejects(manager.start({command: 'true', shellConfig: {commandTransport: 'unknown'}}),
     /Unsupported Pi shell command transport/);
+});
+
+test('Windows shell policies reject commands before the managed host starts', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pi-shell-policy-'));
+  const jobs = createBackgroundJobsExtension({
+    cwd, waitForSandbox: async () => ({policy: {
+      enabled: true, launcher: join(cwd, 'missing.exe'), powerShellEnabled: false,
+    }}),
+  });
+  t.after(async () => {
+    delete globalThis[hostKey];
+    await jobs.dispose('policy', {removeDirectory: true});
+    rmSync(cwd, {recursive: true, force: true});
+  });
+  globalThis[hostKey] = request => jobs.foreground({...request, sessionId: 'policy', waitForExit: true});
+  const {createPowerShellToolDefinition} = await fromRelease(sdk + '/core/tools/powershell.js');
+  const {POWERSHELL_DISABLED} = await fromRelease('windows-sandbox.mjs');
+  await assert.rejects(createBashToolDefinition(cwd).execute('blocked', {command: 'echo blocked'}), /packaged launcher is missing/);
+  await assert.rejects(createPowerShellToolDefinition(cwd).execute('disabled', {command: 'echo disabled'}),
+    error => error.message.includes(POWERSHELL_DISABLED));
 });
 
 test('the bundled manifest and installed Pi dependency family match the exact pin', () => {
