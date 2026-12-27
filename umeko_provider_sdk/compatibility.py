@@ -234,17 +234,26 @@ def compatible_open(opener, request, *, json_body=None, timeout=20, memory=None,
                     automatic=(), records=None, cancelled=None, http_retries=2):
     """Open a model request, recovering one named rejection before streaming.
 
-    Pass a structured JSON object separately from the urllib request metadata.
-    Only the final UTF-8 bytes reach the opener. Each HTTP attempt has its own
-    diagnostics record. A response already being consumed belongs to the caller
-    and is never replayed by this helper.
+    json_body overrides request.data and accepts a dict or encoded JSON (str
+    or bytes). Only JSON objects are adapted. Each HTTP attempt has its own
+    diagnostics record. A response already being consumed is never replayed.
     """
     cancelled = cancelled if cancelled is not None else current_request_cancelled()
-    original = _structured_payload(json_body) if json_body is not None else _payload(request.data)
+    if json_body is not None and not isinstance(json_body, (dict, str, bytes)):
+        raise TypeError('json_body must be a dict, str or bytes')
+    source = request.data if json_body is None else json_body
+    original = _structured_payload(source) if isinstance(source, dict) else _payload(source)
     automatic = set(automatic) if isinstance(original, dict) else set()
     body, remembered = memory.apply_with_details(scope, original, automatic) if memory and isinstance(original, dict) else (copy.deepcopy(original), [])
     rejected_once, retries = False, 0
-    data = None if isinstance(body, dict) else request.data
+    data = None if isinstance(body, dict) else source
+    if json_body is not None and isinstance(data, str):
+        data = data.encode()
+    method = request.get_method() if json_body is None else getattr(request, 'method', 'POST')
+    headers = dict(request.header_items())
+    if isinstance(body, dict) or json_body is not None:
+        # Let urllib compute the length again after normalization or adaptation.
+        headers.pop('Content-length', None)
     while True:
         check_cancelled(cancelled)
         if isinstance(body, dict) and data is None:
@@ -252,13 +261,13 @@ def compatible_open(opener, request, *, json_body=None, timeout=20, memory=None,
                 data = json.dumps(body, ensure_ascii=False).encode()
             except UnicodeEncodeError:
                 # The former ASCII round trip combined explicit surrogate pairs.
-                if json_body is None:
+                if not isinstance(source, dict):
                     raise
                 body = json.loads(json.dumps(body))
                 data = json.dumps(body, ensure_ascii=False).encode()
-        outgoing = urllib.request.Request(request.full_url, data=data, headers=dict(request.header_items()), method=request.get_method())
-        record = {'request': {'url': request.full_url, 'method': request.get_method(),
-                             'headers': dict(request.header_items()), 'body': copy.deepcopy(body) if isinstance(body, dict) else None},
+        outgoing = urllib.request.Request(request.full_url, data=data, headers=headers, method=method)
+        record = {'request': {'url': request.full_url, 'method': method,
+                             'headers': headers.copy(), 'body': copy.deepcopy(body) if isinstance(body, dict) else None},
                   'response': {'status': None, 'headers': {}, 'body': ''}}
         if remembered:
             record['compatibility'] = copy.deepcopy(remembered)

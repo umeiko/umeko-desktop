@@ -14,6 +14,7 @@ from app.gateway import Gateway, LocalServer
 from app.integration import UnconfiguredAdapter
 from app.request_diagnostics import RequestFailure
 from tests.test_gateway_compat import MESSAGES, OK, TOOLS
+from umeko_provider_sdk.compatibility import compatible_open
 
 
 class GatewayJsonTests(unittest.TestCase):
@@ -28,7 +29,12 @@ class GatewayJsonTests(unittest.TestCase):
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers['Content-Length']))
                 raw_requests.append(raw)
-                requests.append(json.loads(raw))
+                try:
+                    requests.append(json.loads(raw))
+                except ValueError:
+                    requests.append(None)
+                    self.send_error(400, 'Invalid JSON')
+                    return
                 status, payload, headers = reply(requests[-1], len(requests))
                 data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
                 self.send_response(status)
@@ -51,6 +57,62 @@ class GatewayJsonTests(unittest.TestCase):
                     'models': [{'alias': 'fixture', 'upstream': 'fixture'}], **provider_options}
         store = SimpleNamespace(directory=Path(temp.name), data={'providers': [provider]})
         return Gateway(store, UnconfiguredAdapter()), requests, raw_requests
+
+    def test_encoded_and_structured_inputs_send_the_adapted_object(self):
+        def reply(body, count):
+            if 'reasoning_effort' in body:
+                return 400, {'error': {'param': 'reasoning_effort'}}, {}
+            return 200, OK, {}
+
+        gateway, requests, raw = self.gateway(reply)
+        url = gateway.provider('fixture')['baseUrl']
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        kept = {'stream_options': {'include_usage': True}, 'label': '测试🌙'}
+        body = {**kept, 'reasoning_effort': 'low'}
+        text = json.dumps(body)
+        for source in (body, text, text.encode(), text.encode('utf-8-sig'), text.encode('utf-16')):
+            for separate in (False, True):
+                with self.subTest(source=type(source), separate=separate):
+                    request = urllib.request.Request(url, data=None if separate else source,
+                                                     headers={'Content-Length': '1'})
+                    with compatible_open(opener, request, timeout=5, automatic=['reasoning_effort'],
+                                         json_body=source if separate else None) as response:
+                        self.assertEqual(json.load(response), OK)
+                    self.assertEqual(requests[-2:], [body, kept])
+                    self.assertEqual(raw[-1], json.dumps(kept, ensure_ascii=False).encode())
+                    self.assertEqual(body['reasoning_effort'], 'low')
+
+    def test_invalid_encoded_bytes_reach_upstream_unchanged_without_replay(self):
+        gateway, _, raw = self.gateway(lambda body, n: (200, OK, {}))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for invalid in (b'{"bad":"\xff"}', b'{"incomplete":'):
+            for separate in (False, True):
+                request = urllib.request.Request(gateway.provider('fixture')['baseUrl'],
+                                                 data=None if separate else invalid)
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    compatible_open(opener, request, timeout=5, json_body=invalid if separate else None)
+                with error.exception as response:
+                    self.assertEqual(response.code, 400)
+        self.assertEqual(raw, [b'{"bad":"\xff"}'] * 2 + [b'{"incomplete":'] * 2)
+
+    def test_large_unicode_and_nonfinite_numbers_match_legacy_wire_bytes(self):
+        gateway, requests, raw = self.gateway(lambda body, n: (200, OK, {}))
+        messages = [{'role': 'user', 'content': '中文🌙' * 200_000}]
+        values = [float('nan'), float('inf'), -float('inf')]
+        gateway.complete('fixture', messages, parameters={'custom': values})
+        expected = {**requests[0], 'messages': messages, 'custom': values}
+        self.assertEqual(raw[0], json.dumps(json.loads(json.dumps(expected)), ensure_ascii=False).encode())
+
+    def test_upstream_echo_is_redacted_in_failure_and_report(self):
+        secret = 'nested-fixture-secret'
+        gateway, _, _ = self.gateway(lambda body, n: (400, {'error': {
+            'message': 'bad request fixture-key ' + body['extra_body']['api_key']}}, {}))
+        with self.assertRaises(RequestFailure) as error:
+            gateway.complete('fixture', MESSAGES, parameters={'extra_body': {'api_key': secret}})
+        report, = gateway.diagnostics.directory.glob('*.json')
+        public = str(error.exception) + report.read_text(encoding='utf-8')
+        for value in ('fixture-key', secret):
+            self.assertNotIn(value, public)
 
     def test_gateway_encodes_only_the_wire_body_and_reads_utf8_sse(self):
         event = {'choices': [{'delta': {'content': '收到🌙'}, 'finish_reason': 'stop'}]}
