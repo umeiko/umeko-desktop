@@ -13,7 +13,9 @@ COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 # What Enter does while a task runs: after the current tool round, now, or after the task.
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
-            'computerUseEnabled': True, 'computerUseAutoApprove': False, 'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
+            'computerUseEnabled': True, 'computerUseAutoApprove': False,
+            'browserUseEnabled': True, 'browserUseReadOnly': False,
+            'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24,
@@ -53,6 +55,8 @@ def normalize(value):
             'coworkEnabled': value.get('coworkEnabled') is not False,
             'computerUseEnabled': value.get('computerUseEnabled') is not False,
             'computerUseAutoApprove': value.get('computerUseAutoApprove') is True,
+            'browserUseEnabled': value.get('browserUseEnabled') is not False,
+            'browserUseReadOnly': value.get('browserUseReadOnly') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is not False,
             'externalPiEnabled': value.get('externalPiEnabled') is True,
             'externalPiPath': value['externalPiPath'].strip() if isinstance(value.get('externalPiPath'), str) else '',
@@ -80,7 +84,8 @@ def validate_patch(value):
         raise ValueError('autoResumeInterruptedTasks must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('computerUseEnabled', 'computerUseAutoApprove', 'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
+    for key in ('computerUseEnabled', 'computerUseAutoApprove', 'browserUseEnabled', 'browserUseReadOnly',
+                'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'autoTitleEnabled', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled', 'databaseDefaultEnabled',
                 'databaseGuideDismissed', 'databaseFirstSuccess'):

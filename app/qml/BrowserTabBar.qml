@@ -77,6 +77,9 @@ Item {
             required property var modelData
             required property int index
             readonly property bool selected: strip.host.current === modelData
+            readonly property bool controlled: strip.host.controlled(modelData)
+            readonly property bool targeted: controlled && strip.host.controlTarget === modelData
+            readonly property string description: !controlled ? "" : targeted ? I18n.t("正在操作网页") : I18n.t("本轮已操作")
             width: Math.max(0, list.tabWidth)
             height: list.height
             Button {
@@ -88,17 +91,31 @@ Item {
                 padding: 0
                 Accessible.role: Accessible.PageTab
                 Accessible.name: cell.modelData.label
+                Accessible.description: cell.description
                 Accessible.selected: cell.selected
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 background: Rectangle {
                     radius: 8
-                    color: cell.selected ? Theme.accentBg : tabButton.hovered || closeButton.hovered ? Theme.hover : "transparent"
+                    color: cell.controlled ? "transparent" : cell.selected ? Theme.accentBg
+                        : tabButton.hovered || closeButton.hovered ? Theme.hover : "transparent"
+                    Rectangle {
+                        id: highlight
+                        visible: cell.controlled
+                        anchors.fill: parent; radius: parent.radius
+                        readonly property real tint: cell.selected ? .16 : tabButton.hovered ? .11 : .06
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: Qt.alpha(strip.host.controlBlue, highlight.tint) }
+                            GradientStop { position: 1; color: Qt.alpha(strip.host.controlViolet, highlight.tint) }
+                        }
+                        border.color: Qt.alpha(strip.host.controlViolet, cell.selected ? .38 : .19)
+                    }
                 }
                 contentItem: Item {
                     Item {
                         id: icon
                         x: 9; anchors.verticalCenter: parent.verticalCenter
-                        visible: parent.width >= Theme.control(98)
+                        visible: parent.width >= Theme.control(cell.controlled ? 132 : 98)
                         width: Theme.icon(15); height: width
                         Image {
                             id: logo
@@ -115,17 +132,38 @@ Item {
                             color: cell.selected ? Theme.ink : Theme.muted
                         }
                     }
+                    Rectangle {
+                        id: mark
+                        objectName: "browserControlMark_" + cell.index
+                        visible: cell.controlled && parent.width > width + closeButton.width + 16
+                        x: parent.width - width - closeButton.width - 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.control(21); height: Theme.control(15); radius: 5
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: cell.targeted ? "#2875e3" : Qt.alpha(strip.host.controlBlue, .13) }
+                            GradientStop { position: 1; color: cell.targeted ? "#7650df" : Qt.alpha(strip.host.controlViolet, .16) }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "AI"; color: cell.targeted ? "#ffffff" : strip.host.controlInk
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(9); font.weight: Font.Bold
+                        }
+                    }
                     Text {
                         x: icon.visible ? icon.x + icon.width + 7 : 6
-                        width: Math.max(0, parent.width - x - closeButton.width - 6)
+                        width: Math.max(0, (mark.visible ? mark.x - 5 : parent.width - closeButton.width - 6) - x)
                         anchors.verticalCenter: parent.verticalCenter
                         text: cell.modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight
-                        color: cell.selected ? Theme.accent : Theme.ink
+                        color: cell.controlled && cell.selected ? strip.host.controlInk : cell.selected ? Theme.accent : Theme.ink
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
                         font.weight: cell.selected ? Font.DemiBold : Font.Normal
                     }
                 }
-                HoverTip { active: tabButton.hovered && !closeButton.hovered; text: cell.modelData.label }
+                HoverTip {
+                    active: tabButton.hovered && !closeButton.hovered
+                    text: cell.controlled ? cell.description + " · " + cell.modelData.label : cell.modelData.label
+                }
                 onClicked: strip.host.select(cell.modelData)
                 TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: strip.host.closeTab(cell.modelData) }
             }

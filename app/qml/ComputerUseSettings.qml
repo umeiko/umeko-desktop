@@ -170,4 +170,66 @@ Column {
             }
         }
     }
+    SectionCard {
+        id: browser
+        objectName: "browserUseSettings"
+        width: parent.width
+        padding: 20
+        readonly property bool allowed: backend.desktopSettings.browserUseEnabled !== false
+        readonly property bool readOnly: backend.desktopSettings.browserUseReadOnly === true
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Glyph { name: "widget-browser"; color: Theme.accent }
+                Title { text: I18n.t("浏览器操纵") }
+                LabelText {
+                    objectName: "browserUseStatus"
+                    Layout.fillWidth: false
+                    color: browser.allowed && backend.webviewAvailable ? Theme.accent : Theme.muted
+                    text: !browser.allowed ? I18n.t("已关闭")
+                        : !backend.webviewAvailable ? I18n.t("未就绪")
+                        : browser.readOnly ? I18n.t("只读") : I18n.t("已启用")
+                }
+                Toggle {
+                    objectName: "browserUseEnabled"
+                    Accessible.name: I18n.t("浏览器操纵")
+                    checked: browser.allowed
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.allowed)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseEnabled: value}))
+                    }
+                }
+            }
+            LabelText { text: I18n.t("仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。") }
+            LabelText {
+                objectName: "browserUseHint"
+                text: backend.desktopSettings.webDisplay === "external"
+                    ? I18n.t("请在「常规」中将「网页打开方式」改为内置网页预览，并重启 Umeko。")
+                    : !backend.webviewAvailable ? I18n.t("网页预览组件尚未安装或无法加载")
+                    : I18n.t("新建本机对话首次使用时需单独授权，网页内容可能发送给模型。关闭后立即撤销授权。")
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+            RowLayout {
+                Title { text: I18n.t("只读模式") }
+                Toggle {
+                    objectName: "browserUseReadOnly"
+                    Accessible.name: I18n.t("只读模式")
+                    enabled: browser.allowed
+                    checked: browser.readOnly
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.readOnly)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseReadOnly: value}))
+                    }
+                }
+            }
+            LabelText {
+                text: browser.readOnly ? I18n.t("允许读取网页，禁止点击、输入、选择和按键。")
+                    : I18n.t("点击、输入、选择和按键均需逐次确认。")
+            }
+        }
+    }
 }

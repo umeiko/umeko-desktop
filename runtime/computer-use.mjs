@@ -50,10 +50,15 @@ export function desktopActions(platform = process.platform, env = environment, v
     'Use inspect(await win.screenshot()) before win.click([x,y]). Use win.pressKey(key,modifiers?) for keys. ') + input;
 }
 
-export function localComputerUseSession(input, sideWorker) {
-  return input.computerUseEnabled !== false && !sideWorker && !input.agent?.safeMode && !input.windowsSandbox?.enabled &&
+export function localControlSession(input, sideWorker) {
+  return !sideWorker && !input.agent?.safeMode && !input.windowsSandbox?.enabled &&
     !input.remoteWorkspace && !input.externalPi && !input.cowork && !input.pluginSessionPolicy &&
-    (!input.terminalOwned || input.acpSession === true) && !input.globalCoordinator && !input.imChannel;
+    !input.globalCoordinator && !input.imChannel;
+}
+
+export function localComputerUseSession(input, sideWorker) {
+  return input.computerUseEnabled !== false && localControlSession(input, sideWorker) &&
+    (!input.terminalOwned || input.acpSession === true);
 }
 
 const validName = value => typeof value === 'string' && value.trim() && value.length <= 512 &&

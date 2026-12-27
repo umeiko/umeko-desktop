@@ -1301,6 +1301,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_request':
+            self._browser_control.handle(record, event)
+            return
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+            if kind == 'browser_end':
+                return
         if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
             self._vision_setup.discard(record, event)
         if kind in ('ui_request', 'side_approval'):
@@ -2119,6 +2126,8 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        if hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
         waiting = pending and any(item[0] is record for item in pending)
         if waiting or (record.phase == "running" and not record.cancelled):

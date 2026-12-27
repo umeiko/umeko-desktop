@@ -637,6 +637,8 @@ class UmekoControl(QObject):
             validate_patch(values[0])
             if values[0].get("computerUseAutoApprove") is True:
                 raise ValueError("Enable automatic computer control in Desktop settings.")
+            if values[0].get("browserUseEnabled") is True or values[0].get("browserUseReadOnly") is False:
+                raise ValueError("Enable browser control or turn off read-only mode in Desktop settings.")
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
         if operation == 'items.pin':

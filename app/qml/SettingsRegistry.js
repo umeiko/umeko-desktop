@@ -5,6 +5,8 @@ var ITEMS = [
       keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 自动更新 检查更新 embedding haidass quotemem memory release", tab: 14, target: "quoteMemSettings" },
     { id: "computer-use", title: "电脑操作", titleEn: "Computer use", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "CUA Umeko CUA 默认同意电脑控制 自动授权 ACP auto approve computer_use desktop control 电脑操作 桌面控制 本机应用 安装 组件 macOS 权限 辅助功能 屏幕录制 录屏与系统录音 权限检查 Accessibility Screen Recording permissions", tab: 16, target: "computerUseSettings" },
+    { id: "browser-use", title: "浏览器操纵", titleEn: "Browser control", category: "电脑操作", categoryEn: "Computer use",
+      keywords: "browser_use browser automation embedded webview read-only 内置浏览器 内嵌浏览器 浏览器操作 浏览器控制 网页操纵 网页控制 网页自动化 只读模式 网页授权", tab: 16, target: "browserUseSettings" },
     { id: "database", title: "数据库（表格、文档与业务规则问答）", titleEn: "Database (Spreadsheets, Docs & Rules Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
     { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",

@@ -67,6 +67,35 @@ try:
     assert not find("cuaEnabled").isEnabled()
     if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
         window.grabWindow().save(str(ROOT / "build/cua-missing.png"))
+    # Browser control is independent of CUA installation and desktop consent.
+    click("globalSettingsSearch")
+    find("globalSettingsSearch").setProperty("text", "浏览器操纵")
+    QTest.keyClick(window, Qt.Key_Return)
+    QTest.qWait(200)
+    assert not find("globalSettingsSearch").property("text")
+    assert find("browserUseEnabled").property("checked")
+    assert not find("browserUseReadOnly").property("checked")
+    if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
+        window.grabWindow().save(str(ROOT / "build/browser-control.png"))
+    click("browserUseReadOnly")
+    assert backend.desktopSettings["browserUseReadOnly"] is True
+    assert find("browserUseStatus").property("text") == ("只读" if backend.webviewAvailable else "未就绪")
+    click("browserUseEnabled")
+    assert backend.desktopSettings["browserUseEnabled"] is False
+    assert find("browserUseStatus").property("text") == "已关闭"
+    assert not find("browserUseReadOnly").isEnabled()
+    assert backend.saveDesktopSettings('{"webDisplay":"external"}')
+    click("browserUseEnabled")
+    assert backend.desktopSettings["browserUseEnabled"] is True
+    assert find("browserUseReadOnly").property("checked")
+    assert find("browserUseStatus").property("text") == "未就绪"
+    assert "内置网页预览" in find("browserUseHint").property("text")
+    with patch("app.webview._configuration", {"available": False}):
+        assert backend.saveDesktopSettings('{"webDisplay":"embedded"}')
+        assert "网页预览组件" in find("browserUseHint").property("text")
+    backend.desktopSettingsChanged.emit()
+    find("settingsPage").scrollToObjectName("computerUseSettings", 0)
+    QTest.qWait(150)
     click("cuaInstall")
     idle()
     assert not manager.error, manager.error
@@ -98,6 +127,7 @@ try:
     assert not find("cuaAutoApprove").property("checked")
     click("cuaAutoApprove")
     assert backend.desktopSettings["computerUseAutoApprove"] is True
+    assert backend.desktopSettings["browserUseReadOnly"] is True
     click("cuaAutoApprove")
     assert backend.desktopSettings["computerUseAutoApprove"] is False
     click("cuaVerify")
@@ -116,6 +146,7 @@ try:
     backend.setLanguage("en")
     QTest.qWait(150)
     assert find("settingsTab_16").property("text") == "Computer use"
+    assert find("browserUseStatus").property("text") == ("Read-only" if backend.webviewAvailable else "Not ready")
     click("cuaManage")
     assert find("verifyLocalAsset_umeko-cua").isVisible()
     # Exercise the dedicated Check updates action without contacting a live service.
@@ -143,7 +174,7 @@ try:
     assert find("verifyLocalAsset_umeko-cua").isVisible()
     assert not find("restoreBundledCua").isVisible()
     assert manager.paths("umeko-cua")["entry"] == installed
-    print("PASS CUA navigation, install, verify, preferences, language and independent update controls")
+    print("PASS CUA navigation, install, verify, preferences, language, independent updates and browser controls")
 finally:
     backend.close()
     window.hide()
