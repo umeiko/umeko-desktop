@@ -40,7 +40,7 @@ from umeko_plugin_sdk.packages import export_package, inspect_archive, scaffold_
 
 from app.desktop_plugins import DesktopPlugins
 from app.git_install import GitSource, _command as git_command, clone_git_source, parse_git_source
-from app.widget_hot_reload import WidgetHotReloadWatcher, classify_widget_changes, snapshot_widget_tree
+from app.widget_hot_reload import WidgetHotReloadWatcher, _directory_entries, classify_widget_changes, snapshot_widget_tree
 from app.widget_market import (
     MarketCatalog,
     MarketError,
@@ -355,12 +355,117 @@ class WidgetScanTests(unittest.TestCase):
             self.watcher.poll_now()
         self.assertFalse(self.watcher._pending)
 
+    def test_preserved_timestamp_saves_and_atomic_replace(self):
+        old = self.root / 'main.qml'
+        old.write_bytes(b'v1')
+        os.utime(old, (1700000000, 1700000000))
+        stamp = time.time_ns()
+        for i in range(257):
+            icon = self.root / f'{i:03}.svg'
+            icon.write_bytes(b'v1')
+            os.utime(icon, ns=(stamp, stamp))
+        with patch('app.widget_hot_reload.time.time_ns', return_value=stamp):
+            self.watcher.watch('demo', self.root, {})
+            self.watcher._poll.stop()
+            for path in (old, icon):
+                before = path.stat().st_mtime_ns
+                path.write_bytes(b'v2')
+                os.utime(path, ns=(before, before))
+            self.watcher.poll_now()
+            QTest.qWait(80)
+            replacement = self.root / 'save.tmp'
+            replacement.write_bytes(b'v3')
+            os.utime(replacement, (1700000000, 1700000000))
+            replacement.replace(old)
+            self.watcher.poll_now()
+            QTest.qWait(80)
+        self.assertEqual(self.events, [
+            ('demo', 'ui', ['256.svg', 'main.qml']), ('demo', 'ui', ['main.qml']),
+        ])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows sharing violation')
+    def test_locked_same_tick_save_reloads_after_unlock(self):
+        import _winapi
+        page = self.root / 'main.qml'
+        page.write_bytes(b'v1')
+        stamp = page.stat().st_mtime_ns
+        self.watcher.watch('demo', self.root, {})
+        self.watcher._poll.stop()
+        page.write_bytes(b'v2')
+        os.utime(page, ns=(stamp, stamp))
+        handle = _winapi.CreateFile(str(page), _winapi.FILE_GENERIC_READ, 0, 0,
+                                    _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            self.watcher.poll_now()
+            self.assertFalse(self.watcher._pending)
+        finally:
+            _winapi.CloseHandle(handle)
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        self.assertEqual(self.events, [('demo', 'ui', ['main.qml'])])
+
+    def test_multiple_directory_batches_and_scandir_fallback(self):
+        for i in range(600):
+            path = self.root / f'目录-{i:04}-{"a" * 40}.svg'
+            path.touch()
+            os.utime(path, (1700000000, 1700000000))
+        page = self.root / '界面-🌙.qml'
+        page.write_bytes(b'v1')
+        before = snapshot_widget_tree(self.root)
+        self.assertEqual(len(before), 601)
+        with patch('app.widget_hot_reload._windows_entries', create=True, side_effect=OSError):
+            self.assertEqual(snapshot_widget_tree(self.root, before), before)
+            page.write_bytes(b'new')
+            current = snapshot_widget_tree(self.root, before)
+        self.assertEqual(current[page.name][1], 3)
+
+    def test_nested_directory_rename_loop_and_delete(self):
+        self.watcher.watch('demo', self.root, {})
+        self.watcher._poll.stop()
+        folder = self.root / 'new'
+        (folder / 'nested').mkdir(parents=True)
+        (folder / 'nested/page.qml').touch()
+        link = folder / 'loop'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(self.root), str(link))
+        else:
+            link.symlink_to(self.root, target_is_directory=True)
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        renamed = folder.rename(self.root / 'renamed')
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        (renamed / 'nested/page.qml').unlink()
+        self.watcher.poll_now()
+        QTest.qWait(80)
+        a, b = 'new/nested/page.qml', 'renamed/nested/page.qml'
+        self.assertEqual(self.events, [
+            ('demo', 'ui', [a]), ('demo', 'ui', sorted([a, b])), ('demo', 'ui', [b]),
+        ])
+        self.assertEqual(self.watcher._watched['demo']['snapshot'], {})
+
+    def test_churn_during_debounce_discards_transient_paths(self):
+        (self.root / 'removed.qml').touch()
+        self.watcher.watch('demo', self.root, {})
+        self.watcher._poll.stop()
+        (self.root / 'removed.qml').unlink()
+        for index in range(40):
+            path = self.root / f'scratch{index}.py'
+            path.touch()
+            self.watcher.poll_now()
+            path.unlink()
+        self.watcher.poll_now()
+        self.assertEqual(self.watcher._watched['demo']['snapshot'], {})
+        QTest.qWait(80)
+        self.assertEqual(self.events, [('demo', 'ui', ['removed.qml'])])
+
     def test_prunes_outputs_before_descent_but_watches_declared_page(self):
         for name in ('node_modules', 'build', 'dist'):
             folder = self.root / name
             folder.mkdir()
             (folder / 'index.html').touch()
-        with patch('os.scandir', wraps=os.scandir) as scan:
+        with patch('app.widget_hot_reload._directory_entries', wraps=_directory_entries) as scan:
             snapshot = snapshot_widget_tree(self.root, entry={'page': 'dist/index.html'})
         self.assertEqual([Path(call.args[0]) for call in scan.call_args_list],
                          [self.root, self.root / 'dist'])
@@ -411,17 +516,16 @@ class WidgetScanTests(unittest.TestCase):
         before = snapshot_widget_tree(self.root)
         worker.write_bytes(b'updated')
         (self.root / 'new.js').touch()
-        scandir = os.scandir
 
         def deny_scripts(path):
             if Path(path) == scripts:
                 raise PermissionError
-            return scandir(path)
+            return _directory_entries(path)
 
-        with patch('os.scandir', deny_scripts), patch.object(Path, 'open', side_effect=PermissionError):
+        with patch('app.widget_hot_reload._directory_entries', deny_scripts), patch.object(Path, 'open', side_effect=PermissionError):
             blocked = snapshot_widget_tree(self.root, before)
         self.assertEqual(blocked, before)
-        with patch('os.scandir', deny_scripts):
+        with patch('app.widget_hot_reload._directory_entries', deny_scripts):
             partial = snapshot_widget_tree(self.root, blocked)
         self.assertEqual(partial['scripts/worker.py'], before['scripts/worker.py'])
         self.assertIn('new.js', partial)

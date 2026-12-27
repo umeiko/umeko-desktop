@@ -161,6 +161,77 @@ def _declared_build_dirs(entry: dict) -> set[str]:
     return folders
 
 
+_Signature = tuple[int, int, str, int | None]
+
+
+if os.name == 'nt':
+    import _winapi
+    import ctypes
+    import struct
+    from ctypes import wintypes
+
+    # FILE_FULL_DIR_INFO through EaSize, followed by FileName (UTF-16).
+    # Skip FileIndex, creation/access times, allocation size and EaSize.
+    _dir_header = struct.Struct('<I20xqqq8xII4x')
+    _unix_epoch_ticks = 116444736000000000  # FILETIME ticks since 1601
+    _get_dir_info = ctypes.WinDLL('kernel32', use_last_error=True).GetFileInformationByHandleEx
+    _get_dir_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    _get_dir_info.restype = wintypes.BOOL
+
+    def _windows_entries(folder):
+        """Read NTFS ChangeTime in batches. DirEntry.st_ctime is creation time."""
+        # FILE_LIST_DIRECTORY, share read/write/delete, backup semantics and
+        # OPEN_REPARSE_POINT. Never hold a directory handle between polls.
+        handle = _winapi.CreateFile(str(folder), 1, 7, 0, _winapi.OPEN_EXISTING,
+                                    0x02000000 | 0x00200000, 0)
+        try:
+            buf = ctypes.create_string_buffer(65536)
+            items = []
+            while _get_dir_info(handle, 14, buf, len(buf)):  # FileFullDirectoryInfo
+                offset = 0
+                while True:
+                    step, written, change, size, attrs, length = _dir_header.unpack_from(buf, offset)
+                    start = offset + _dir_header.size
+                    name = buf[start:start + length].decode('utf-16-le', 'surrogatepass')
+                    if name not in ('.', '..') and not (
+                        attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and _is_link_or_junction(Path(folder, name))
+                    ):
+                        mode = stat.S_IFDIR if attrs & stat.FILE_ATTRIBUTE_DIRECTORY else stat.S_IFREG
+                        items.append((name, mode, (written - _unix_epoch_ticks) * 100, size, change))
+                    if not step:
+                        break
+                    offset += step
+            error = ctypes.get_last_error()
+            if error != 18:  # ERROR_NO_MORE_FILES
+                raise ctypes.WinError(error)
+            return items
+        finally:
+            _winapi.CloseHandle(handle)
+
+
+def _directory_entries(folder):
+    """Collect one directory, closing the handle before reading any files."""
+    if os.name == 'nt':
+        try:
+            return _windows_entries(folder)
+        except OSError:
+            # Some network filesystems do not support FileFullDirectoryInfo.
+            pass
+    items = []
+    with os.scandir(folder) as entries:
+        for item in entries:
+            try:
+                info = item.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                items.append((item.name, None, 0, 0, None))
+                continue
+            change = None if os.name == 'nt' else info.st_ctime_ns
+            items.append((item.name, info.st_mode, info.st_mtime_ns, info.st_size, change))
+    return items
+
+
 def _recent_digest(path: Path, mtime: int, size: int) -> str | None:
     """Defer a locked or replaced file to the next poll."""
     try:
@@ -177,17 +248,15 @@ def _recent_digest(path: Path, mtime: int, size: int) -> str | None:
     return hashlib.sha1(data).hexdigest()
 
 
-def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] | None = None,
-                         *, entry: dict | None = None) -> dict[str, tuple[int, int, str]]:
+def snapshot_widget_tree(root: Path, previous: dict[str, _Signature] | None = None,
+                         *, entry: dict | None = None) -> dict[str, _Signature]:
     """Take a lock-free recursive snapshot of files under ``root``.
 
-    Uses ``os.scandir`` inside ``with`` blocks so directory handles close
-    immediately (never locking folders on Windows) and tracks newly added
-    subdirectories and deleted files automatically. Only recent small files
-    need content reads to catch rapid same-tick edits. Keep their last digest
-    when they age out, independent of changes to traversal order.
+    Rebuild from live entries so deleted paths leave the cache. Read small
+    files on recent saves or change-time mismatches and retain their last
+    digest when they age out, independent of changes to traversal order.
     """
-    result: dict[str, tuple[int, int, str]] = {}
+    result: dict[str, _Signature] = {}
     previous = previous or {}
     now_ns = time.time_ns()
     stack = [('', Path(root))]
@@ -211,50 +280,47 @@ def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] |
                 continue
             if os.name == 'nt' and folder_info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
                 continue
-            with os.scandir(folder) as entries:
-                items = sorted(entries, key=lambda entry: entry.name)
+            items = _directory_entries(folder)
+            items.sort()
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             retain_subtree(prefix)
             continue
         subdirs = []
-        for item in items:
+        for name, mode, mtime, size, change in items:
             if len(result) >= MAX_WATCH_FILES:
                 return result
-            name = item.name
             lower = name.casefold()
             rel = prefix + name
             prev = previous.get(rel)
-            try:
-                if item.is_dir(follow_symlinks=False):
-                    if lower in IGNORED_DIRS:
-                        continue
-                    # Some widgets explicitly serve their page from dist/.
-                    if lower in BUILD_DIRS and rel.casefold() + '/' not in declared:
-                        continue
-                    subdirs.append((rel + '/', item.path))
-                    continue
-                if lower in IGNORED_FILES or lower.endswith(IGNORED_SUFFIXES):
-                    continue
-                # On Windows this uses FindFirst/NextFile data without a path lookup.
-                info = item.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            except OSError:
+            if mode is None:
                 if prev is not None:
                     result[rel] = prev
                 else:
                     retain_subtree(rel + '/')
                 continue
-            if not stat.S_ISREG(info.st_mode):
+            if stat.S_ISDIR(mode):
+                if lower in IGNORED_DIRS:
+                    continue
+                # Some widgets explicitly serve their page from dist/.
+                if lower in BUILD_DIRS and rel.casefold() + '/' not in declared:
+                    continue
+                subdirs.append((rel + '/', os.path.join(folder, name)))
                 continue
-            mtime, size = info.st_mtime_ns, info.st_size
+            if not stat.S_ISREG(mode) or lower in IGNORED_FILES or lower.endswith(IGNORED_SUFFIXES):
+                continue
+            if prev is not None and change is None:
+                change = prev[3]
             recent = size <= SMALL_HASH_LIMIT and abs(now_ns - mtime) <= RECENT_MTIME_WINDOW_NS
             if prev is not None and prev[0] == mtime and prev[1] == size:
                 # Never add or drop a digest just because another file moved
                 # this path across the initial asset read budget.
-                if not recent or not prev[2]:
+                if change != prev[3]:
+                    # A save can preserve both mtime and size, even outside
+                    # the recent window or beyond the initial digest budget.
+                    recent = size <= SMALL_HASH_LIMIT
+                elif not recent or not prev[2]:
                     result[rel] = prev
                     continue
             if recent and prev is None and not lower.endswith(SOURCE_SUFFIXES):
@@ -262,12 +328,12 @@ def snapshot_widget_tree(root: Path, previous: dict[str, tuple[int, int, str]] |
                 recent = new_assets <= RECENT_ASSET_LIMIT
             digest = ''
             if recent:
-                digest = _recent_digest(Path(item.path), mtime, size)
+                digest = _recent_digest(Path(folder, name), mtime, size)
                 if digest is None:
                     if prev is not None:
                         result[rel] = prev
                     continue
-            result[rel] = (mtime, size, digest)
+            result[rel] = (mtime, size, digest, change)
         # Push subdirs in reverse so alphabetical order is preserved on LIFO pop.
         for sub in reversed(subdirs):
             stack.append(sub)
@@ -286,7 +352,7 @@ class WidgetHotReloadWatcher(QObject):
         self._debounce_ms = max(20, int(debounce_ms))
         self._circuit_max = CIRCUIT_MAX_RELOADS
         self._watched: dict[str, dict] = {}
-        self._pending: dict[str, set[str]] = {}
+        self._pending: dict[str, dict[str, _Signature | None]] = {}
         self._timers: dict[str, QTimer] = {}
         self._reload_history: dict[str, deque[float]] = {}
         self._poll = QTimer(self)
@@ -396,9 +462,20 @@ class WidgetHotReloadWatcher(QObject):
             record['snapshot'] = current
             if not changed:
                 continue
-            bucket = self._pending.setdefault(identifier, set())
-            bucket.update(changed)
+            # Keep only net changes since debounce began. Paths created and
+            # removed during a long save burst must not accumulate or turn a
+            # UI edit into a backend restart.
+            bucket = self._pending.setdefault(identifier, {})
+            for rel in changed:
+                original = bucket.setdefault(rel, previous.get(rel))
+                if original == current.get(rel):
+                    del bucket[rel]
             timer = self._timers.get(identifier)
+            if not bucket:
+                self._pending.pop(identifier)
+                if timer is not None:
+                    timer.stop()
+                continue
             if timer is None:
                 timer = QTimer(self)
                 timer.setSingleShot(True)
@@ -408,7 +485,7 @@ class WidgetHotReloadWatcher(QObject):
             timer.start(self._debounce_ms)
 
     def _flush(self, identifier: str):
-        changed = sorted(self._pending.pop(identifier, set()))
+        changed = sorted(self._pending.pop(identifier, {}))
         record = self._watched.get(identifier)
         if not changed or record is None:
             return
