@@ -16,6 +16,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QProce
 from PySide6.QtWidgets import QApplication
 
 from app.conversation_search import ConversationSearch
+from app.windows_job import manage_qprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -208,15 +209,92 @@ class IdleSearchTest(unittest.TestCase):
         self.assertEqual((m.count, m.error, m.phase), (3, '', 'done'))
         self.query('first')
 
+    def test_idle_exit_before_qt_notifies_replays_unacknowledged_query(self):
+        m = self.model
+        worker = self.query()
+        if os.name == 'nt':
+            # Wait for the OS child without dispatching Qt's finished signal.
+            import _winapi
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, worker.processId())
+            try:
+                worker.kill()
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), _winapi.WAIT_OBJECT_0)
+            finally:
+                _winapi.CloseHandle(handle)
+        else:
+            worker.kill()
+        self.assertIs(m._worker, worker)
+        self.assertIsNot(self.query('last'), worker)
+        self.assertEqual((m.count, m.item(1)['entryId']), (1, '2'))
+        self.assertIsNone(m._retry)
+
+    def test_failed_pipe_replays_once_unless_cancelled(self):
+        m = self.model
+        old = self.query()
+        with patch.object(old, 'write', side_effect=BrokenPipeError()):
+            self.assertIsNot(self.query('first'), old)
+        self.assertEqual((m.count, m.item(1)['entryId']), (1, '0'))
+        old = m._worker
+        with patch.object(old, 'write', return_value=-1):
+            m.search('last', {})
+        m.cancel()
+        self.until(lambda: m._worker is None, old.finished)
+        self.assertEqual((m.busy, m.count, m.error), (False, 0, ''))
+
+    def test_pipe_failure_on_respawn_retries_at_most_once(self):
+        m = self.model
+        for failures in (1, 2):
+            self.query()
+            m._reap()
+            starts = []
+
+            def fail_write(process):
+                starts.append(process)
+                if len(starts) <= failures:
+                    process.write = Mock(side_effect=OSError('pipe closed'))
+                return manage_qprocess(process)
+
+            with patch('app.windows_job.manage_qprocess', side_effect=fail_write):
+                m.search('last', {})
+                self.until(lambda: not m.busy, m.changed)
+            self.assertEqual(len(starts), 2)
+            if failures == 1:
+                self.assertEqual((m.count, m.item(1)['entryId'], m.error), (1, '2', ''))
+            else:
+                self.assertIsNone(m._worker)
+                self.assertTrue(m.error)
+                self.assertNotIn('pipe closed', m.error)
+
+    def test_acknowledged_query_does_not_replay_on_crash(self):
+        m = self.model
+        self.query()
+        m.search('last', {})
+        m._buffer = (json.dumps(dict(id=m._generation, type='preparing')) + '\n').encode()
+        m._drain()
+        m._worker.kill()
+        self.until(lambda: not m.busy, m.changed)
+        self.assertTrue(m.error)
+        self.assertIsNone(m._worker)
+
+    def test_close_with_idle_armed_releases_all_timers(self):
+        m = self.model
+        self.query()
+        m.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertFalse(any(timer.isActive() for timer in m.findChildren(QTimer)))
+        self.assertFalse(m.findChildren(QProcess))
+
     def test_close_while_exiting_drops_restart_and_releases_child(self):
         m = self.model
         worker = self.query()
         m._reap()
+        self.assertTrue(m._kill_timer.isActive())
         m.search('last', {})
         m.close()
         m.close()
         self.assertEqual(worker.state(), QProcess.NotRunning)
-        self.assertFalse(m._idle.isActive() or m._pump.isActive() or m.busy)
+        self.assertFalse(any(timer.isActive() for timer in m.findChildren(QTimer)))
+        self.assertFalse(m.busy)
         self.assertIsNone(m._pending)
         self.assertIsNone(m._worker)
 

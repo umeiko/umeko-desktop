@@ -23,11 +23,16 @@ class ConversationSearch(QAbstractListModel):
         self._worker, self._buffer = None, b''
         self._stopping = False
         self._pending = None
+        self._retry = None
+        self._retry_on_exit = False
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setTimerType(Qt.PreciseTimer)
         self._idle.setInterval(60_000)
         self._idle.timeout.connect(self._reap)
+        self._kill_timer = QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.timeout.connect(self._kill_stopping_worker)
         self._pump = QTimer(self)
         self._pump.setSingleShot(True)
         self._pump.timeout.connect(self._drain)
@@ -116,24 +121,45 @@ class ConversationSearch(QAbstractListModel):
             self._count += len(hits)
 
     def _write(self, job):
-        if self._worker.write((json.dumps(job, ensure_ascii=False) + '\n').encode()) < 0:
-            self._worker.kill()
+        worker = self._worker
+        data = (json.dumps(job, ensure_ascii=False) + '\n').encode()
+        try:
+            if worker.write(data) == len(data):
+                return
+        except OSError:
+            pass
+        if worker is self._worker:
+            self._pipe_failed()
 
-    def _submit(self, job):
+    def _pipe_failed(self):
+        self._retry_on_exit = True
+        self._stopping = True
+        self._worker.kill()
+
+    def _submit(self, job, *, retry=False):
         self._idle.stop()
         if self._stopping:
             # EOF cannot be undone. Wait for the previous cache writer to exit.
             self._pending = job
-        elif self._start():
+            return
+        # A reused child can already be dead before Qt delivers finished().
+        # On a new child only a pipe failure warrants retrying, never a loop.
+        self._retry_on_exit = self._worker is not None
+        if self._start():
+            self._retry = None if retry else job
             self._write(job)
 
     def _reap(self):
         worker = self._worker
         if worker and not self._busy and not self._stopping:
             self._stopping = True
-            worker.closeWriteChannel()
             # A stuck helper must not strand a query queued during shutdown.
-            QTimer.singleShot(1000, worker, worker.kill)
+            self._kill_timer.start(1000)
+            worker.closeWriteChannel()
+
+    def _kill_stopping_worker(self):
+        if self._stopping and self._worker:
+            self._worker.kill()
 
     def _start(self):
         if self._worker:
@@ -163,20 +189,25 @@ class ConversationSearch(QAbstractListModel):
         if error == QProcess.FailedToStart:  # No finished signal in this case.
             self._finished()
         elif error in (QProcess.ReadError, QProcess.WriteError) and self.sender() is self._worker:
-            self._worker.kill()
+            self._pipe_failed()
 
     def _finished(self):
         process = self.sender()
         if self._worker is not process:
             return
         self._idle.stop()
+        self._kill_timer.stop()
         self._pump.stop()
         self._worker, self._buffer = None, b''
         self._stopping = False
         process.deleteLater()
-        job, self._pending = self._pending, None
+        job = self._pending
+        retry = self._retry if self._retry_on_exit else None
+        self._pending = self._retry = None
         if job is not None:
             self._submit(job)
+        elif retry is not None:
+            self._submit(retry, retry=True)
         elif self._busy:
             self._busy, self._error = False, '本地搜索进程已退出，请重试'
             self.changed.emit()
@@ -199,6 +230,7 @@ class ConversationSearch(QAbstractListModel):
                 continue
             if event.get('id') != self._generation:
                 continue
+            self._retry = None
             kind = event.get('type')
             if kind in ('done', 'error'):
                 self._idle.start()
@@ -218,7 +250,7 @@ class ConversationSearch(QAbstractListModel):
     def cancel(self):
         if self._busy:
             self._generation += 1
-            self._pending = None
+            self._pending = self._retry = None
             if self._worker and not self._stopping:
                 # serve() drops cancelled output. An empty replacement aborts
                 # the old job and replies done only after its files are released.
@@ -329,9 +361,10 @@ class ConversationSearch(QAbstractListModel):
 
     def _reset_worker(self):
         self._idle.stop()
+        self._kill_timer.stop()
         self._pump.stop()
         self._buffer = b''
-        self._pending = None
+        self._pending = self._retry = None
         self._busy = False
 
     def retire(self):
