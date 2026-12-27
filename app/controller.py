@@ -627,6 +627,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pi_warmup.setInterval(350)
         self._pi_warmup.timeout.connect(self._warm_active_pi)
         self._last_sidebar_rows = None
+        self._sidebar_inputs = None
         self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
         self._session_run_times = {}
@@ -1137,11 +1138,68 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif record.file and not record.process:
             self._pi_warmup.start()
 
+    def _sidebar_stream_inputs(self, *, snapshot):
+        """Compare live inputs directly with the last full projection's snapshot."""
+        # Prime the comparison on the running notification, not during idle
+        # navigation. An unexpected stream without a snapshot rebuilds once.
+        if not self._stream_projection and self._view.phase != "running":
+            return None
+        data = self.store.data
+        metadata = data.get("sessionMeta")
+        if not isinstance(metadata, dict):
+            return None
+        projects = data["projects"]
+        sessions = self._sessions
+        live = {record.id for record in self._pool.records.values() if record.id}
+        dynamic = {}
+        for session in sessions:
+            if not isinstance(session, dict) or not isinstance(session.get("id"), str):
+                return None
+            sid = session["id"]
+            # Background records can finish while the current view streams.
+            # Legacy inline histories also supply mutable activity timestamps.
+            if not session.get("cowork") and (sid in live or session.get("messages") or session.get("history")):
+                dynamic[sid] = session
+        previous_lookup = self._session_lookup
+        self._session_lookup = dynamic
+        try:
+            flags = {sid: self._session_flags(sid) for sid in dynamic}
+        finally:
+            self._session_lookup = previous_lookup
+        # Lists and their entries are edited in place. Copy only on a full
+        # refresh, never per text delta. lastTurn is itself a mutable mapping.
+        if snapshot:
+            if not all(isinstance(p, dict) for p in projects):
+                return None
+            projects = [p.copy() for p in projects]
+            sessions = [s.copy() for s in sessions]
+            saved = {}
+            for sid, meta in metadata.items():
+                if not isinstance(meta, dict):
+                    return None
+                saved[sid] = meta.copy()
+                if isinstance(meta.get("lastTurn"), dict):
+                    saved[sid]["lastTurn"] = meta["lastTurn"].copy()
+            metadata = saved
+        state = (self._collapsed_projects, data["removedProjects"], self._management_jobs,
+                 self._session_files.pending, self._session_run_times)
+        return (
+            self._view.key, self._view.id, self._show_archived, data["activeProject"],
+            projects, sessions, metadata, flags,
+            tuple(value.copy() for value in state) if snapshot else state,
+        )
+
     def _refresh_sidebar(self):
         if self._cowork.active:
+            self._sidebar_inputs = None
             self._cowork.refresh_rows()
             return
+        if (self._stream_projection and self._last_sidebar_rows is not None
+                and self._sidebar_inputs is not None
+                and self._sidebar_stream_inputs(snapshot=False) == self._sidebar_inputs):
+            return
         rows = self._project_rows()
+        self._sidebar_inputs = self._sidebar_stream_inputs(snapshot=True)
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
             self._project_model.update(rows)
@@ -1933,6 +1991,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _ensure_project_rows(self):
         if self._last_sidebar_rows is None:
             self._last_sidebar_rows = self._project_rows()
+            self._sidebar_inputs = self._sidebar_stream_inputs(snapshot=True)
             self._project_model.update(self._last_sidebar_rows)
 
     @Property(QObject, constant=True)
