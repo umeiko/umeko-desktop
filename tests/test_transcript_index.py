@@ -349,6 +349,59 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
         self.assertEqual([m['text'] for m in rows], ['first', 'recovered'])
 
+    def test_dense_code_pages_preserve_stream_order_and_indexed_copy(self):
+        limit = transcript_index.FRAGMENT_FENCES
+        example = '## 中文𠮷\n\n|a|b|\n|---|---|\n|1|2|\n\n$$x^2$$\n\n~~~~python\n~~~\n~~~~\n'
+        text = example * (2 * limit) + '~~~python\nlast'
+        messages = [self.message('a', None, 'assistant', text)]
+        model = ChatModel()
+        self.addCleanup(model.close)
+        source = [messages[0]['message'].copy()]
+        source[0]['text'] = source[0].pop('content')
+        model.update(source)
+        self.assertEqual(model.rowCount(), 3)
+        first, second, tail = model.rows
+        self.assertEqual(tail['text'], '~~~python\nlast')
+        source[0]['text'] += '\n~~~'
+        model.update(source, dirty_from=0)
+        self.assertIs(model.rows[0], first)
+        self.assertIs(model.rows[1], second)
+        self.assertEqual('\n'.join(row['text'] for row in model.rows), source[0]['text'])
+
+        self.write(messages)
+        snapshot = self.repo.open(self.file)
+        self.assertEqual(snapshot.count, 3)
+        for index in range(snapshot.count):
+            row = snapshot.row(index)
+            self.assertEqual(row['continuation'], index > 0)
+            self.assertEqual(row['segmentLast'], index == 2)
+            self.assertEqual(snapshot.copy_text(index), text)
+
+    def test_stream_crossing_character_limit_keeps_code_pages_bounded(self):
+        block = '~~~js\n' + 'x' * 110 + '\n~~~\n'
+        for length in (FRAGMENT_CHARS - 1, FRAGMENT_CHARS + 1, 2 * FRAGMENT_CHARS):
+            text = (block * (length // len(block) + 1))[:length]
+            rows = list(transcript_index.display_fragments({'activity': [dict(kind='text', text=text)]}))
+            for row in rows:
+                self.assertLessEqual(row['text'].count('~~~js'), transcript_index.FRAGMENT_FENCES)
+            self.assertEqual(sum(row['text'].count('x') for row in rows), text.count('x'))
+
+    def test_code_budget_spans_tool_steps_without_splitting_nested_or_error_text(self):
+        example = '~~~js\nvalue\n~~~\n'
+        model = ChatModel()
+        self.addCleanup(model.close)
+        model.update([{'role': 'assistant', 'text': example * 3,
+                       'tools': [{'id': str(i), 'name': 'read', 'state': 'done'}]} for i in range(5)])
+        self.assertGreater(model.rowCount(), 1)
+        self.assertEqual([tool['id'] for row in model.rows for tool in row['tools']], list('01234'))
+        for row in model.rows:
+            self.assertLessEqual(row['text'].count('~~~js'), transcript_index.FRAGMENT_FENCES)
+        for prefix, error in [('> ~~~~\n', False), ('', True), ('```invalid`info\n', False)]:
+            text = prefix + example * 20
+            step = dict(kind='text', text=text, error=error)
+            row, = transcript_index.display_fragments({'activity': [step]})
+            self.assertEqual(row['activity'], [step])
+
     def test_large_single_reply_is_bounded_and_copy_recovers_original_markdown(self):
         text = '```rust\n' + 'println!("a long code line");\n' * 4000 + '```\n\n| key | value |\n| --- | --- |\n' + '| item | data |\n' * 3000
         self.write([self.message('u',None,'user','code'),self.message('a','u','assistant',text)])
