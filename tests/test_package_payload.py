@@ -1,10 +1,13 @@
 import importlib.util
 import json
+import os
 import random
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageSequence
 
@@ -15,6 +18,90 @@ spec.loader.exec_module(payload)
 
 
 class PackagePayloadTest(unittest.TestCase):
+    def test_staged_cache_loads_projected_qml_and_js_after_relocation(self):
+        if not payload.qmlcachegen():
+            self.skipTest('Requires the PySide6 build tools')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'Contents/Resources'
+            qml = root / 'app/qml'
+            qml.mkdir(parents=True)
+            portraits = root / 'app/icons/portraits'
+            portraits.mkdir(parents=True)
+            (portraits / 'manifest.json').write_text('{"count": 1}')
+            Image.new('RGB', (16, 16), 'red').save(portraits / '01.png')
+            source = qml / 'WelcomeMascot.qml'
+            source.write_text('''import QtQml
+import "index.js" as Index
+QtObject {
+    id: root
+    property int portraitIndex: Index.value
+    property string fallbackSource: "../icons/portraits/" + (root.portraitIndex + 1).toString().padStart(2, "0") + ".png"
+}
+''')
+            (qml / 'index.js').write_text('var value = 0')
+            plugin = root / 'umeko-plugins/example/Main.qml'
+            plugin.parent.mkdir(parents=True)
+            plugin.write_text('import QtQml\nQtObject {}')
+
+            report = payload.optimize_payload(root)
+            self.assertEqual(report['qmlCache']['files'], 2, report)
+            self.assertTrue(source.is_file())
+            self.assertTrue((qml / 'WelcomeMascot.qmlc').is_file())
+            self.assertTrue((qml / 'index.jsc').is_file())
+            self.assertFalse(plugin.with_suffix('.qmlc').exists())
+
+            # A fresh engine must use the sidecars without writing a runtime copy.
+            dest = root.rename(Path(temporary) / 'installed')
+            cache = dest / 'cold'
+            env = dict(os.environ, QML_DISK_CACHE_PATH=str(cache), QT_QPA_PLATFORM='offscreen',
+                       QT_QUICK_BACKEND='software', UMEKO_PET_TEST_MUTE='1')
+            for key in ('QML_DISABLE_DISK_CACHE', 'QML_FORCE_DISK_CACHE', 'QML_DISK_CACHE'):
+                env.pop(key, None)
+            probe = '''
+from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from pathlib import Path
+app = QCoreApplication([])
+engine = QQmlEngine()
+url = QUrl.fromLocalFile(str(Path('app/qml/WelcomeMascot.qml').resolve()))
+component = QQmlComponent(engine, url)
+assert component.isReady(), component.errorString()
+obj = component.create()
+assert obj.property('fallbackSource') == '../icons/portraits/01.webp'
+'''
+            result = subprocess.run([sys.executable, '-c', probe], cwd=dest, env=env,
+                                    capture_output=True, timeout=30,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b'')
+            self.assertEqual(list(cache.rglob('*.*c')), [])
+
+    def test_missing_compiler_removes_stale_sidecars(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(payload, 'qmlcachegen', return_value=None):
+            root = Path(temporary)
+            qml = root / 'app/qml'
+            qml.mkdir(parents=True)
+            (qml / 'Main.qml').write_text('import QtQml\nQtObject {}')
+            for name in ('Main.qmlc', 'old.jsc', 'old.mjsc'):
+                (qml / name).write_bytes(b'stale')
+            self.assertIn('skipped', payload.optimize_payload(root)['qmlCache'])
+            self.assertEqual(list(qml.iterdir()), [qml / 'Main.qml'])
+
+    def test_compiler_failure_discards_partial_outputs(self):
+        def fail(command, *, cwd, **kwargs):
+            (cwd / command[2]).write_bytes(b'partial')
+            raise subprocess.CalledProcessError(1, command)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            qml = root / 'app/qml'
+            qml.mkdir(parents=True)
+            (qml / 'Main.qml').write_text('import QtQml\nQtObject {}')
+            with patch.object(payload, 'qmlcachegen', return_value='qmlcachegen'), \
+                    patch.object(payload.subprocess, 'run', side_effect=fail):
+                self.assertIn('skipped', payload.optimize_payload(root)['qmlCache'])
+            self.assertEqual(list(qml.iterdir()), [qml / 'Main.qml'])
+
     def test_welcome_portrait_projection_keeps_precompressed_webp(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -187,6 +274,7 @@ class PackagePayloadTest(unittest.TestCase):
             for duration in (70,130,240):
                 self.assertFalse(reader.read().isNull())
                 self.assertEqual(reader.nextImageDelay(), duration)
+            del reader  # Release the WebP file before Windows removes the temporary directory.
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Size and encode staged release artwork for its UI roles; retain source assets."""
+"""Optimize staged release artwork and precompile the packaged application QML."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 
 POLICY = {'schema': 2, 'staticQuality': 92, 'animationQuality': 90,
@@ -300,15 +301,77 @@ def prune_source_maps(resources):
     return changes
 
 
+def qmlcachegen():
+    # Match PySide's own tool wrapper. A system Qt may emit incompatible bytecode.
+    try:
+        import PySide6
+    except ImportError:
+        return None
+    folder = Path(PySide6.__file__).resolve().parent
+    tool = folder / ('qmlcachegen.exe' if os.name == 'nt' else 'Qt/libexec/qmlcachegen')
+    return tool if tool.is_file() else None
+
+
+def precompile_qml(resources, workers):
+    # Never traverse editable widgets or the plugin SDK. PyInstaller may have
+    # copied obsolete sidecars from a developer's tree alongside the sources.
+    root = resources / 'app/qml'
+    if not root.resolve().is_relative_to(resources):
+        raise ValueError('Application QML must be inside the staged distribution')
+    sources = []
+    for path in sorted(root.rglob('*')):
+        if path.suffix in ('.qmlc', '.jsc', '.mjsc'):
+            path.unlink()
+        elif path.suffix in ('.qml', '.js', '.mjs') and not path.is_symlink() and path.is_file():
+            sources.append(path)
+    empty = {'files': 0, 'bytes': 0}
+    if not sources:
+        return empty
+    tool = qmlcachegen()
+    if not tool:
+        return {**empty, 'skipped': 'PySide6 qmlcachegen unavailable'}
+
+    def compile_one(source):
+        # Relative names keep build paths out of the relocatable cache.
+        target = source.name + 'c'
+        subprocess.run([tool, '-o', target, source.name], cwd=source.parent,
+                       check=True, capture_output=True, timeout=30,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        size = (source.parent / target).stat().st_size
+        if not size:
+            raise ValueError('Empty QML cache')
+        return size
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            size = sum(pool.map(compile_one, sources))
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        # The pool has stopped writing. Ship sources alone on tool failure.
+        for source in sources:
+            source.with_name(source.name + 'c').unlink(missing_ok=True)
+        return {**empty, 'skipped': f'qmlcachegen failed ({type(error).__name__})'}
+    return {'files': len(sources), 'bytes': size}
+
+
 def optimize_payload(resources, workers=4):
     resources = resources.resolve()
+    if (resources / 'runtime/package-lock.json').exists() or (resources / '.git').exists():
+        raise ValueError('Expected a staged distribution, not a source checkout')
+    # Portrait projection can rewrite WelcomeMascot.qml. Compile only afterwards,
+    # using a normal working directory (Qt cannot resolve a Windows extended CWD).
+    report = optimize_assets(resources, workers)
+    cache = precompile_qml(resources, workers)
+    report['qmlCache'] = cache
+    print('QML cache:', cache)
+    return report
+
+
+def optimize_assets(resources, workers):
     if os.name == 'nt':
         native = str(resources)
         prefix = "\\\\?\\"
         if not native.startswith(prefix):
             resources = Path(prefix + ('UNC\\' + native[2:] if native.startswith('\\\\') else native))
-    if (resources / 'runtime/package-lock.json').exists() or (resources / '.git').exists():
-        raise ValueError('Expected a staged distribution, not a source checkout')
     receipt = resources / RECEIPT
     if receipt.exists():
         recorded = json.loads(receipt.read_text(encoding='utf-8'))
