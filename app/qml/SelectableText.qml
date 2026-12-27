@@ -24,12 +24,19 @@ TextEdit {
         } else backend.openConversationUrl(info.target)
     }
     onLinkActivated: link => { if (conversationLinks && !selectionController) activateConversationLink(link, Qt.LeftButton, 0, 0) }
-    TextLinks {
-        id: links; objectName: "conversationLinks"
-        document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
-        active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
-        color: Theme.accent
+    function editorHelper(type, properties) {
+        const helper = EditorHelpers.create(type, root)
+        for (const key in properties)
+            helper[key] = Qt.binding(properties[key])
+        helper.document = root.textDocument
+        return helper
     }
+    readonly property QtObject links: editorHelper("TextLinks", {
+        objectName: () => "conversationLinks",
+        enabled: () => root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible),
+        active: () => !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive)),
+        color: () => Theme.accent
+    })
     MouseArea {
         anchors.fill: parent; enabled: root.conversationLinks && !root.selectionController
         acceptedButtons: Qt.RightButton

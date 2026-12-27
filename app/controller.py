@@ -2088,6 +2088,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._project_drafts[record.workspace] = record
         self._activate(record)
 
+    def _discard_inactive_conversation(self, record):
+        # A running kernel can outlive its cached pane. Keep its session state
+        # and never detach the model currently displayed by the controller.
+        if record is not self._view:
+            self._conversation_views.discard(record.key)
+
     @Slot(str, bool)
     def archiveSession(self, session_id, archived):
         if session_id in self._session_files.pending:
@@ -2106,8 +2112,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
-        if archived and record and not self._pool.protected(record):
-            self._pool._clear_body(record)
+        if archived and record:
+            self._discard_inactive_conversation(record)
+            if not self._pool.protected(record):
+                self._pool._clear_body(record)
         self.store.save()
         self.chatChanged.emit()
 
@@ -2130,8 +2138,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._clear_current()
         if archived:
             for record in tuple(self._pool.records.values()):
-                if record.id in ids and not self._pool.protected(record):
-                    self._pool._clear_body(record)
+                if record.id in ids:
+                    self._discard_inactive_conversation(record)
+                    if not self._pool.protected(record):
+                        self._pool._clear_body(record)
         self.store.save()
         self.chatChanged.emit()
 
@@ -4841,6 +4851,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     meta.pop("titleFallback", None)
                 cached = self._pool.find(old_id)
                 if cached:
+                    if value["action"] == "rename":
+                        self._discard_inactive_conversation(cached)
                     cached.id, cached.file, cached.title = session["id"], session.get("file", ""), session["title"]
                 self.store.save()
                 self._save_session()

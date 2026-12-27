@@ -1334,6 +1334,7 @@ class PiControllerMixin:
                     record.pending_manual_title = ""
                     record.previous_manual_title = ""
                 if acked and not getattr(record, "pending_manual_title", ""):
+                    self._discard_inactive_conversation(record)
                     record.title = acked
                     if record.home_fallback or record.initial_title:
                         record.initial_title = record.title

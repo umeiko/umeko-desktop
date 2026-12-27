@@ -163,6 +163,7 @@ class TextLinks(QObject):
     color = Property(QColor, get_color, set_color, notify=changed)
     pending = Property(bool, lambda self: self._reading or self._pending is not None, notify=changed)
 
+    @Slot()
     def _schedule(self):
         if not self._applying: self.refresh()
 
@@ -193,6 +194,7 @@ class TextLinks(QObject):
                 self._timer.start(0)
         self.changed.emit()
 
+    @Slot()
     def _poll(self):
         if not self._reading:
             self._start()

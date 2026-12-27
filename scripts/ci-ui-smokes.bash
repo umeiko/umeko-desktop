@@ -151,6 +151,7 @@ smokes=(
   tests/pi_management_ui_smoke.py
   tests/appearance_ui_smoke.py
   tests/viewport_cache_ui_smoke.py
+  tests/recent_session_panes_ui_smoke.py
   tests/workspace_group_chat_ui_smoke.py
   tests/session_requests_ui_smoke.py
   tests/workspace_group_selection_ui_smoke.py
