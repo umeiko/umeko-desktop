@@ -194,6 +194,9 @@ def run_history(base, scenario):
             assert wait(ready), visible(view)
             headers = [item for item in items(view) if item.objectName().startswith('assistantAvatar_')]
             assert len(headers) == count, (len(headers), count)
+            actions = [item.objectName() for item in items(view)
+                       if item.objectName().startswith('messageActions_') and item.isVisible()]
+            assert sorted(actions) == ['messageActions_0', f'messageActions_{count - 1}'], actions
             return [item.objectName() for item in headers if item.isVisible()]
 
         results = {}

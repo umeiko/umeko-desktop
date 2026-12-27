@@ -450,6 +450,7 @@ class Snapshot:
     prefix_revision: int = -1
     prefix_rows: int = 0
     open_tool_chain: bool = False
+    length_limited: bool = False
 
     def __post_init__(self):
         repo = self.repository
@@ -1424,8 +1425,8 @@ class TranscriptRepository:
 
     def _snapshot_from_db(self, file, database, meta, parsed, db):
         metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
-        # A checkpoint can end between tool calls. Carry the join across paging
-        # without depending on whether the last display row is resident.
+        # A checkpoint can split tool calls or automatic output continuation.
+        # Carry both facts without requiring the last display row to be resident.
         tail = db.execute('''SELECT d.logical,d.last_native,e.stop FROM display d
             JOIN native n ON n.pos=d.last_native JOIN entries e ON e.id=n.id
             WHERE d.seq=? AND (d.role='assistant' OR (d.role='notice' AND d.continuation))
@@ -1435,6 +1436,7 @@ class TranscriptRepository:
                                or self._has_tools(db, tail['logical'], tail['last_native'] + 1)))
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
                         open_tool_chain=open_tool_chain,
+                        length_limited=bool(tail and tail['stop'] == 'length'),
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
     def _snapshot(self, file, database, meta, parsed):

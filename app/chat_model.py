@@ -483,7 +483,7 @@ class ChatModel(QAbstractListModel):
 
     def _height_key(self, row):
         if self.snapshot and row < self.base_count:
-            return ('indexed', *self.snapshot.key(row))
+            return ('indexed', *self.snapshot.key(row), self._continues_in_live_tail(row))
         index = row - self.base_count
         if 0 <= index < len(self.rows):
             message = self.rows[index]
@@ -501,11 +501,14 @@ class ChatModel(QAbstractListModel):
         if not message:
             return None
         if indexed:
-            revision_key = self.snapshot.key(row), self.snapshot.active_compactions
+            joined = self._continues_in_live_tail(row)
+            revision_key = self.snapshot.key(row), self.snapshot.active_compactions, joined
             value = self._indexed_content_keys.get(revision_key)
             if value is not None:
                 self._indexed_content_keys.move_to_end(revision_key)
                 return (*value, self._layout)
+            if joined:
+                message = {**message, 'segmentLast': False}
         entry_key = (tuple(message.get('_entries', ())), message.get('_logical', ''),
                      message.get('entryId', ''), message.get('timestamp', ''))
         # In-memory only. Use the content that determines the body, excluding
@@ -634,16 +637,20 @@ class ChatModel(QAbstractListModel):
             return float(estimated_height(self.rows[row - self.base_count]))
         return 100.0
 
+    def _continues_in_live_tail(self, row):
+        return bool(row >= 0 and row == self.base_count - 1 and self.rows and self.rows[0].get('continuation'))
+
     def message(self, row, synchronous=False):
         if row >= self.base_count:
             return self.rows[row - self.base_count] if 0 <= row - self.base_count < len(self.rows) else {}
         if not self.snapshot or row < 0:
             return {}
         value = self._prepared.get(row)
+        if value is None and synchronous:
+            value = self.snapshot.row(row)
         if value is not None:
-            return value
-        if synchronous:
-            return self.snapshot.row(row)
+            # Keep the shared page immutable when the live tail owns the actions.
+            return {**value, 'segmentLast': False} if self._continues_in_live_tail(row) else value
         self._request(row // RENDER_ROWS)
         meta = self._metadata.get(row)
         if meta is None:
@@ -724,13 +731,20 @@ class ChatModel(QAbstractListModel):
         visible_source = source[start:]
         # A dirty tail can start in the middle of a bounded assistant chain.
         # Keep the join to the untouched prefix without re-projecting it.
-        joins_snapshot = first == 0 and self.snapshot is not None and self.snapshot.open_tool_chain
-        if visible_source and (joins_snapshot or (first and self.rows[first].get('continuation'))):
+        boundary = self.base_count - 1
+        was_joined = self._continues_in_live_tail(boundary)
+        if visible_source:
             head = visible_source[0]
-            if ((head.get('role') == 'assistant' and not head.get('customType'))
-                    or head.get('customType') == BACKGROUND_RESULT):
-                visible_source[0] = {**head, 'continuation': True,
-                                     '_chain_tools': joins_snapshot or self.rows[first].get('_chain_tools', False)}
+            if first:
+                joins = self.rows[first].get('continuation')
+                chain_tools = self.rows[first].get('_chain_tools', False)
+            else:
+                chain_tools = self.snapshot is not None and self.snapshot.open_tool_chain
+                joins = chain_tools or (self.snapshot is not None and self.snapshot.length_limited
+                                        and not head.get('error') and not head.get('errorMessage'))
+            if joins and ((head.get('role') == 'assistant' and not head.get('customType'))
+                          or head.get('customType') == BACKGROUND_RESULT):
+                visible_source[0] = {**head, 'continuation': True, '_chain_tools': chain_tools}
         if preparing_index is not None:
             relative = preparing_index - start
             row = visible_source[relative]
@@ -786,6 +800,8 @@ class ChatModel(QAbstractListModel):
             del self._live_hints[total:]
             self._invalidate_groups(self.base_count + total)
             self.endRemoveRows()
+        if was_joined != self._continues_in_live_tail(boundary):
+            self.dataChanged.emit(self.index(boundary), self.index(boundary), [self.MessageRole])
         if questions_dirty:
             self._refresh_questions()
 

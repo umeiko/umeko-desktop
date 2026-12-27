@@ -10,6 +10,40 @@ from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, T
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_checkpoint_output_continuation_moves_end_actions_only_while_joined(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'chat.jsonl'
+            repo = TranscriptRepository(Path(directory) / 'cache')
+            model = ChatModel()
+            model.suspend(True)
+            self.addCleanup(model.close)
+            changed = []
+            model.dataChanged.connect(lambda first, *_: changed.append(first.row()))
+            for content in ('partial', [{'type': 'thinking', 'thinking': 'plan'}]):
+                with self.subTest(content=content):
+                    entry = {'type': 'message', 'id': 'a', 'message': {
+                        'role': 'assistant', 'content': content, 'stopReason': 'length'}}
+                    path.write_text(json.dumps(entry) + '\n', encoding='utf-8')
+                    snapshot = repo.open(path)
+                    model.set_snapshot(snapshot)
+                    changed.clear()
+                    tail = [{'role': 'assistant', 'text': 'continued'}]
+                    model.update(tail)
+                    self.assertTrue(model.rows[0]['continuation'])
+                    self.assertFalse(model.message(0, synchronous=True)['segmentLast'])
+                    self.assertTrue(snapshot.row(0)['segmentLast'])
+                    tail[0]['text'] += ' again'
+                    model.update(tail, dirty_from=0)
+                    model.update([])
+                    self.assertEqual(changed.count(0), 2)
+                    self.assertTrue(model.message(0, synchronous=True)['segmentLast'])
+                    model.update([{'role': 'assistant', 'error': True, 'text': 'failed'}])
+                    self.assertFalse(model.rows[0].get('continuation'))
+                    model.update([{'role': 'assistant', 'text': 'done', 'stopReason': 'stop'},
+                                  {'role': 'assistant', 'text': 'new reply'}])
+                    self.assertEqual(len(model.rows), 2)
+                    self.assertFalse(model.rows[1].get('continuation'))
+
     def test_streaming_across_checkpoint_and_bounded_groups(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'chat.jsonl'
