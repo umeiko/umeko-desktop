@@ -17,6 +17,7 @@ from pathlib import Path
 from . import current_request_cancelled
 
 policy = ContextVar('umeko_network_policy', default=None)
+_pool = ContextVar('umeko_connection_pool', default=None)
 trace = ContextVar('umeko_network_trace', default=None)
 _MACOS_CA_FILE = Path('/etc/ssl/cert.pem')
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
@@ -58,7 +59,17 @@ class RequestCancellation(threading.Event):
     def track(self, sock):
         with self._lock:
             check_cancelled(self)
-            handle = sock.dup()
+            # SSLSocket.dup() is unsupported. Duplicate the underlying
+            # descriptor solely for shutdown, never for reading TLS data.
+            if isinstance(sock, ssl.SSLSocket):
+                fd = socket.dup(sock.fileno())
+                try:
+                    handle = socket.socket(sock.family, sock.type, sock.proto, fileno=fd)
+                except BaseException:
+                    socket.close(fd)
+                    raise
+            else:
+                handle = sock.dup()
             self._sockets.add(handle)
             return handle
 
@@ -89,64 +100,10 @@ class RequestCancellation(threading.Event):
             self._close(tuple(self._sockets))
 
 
-class _CancellableResponse:
-    def __init__(self, response, cancellation, handles):
-        self._response = response
-        self._cancellation = cancellation
-        self._handles = handles
-
-    def __getattr__(self, name):
-        return getattr(self._response, name)
-
-    def __iter__(self):
-        return iter(self._response)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        try:
-            self._response.close()
-        finally:
-            self._cancellation.release(self._handles)
-
-
 class _CancellableHTTPHandler:
     def do_open(self, http_class, req, **http_conn_args):
-        cancelled = current_request_cancelled()
-        if not isinstance(cancelled, RequestCancellation):
-            return super().do_open(http_class, req, **http_conn_args)
-        check_cancelled(cancelled)
-        handles = []
-
-        def connection(*args, **kwargs):
-            conn = http_class(*args, **kwargs)
-            create_connection = conn._create_connection
-
-            def connect(*args, **kwargs):
-                check_cancelled(cancelled)
-                sock = create_connection(*args, **kwargs)
-                try:
-                    # urllib 会关闭原 socket 对象，HTTPS 也会接管它的句柄。
-                    # 用复制的 socket 中断读取，原句柄仍由请求线程关闭。
-                    handles.append(cancelled.track(sock))
-                except BaseException:
-                    sock.close()
-                    raise
-                return sock
-
-            conn._create_connection = connect
-            return conn
-
-        try:
-            response = super().do_open(connection, req, **http_conn_args)
-        except BaseException:
-            cancelled.release(handles)
-            raise
-        return _CancellableResponse(response, cancelled, handles)
+        from ._connection_pool import open_request
+        return open_request(self, http_class, req, _pool.get(), **http_conn_args)
 
 
 class CancellableHTTPHandler(_CancellableHTTPHandler, urllib.request.HTTPHandler):
@@ -163,52 +120,12 @@ class SplitTimeoutHTTPHandler(CancellableHTTPHandler):
         super().__init__(debuglevel=debuglevel)
         self._connect_timeout = connect_timeout
 
-    def http_open(self, req):
-        connect_limit = self._connect_timeout
-        sent = getattr(self, "request_sent", None)
-        class _Connection(http.client.HTTPConnection):
-            def getresponse(self):
-                if sent:
-                    sent()
-                return super().getresponse()
-
-            def connect(self):
-                read_timeout = self.timeout
-                self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit
-                try:
-                    super().connect()
-                finally:
-                    self.timeout = read_timeout
-                if self.sock is not None and read_timeout is not None:
-                    self.sock.settimeout(read_timeout)
-        return self.do_open(_Connection, req)
-
 
 class SplitTimeoutHTTPSHandler(CancellableHTTPSHandler):
     """Apply a short TCP/TLS connect timeout separately from header/stream read timeout."""
     def __init__(self, *, context=None, connect_timeout=DEFAULT_CONNECT_TIMEOUT_SECONDS, debuglevel=0):
         super().__init__(debuglevel=debuglevel, context=context)
         self._connect_timeout = connect_timeout
-
-    def https_open(self, req):
-        connect_limit = self._connect_timeout
-        sent = getattr(self, "request_sent", None)
-        class _Connection(http.client.HTTPSConnection):
-            def getresponse(self):
-                if sent:
-                    sent()
-                return super().getresponse()
-
-            def connect(self):
-                read_timeout = self.timeout
-                self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit
-                try:
-                    super().connect()
-                finally:
-                    self.timeout = read_timeout
-                if self.sock is not None and read_timeout is not None:
-                    self.sock.settimeout(read_timeout)
-        return self.do_open(_Connection, req, context=self._context)
 
 
 def validate_ca_file(value):
@@ -241,23 +158,51 @@ def system_tls_context():
     return context
 
 
-def tls_context(settings=None):
+def tls_context(settings=None, *, pool=None):
     """Extend platform trust for this provider only; keep peer/hostname checks."""
     settings = policy.get() if settings is None else settings
-    context = system_tls_context()
     files = (os.environ.get('NODE_EXTRA_CA_CERTS'), os.environ.get('UMEKO_MODEL_CA_FILE'), (settings or {}).get('caFile'))
-    for path in dict.fromkeys(file for file in files if file):
-        context.load_verify_locations(cafile=validate_ca_file(path))
-    return context
+    paths = tuple(dict.fromkeys(file for file in files if file))
+
+    def create():
+        context = system_tls_context()
+        for path in paths:
+            context.load_verify_locations(cafile=validate_ca_file(path))
+        return context
+
+    # Only the gateway's private handlers opt in. SDK clients may mutate
+    # their own SSLContext and must never change another caller's trust.
+    if pool is None:
+        return create()
+    defaults = ssl.get_default_verify_paths()
+    trust = (*paths, defaults.cafile, defaults.capath, _MACOS_CA_FILE if sys.platform == 'darwin' else None)
+    key = tuple(_ca_version(path) for path in trust)
+    return pool.context(key, create)
+
+
+def _ca_version(value):
+    if not value:
+        return None
+    path = str(value).strip()
+    if path.startswith('file:'):
+        path = urllib.request.url2pathname(urllib.parse.urlsplit(path).path)
+    try:
+        file = Path(path).expanduser().resolve()
+        stat = file.stat()
+        return str(file), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    except (OSError, ValueError):
+        return path, None  # Leave invalid CA diagnostics to validate_ca_file.
 
 
 @contextmanager
-def network_scope(settings=None, records=None):
+def network_scope(settings=None, records=None, *, pool=None):
     p = policy.set(settings)
+    active = _pool.set(pool if pool is not None else _pool.get())
     t = trace.set(trace.get() if records is None else records)
     try:
         yield
     finally:
+        _pool.reset(active)
         trace.reset(t)
         policy.reset(p)
 

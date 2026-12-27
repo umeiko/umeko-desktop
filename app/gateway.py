@@ -44,6 +44,7 @@ from .reasoning_detection import allowed_levels, is_effort_rejection, detect_mod
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
 from .thinking_formats import format_parameters, valid_format
+from umeko_provider_sdk._connection_pool import ConnectionPool
 from umeko_provider_sdk.network import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     RequestCancellation,
@@ -233,6 +234,10 @@ class Gateway:
         self.diagnostics = RequestDiagnostics(store.directory)
         self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
+        self._pool = ConnectionPool()
+
+    def close(self):
+        self._pool.close()
 
     def provider(self, provider_id):
         return next((p for p in self.store.data["providers"] if p["id"] == provider_id), None)
@@ -301,7 +306,7 @@ class Gateway:
                         continue
                     if self.plugins is None:
                         raise ProviderError("向量嵌入供应商当前不可用")
-                    with network_scope(provider.get("proxy"), []):
+                    with network_scope(provider.get("proxy"), [], pool=self._pool):
                         result = self.plugins.embeddings(provider["id"], model["upstream"], inputs, parameters)
                     if not isinstance(result, dict) or result.get("object") != "list" or not isinstance(result.get("data"), list):
                         raise ProviderError("供应商返回了无效的向量嵌入响应")
@@ -465,7 +470,7 @@ class Gateway:
         def request(effort, format, max_tokens):
             records = []
             try:
-                with self.reasoning_activity.probe({(provider['id'], configured['upstream'])}), network_scope(provider.get("proxy"), records):
+                with self.reasoning_activity.probe({(provider['id'], configured['upstream'])}), network_scope(provider.get("proxy"), records, pool=self._pool):
                     return observe_reasoning(self._events(
                         alias, [{"role": "user", "content": PROBE_QUESTION}],
                         max_tokens=max_tokens, provider_id=provider["id"],
@@ -530,13 +535,14 @@ class Gateway:
         if title:
             # Title failures must never alter reasoning discovery or diagnostics.
             from .conversation_titles import title_events
-            yield from title_events(self, p, alias, messages, max_tokens)
+            with network_scope(p.get('proxy'), pool=self._pool):
+                yield from title_events(self, p, alias, messages, max_tokens)
             return
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         try:
-            with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
+            with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
                 def open_events(projected, **extra):
                     if group:
                         extra["group"] = True
@@ -755,7 +761,8 @@ class Gateway:
         connect_timeout = min(DEFAULT_CONNECT_TIMEOUT_SECONDS, header_timeout)
         request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
         http_handler = SplitTimeoutHTTPHandler(connect_timeout=connect_timeout)
-        https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout)
+        https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy'), pool=self._pool),
+                                        connect_timeout=connect_timeout)
         if notify:
             http_handler.request_sent = https.request_sent = sent
         opener = urllib.request.build_opener(
@@ -1318,6 +1325,8 @@ class LocalServer:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=2)
+        if isinstance(self.gateway, Gateway):
+            self.gateway.close()
 
 
 def openai_response(result, model):
