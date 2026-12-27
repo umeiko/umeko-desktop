@@ -142,6 +142,25 @@ class TranscriptWorker:
             )
             return True
 
+    def _deliver_reply(self, proc: subprocess.Popen, raw: bytes) -> None:
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        req_id = msg.get('id')
+        if type(req_id) is not int:
+            return
+        with self._lock:
+            if self._process is not proc:
+                return
+            entry = self._pending.pop(req_id, None)
+        if entry is not None:
+            event, box = entry
+            box.append(msg)
+            event.set()
+
     def _read_loop(self, proc: subprocess.Popen):
         stdout = proc.stdout
         if stdout is None:
@@ -152,21 +171,10 @@ class TranscriptWorker:
                     if not raw:
                         break
                     try:
-                        msg = json.loads(raw)
-                    except ValueError:
-                        continue
-                    req_id = msg.get('id')
-                    if not isinstance(req_id, int):
-                        continue
-                    with self._lock:
-                        if self._process is not proc:
-                            entry = None
-                        else:
-                            entry = self._pending.pop(req_id, None)
-                    if entry is not None:
-                        event, box = entry
-                        box.append(msg)
-                        event.set()
+                        self._deliver_reply(proc, raw)
+                    finally:
+                        # The next read may block indefinitely. Only the waiter owns the reply now.
+                        del raw
             except (OSError, ValueError):
                 pass
         finally:
