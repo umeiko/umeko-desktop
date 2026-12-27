@@ -4,7 +4,7 @@
     {
       "id": "quotemem-service",
       "capability": "quotemem",
-      "version": "0.6.2",
+      "version": "0.6.5",
       "kind": "engines",
       "names": [
         "QuoteMem 本地服务",
@@ -12,9 +12,9 @@
       ],
       "variants": {
         "windows-x64": {
-          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-windows-x64.zip",
-          "sha256": "06bf644e060e9a1d4f6aace4fd922b046db9030088341df8bf91cb4d5a6609c0",
-          "bytes": 128112537,
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-windows-x64.zip",
+          "sha256": "f8d7e5ef8520bc6c430c02da66d51a39cec6b3ad6839366c9e61db8d9cb4d5f0",
+          "bytes": 128233083,
           "format": "zip",
           "paths": {
             "engine": "python/python.exe",
@@ -26,9 +26,9 @@
           ]
         },
         "macos-arm64": {
-          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-macos-arm64.dmg",
-          "sha256": "9cd28d105d5f61731cf18cf29dd7041d92e1016d05c58d6683427bcf08647cf6",
-          "bytes": 165269848,
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-macos-arm64.dmg",
+          "sha256": "2274238bb093f258f7c3e12869e2ac7f57953394a36af90c7fab17d06ed7f71e",
+          "bytes": 166708831,
           "format": "quotemem-dmg",
           "paths": {
             "engine": "python/bin/python3",
@@ -662,6 +662,151 @@
       }
     },
     {
+      "id": "irodori-engine",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "engines",
+      "names": [
+        "Irodori-TTS v5 引擎与供应商",
+        "Irodori-TTS v5 engine & provider"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-windows-x86_64-provider.zip",
+          "sha256": "9dd0ff8b6d1185a600086182216888c1dcd53fd7e519dcdef8ef4d0e6f7217ce",
+          "bytes": 4646603,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-windows-x86_64-provider.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-linux-x86_64-provider.zip",
+          "sha256": "6e4756e43d81e4a6653be891b0b84aa59d0a9bb564990aac6f71e77a59477cc2",
+          "bytes": 5279764,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-linux-x86_64-provider.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-macos-arm64-provider.zip",
+          "sha256": "eebaa6683392236f27eacbcbdf834e0b61e7d8edf1dfbf4904c15ed5c505cbf6",
+          "bytes": 5317354,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-macos-arm64-provider.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-tokenizer",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "中日文分词器",
+        "Chinese & Japanese tokenizer"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/tokenizer/tokenizer.json",
+          "sha256": "49db3a9c8fd42d33e573900414a3533867ba50119853cea8efeca9c451b2d785",
+          "bytes": 6721090,
+          "format": "irodori-tokenizer",
+          "paths": {
+            "tokenizer": "tokenizer.json",
+            "config": "tokenizer_config.json"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-codec",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "音频编解码器 · 48 kHz",
+        "Audio codec · 48 kHz"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/resolve/2ad9673b0a5e8c81a387e50fe5a83b5d9af97444/weights.pth",
+          "sha256": "db120339c5ee7eca1912cdf29bc612b947a0808e69c3cebfb4936b45a762c1d5",
+          "bytes": 429620065,
+          "format": "file",
+          "paths": {
+            "codec": "weights.pth"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-zh",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "中文语音权重 · RF",
+        "Mandarin weights · RF"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/songshua/Irodori-TTS-v5-Small-ZH/resolve/1b5ff09d6430274f6c9b566f5eca6f0df1d9d7df/model.safetensors",
+          "sha256": "d5637e4d3565687fa820082b65162513b7ea07decfce09d275a3d07927b45d72",
+          "bytes": 4747968826,
+          "format": "file",
+          "paths": {
+            "checkpoint": "model.safetensors"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-ja",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "日语语音权重 · MeanFlow",
+        "Japanese weights · MeanFlow"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/model.safetensors",
+          "sha256": "0672748d5bde94c2a177e94a8cc78a3bdb1cc29ec518f57bf48cbd295a308b8f",
+          "bytes": 4776804970,
+          "format": "file",
+          "paths": {
+            "checkpoint": "model.safetensors"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-sakiko",
+      "capability": "speech-irodori",
+      "version": "1.0.0",
+      "kind": "weights",
+      "names": [
+        "丰川祥子 · 参考音色",
+        "Sakiko Togawa · Reference voice"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-voices-v1.0.0/sakiko.irospk",
+          "sha256": "091d5b83ae228287c88eaad1421d88b99a293f8b342a6ffc8fde071b370d31a2",
+          "bytes": 8048,
+          "format": "file",
+          "paths": {
+            "reference": "sakiko.irospk"
+          }
+        }
+      }
+    },
+    {
       "id": "qwen3-tts-engine",
       "capability": "speech-qwen3",
       "version": "0.2.0",
@@ -790,8 +935,8 @@
       "version": "0.1.0",
       "kind": "weights",
       "names": [
-        "BanG Dream! · 千早爱音、高松灯等 49 种音色 · 1.7B Q4",
-        "BanG Dream! · 49 voices incl. Anon and Tomori · 1.7B Q4"
+        "BanG Dream! · 丰川祥子、千早爱音、高松灯等 49 种音色 · 1.7B Q4",
+        "BanG Dream! · 49 voices incl. Sakiko, Anon and Tomori · 1.7B Q4"
       ],
       "variants": {
         "all": {
@@ -1434,17 +1579,17 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "names": [
-        "Database 本地数据引擎",
+        "数据库本地数据引擎",
         "Database local data engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 125941931,
-          "sha256": "9c41baf40d29c41a6a47b860513a3a9ad6c8b637aad40d77212ce51bbebf5bb7",
+          "bytes": 140357745,
+          "sha256": "cf4bfbf7f203bcbc6e20fdc3f04597d35f5660924ec2e4337998fb63dbc7a9f6",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/rubik-0.3.0-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.4.0/rubik-0.4.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },
@@ -1461,7 +1606,7 @@
       "kind": "weights",
       "version": "1.0.0",
       "names": [
-        "Database 中文向量模型",
+        "数据库中文向量模型",
         "Database Chinese embedding model"
       ],
       "variants": {
@@ -1726,6 +1871,45 @@
           "paths": {
             "package": "haidass-qwen3-tts-macos-arm64.zip"
           }
+        }
+      }
+    },
+    {
+      "id": "quotemem-service",
+      "capability": "quotemem",
+      "version": "0.6.2",
+      "kind": "engines",
+      "names": [
+        "QuoteMem 本地服务",
+        "QuoteMem service"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-windows-x64.zip",
+          "sha256": "06bf644e060e9a1d4f6aace4fd922b046db9030088341df8bf91cb4d5a6609c0",
+          "bytes": 128112537,
+          "format": "zip",
+          "paths": {
+            "engine": "python/python.exe",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "prefix": "QuoteMem",
+          "executable": [
+            "engine"
+          ]
+        },
+        "macos-arm64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-macos-arm64.dmg",
+          "sha256": "9cd28d105d5f61731cf18cf29dd7041d92e1016d05c58d6683427bcf08647cf6",
+          "bytes": 165269848,
+          "format": "quotemem-dmg",
+          "paths": {
+            "engine": "python/bin/python3",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "executable": [
+            "engine"
+          ]
         }
       }
     }

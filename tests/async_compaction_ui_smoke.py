@@ -105,6 +105,7 @@ class AsyncCompactionUiSmokeTests(unittest.TestCase):
         )
         # Only compaction should issue a tool-free model call in this fixture.
         self.backend.store.data["desktop"]["composerSuggestions"] = False
+        self.backend.store.data["desktop"]["autoTitleEnabled"] = False
         self.backend.store.data["agent"].update(
             agentDir=str(agent),
             autoCompaction=True,

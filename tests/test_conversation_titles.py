@@ -41,7 +41,7 @@ class TitleTests(unittest.TestCase):
         b._pool = SimpleNamespace(find=lambda sid: r if r.id == sid else None)
         manager = titles.ConversationTitles(b)
         manager.start(r, 'hello')
-        with patch.object(titles.threading, 'Thread') as worker, patch.object(titles, 'LIMIT'), patch.object(titles, 'QTimer'):
+        with patch.object(titles.threading, 'Thread') as worker, patch.object(titles, 'QTimer'):
             manager._dispatched('real', 'own', 'chat')
             self.assertFalse(manager.jobs[r.key].started)
             r.id = 'real'
@@ -75,11 +75,11 @@ class TitleTests(unittest.TestCase):
         manager = titles.ConversationTitles(b)
         manager.start(r, 'hello')
         with patch.object(titles.time, 'monotonic', return_value=10):
-            for index in range(20):
+            for index in range(titles.PENDING_DISPATCH_LIMIT + 4):
                 manager._dispatched(str(index), 'own', 'chat')
-        self.assertEqual(len(manager.pending_dispatch), 16)
-        r.id = '19'
-        with patch.object(titles.time, 'monotonic', return_value=26):
+        self.assertEqual(len(manager.pending_dispatch), titles.PENDING_DISPATCH_LIMIT)
+        r.id = str(titles.PENDING_DISPATCH_LIMIT + 3)
+        with patch.object(titles.time, 'monotonic', return_value=10 + titles.BIND_TIMEOUT + 1):
             manager.bind(r, 'session.jsonl')
         self.assertFalse(manager.jobs[r.key].started)
         manager.close()
@@ -116,7 +116,7 @@ class TitleTests(unittest.TestCase):
             yield {}
         with patch.object(titles.time, 'monotonic', return_value=50) as clock:
             list(titles.title_events(SimpleNamespace(_events=events), {'id': 'own'}, 'chat', [], 768))
-        self.assertEqual(budgets, [15, 4])
+        self.assertEqual(budgets, [titles.TIMEOUT, titles.TIMEOUT - 11])
 
     def test_dispatch_is_data_only(self):
         calls = []

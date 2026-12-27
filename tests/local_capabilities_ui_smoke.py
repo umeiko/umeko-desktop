@@ -121,6 +121,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         assert dialog.property('packageId') == 'speech-qwen3'
         click('backLocalCapabilityPackages')
         assert offset > 0 and abs(results.property('contentY') - offset) < 1
+        for key, engine in [('irodori-sakiko', 'speech-irodori'), ('qwen3-tts-bangdream', 'speech-qwen3')]:
+            manager._rows[key] = dict(asset(key, engine), kind='weights')
+        manager.changed.emit()
+        search.setProperty('text', '丰川祥子')
+        QTest.qWait(160)
+        assert results.property('count') == 2
+        click('localCapabilityPackage_speech-irodori')
+        assert find('downloadAsset_irodori-sakiko').isVisible()
+        click('backLocalCapabilityPackages')
+        search.setProperty('text', 'mujica_sakiko_tsuki')
+        QTest.qWait(160)
+        assert results.property('count') == 1
+        click('localCapabilityPackage_speech-qwen3')
+        assert find('downloadAsset_qwen3-tts-bangdream').isVisible()
         QTest.keyClick(window, Qt.Key_Escape)
         QTest.qWait(450)
         window.openLocalCapabilities('quotemem')
@@ -132,16 +146,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         click('localCapabilityCategory_all')
         manager._rows['quick-ocr-engine']['state'] = 'installed'
         manager._rows['quick-ocr-engine']['version'] = '0.1.0'
-        manager._request = Mock(return_value={'updates': {'quick-ocr-engine': {
-            'version': '0.2.0', 'bytes': 2345, 'url': 'https://github.com/'}}})
+        manager._request = Mock(side_effect=lambda root, op, **kw:
+            {'latest': '0.6.5', 'updates': {}} if op == 'check-quotemem' else
+            {'updates': {'quick-ocr-engine': {
+                'version': '0.2.0', 'bytes': 2345, 'url': 'https://github.com/'}}})
         manager._catalog_snapshot = lambda root: None
-        with patch('app.local_capabilities.system_proxy', return_value=''):
+        with patch('app.local_capabilities.system_proxy', return_value=''), \
+                patch('app.quotemem_updates.system_proxy', return_value=''):
             click('checkLocalCapabilityUpdates')
             for _ in range(60):
                 if not manager.busy:
                     break
                 QTest.qWait(50)
         assert manager.updatesChecked and manager._rows['quick-ocr-engine']['version'] == '0.1.0'
+        assert manager.quoteMemUpdate['latest'] == '0.6.5'
         click('localCapabilityCategory_updates')
         assert results.property('count') == 1
         click('localCapabilityPackage_quick-ocr')

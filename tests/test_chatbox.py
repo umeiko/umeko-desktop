@@ -42,6 +42,23 @@ class ChatboxTests(unittest.TestCase):
                 if active:
                     self.assertEqual((cards[0]['toolName'], cards[0]['toolId']), (name, 'call'))
 
+    def test_new_and_legacy_video_cards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for ext in ('MP4', 'mov', 'webm', 'mkv', 'avi', 'mpeg', 'mpg', 'm4v', 'wmv', 'flv', 'm2ts'):
+                path = Path(temp) / ('早报 #1.' + ext)
+                path.write_bytes(b'file metadata only')
+                for kind in ('video', 'file'):
+                    item = {'kind': kind, 'path': str(path), 'title': '早报', 'url': 'https://example.invalid'}
+                    row, = media_view([item])
+                    self.assertEqual(row['kind'], 'video')
+                    self.assertTrue(row['preview'])
+                    self.assertTrue(row['url'].startswith('file:'))
+                    self.assertIn('%23', row['url'])
+                    self.assertEqual(item['kind'], kind)
+                self.assertEqual(Controller.chatboxFileInfo(None, str(path))['kind'], 'video')
+            self.assertEqual(media_view([{'kind': 'folder', 'path': str(path)}])[0]['kind'], 'folder')
+            self.assertEqual(media_view([{'kind': 'video', 'path': str(path.with_suffix('.zip'))}])[0]['kind'], 'file')
+
     def test_new_and_legacy_audio_cards(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / '听写 #1.WAV'

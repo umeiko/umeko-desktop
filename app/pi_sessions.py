@@ -48,6 +48,7 @@ def saved_viewport(meta):
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
@@ -74,6 +75,7 @@ class SessionState:
     # Keeping this on the draft is important because a first send promotes the
     # temporary ``pending-*`` id to Pi's real UUID.
     database_enabled: bool | None = None
+    staged_starter: tuple[str, str, str] | None = None
     # Legacy per-session home id. DatabaseManager migrates this value while
     # preserving old private data during the transition from data_qa.
     data_qa_id: str = ""
@@ -82,6 +84,8 @@ class SessionState:
     title: str = "新会话"
     initial_title: str = ""
     home_fallback: bool = False
+    pending_manual_title: str = ""
+    previous_manual_title: str = ""
     messages: list = field(default_factory=list)
     history: list = field(default_factory=list)
     tree: list = field(default_factory=list)
@@ -102,6 +106,7 @@ class SessionState:
     phase: str = "idle"
     action: str = ""
     prompt_started: float | None = None
+    prompt_started_at: int = 0
     prepared_task: str = ""
     task_attempt: int = 0
     task_record_error: bool = False
@@ -119,12 +124,17 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
-    prompt_after_stop: tuple[str, bool] | None = None
+    prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     stale: bool = False
     mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    recovery_pending_queue: list = field(default_factory=list)
+    resume_queued_inputs: list = field(default_factory=list)
+    resume_inflight_queue: dict = field(default_factory=dict)
+    resume_followup_after_done: list = field(default_factory=list)
+    active_tool_ids: set = field(default_factory=set)
     background_jobs: list = field(default_factory=list)
     background_jobs_session: str = ""
     background_job_reporting: bool = False
@@ -548,6 +558,11 @@ class PiSessionPool(QObject):
         self._release_generation_contexts(record)
         record.generation_context_id = ""
         release(record)
+        if getattr(record, 'database_clarification', '') and (daemon := getattr(record, 'database_turn_daemon', None)):
+            record.database_clarification = ''
+            record.database_turn_daemon = None
+            if not daemon.closed.is_set():
+                daemon.worker.submit(daemon.cleanup_documents, record.data_qa_id)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False

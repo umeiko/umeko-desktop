@@ -399,9 +399,9 @@ class PreviewSourceTests(Base):
 
     def test_preview_size_follows_what_the_preview_pane_reads(self):
         from app.document_preview import READ_LIMIT
-        for name in ('big-15mib.log', 'main.py', 'table.csv', 'notes.txt'):
+        for name in ('big-15mib.log', 'table.csv', 'notes.txt'):
             self.assertEqual(preview_limit(name), READ_LIMIT, name)
-        for name in ('README.md', 'page.html', 'icon.svg', 'large-12mib.pdf', 'sheet.xlsx', 'photo.png', 'data.bin'):
+        for name in ('main.py', 'README.md', 'page.html', 'icon.svg', 'large-12mib.pdf', 'sheet.xlsx', 'photo.png', 'data.bin'):
             self.assertEqual(preview_limit(name), 10 * 1024 * 1024, name)
         self.assertEqual([remote_previews.size_text(value) for value in (262144, 10 << 20, 1536 * 1024, 100)],
                          ['256 KiB', '10 MiB', '1.5 MiB', '0.1 KiB'])

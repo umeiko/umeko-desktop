@@ -4,7 +4,7 @@ import contextlib, copy, hashlib, importlib.util, json, os, queue, signal, sys, 
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from umeko_plugin_sdk import Context, Plugin, PluginError
-from umeko_plugin_sdk.packages import install, install_directory, inspect_directory, validate, validate_config
+from umeko_plugin_sdk.packages import export_package, install, install_directory, inspect_directory, validate, validate_config
 OUTPUT=sys.stdout
 sys.stdout=sys.stderr
 LOCK=threading.Lock()
@@ -51,13 +51,14 @@ def main():
         try:
             if len(raw)>MAX:raise PluginError('插件请求过大')
             request=json.loads(raw);op=request.get('operation');args=request.get('arguments',{})
-            if op=='install': result=install(args['archive'],args['destination'],args.get('reserved',[]),args.get('configs'))
+            if op=='install': result=install(args['archive'],args['destination'],args.get('reserved',[]),args.get('configs'),bool(args.get('replace',False)))
+            elif op=='export': result=export_package(args['source'],args['destination'])
             elif op=='inspect_directory': result={'manifest':inspect_directory(args['path'])}
             elif op=='install_directory': result=install_directory(args['path'],args['destination'],args.get('reserved',[]),args.get('configs'),args.get('expected'),bool(args.get('replace')))
             elif op=='config':
-                _,_,schema=validate(args['path']);validate_config(args['config'],schema);result={'config':args['config']}
+                _,_,schema=validate(args['path'],ignore_junk=True);validate_config(args['config'],schema);result={'config':args['config']}
             elif op=='initialize':
-                folder=Path(args['path']).resolve();m,defaults,schema=validate(folder)
+                folder=Path(args['path']).resolve();m,defaults,schema=validate(folder,ignore_junk=True)
                 config=args.get('config',defaults);validate_config(config,schema)
                 session=copy.deepcopy(args['session'])
                 if 'session.read' not in m.get('permissions',[]):session.pop('messages',None)
@@ -109,7 +110,17 @@ def main():
             else:raise PluginError('未知插件请求')
             emit({'type':'response','id':request.get('id'),'ok':True,'result':result})
         except Exception as error:
-            message=str(error)[:1000] if isinstance(error,(PluginError,ValueError)) else '插件运行失败，请检查插件日志和依赖'
+            op_name=request.get('operation','') if isinstance(request,dict) else ''
+            if isinstance(error,(PluginError,ValueError)):
+                message=str(error)[:1000]
+            elif isinstance(error,SyntaxError):
+                location=f' (line {error.lineno})' if getattr(error,'lineno',None) else ''
+                detail=getattr(error,'msg',None) or str(error)
+                message=f'SyntaxError{location}: {detail}'[:1000]
+            elif op_name=='initialize':
+                message=f'{type(error).__name__}: {error}'[:1000]
+            else:
+                message='插件运行失败，请检查插件日志和依赖'
             emit({'type':'response','id':request.get('id'),'ok':False,'error':message})
     if context:context.close()
     if plugin:

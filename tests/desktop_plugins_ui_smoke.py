@@ -362,6 +362,14 @@ try:
     click('gitChange_untracked_example.py')
     wait(lambda:find('gitDiffText') is not None and 'hello' in find('gitDiffText').property('text'),'Git diff did not open')
     window.grabWindow().save(str(out/'git-diff.png'))
+    # One selectable document, but colors must follow the visible hunk.
+    diff = find('gitDiffText')
+    find('gitViewerPluginPage').setProperty('diff', '+added a line to the file\n' * 3000 + '-last line')
+    doc = diff.property('textDocument').textDocument()
+    wait(lambda:doc.blockCount()==3001 and doc.begin().layout().formats(), 'No colors at start of large diff')
+    diff.setProperty('cursorPosition', doc.characterCount()-1)
+    wait(lambda:doc.lastBlock().layout().formats(), 'No colors at end of large diff')
+    assert not doc.begin().layout().formats()
     backend.setLanguage('en')
     assert find('webPaneTitle').property('text') == 'Version Control'
     assert manager.openPage('global-agents')

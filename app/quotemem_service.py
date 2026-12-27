@@ -11,6 +11,7 @@ import queue
 import secrets
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
@@ -171,7 +172,8 @@ class MemoryGateway:
         if not self.chat_model or alias != CHAT_ID:
             raise ValueError('仅允许 QuoteMem 聊天模型')
         provider, model = self.chat_model
-        return self.gateway.events(model, messages, tools, max_tokens, provider_id=provider, parameters=parameters)
+        return self.gateway.events(model, messages, tools, max_tokens, provider_id=provider,
+                                   parameters=parameters, prefer_no_thinking=True)
 
     def complete(self, *args, **kwargs):
         return self.gateway._completion(self.events(*args, **kwargs))
@@ -264,6 +266,13 @@ def launch(stack, args, env, pipe=False, *, stderr=subprocess.DEVNULL):
     return process
 
 
+START_ERRORS = {
+    'provider_unavailable': '模型服务不可用，请检查服务地址、模型 ID 和 API Key',
+    'schema_invalid': 'QuoteMem 配置无效，请检查模型地址和向量维度',
+    'port_in_use': 'QuoteMem 端口已被占用，请重新启动记忆服务',
+}
+
+
 def _service_errors(stream, errors):
     # Drain throughout the service lifetime. Never log or forward arbitrary
     # stderr, which can contain credentials, provider responses or user data.
@@ -273,7 +282,7 @@ def _service_errors(stream, errors):
                 event = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(event, dict) and event.get('code') in ('workspace_unsafe', 'workspace_locked'):
+            if isinstance(event, dict) and event.get('code') in ('workspace_unsafe', 'workspace_locked', *START_ERRORS):
                 errors.add(event['code'])
 
 
@@ -329,9 +338,51 @@ def start_embedding(stack, paths, stop):
     raise ValueError('Haidass 向量引擎启动失败，请校验引擎与权重')
 
 
+def _hold_installation(stack, engine):
+    """Keep the version in use until the service and its children have exited."""
+    version = next((p for p in Path(engine).parents if p.parent.name == SERVICE), None)
+    if version is None:
+        return
+    # Windows file sharing excludes the cleaner's exclusive open. On macOS
+    # use a shared flock, paired with Rust's nonblocking exclusive lock.
+    lock = version / '.install.lock'
+    # Legacy copies without this marker are never cleanup candidates.
+    if not lock.is_file():
+        return
+    handle = stack.enter_context(lock.open('rb'))
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+
+def _store_port(data):
+    # Pending hook jobs belong to a service URL and user. Keep the address across restarts.
+    hint = data.with_suffix('.port')
+    try:
+        info = hint.lstat()
+        if data.is_dir() and stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 5:
+            value = hint.read_bytes()
+            if value.isdigit() and 1024 <= int(value) <= 65535:
+                return int(value)
+    except OSError:
+        pass
+    return 0
+
+
+def _remember_port(data, port):
+    try:
+        with tempfile.TemporaryDirectory(dir=data.parent) as tmp:
+            hint = Path(tmp) / 'port'
+            hint.write_text(str(port), encoding='ascii')
+            hint.replace(data.with_suffix('.port'))
+    except OSError:
+        pass  # Failure to save a port hint must not prevent startup.
+
+
 def supervise(gateway, root, config, credentials, paths, stop, publish):
     """One worker owns both children and the temporary scoped listener."""
     with ExitStack() as stack:
+        _hold_installation(stack, paths[SERVICE]['engine'])
         data = root / store_name(config)
         # QuoteMem creates the store itself with platform-specific private permissions.
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -352,8 +403,9 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
             return
         env = environment(config, credentials, data, base, token)
         dims = selection['dimensions'] if selection else (1024 if embed else config['dimensions'])
+        port = _store_port(data)
         args = [paths[SERVICE]['engine'], '-I', '-B', '-X', 'utf8', '-m', 'quotemem',
-                'serve', '--port', '0', '--embedding-dimensions', str(dims),
+                'serve', '--port', str(port), '--embedding-dimensions', str(dims),
                 '--privacy-data', 'keep' if config.get('keepPrivacyData') is True else 'off']
         can_repair = os.name == 'nt' and data.is_dir()
         process, reader, errors = _launch_service(stack, args, env)
@@ -374,6 +426,14 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
                     raise ValueError('QuoteMem 无法验证记忆目录的所有者或访问权限。请检查目录权限，保留已有数据。')
                 if 'workspace_locked' in errors:
                     raise ValueError('记忆库正被其他 QuoteMem 进程占用，请关闭占用后重新启动。')
+                if port and not ready and 'port_in_use' in errors and not stop.is_set():
+                    port = 0
+                    args[args.index('--port') + 1] = '0'
+                    process, reader, errors = _launch_service(stack, args, env)
+                    continue
+                for code, message in START_ERRORS.items():
+                    if code in errors:
+                        raise ValueError(message)
                 raise ValueError('QuoteMem 已退出，请校验服务包、模型 ID 和 API 配置')
             if ready:
                 continue
@@ -382,7 +442,7 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
             try:
                 record = json.loads((data / 'service.json').read_text(encoding='utf-8'))
                 url = record['url']
-                local_url(url)
+                address = local_url(url)
                 if record['pid'] != process.pid or not (data / 'token').is_file():
                     continue
                 if request(url + '/agent/ready').get('ready') is not True:
@@ -390,4 +450,7 @@ def supervise(gateway, root, config, credentials, paths, stop, publish):
             except (KeyError, OSError, ValueError, http.client.HTTPException):
                 continue
             ready = True
-            publish({'url': url, 'data': str(data), 'hooks': paths[SERVICE]['hooks']})
+            if port != address.port:
+                _remember_port(data, address.port)
+            publish({'url': url, 'data': str(data), 'hooks': paths[SERVICE]['hooks'],
+                     'instance': secrets.token_hex(8)})

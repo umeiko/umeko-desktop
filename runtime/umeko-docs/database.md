@@ -1,25 +1,55 @@
-# Database
+# 数据库
 
-Umeko Database integrates a local spreadsheet query engine (`umeko-rubiksql`) and local Chinese embedding model directly into everyday local chats on Windows x64.
+数据库让你直接在聊天里查表、核对文档、复用统计口径。比如把季度订单表和销售口径放在一起，问「一季度各地区的净销售额是多少？退款怎么算？」。表格提供数值，文档和业务规则说明如何统计。回答后可在查询记录里核对用到的资料、引用、SQL 和导出结果。
 
-## Setup & Controls
-- **Install & Configure**: Open **Settings → Database** to download the engine and embedding model (or import both offline ZIP archives from local files).
-- **Default Behavior**: Once installed, Database is enabled by default for new local built-in Pi chats (configurable in **Settings → Database**). The shared local daemon starts lazily only when a Database tool is invoked or when managing sources, and unloads idle embedding memory automatically.
-- **Per-Chat Toggle & SQL Trace**: Open the **Widgets** menu on the main chat page to see Database status, toggle Database on/off for the current chat, or open the **Database** side panel to browse `Current chat` / `Current project` / `Global` sources and inspect full SQL query history and CSV exports.
+## 开始使用
 
-## Data Scopes
-- **Global (`global`)**: Persistent spreadsheets configured in **Settings → Database**, readable from any local chat where Database is enabled.
-- **Project (`project`)**: Persistent spreadsheets bound to a local workspace directory, automatically visible in chats opened under that workspace and isolated from other projects.
-- **Current chat (`session`)**: Ad-hoc `.xlsx` / `.csv` files added inside a conversation via `add_data_file` or the Database side panel; automatically purged when that conversation is deleted without affecting global or project sources.
+1. 在 Windows x64 的「设置 → 数据库」安装本地数据引擎和向量模型，也可以导入离线组件包。在这里设置新会话默认是否启用，点击「管理组件」可查看版本和存储位置。安装后点击「打开侧栏」即可进入对话资料库。
+2. 打开本地内置 Pi 会话，在 Widget 菜单打开「数据库」，确认顶部的会话开关已打开。全局停用 Widget、安全模式、远程工作区和外部 Pi 会话会限制使用。
+3. 在「资料库」选择「添加资料」，或直接把文件拖进「当前会话」「当前项目」或「全局」。松开前核对高亮分区，拖进「全局」的资料会在各本地会话间共享。等表格就绪后，在聊天里用自然语言提问。引用文档、业务规则和字段说明需要支持对应能力的新版引擎。旧版引擎仍可查表。
+4. 选择「查询记录」，点一条问题查看详情。有 SQL 的查询可复制语句，生成了 CSV 的查询可预览文件或打开所在文件夹。仅查文档时可直接查看引文。只有标记为逐字引用的内容才是原文。
 
-## Tools & Workflow
-When Database is enabled in a chat, its four MCP tools (`add_data_file`, `data_status`, `list_data`, `ask`) and built-in `database` Skill are active automatically:
-1. Call `list_data` to inspect ready sources across `session`, `project`, and `global`.
-2. Call `add_data_file` with an absolute path for any newly attached `.xlsx` / `.csv`, then poll `data_status` until `ready`.
-3. Call `ask` specifying `source` (and `scope` if needed) to obtain verified results, exact SQL, row count, and full exported CSV.
+## 资料存在哪里
 
-## Privacy & Limits
-- Supported formats: unencrypted `.xlsx` and `.csv` files (`.xls` must be saved as `.xlsx` first).
-- Only table schemas and query snippets required to answer are sent to the active chat's selected model; model credentials are short-lived, session-scoped, and never stored in engine files.
-- Engine indexes live in an isolated private folder denied to agent file/shell tools under Windows Sandbox.
-- Database is unavailable in remote workspace sessions and External Pi sessions.
+| 分区 | 使用范围 | 管理位置 |
+| --- | --- | --- |
+| 当前会话 | 仅本次对话，删除对话会清理会话索引 | 右侧资料库 |
+| 当前项目 | 使用同一工作目录的本地会话 | 右侧资料库 |
+| 全局 | 启用数据库的各个本地会话 | 右侧资料库 |
+
+拖动面板左边缘调整宽度，拖动分区之间的横线调整高度。每个分区都能独立滚动。
+
+单击文件在 Umeko 内预览，点击「返回」回到原分区。暂不支持预览的文件会在系统文件管理器中定位。右键可定位原文件、刷新重建表格、替换文档或移除资料。若旧索引没有记录原路径、文件已移动或原盘不可用，可能无法定位。删除数据源或文档会移除它的索引和缓存，原文件保留。修改原文件后需要重建表格或替换文档。
+
+- **表格**支持未加密的 XLSX、XLS 和 CSV。启用数据库后，直接附加的表格默认作为数据源，可在发送前切换为普通附件。
+- **参考文档**支持 DOCX、Markdown、TXT 和 PDF。已登记且可匹配原路径的文档可以复用已有索引。新文档默认作为普通附件，点击附件的用途菜单可选「仅本次查询参考」或「加入数据库资料库」。临时参考只在该次问答及必要的澄清中使用。
+- **附件标记**为文件名旁的数据库小图标。带标记的表格和参考文档参与数据库问答。普通附件不显示额外标签，不会自动建索引。
+- **业务规则**用来记录可复用的约定，如「按成交金额减退款金额计算销售净额」。可在「添加资料」中新建规则或从文件导入，单击已有规则可编辑。保存前请确认作用范围。
+- **字段说明**描述表或列的业务含义。右键已就绪的表格，点「编辑字段说明」并选择字段。批量导入时选定对应的数据表，核对预览后再提交。规则可从 JSON 导入，字段说明可从 CSV 导入。文档转换可能调用当前模型。
+
+「清空记录」经确认后只删除当前会话的数据库查询记录，不能撤销。它保留聊天内容、资料库、已保存的规则、导出文件和其他会话的记录。
+
+## 让 Umeko 代为操作
+
+启用数据库后，可直接说「列出当前项目的参考资料」「把这份表加入当前项目」「打开上次查询的详情」。使用独立工具 `widget_database` 管理面板和资料，使用数据库查询工具计算答案。查看引擎能力可用 `{"action":"status"}`。如果当前会话没有该工具，检查数据库开关、引擎安装状态和 Pi 的 Widget 工具设置。
+
+| 操作 | widget_database 参数 |
+| --- | --- |
+| 打开面板 | `{"action":"show","section":"library"}`，也可选 `history` 或 `settings`。查询详情另传运行 ID `id` |
+| 列出或刷新资料 | `{"action":"library","scope":"project"}`，刷新用 `refresh`。省略范围列出全部可见资料。可按 `kind` 和 `id` 筛选。若 `loading` 非空，等待后再读取 |
+| 定位原文件 | `{"action":"reveal","kind":"document","scope":"session","id":"文档 ID"}` |
+| 添加表格或文档 | `{"action":"add","kind":"table","path":"订单.csv"}`，文档使用 `document`。路径须指向当前工作区内的文件 |
+| 重建、替换、删除 | 使用 `rebuild`、`replace` 或 `delete`，指定 `kind`、`scope`、`id`。替换文档还要提供新文件 `path` |
+| 规则和说明 | `add`、`update` 或 `delete`，类型为 `rule` 或 `description`。规则的 `payload` 含 `title` 和 `content`。说明含 `logical_source_id`、`table_name`、`column_name` 和 `content`，表级说明的列名为空 |
+| 批量导入 | `preview` 指定 `kind` 和 `path`，用 `preview_status` 查看预览。核对后用 `commit` 提交或 `cancel` 取消，传入预览 ID。提交后再查状态 |
+| 查历史及处理建议 | `history` 返回当前会话记录，指定 `id` 读取某次查询。传入该 ID 可用 `copy_sql` 复制 SQL、`open_csv` 预览 CSV、`reveal_csv` 定位导出文件。对该记录的建议使用 `accept` 或 `dismiss`，并指定 `kind`。清空用 `clear_history` |
+
+写入默认作用于 `session`。只有用户要求跨会话共享时才指定 `project` 或 `global`。列表参数 `offset` 从 0 开始，`limit` 为 1 到 100。更新、替换、删除、采纳、提交导入及清空记录，须先取得用户明确同意，再传 `confirm=true`。超时后先核对实际状态，避免重复写入。
+
+直接查数时，先用 `list_data` 查找表格。新附加的数据库表格可用 `add_data_file` 按绝对路径添加到当前会话，使用 `data_status` 等到就绪，再用 `ask` 查询。已索引的参考文档可直接通过 `ask` 检索，即使没有表格也可问答。不要重复导入、猜测数值或把普通附件当成数据库资料。
+
+也可使用 `umeko_desktop` 的 `widgets.docs` 读取 `database` 的接口说明。会话开关由 `widgets.activate` 管理，关闭面板用 `widgets.close`。通用调用使用 `widgets.call` 的 `method="manage"`，再用 `widgets.result` 查看结果。
+
+## 隐私和运行方式
+
+引擎和索引位于本机，使用时按需启动，空闲后释放向量模型内存。查询、资料转换和回答可能把所需的表结构、文档片段、规则或查询结果发送给所选模型。敏感资料请先确认模型服务和资料共享范围。不要直接读取或修改引擎私有目录。

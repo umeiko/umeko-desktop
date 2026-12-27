@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -11,8 +12,10 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Property, Signal, Slot
 from PySide6.QtGui import QTextDocument, QGuiApplication
 from .document_blocks import DocumentBlocks, parse_markdown, source_blocks
+from .syntax_highlight import LANGUAGES, MAX_CHARS, MAX_LINES, MAX_LINE, language_name
 
 READ_LIMIT, TEXT_LIMIT, LINE_LIMIT, LINE_LENGTH = 256 * 1024, 48000, 1000, 2000
+CODE_LIMIT = 16 * 1024 * 1024  # Only the decoded source view. WebView streams the original.
 MARKDOWN_LIMIT = 32 * 1024 * 1024
 CODE_EXTENSIONS = set('c h cpp hpp cxx cc cs java kt go rs py pyw js mjs cjs jsx ts tsx json jsonc yaml yml toml ini cfg conf css scss html htm xml svg sh bash zsh fish ps1 bat cmd sql diff patch vue svelte qml cmake rb php lua dart swift r asm'.split())
 TEXT_EXTENSIONS = {'txt', 'log', 'csv', 'tsv', 'rst', 'text'}
@@ -189,11 +192,13 @@ def _decode_preview_text(raw, truncated):
     return codecs.getincrementaldecoder('utf-8-sig')(errors='replace').decode(raw, final=not truncated)
 
 
-def read_preview(path, kind='', cancelled=lambda: False):
+def read_preview(path, kind='', cancelled=lambda: False, *, defer_html=False):
     result = {'path': path, 'busy': False}
     def fail(message):
         return {**result, 'error': message}
     kind = document_kind(path, kind)
+    suffix = Path(path).suffix.lower()
+    html = suffix in ('.html', '.htm') and kind in ('code', 'text')
     if not Path(path).is_absolute() or not kind:
         return fail('文件不存在或不支持文本预览')
     try:
@@ -218,7 +223,13 @@ def read_preview(path, kind='', cancelled=lambda: False):
                         'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated or sheet_count > 1,
                         'sheetTruncated': truncated, 'sheetCount': sheet_count,
                         'text': '\n'.join('\t'.join(row) for row in rows), 'bytes': info.st_size}
-            raw = stream.read(MARKDOWN_LIMIT if kind == 'markdown' else READ_LIMIT)
+            if html and defer_html and info.st_size > READ_LIMIT:
+                # No decoding, splitting or passing megabytes of source through
+                # QVariant just to hand a loopback URL to the browser.
+                return {**result, 'kind': 'code', 'fileType': 'html', 'bytes': info.st_size,
+                        'deferredSource': True, 'truncated': False}
+            limit = MARKDOWN_LIMIT if kind == 'markdown' else CODE_LIMIT if kind == 'code' or html else READ_LIMIT
+            raw = stream.read(min(max(info.st_size, READ_LIMIT), limit))
     except InterruptedError:
         raise
     except OSError:
@@ -238,7 +249,12 @@ def read_preview(path, kind='', cancelled=lambda: False):
         if _CONTROL.search(text):
             return fail('这是二进制文件，无法作为文本预览')
     else:
-        if b'\0' in raw:
+        nul = raw.find(b'\0')
+        if truncated and kind == 'code' and nul >= READ_LIMIT:
+            # A large sparse file may have an unwritten tail beyond the
+            # original preview. Keep the readable prefix.
+            raw = raw[:nul]
+        elif nul >= 0:
             return fail('这是二进制文件，无法作为文本预览')
         text = _decode_preview_text(raw, truncated)
     text = text.replace('\r\n', '\n').replace('\r', '\n')
@@ -255,13 +271,24 @@ def read_preview(path, kind='', cancelled=lambda: False):
         except InterruptedError:
             raise
         except (OSError, RuntimeError, ValueError, KeyError, TimeoutError):
-            blocks = list(source_blocks(text))
             note = 'Markdown 渲染暂不可用，已显示完整源码'
+        source = source_blocks(text, cancelled=cancelled)
         return {**result, 'kind': kind, 'fileType': 'markdown', 'text': text,
                 'html': '', 'bytes': info.st_size, 'truncated': truncated,
                 'simple': False, 'highlight': False, 'language': 'markdown',
-                'chunked': True, '_blocks': blocks, '_source': list(source_blocks(text)),
+                'chunked': True, '_blocks': source if note else blocks, '_source': source,
                 'renderNote': note, 'textOnly': [] if note else _markdown_text_only(text, stats.get('images', 0))}
+    if kind == 'code' or html:
+        language = language_name(suffix.lstrip('.'))
+        lines = text.count('\n') + 1
+        result.update(kind='code', fileType='html' if html else kind, text=text, html='',
+                      language=language, lineCount=lines, bytes=info.st_size, truncated=truncated,
+                      simple=False, highlight=language in LANGUAGES)
+        if (len(text) > MAX_CHARS or lines > MAX_LINES
+                or (len(text) > MAX_LINE and any(len(line) > MAX_LINE for line in text.split('\n')))
+                or (len(text) > MAX_CHARS // 2 and len(text.encode('utf-16-le')) > MAX_CHARS * 2)):
+            result.update(chunked=True, _source=source_blocks(text, language=language, cancelled=cancelled))
+        return result
     if len(text) > TEXT_LIMIT:
         text, truncated = text[:TEXT_LIMIT], True
     source = text.split('\n')
@@ -272,16 +299,8 @@ def read_preview(path, kind='', cancelled=lambda: False):
             line, truncated = line[:LINE_LENGTH] + ' …', True
         lines.append(line)
     text = '\n'.join(lines)
-    highlight = (
-        kind == 'code'
-        and not truncated
-        and len(text) <= TEXT_LIMIT
-        and len(lines) <= LINE_LIMIT
-        and all(len(line) <= 1500 for line in lines)
-    )
-    suffix = Path(path).suffix.lower()
-    file_type = 'html' if suffix in ('.html', '.htm') else kind
-    result.update(kind=kind, fileType=file_type, text=text, html='', language=suffix.lstrip('.'), lineCount=len(lines), bytes=info.st_size, truncated=truncated, simple=False, highlight=highlight)
+    result.update(kind=kind, fileType=kind, text=text, html='', language=suffix.lstrip('.'),
+                  lineCount=len(lines), bytes=info.st_size, truncated=truncated, simple=False, highlight=False)
     return result
 
 
@@ -344,6 +363,17 @@ class DocumentPreview(QObject):
     @Slot()
     def copyAll(self):
         self._copy_serial += 1
+        if self._state.get('deferredSource'):
+            path, request = self._state['path'], self._copy_serial
+            def copy_source():
+                try:
+                    result = read_preview(path, 'code', cancelled=lambda: request != self._copy_serial)
+                    if 'text' in result:
+                        self.copyReady.emit(request, result['text'])
+                except (InterruptedError, RuntimeError):
+                    pass
+            threading.Thread(target=copy_source, daemon=True).start()
+            return
         QGuiApplication.clipboard().setText(self._text)
 
     @Slot(str, result=int)
@@ -391,18 +421,17 @@ class DocumentPreview(QObject):
         return self._state
 
     def _presentation(self):
-        from .static_preview import HTML_LIMIT, StaticPreview
+        from .static_preview import StaticPreview
         kind = self._state.get('fileType', '')
         self._state['mode'] = self._modes.get(kind, 'rendered' if kind in ('markdown', 'html', 'pdf') else 'source')
         self._state['previewUrl'] = ''
-        self._blocks.set_mode(self._state['mode'])
         if kind in ('html', 'pdf'):
             self._state.pop('renderNote', None)
         if kind in ('html', 'pdf') and not self._state.get('error') and not self._state.get('busy'):
             from .webview import configuration
             pdf = kind == 'pdf'
             available = configuration(self._store.data.get('desktop'))['available'] if self._store else configuration()['available']
-            self._state['renderable'] = available and (pdf or self._state.get('bytes', 0) <= HTML_LIMIT)
+            self._state['renderable'] = available
             if self._state['mode'] == 'rendered' and self._state['renderable']:
                 try:
                     if self._static is None:
@@ -415,7 +444,13 @@ class DocumentPreview(QObject):
                 if pdf:
                     self._state['renderNote'] = '无法预览此 PDF，请打开原文件'
                 else:
-                    self._state['renderNote'] = 'HTML 较大，已使用源码预览' if available else '网页预览组件尚未安装或无法加载'
+                    self._state['renderNote'] = '网页加载失败' if available else '网页预览组件尚未安装或无法加载'
+            if self._state['mode'] == 'source' and self._state.get('deferredSource'):
+                self._state['busy'] = True
+                self._generation += 1
+                self._pending = (self._generation, self._state['path'], 'code')
+                self._start()
+        self._blocks.set_mode(self._state['mode'])
 
     def refreshWebPolicy(self):
         if self._state.get('fileType') in ('html', 'pdf'):
@@ -540,6 +575,10 @@ class DocumentPreview(QObject):
         generation, path, kind = self._pending
         self._pending, self._reading = None, True
         self._reading_generation = generation
+        options = {}
+        if (Path(path).suffix.lower() in ('.html', '.htm') and self._modes.get('html', 'rendered') == 'rendered'
+                and not (self._state.get('busy') and self._state.get('deferredSource'))):
+            options['defer_html'] = True
         def read():
             try:
                 try:
@@ -552,8 +591,12 @@ class DocumentPreview(QObject):
                     if result is not None:
                         self._cache.move_to_end(key)
                 if result is None:
-                    result = read_preview(path, kind, cancelled=lambda: generation != self._generation)
+                    result = read_preview(path, kind, cancelled=lambda: generation != self._generation, **options)
                     current = Path(path).stat() if key else None
+                    if current and current.st_size and result.get('bytes') == 0 and generation == self._refresh_generation:
+                        # An in-place save can truncate the file and refill it
+                        # while we read. Don't replace the current page with a blank one.
+                        result = {'path': path, 'busy': False, 'error': '文件暂时无法读取'}
                     unchanged = current and (current.st_ino, current.st_size, current.st_mtime_ns) == (info.st_ino, info.st_size, info.st_mtime_ns)
                     if key and unchanged and result.get('chunked') and not result.get('error') and not result.get('renderNote') and generation == self._generation:
                         weight = self._weight(result)
@@ -623,6 +666,12 @@ class DocumentPreview(QObject):
 
     @staticmethod
     def _weight(result):
-        return 2 * (len(result.get('text', '')) + sum(
-            len(row.get('html', '')) + len(row.get('text', ''))
-            for name in ('_blocks', '_source') for row in result.get(name, [])))
+        # The source index shares the snapshot. Do not materialize pages just
+        # to measure them, especially when evicting large cached documents.
+        source = result['_source']
+        weight = sys.getsizeof(source.text) + sys.getsizeof(source.ends)
+        blocks = result.get('_blocks', ())
+        if blocks is not source:
+            weight += sum(sys.getsizeof(row.get('html', '')) + sys.getsizeof(row.get('text', ''))
+                          for row in blocks)
+        return weight

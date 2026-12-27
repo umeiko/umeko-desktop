@@ -66,7 +66,6 @@ Item {
                 : parts[0] === "image" ? I18n.t("预览中图片以文字标出")
                 : I18n.t("预览中公式显示为源码")
         }
-        Text { font.family: Theme.fontFamily; width: parent.width; visible: root.state.kind === "code" && !root.state.highlight; text: I18n.t("代码较大，已关闭语法高亮"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
     }
 
     Flickable {
@@ -122,14 +121,14 @@ Item {
                 objectName: "documentPreviewSyntax"
                 document: editor.textDocument; language: root.state.language || ""; dark: Theme.dark
                 debounceMs: 0
-                enabled: !root.browserMode && !root.rich && !root.state.busy && (!!root.state.highlight || root.state.fileType === "markdown" && (root.state.text || "").length <= 48000 && !root.state.simple)
+                enabled: root.textScrollVisible && !root.rich && !!root.state.highlight
             }
         }
     }
     Loader {
         objectName:"pagedDocumentLoader"
         anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;anchors.top:notices.bottom;anchors.topMargin:4
-        active:!!root.state.chunked && !root.state.busy && !root.state.error
+        active:!!root.state.chunked && !root.browserMode && !root.state.busy && !root.state.error
         visible:active
         sourceComponent: PagedDocument { preview: root.preview; areaHovered: previewAreaHover.hovered }
     }

@@ -16,6 +16,8 @@ Item {
     readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId
                                        : instanceChooser.visible ? instanceChooser.typeId : ""
     readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
+    readonly property bool renameOpen: renamePopup.visible
+    readonly property bool modalOpen: menuOpen || renamePopup.visible || deletePopup.visible || deleteProjectPopup.visible || recoveryPopup.visible || transferDialog.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {
@@ -58,8 +60,13 @@ Item {
     function rename() {
         renamePopup.instance = false
         renamePopup.errorText = ""
-        renameField.text = target.title
+        renameField.text = target.title || ""
         renamePopup.open()
+    }
+    function renameSession(sessionId, currentTitle) {
+        if (!sessionId) return
+        target = { kind: "session", id: sessionId, title: currentTitle || "" }
+        rename()
     }
     // Instance actions always name their instance: on a feature row the
     // menu target is the feature, not a conversation of the instance.
@@ -79,12 +86,26 @@ Item {
         deleteProjectPopup.open()
     }
     function saveRename() {
-        if (!renameField.text.trim()) return
+        const raw = renameField.text
+        const limit = renamePopup.instance ? 60 : 120
+        const hasDisallowedCtrl = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(raw)
+        const cleaned = raw.replace(/\s+/g, " ").trim()
+        if (hasDisallowedCtrl || !cleaned || cleaned.length > limit) {
+            renamePopup.errorText = renamePopup.instance
+                ? root.tr("实例名称需为 1–60 个字符", "Instance name must be 1–60 characters")
+                : target.kind === "project"
+                    ? I18n.t("项目名称需为 1–120 个字符")
+                    : I18n.t("会话名称需为 1–120 个字符，且不能包含控制字符")
+            return
+        }
         if (renamePopup.instance) {
-            renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, renameField.text)
+            renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, cleaned)
             if (renamePopup.errorText) return
-        } else if (target.kind === "project") backend.renameProject(target.id, renameField.text)
-        else backend.renameSession(target.id, renameField.text)
+        } else if (target.kind === "project") backend.renameProject(target.id, cleaned)
+        else if (!backend.renameSession(target.id, cleaned)) {
+            renamePopup.errorText = I18n.t("未能重命名会话，请重试")
+            return
+        }
         renamePopup.close()
     }
     component RowMenu: FloatingMenu {}
@@ -101,7 +122,7 @@ Item {
         ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
         ContextAction { objectName: "contextPinSession"; visible: sessionMenu.savedSession; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("session", root.target.id) }
         ContextAction { objectName: "contextArchiveSession"; visible: sessionMenu.savedSession; text: root.target.archived ? I18n.t("取消归档") : I18n.t("归档"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveSession(root.target.id, !root.target.archived) }
-        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.editableSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !root.target.busy; onTriggered: root.rename() }
+        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.editableSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !backend.sessionFiles.busy; onTriggered: root.rename() }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextCopyId"; visible: sessionMenu.savedSession; text: I18n.t("复制 Session ID"); glyph: "copy"; onTriggered: backend.copy(root.target.id) }
         ContextAction { objectName: "contextExportSession"; visible: sessionMenu.editableSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
@@ -216,10 +237,17 @@ Item {
         ColumnLayout {
             anchors.fill: parent; spacing: 15
             Text { font.family: Theme.fontFamily; text: renamePopup.instance ? root.tr("重命名实例", "Rename instance") : root.target.kind === "project" ? I18n.t("重命名项目") : I18n.t("重命名会话"); color: Theme.ink; font.pixelSize: Theme.font(15, visible); font.weight: Font.Medium }
-            InputField { id: renameField; objectName: "renameInput"; Layout.fillWidth: true; maximumLength: renamePopup.instance ? 60 : 120; Keys.onReturnPressed: root.saveRename(); onTextEdited: renamePopup.errorText = "" }
+            InputField {
+                id: renameField; objectName: "renameInput"; Layout.fillWidth: true
+                maximumLength: renamePopup.instance ? 60 : 120
+                Keys.onReturnPressed: root.saveRename()
+                Keys.onEnterPressed: root.saveRename()
+                Keys.onEscapePressed: renamePopup.close()
+                onTextEdited: renamePopup.errorText = ""
+            }
             Text { Layout.fillWidth: true; visible: !!renamePopup.errorText; text: renamePopup.errorText; wrapMode: Text.Wrap; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: renamePopup.close() }
+                ActionButton { objectName: "cancelRenameButton"; text: I18n.t("取消"); quiet: true; onClicked: renamePopup.close() }
                 ActionButton { objectName: "confirmRenameButton"; text: I18n.t("保存"); primary: true; enabled: renameField.text.trim().length > 0; onClicked: root.saveRename() }
             }
         }

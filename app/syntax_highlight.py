@@ -9,7 +9,7 @@ import weakref
 
 import shiboken6
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QCoreApplication
-from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
+from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument, QTextLayout
 from PySide6.QtQml import qmlRegisterType
 
 MAX_CHARS, MAX_LINES, MAX_LINE = 48_000, 1_000, 2_000
@@ -40,26 +40,47 @@ def eligible(text, language):
 
 
 def lexer_for(language):
-    # Explicit builtins only: no plugin loading or expensive automatic guessing.
-    # Imports stay in the worker; static imports also let the bundler discover them.
-    from pygments.lexers.python import PythonLexer
-    from pygments.lexers.javascript import JavascriptLexer, TypeScriptLexer
-    from pygments.lexers.data import JsonLexer, YamlLexer
-    from pygments.lexers.shell import BashLexer, PowerShellLexer
-    from pygments.lexers.c_cpp import CLexer, CppLexer
-    from pygments.lexers.dotnet import CSharpLexer
-    from pygments.lexers.jvm import JavaLexer
-    from pygments.lexers.go import GoLexer
-    from pygments.lexers.rust import RustLexer
-    from pygments.lexers.sql import SqlLexer
-    from pygments.lexers.html import HtmlLexer, XmlLexer
-    from pygments.lexers.css import CssLexer
-    from pygments.lexers.diff import DiffLexer
-    return {"python": PythonLexer, "javascript": JavascriptLexer, "typescript": TypeScriptLexer,
-            "json": JsonLexer, "yaml": YamlLexer, "bash": BashLexer, "powershell": PowerShellLexer,
-            "c": CLexer, "cpp": CppLexer, "csharp": CSharpLexer, "java": JavaLexer, "go": GoLexer,
-            "rust": RustLexer, "sql": SqlLexer, "html": HtmlLexer, "xml": XmlLexer,
-            "css": CssLexer, "diff": DiffLexer}[language](stripnl=False, ensurenl=False)
+    # On first fallback import only the requested built-in lexer. Keep explicit
+    # imports for the packager, without loading plugins or guessing languages.
+    if language == "python":
+        from pygments.lexers.python import PythonLexer as Lexer
+    elif language == "javascript":
+        from pygments.lexers.javascript import JavascriptLexer as Lexer
+    elif language == "typescript":
+        from pygments.lexers.javascript import TypeScriptLexer as Lexer
+    elif language == "json":
+        from pygments.lexers.data import JsonLexer as Lexer
+    elif language == "yaml":
+        from pygments.lexers.data import YamlLexer as Lexer
+    elif language == "bash":
+        from pygments.lexers.shell import BashLexer as Lexer
+    elif language == "powershell":
+        from pygments.lexers.shell import PowerShellLexer as Lexer
+    elif language == "c":
+        from pygments.lexers.c_cpp import CLexer as Lexer
+    elif language == "cpp":
+        from pygments.lexers.c_cpp import CppLexer as Lexer
+    elif language == "csharp":
+        from pygments.lexers.dotnet import CSharpLexer as Lexer
+    elif language == "java":
+        from pygments.lexers.jvm import JavaLexer as Lexer
+    elif language == "go":
+        from pygments.lexers.go import GoLexer as Lexer
+    elif language == "rust":
+        from pygments.lexers.rust import RustLexer as Lexer
+    elif language == "sql":
+        from pygments.lexers.sql import SqlLexer as Lexer
+    elif language == "html":
+        from pygments.lexers.html import HtmlLexer as Lexer
+    elif language == "xml":
+        from pygments.lexers.html import XmlLexer as Lexer
+    elif language == "css":
+        from pygments.lexers.css import CssLexer as Lexer
+    elif language == "diff":
+        from pygments.lexers.diff import DiffLexer as Lexer
+    else:
+        raise KeyError(language)
+    return Lexer(stripnl=False, ensurenl=False)
 
 
 @dataclass(frozen=True)
@@ -69,11 +90,11 @@ class Tokens:
     weight: int = 0
 
 
-def tokenize(text, language):
+def tokenize(text, language, *, skip_lines=0):
     if not eligible(text, language):
         return Tokens({})
     from . import native_core
-    native = native_core.highlight(text, language, MAX_SPANS)
+    native = native_core.highlight(text, language, MAX_SPANS, skip_lines)
     if native is not None:
         lines, count, byte_len = native
         return Tokens(lines, count, byte_len + count * 128) if count else Tokens({})
@@ -95,8 +116,8 @@ def tokenize(text, language):
         for part in value.splitlines(keepends=True):
             end = min(len(text), offset + len(part.rstrip("\r\n")))
             line = bisect_right(starts, offset) - 1
-            if end > offset:
-                result.setdefault(line, []).append((units[offset] - units[starts[line]], units[end] - units[offset], group))
+            if end > offset and line >= skip_lines:
+                result.setdefault(line - skip_lines, []).append((units[offset] - units[starts[line]], units[end] - units[offset], group))
                 count += 1
                 if count > MAX_SPANS: return Tokens({})
             offset += len(part)
@@ -112,9 +133,9 @@ class HighlightService(QObject):
         self.pending, self.cache, self.weight, self.closed = {}, OrderedDict(), 0, False
         self.ready.connect(self._deliver)
 
-    def request(self, target, generation, text, language):
+    def request(self, target, generation, text, language, skip_lines=0):
         if self.closed: return False
-        key = (language, hashlib.sha256(text.encode("utf-8")).digest())
+        key = (language, skip_lines, hashlib.sha256(text.encode("utf-8")).digest())
         if key in self.cache:
             self.cache.move_to_end(key)
             target.accept(generation, self.cache[key])
@@ -125,7 +146,7 @@ class HighlightService(QObject):
             return True
         if len(self.pending) >= MAX_PENDING: return False
         self.pending[key] = [waiter]
-        future = self.pool.submit(tokenize, text, language)
+        future = self.pool.submit(tokenize, text, language, skip_lines=skip_lines)
         def completed(job):
             try: result = job.result()
             except Exception: result = Tokens({})
@@ -182,6 +203,9 @@ class SyntaxHighlighter(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._quick = self._doc = None
+        self._context = ""
+        self._visible_position, self._first_block = 0, None
+        self._painted = {}
         self._language, self._dark, self._enabled = "", False, True
         self._generation, self._attempts, self._status = 0, 0, "plain"
         self._activation_epoch, self._render_generation = 0, 0
@@ -217,6 +241,7 @@ class SyntaxHighlighter(QObject):
         if quick is self._quick: return
         if self._doc is not None and shiboken6.isValid(self._doc):
             self._doc.contentsChange.disconnect(self._schedule)
+            self._paint_window({})
         self.native.setDocument(None)
         self._quick = quick
         if quick is not None and self.parent() is None: self.setParent(quick)
@@ -233,6 +258,58 @@ class SyntaxHighlighter(QObject):
         if value != self._language: self._language = value; self._schedule()
 
     language = Property(str, get_language, set_language, notify=changed)
+
+    def set_context(self, value):
+        if value != self._context:
+            self._context = value
+            self._schedule()
+
+    context = Property(str, lambda self: self._context, set_context, notify=changed)
+
+    def _large(self):
+        return self._doc.characterCount() > MAX_CHARS + 1 or self._doc.blockCount() > MAX_LINES
+
+    def set_visible_position(self, value):
+        if self._visible_position == value:
+            return
+        self._visible_position = value
+        if self._enabled and self._doc and self._large():
+            self._schedule()
+
+    visiblePosition = Property(int, lambda self: self._visible_position, set_visible_position)
+
+    def _window_text(self):
+        # Non-paged editors (notably the Git widget) keep a single selectable
+        # document. Read only the blocks around the top of their viewport.
+        pos = max(0, min(self._visible_position, self._doc.characterCount() - 1))
+        first = self._doc.findBlock(pos).blockNumber()
+        self._first_block = max(0, first - 8)
+        block = self._doc.findBlockByNumber(self._first_block)
+        lines, budget = [], MAX_CHARS
+        while block.isValid() and len(lines) < 160:
+            line = block.text()[:MAX_LINE]
+            if len(line) > budget:
+                break
+            lines.append(line)
+            budget -= len(line) + 1
+            block = block.next()
+        return "\n".join(lines)
+
+    def _paint_window(self, lines):
+        # Attaching QSyntaxHighlighter here would visit every offscreen
+        # block. Replace only our previous and new windows of layout ranges.
+        for number in self._painted.keys() | lines.keys():
+            block = self._doc.findBlockByNumber(number)
+            if not block.isValid():
+                continue
+            formats = []
+            for start, length, group in lines.get(number, ()):
+                span = QTextLayout.FormatRange()
+                span.start, span.length, span.format = start, length, self.native.formats[group]
+                formats.append(span)
+            block.layout().setFormats(formats)
+            self._doc.markContentsDirty(block.position(), block.length())
+        self._painted = lines
 
     def get_enabled(self): return self._enabled
 
@@ -290,6 +367,7 @@ class SyntaxHighlighter(QObject):
         if value != self._dark:
             self._dark = value; self._palette()
             if self.native.document(): self.native.rehighlight()
+            if self._painted: self._paint_window(self._painted)
             self.changed.emit()
 
     dark = Property(bool, get_dark, set_dark, notify=changed)
@@ -297,23 +375,46 @@ class SyntaxHighlighter(QObject):
 
     def _prepare(self):
         if not self._enabled or self._doc is None: return
-        if self._doc.characterCount() > MAX_CHARS + 1 or self._language not in LANGUAGES:
+        self._first_block = None
+        if self._language not in LANGUAGES:
             self.accept(self._ticket(), Tokens({})); return
-        text = self._doc.toPlainText()
+        if self._large():
+            self.native.setDocument(None)
+            text = self._window_text()
+        else:
+            text = self._doc.toPlainText()
+        # A long line in a bounded chat fence should only limit the work
+        # on that line. Source files are split losslessly before reaching Qt.
+        if len(text) > MAX_LINE:
+            text = "\n".join(line[:MAX_LINE] for line in text.split("\n"))
+        skip_lines = 0
+        if self._context and eligible(self._context + text, self._language):
+            skip_lines = self._context.count("\n")
+            text = self._context + text
         if not eligible(text, self._language):
             self.accept(self._ticket(), Tokens({})); return
-        if not service().request(self, self._ticket(), text, self._language):
+        if not service().request(self, self._ticket(), text, self._language, skip_lines):
             self._attempts += 1
-            if self._attempts < 4: self.timer.start(400)
-            else: self.accept(self._ticket(), Tokens({}))
+            # A fast scroll can briefly fill the worker queue. An active
+            # delegate must still get its turn once the stale pages drain.
+            self.timer.start(min(400, self._attempts * 40))
 
     def accept(self, generation, result):
         if generation != self._ticket() or not self._enabled or self._doc is None: return
-        if not result.count:
+        lines = result.lines
+        if self._first_block is not None:
+            self._paint_window({self._first_block + n: spans for n, spans in lines.items()})
+            self._status = "highlighted" if lines else "plain"
+            self.changed.emit()
+            return
+        if self._painted:
+            self._paint_window({})
+        if not lines:
+            self.native.lines = {}
             self.native.setDocument(None)
             self._status = "plain"
         else:
-            self.native.lines = result.lines
+            self.native.lines = lines
             self.native.valid = True
             if self.native.document() is not self._doc: self.native.setDocument(self._doc)
             self.native.rehighlight()

@@ -77,4 +77,4 @@ Without native `read`, the Skill reader remains limited to selected Skill folder
 Enabling native `read` gives Pi its normal file/image reader. File and command
 operations still use Umeko's existing permission checks.
 
-悬浮宠物输入以 `(input from pet)` 标记，助手对此及任务简报、提醒、计时器等宿主通知优先用 `send_to_user` 回复，不重复普通聊天输出。用户直接在全局智能体聊天框提问时仍可正常展开回答。
+对于来自桌面聊天（桌宠输入框）的消息及任务简报、提醒、计时器等宿主通知，助手优先用 `send_to_user` 回复，不重复普通聊天输出。用户直接在全局智能体聊天框提问时仍可正常展开回答。

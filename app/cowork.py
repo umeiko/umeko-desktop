@@ -602,33 +602,38 @@ class Cowork(QObject):
         default = self._default_folder_path() if any(count > 1 for count in instance_counts.values()) else ''
         labels = {identifier: self._instance_label(role, default) for identifier, role in self.profiles.items()
                   if instance_counts[role['typeId']] > 1}
-        for session in self.b._sessions:
-            identifier = session.get('cowork')
-            role = self.profiles.get(identifier)
-            if not role:
-                continue
-            session_id = session['id']
-            saved_ids.add(session_id)
-            meta = metadata.get(session_id, {})
-            if bool(meta.get('archived')) != archived_view:
-                continue
-            row = {
-                **self._conversation_row(role, session['workspace'], session['title']),
-                'id': session_id, 'kind': 'session', 'archived': archived_view,
-                'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
-                **self.b._session_flags(session_id),
-            }
-            # Additional capabilities do not change the owning instance or
-            # create additional sidebar rows. Older sessions have no list.
-            extra = meta.get('coworkCapabilities')
-            if isinstance(extra, list):
-                keys = dict.fromkeys(key for key in extra if isinstance(key, str)
-                                     and key != role['typeId'] and key in self.categories)
-                if keys:
-                    row['extraFeatures'] = [self._local(self.categories[key]['name']) for key in keys]
-            if not archived_view:
-                recent.append(row)
-            grouped.setdefault(role['typeId'], []).append(row)
+        previous_lookup = getattr(self.b, '_session_lookup', None)
+        self.b._session_lookup = {s['id']: s for s in self.b._sessions if isinstance(s, dict) and isinstance(s.get('id'), str) and s['id']}
+        try:
+            for session in self.b._sessions:
+                identifier = session.get('cowork')
+                role = self.profiles.get(identifier)
+                if not role:
+                    continue
+                session_id = session['id']
+                saved_ids.add(session_id)
+                meta = metadata.get(session_id, {})
+                if bool(meta.get('archived')) != archived_view:
+                    continue
+                row = {
+                    **self._conversation_row(role, session['workspace'], session['title']),
+                    'id': session_id, 'kind': 'session', 'archived': archived_view,
+                    'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
+                    **self.b._session_flags(session_id),
+                }
+                # Additional capabilities do not change the owning instance or
+                # create additional sidebar rows. Older sessions have no list.
+                extra = meta.get('coworkCapabilities')
+                if isinstance(extra, list):
+                    keys = dict.fromkeys(key for key in extra if isinstance(key, str)
+                                         and key != role['typeId'] and key in self.categories)
+                    if keys:
+                        row['extraFeatures'] = [self._local(self.categories[key]['name']) for key in keys]
+                if not archived_view:
+                    recent.append(row)
+                grouped.setdefault(role['typeId'], []).append(row)
+        finally:
+            self.b._session_lookup = previous_lookup
         self._visible_drafts = {}
         drafts = {}
         recent_drafts = []
@@ -1089,6 +1094,7 @@ class Cowork(QObject):
             self.profiles[identifier] = previous
             raise
         if getattr(self, '_study', None):
+            self._study.remove_video_session(identifier)
             self._study.cleanup_briefing_schedule(previous)
         self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
         if self.activeRole == identifier:
@@ -1181,6 +1187,7 @@ class Cowork(QObject):
         study = getattr(self, '_study', None)
         for identifier, role in removed.items():
             if study:
+                study.remove_video_session(identifier)
                 study.cleanup_briefing_schedule(role)
             self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
         if self.activeRole in removed:
@@ -1479,8 +1486,8 @@ class Cowork(QObject):
             'label': self._local(TOOL_LABELS[AUXILIARY_VISION_TOOL]),
             'description': self._local(('仅当这张原图经本地 OCR 识别失败后，才可请求你确认使用辅助视觉。',
                                         'Only after local OCR fails on this image, ask before using auxiliary vision.') if type_id == 'ocr' else
-                                       ('跟随 Umeko 辅助视觉设置，仅在会话模型不支持图片时提供。',
-                                        'Follows Umeko auxiliary vision settings and is offered to text-only chat models.')),
+                                       ('选择辅助视觉模型即可使用。非视觉模型首次调用时可引导配置。',
+                                        'Select a vision model to use this tool. Text-only models can request setup on first use.')),
         }
         values[DESKTOP_TOOL] = {**values.get(DESKTOP_TOOL, {}), 'name': DESKTOP_TOOL, 'owner': 'builtin:umeko-control',
                                'label': self._local(('管理 Umeko', 'Manage Umeko')),
@@ -1624,11 +1631,15 @@ class Cowork(QObject):
         self.resourcesChanged.emit()
 
         def work():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_release = getattr(self.b, '_release', release)
             variables = set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', text))
             environment = {**self.b._mcp_environment(extra=(path,), ordinary=False),
                            **{name: os.environ[name] for name in variables if name in os.environ}}
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(release / 'bridge.mjs'), '--cowork-mcp-tools'],
+            result = run_managed([node_executable(), str(current_release / 'bridge.mjs'), '--cowork-mcp-tools'],
                 input=json.dumps({'text': text, 'scopeDir': str(directory), 'cwd': str(cwd),
                                   'agentDir': str(agent_dir), 'env': environment}),
                 capture_output=True, text=True, encoding='utf-8', timeout=20,
@@ -2354,6 +2365,11 @@ class Cowork(QObject):
                 'For a Video briefing studio request, write only the requested narration script with local images where available. '
                 'Umeko handles local narration, captions and HyperFrames rendering. ', '')
             guidance += '\n\n' + BRIEFING_NETWORK_CHECK
+            guidance += (
+                '\nFor video requests read morning-briefing SKILL.md and use scripts/video.mjs in the main shell. '
+                'You can create a video task directly in chat. On a timeout, lost connection, or continuation '
+                'check status first, then follow or resume the existing edition. No studio click is required. '
+                'A cancelled edition keeps its ID and can be resumed with the same command.')
         if row['id'] == 'ocr' and row['prompt'] != QUICK_OCR_PROMPT:
             guidance += '\n\n' + QUICK_OCR_PROMPT
         if row.get('imagePathsOnly'):

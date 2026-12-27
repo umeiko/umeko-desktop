@@ -42,6 +42,7 @@ function lookup(name, ext, kind) {
     if (bySuffix[ext]) return bySuffix[ext]
     if (kind === "image") return "file-image"
     if (kind === "audio") return "file-audio"
+    if (kind === "video") return "file-video"
     if (kind === "markdown") return "file-markdown"
     if (/^\.env(\.|$)/i.test(name)) return "file-config"
     return ""

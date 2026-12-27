@@ -142,7 +142,7 @@ SectionCard {
             Layout.fillWidth: true
             spacing: 8
             readonly property var manager: backend.localCapabilities
-            readonly property var ids: ["speech-output", "speech-qwen3"]
+            readonly property var ids: ["speech-output", "speech-qwen3", "speech-irodori"]
             readonly property string currentId: ids[enginePicker.currentIndex] || ids[0]
             readonly property var providers: visible && manager ? manager.providerRows : []
             readonly property int selected: ids.indexOf(providers.find(p => p.providerId && p.providerId === root.providerId)?.id)
@@ -213,7 +213,7 @@ SectionCard {
             GridLayout {
                 Layout.fillWidth: true
                 readonly property real actionRowWidth: speechEngineActionBtn.implicitWidth
-                    + speechCapBtn.implicitWidth + speechCloneBtn.implicitWidth + 16
+                    + speechCapBtn.implicitWidth + (speechCloneBtn.visible ? speechCloneBtn.implicitWidth + 8 : 0) + 8
                 columns: root.availableWidth >= 220 + actionRowWidth + 12 ? 2 : 1
                 columnSpacing: 8
                 rowSpacing: 8
@@ -231,7 +231,7 @@ SectionCard {
                         objectName: root.kind === "speech" ? "speechLocalEngine" : ""
                         Layout.fillWidth: true
                         Layout.minimumWidth: 120
-                        model: ["GPT-SoVITS", "Qwen3-TTS"]
+                        model: ["GPT-SoVITS", "Qwen3-TTS", "Irodori-TTS v5"]
                         currentIndex: Math.max(0, engines.selected)
                     }
                 }

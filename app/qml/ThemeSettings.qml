@@ -44,8 +44,8 @@ SectionCard {
                     Rectangle {
                         objectName: "theme_" + choice.modelData.id
                         Layout.fillWidth: true; height: 160; radius: 10; color: choice.palette.bg
-                        border.color: backend.config.theme === choice.modelData.id ? Theme.accent : hover.containsMouse ? Theme.accent : Theme.line
-                        border.width: backend.config.theme === choice.modelData.id ? 2 : 1
+                        border.color: UiSettings.theme === choice.modelData.id ? Theme.accent : hover.containsMouse ? Theme.accent : Theme.line
+                        border.width: UiSettings.theme === choice.modelData.id ? 2 : 1
                         Rectangle { x: 2; y: 2; width: parent.width * 0.22; height: parent.height - 4; radius: 8; color: choice.palette.sidebar }
                         Rectangle { x: parent.width * 0.32; y: 85; width: parent.width * 0.55; height: 40; radius: 6; color: choice.palette.surface; border.color: choice.palette.line
                             Rectangle { x: 12; y: 14; width: parent.width * 0.44; height: 3; radius: 1; color: choice.palette.muted }
@@ -56,7 +56,7 @@ SectionCard {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 6
                         Text { font.family: Theme.fontFamily; text: choice.modelData.name; textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true }
-                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: backend.config.theme === choice.modelData.id }
+                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: UiSettings.theme === choice.modelData.id }
                         ActionButton { objectName: "deleteTheme_" + choice.modelData.id; glyph: "trash"; quiet: true; destructive: true; width: Theme.control(24); height: Theme.control(24); visible: choice.modelData.id.startsWith("custom:"); hint: I18n.t("删除主题"); onClicked: backend.removeTheme(choice.modelData.id) }
                     }
                 }

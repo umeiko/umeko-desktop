@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import process from 'node:process';
 import { LazyDatabaseMcpTransport } from '../runtime/database-mcp.mjs';
 
-const call = (id, question = 'q') => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask', arguments: { question } } });
+const call = (id, question = 'q', argumentsExtra = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask', arguments: { question, ...argumentsExtra } } });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function fakeChild({ initialize = 'ok', close = async () => {}, callDelay = 0 } = {}) {
@@ -38,6 +38,37 @@ test('materialized cancellation is forwarded once with its original reason', asy
   const message = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7, reason: 'stop' } };
   await transport.send(message);
   assert.deepEqual(child.sent.filter(m => m.method === message.method), [message]);
+});
+
+test('ask injects a staged source and scope without mutating the model message', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({
+    activate: async () => ({}), createChild: () => child,
+    getTargetSource: () => ({ sourceId: 'sales-source', scope: 'project' }),
+  });
+  t.after(() => transport.close());
+  await transport.start();
+  const message = call(8, 'keep this question unchanged');
+  await transport.send(message);
+  const forwarded = child.sent.find(item => item.method === 'tools/call');
+  assert.deepEqual(forwarded.params.arguments, {
+    question: 'keep this question unchanged', source: 'sales-source', scope: 'project',
+  });
+  assert.deepEqual(message.params.arguments, { question: 'keep this question unchanged' });
+});
+
+test('ask leaves explicit v0.4 multi-source selection untouched', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({
+    activate: async () => ({}), createChild: () => child,
+    getTargetSource: () => ({ sourceId: 'starter-source', scope: 'project' }),
+    supportsMultisourceAsk: true,
+  });
+  t.after(() => transport.close());
+  await transport.start();
+  await transport.send(call(9, 'multi', { sources: ['source-a'], selection: null }));
+  const forwarded = child.sent.find(item => item.method === 'tools/call');
+  assert.deepEqual(forwarded.params.arguments, { question: 'multi', sources: ['source-a'], selection: null });
 });
 
 test('concurrent first calls wait for the complete child initialize handshake', async () => {

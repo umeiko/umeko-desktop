@@ -108,6 +108,64 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertEqual(rows[0]['tables'][0]['columns'][0]['name'], 'amount')
             self.assertFalse(manager.daemon.live())
 
+    def test_cold_starter_normalization_preserves_minimal_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            bridge = manager.private_root / 'shared' / 'bridge.json'
+            bridge.parent.mkdir(parents=True)
+            bridge.write_text(json.dumps({'sources': {'global': [
+                {'source_id': 'minimal', 'scope': 'global', 'name': 'minimal.xlsx'},
+                {'source_id': 'suggested', 'scope': 'global', 'name': 'suggested.xlsx',
+                 'suggested_questions': ['总计是多少？']},
+            ]}}), encoding='utf8')
+            rows = manager.sourcesFor('global', 'global')
+            self.assertNotIn('starters', rows[0])
+            self.assertEqual(rows[1]['starters'], ['总计是多少？'])
+
+    def test_guide_persistence_and_unavailable_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            self.assertFalse(manager.guideDismissed)
+            self.assertFalse(manager.firstQuerySucceeded)
+            manager.setGuideDismissed(True)
+            self.assertTrue(manager.guideDismissed)
+            backend.store.data['agent']['safeMode'] = True
+            self.assertEqual(manager.unavailableReason, '安全模式下数据库暂停使用。关闭安全模式后即可继续。')
+
+    def test_successful_trace_marks_first_query(self):
+        for status in ('success', 'ok'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
+                backend = self.make_backend(td)
+                manager = DatabaseManager(backend)
+                self.addCleanup(manager.close)
+                record = backend._view
+                manager.handle_event(record, dict(type='database_trace', phase='start', id='first', args={'question': '总计'}))
+                manager.handle_event(record, dict(type='database_trace', phase='end', id='first',
+                                                   result=dict(run_id='run', sql='select 1', status=status)))
+                self.assertTrue(manager.firstQuerySucceeded)
+
+    def test_guide_and_first_success_persist_across_real_store_reload(self):
+        from app.storage import Store
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            store = Store(profile)
+            backend = self.make_backend(td)
+            backend.store = store
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            manager.setGuideDismissed(True)
+            manager.handle_event(backend._view, dict(type='database_trace', phase='end', id='ok-run',
+                                                     result=dict(run_id='run-ok', sql='select 1', status='ok')))
+            self.assertTrue(manager.guideDismissed)
+            self.assertTrue(manager.firstQuerySucceeded)
+            reloaded = Store(profile)
+            self.assertTrue(reloaded.data['desktop']['databaseGuideDismissed'])
+            self.assertTrue(reloaded.data['desktop']['databaseFirstSuccess'])
+
     def test_cold_trace_read_accepts_list_and_object_forms(self):
         with tempfile.TemporaryDirectory() as td:
             backend = self.make_backend(td)
@@ -164,7 +222,7 @@ class DatabaseManagerTests(unittest.TestCase):
             self.addCleanup(manager.close)
             for work in (td, manager.private_root, manager.private_root / 'shared'):
                 b._view.workspace = str(work)
-                with self.assertRaisesRegex(ValueError, '当前工作区包含 Database'):
+                with self.assertRaisesRegex(ValueError, '当前工作区包含数据库'):
                     manager._activate(b._view, 'blocked')
 
     def test_missing_project_is_inert_for_display(self):

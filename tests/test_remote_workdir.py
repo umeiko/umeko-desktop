@@ -338,6 +338,11 @@ class RemotePluginsBehaviorTests(unittest.TestCase):
         self.assertEqual(linux_argv[0], '/usr/bin/ssh')
         self.assertIn('-tt', linux_argv)
         self.assertIn('dev-host', linux_argv)
+        self.assertFalse(any(arg.startswith('Port=') for arg in linux_argv))
+        custom = tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=2222)
+        self.assertEqual(custom[-4:-1], ['-o', 'Port=2222', 'dev@host'])
+        with self.assertRaises(ValueError):
+            tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=65536)
         self.assertIn('exec "${SHELL:-/bin/bash}" -l', linux_argv[-1])
 
         win_argv = tm._remote_ssh_argv('C:\\Program Files\\Git\\usr\\bin\\ssh.exe', 'win-host', 'windows', 'C:\\work\\app')
@@ -422,6 +427,16 @@ class WorkspacePickerQmlTests(unittest.TestCase):
                 QTimer.singleShot(5, lambda: self.remoteAddHostFinished.emit(
                     rid, {'ok': True, 'environment': {'name': alias, 'host': alias, 'platform': platform or 'linux'}}))
                 return rid
+
+            @Slot(str, str, str, result=str)
+            def addRemoteEnvironment(self, name, host, platform):
+                self._added = host
+                return 'add-test'
+
+            @Slot(str, str, str, 'QVariantMap', result=str)
+            def addRemoteEnvironmentWithAuth(self, name, host, platform, auth):
+                self._auth_target = (host, auth['mode'])
+                return 'auth-test'
 
             @Slot(str, str, result=str)
             def browseRemoteDirectory(self, name, path):
@@ -563,6 +578,36 @@ ApplicationWindow {
         QTest.qWait(120)
         self.assertEqual(len(backend._browse_calls), calls + 1)
         self.assertEqual(picker.property('browserError'), failure)
+
+        picker.openAddHostView()
+        host = picker.findChild(QObject, 'remotePickerAddHostInput')
+        port = picker.findChild(QObject, 'remotePickerAddPortInput')
+        add = picker.findChild(QObject, 'remotePickerAddHostConfirm')
+        backend._hosts[0]['port'] = 2223
+        backend.remoteHostsChanged.emit()
+        host.setProperty('text', 'me@dev-box')
+        self.assertEqual(port.property('placeholderText'), '2223')
+        self.assertEqual(port.property('endpoint'), 'me@dev-box')
+        host.setProperty('text', 'me@dev-box:2222')
+        self.assertEqual(port.property('endpoint'), 'me@dev-box:2222')
+        port.setProperty('text', '2223')
+        self.assertFalse(add.property('enabled'))
+        host.setProperty('text', 'me@dev-box')
+        for invalid in ('0', '65536', '123456', '-1', 'abc', '2.5'):
+            port.setProperty('text', invalid)
+            self.assertFalse(add.property('enabled'))
+            picker.submitNewHost()
+            self.assertFalse(hasattr(backend, '_added'))
+        port.setProperty('text', '2222')
+        self.assertTrue(add.property('enabled'))
+        picker.submitNewHost()
+        self.assertEqual(backend._added, 'me@dev-box:2222')
+        backend.remoteAddHostFinished.emit('add-test', {'ok': False, 'code': 'REMOTE_AUTH_REQUIRED'})
+        picker.findChild(QObject, 'remotePickerAuthPasswordInput').setProperty('text', 'fixture')
+        picker.submitNewHost()
+        self.assertEqual(backend._auth_target, ('me@dev-box:2222', 'password'))
+        backend.remoteAddHostFinished.emit('auth-test', {'ok': True, 'environment': {}})
+        self.assertEqual(port.property('text'), '')
 
         import shiboken6
         shiboken6.delete(engine)

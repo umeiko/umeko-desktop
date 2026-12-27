@@ -16,11 +16,15 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
+from .database import TABLE_SUFFIXES, check_tables
+from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
+from .task_recovery import sanitize_queued_inputs
 
 log = logging.getLogger(__name__)
 STOP_RECEIPT_DEADLINE_MS = 6500
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
+RECOVERABLE_ACTIONS = ('prompt', 'staged-continue', 'resume-model')
 
 
 def _clear_network_activity(record):
@@ -57,7 +61,212 @@ def _inject_async_compaction_notice(record):
     record.messages.append(notice)
 
 
+def _record_set(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = set()
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
+def _record_list(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = []
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
+def _record_dict(record, name):
+    value = getattr(record, name, None)
+    if value is None:
+        value = {}
+        try:
+            setattr(record, name, value)
+        except (AttributeError, TypeError):
+            pass
+    return value
+
+
 class PiControllerMixin:
+    def _is_recoverable_record(self, record):
+        if record is None or getattr(record, 'history_only', False):
+            return False
+        if (getattr(record, 'global_agent', '') or getattr(record, 'cowork', '')
+                or getattr(record, 'cowork_builder', '') or getattr(record, 'im_channel', '')
+                or getattr(record, 'terminal_owned', False) or getattr(record, 'external_pi', False)):
+            return False
+        meta = self.store.data.get('sessionMeta', {}).get(getattr(record, 'id', ''), {})
+        if meta.get('pluginSession') or meta.get('archived') or meta.get('runtime') == 'external-pi':
+            return False
+        return True
+
+    @staticmethod
+    def _dedupe_queued_items(sources):
+        combined = []
+        seen = set()
+        for source in sources:
+            for item in sanitize_queued_inputs(list(source)):
+                key = (item['mode'], item['text'])
+                if key not in seen:
+                    seen.add(key)
+                    combined.append(item)
+        return combined
+
+    @classmethod
+    def _recovery_queued_snapshot(cls, record, extra=None):
+        sources = (
+            getattr(record, 'queue', None) or (),
+            getattr(record, 'recovery_pending_queue', None) or (),
+            (getattr(record, 'resume_inflight_queue', None) or {}).values(),
+            getattr(record, 'resume_queued_inputs', None) or (),
+            getattr(record, 'resume_followup_after_done', None) or (),
+            (extra,) if extra is not None else (),
+        )
+        return cls._dedupe_queued_items(sources)
+
+    def _recovery_record_snapshot(self, record):
+        user_prompt = ''
+        for message in reversed(record.messages):
+            if message.get('role') == 'user' and isinstance(message.get('text'), str) and message['text'].strip():
+                user_prompt = message['text']
+                break
+        return {
+            'sessionId': record.id,
+            'sessionKey': getattr(record, 'key', ''),
+            'sessionFile': record.file,
+            'workspace': record.workspace,
+            'provider': record.provider,
+            'model': record.model,
+            'title': record.title,
+            'userPrompt': user_prompt,
+            'queuedInputs': self._recovery_queued_snapshot(record),
+            'awaitingApproval': bool(record.approval),
+            'toolRunning': bool(getattr(record, 'active_tool_ids', None)),
+        }
+
+    def _sync_recovery_queue(self, record, extra=None):
+        recovery = getattr(self, '_task_recovery', None)
+        if recovery is None or not self._is_recoverable_record(record):
+            return
+        snapshot = self._recovery_queued_snapshot(record, extra=extra)
+        if getattr(record, '_recovery_queued_cache', None) == snapshot:
+            return
+        record._recovery_queued_cache = snapshot
+        recovery.update_state(
+            record.id,
+            session_key=getattr(record, 'key', ''),
+            queued_inputs=snapshot,
+        )
+
+    def _flush_resume_queued_inputs(self, record):
+        queued = getattr(record, 'resume_queued_inputs', None)
+        if not queued or record.phase != 'running' or record.cancelled:
+            return
+        inflight = _record_dict(record, 'resume_inflight_queue')
+        after_done = _record_list(record, 'resume_followup_after_done')
+        while queued and record.phase == 'running' and not record.cancelled:
+            item = queued.pop(0)
+            text = item.get('text', '') if isinstance(item, dict) else str(item)
+            mode = item.get('mode', 'followUp') if isinstance(item, dict) else 'followUp'
+            if not text.strip():
+                continue
+            msg_id = uuid.uuid4().hex
+            inflight[msg_id] = {'text': text, 'mode': mode}
+            ok = self._send(
+                text,
+                steering=False,
+                native_steer=(mode == 'steering'),
+                workflow_record=record,
+                use_composer=False,
+                _message_id=msg_id,
+            )
+            if not ok:
+                inflight.pop(msg_id, None)
+                after_done.append({'text': text, 'mode': mode})
+        self._sync_recovery_queue(record)
+
+    def _schedule_resume_followup(self, record):
+        if self._closing or record.cancelled or record.failed or not getattr(record, 'resume_followup_after_done', None):
+            return
+        def dispatch():
+            after_done = getattr(record, 'resume_followup_after_done', None)
+            if self._closing or record.cancelled or record.failed or record.busy or not after_done:
+                return
+            if self._pool.records.get(getattr(record, 'key', None)) is not record:
+                return
+            item = None
+            text = ''
+            while after_done:
+                candidate = after_done.pop(0)
+                raw = candidate.get('text', '') if isinstance(candidate, dict) else str(candidate)
+                if raw.strip():
+                    item, text = candidate, raw
+                    break
+            if item is None:
+                return
+            queued = _record_list(record, 'resume_queued_inputs')
+            if after_done:
+                queued[:] = list(after_done) + list(queued)
+                after_done.clear()
+            if not self._send(text, workflow_record=record, use_composer=False):
+                self._restore_queued(record, [item, *queued])
+                queued.clear()
+        QTimer.singleShot(0, self, dispatch)
+
+    @staticmethod
+    def _database_starter_target(record, text):
+        target = getattr(record, 'staged_starter', None)
+        if not target:
+            return None, False
+        question, source_id, scope = target
+        matched = bool(question) and str(text).strip() == str(question).strip()
+        return ({'sourceId': str(source_id), 'scope': str(scope)} if matched and source_id else None), True
+
+    def _database_send_fields(self, record, text, attachments):
+        ordinary = []
+        indexed_documents = []
+        usages = {}
+        for item in attachments:
+            if not isinstance(item, dict):
+                continue
+            path = item.get('path')
+            usage = item.get('databaseUsage')
+            if usage is None and Path(path or '').suffix.lower() in DOCUMENT_SUFFIXES:
+                usage = 'ordinary'
+            if path and usage == 'ordinary':
+                try:
+                    ordinary.append(str(Path(path).resolve()))
+                except (OSError, RuntimeError, ValueError):
+                    ordinary.append(str(path))
+            if path and usage in ('turn_ref', 'library', 'existing'):
+                try:
+                    normalized = str(Path(path).resolve())
+                except (OSError, RuntimeError, ValueError):
+                    normalized = str(path)
+                indexed_documents.append(item.get('name') or Path(normalized).name)
+                usages[normalized] = usage
+        target, had_target = self._database_starter_target(record, text)
+        fields = {'databaseOrdinaryFiles': ordinary}
+        if indexed_documents:
+            fields['databaseIndexedDocuments'] = indexed_documents
+        if usages:
+            fields['databaseDocumentUsages'] = usages
+        if target:
+            fields['databaseTargetSource'] = target
+        return fields, had_target
+
+    @staticmethod
+    def _consume_database_starter(record, had_target):
+        if had_target:
+            record.staged_starter = None
+
     def _turn_status(self, record):
         """Execution is live only in this process; terminal UI metadata survives reopening."""
         if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
@@ -113,7 +322,17 @@ class PiControllerMixin:
                 if desktop_sound:
                     desktop_sound()
         if record.id:
-            self.store.data['sessionMeta'].setdefault(record.id, {})['lastTurn'] = status
+            finished_at = int(time.time() * 1000)
+            meta = self.store.data['sessionMeta'].setdefault(record.id, {})
+            meta['lastTurn'] = status
+            meta['lastRunAt'] = finished_at
+            run_times = getattr(self, '_session_run_times', None)
+            if isinstance(run_times, dict):
+                run_times[record.id] = (record.file or '', -1, -1, finished_at)
+            sessions = getattr(self, '_sessions', ())
+            row = next((s for s in sessions if isinstance(s, dict) and s.get('id') == record.id), None)
+            if row is not None:
+                row['lastRunAt'] = finished_at
             self.store.save()
 
     def _queue_transcript_index(self, record, leaf=None, canonical=False, captured=None):
@@ -205,7 +424,17 @@ class PiControllerMixin:
                     self._ensure_project(workspace)
                     known_projects.add(key)
             if previous is not None:
+                changed_file = (
+                    session.get('file') and (
+                        previous.get('file') != session.get('file')
+                        or previous.get('fileModifiedAt') != session.get('fileModifiedAt')
+                    )
+                )
                 previous.update(session)
+                if changed_file:
+                    invalidate = getattr(self, '_invalidate_session_run_time', None)
+                    if callable(invalidate):
+                        invalidate(session_id, session['file'])
             else:
                 row = dict(session)
                 self._sessions.append(row)
@@ -262,8 +491,19 @@ class PiControllerMixin:
             metadata["dataQaId"] = record.data_qa_id
         if record.external_pi:
             metadata["runtime"] = "external-pi"
+        if old_metadata and ("titleFallback" in old_metadata or "titleManual" in old_metadata):
+            save_store = getattr(self.store, "save", None)
+            if callable(save_store):
+                try:
+                    save_store()
+                except OSError:
+                    pass
         record.file = info.get("file") or record.file
-        record.title = info.get("title") or record.title
+        pending_title = getattr(record, "pending_manual_title", "")
+        if pending_title:
+            record.title = pending_title
+        else:
+            record.title = info.get("title") or record.title
         workspace = info.get('workspace')
         if not record.cowork and self._ungrouped_import(record.id, workspace, record.workspace):
             record.workspace = ''
@@ -272,6 +512,9 @@ class PiControllerMixin:
         if old_id and old_id != record.id:
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
             metadata.pop("dangerousAllowed", None)
+            invalidate = getattr(self, "_invalidate_session_run_time", None)
+            if callable(invalidate):
+                invalidate(old_id, drop_cached=True)
         if record.draft_compaction_model:
             metadata["compactionModel"] = record.draft_compaction_model
             record.draft_compaction_model = {}
@@ -282,6 +525,18 @@ class PiControllerMixin:
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
+        recovery = getattr(self, "_task_recovery", None)
+        if recovery is not None and self._is_recoverable_record(record):
+            recovery.bind_session(
+                old_id,
+                record.id,
+                session_key=getattr(record, 'key', ''),
+                session_file=record.file,
+                workspace=record.workspace,
+                title=record.title,
+                provider=record.provider,
+                model=record.model,
+            )
 
     def _database_event(self, record, event):
         """Route each Database bridge message to the Controller-owned manager."""
@@ -306,7 +561,9 @@ class PiControllerMixin:
 
     def _warm_active_pi(self):
         record = self._view
-        if (self._closing or self._kernel_busy or record.process or not record.file
+        if (self._closing or self._kernel_busy
+                or getattr(self, '_pending_kernel_candidate', None) is not None
+                or record.process or not record.file
                 or self._pool.protected(record) or record.global_agent
                 or record.id in self._session_files.pending
                 or record.id in self._session_files.deleted):
@@ -339,6 +596,23 @@ class PiControllerMixin:
             payload.update(systemPromptEnabled=self._desktop_plugins.system_prompt_enabled(record),
                            widgetPrompts=self._desktop_plugins.prompt_sources(record))
         return payload
+
+    def _tracks_task_recovery(self, record, action, plugin_policy):
+        return (getattr(self, "_task_recovery", None) is not None
+                and action in RECOVERABLE_ACTIONS and not plugin_policy
+                and self._is_recoverable_record(record))
+
+    def _pi_start_failed(self, record, error, plugin_policy):
+        record.phase, record.failed = "idle", True
+        if self._tracks_task_recovery(record, record.action, plugin_policy):
+            self._task_recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+        self._finish_turn(record, failed=True)
+        record.prompt_started = None
+        record.prompt_started_at = 0
+        self.toast.emit(str(error))
+        if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
+            record.messages[-1].update(text=str(error), error=True)
+        self.chatChanged.emit()
 
     def _start_pi(self, record, payload, plugin_policy=None):
         if record.external_pi:
@@ -379,6 +653,22 @@ class PiControllerMixin:
             self._pool.start(record, node_executable(), ext_bridge, payload,
                              spool_events=ext_bridge.with_name("desktop-output.mjs").is_file())
             return
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            if payload.get("type") == "warm":
+                record.prewarming, record.speculative = False, False
+                return
+            self._begin_startup_kernel_verification()
+            record.phase = "loading"
+            record.tool_status = "正在验证 Pi 内核…"
+            pending = getattr(self, "_pending_pi_starts", None)
+            if pending is None:
+                self._pending_pi_starts = pending = []
+            pending[:] = [item for item in pending if item[0] is not record]
+            pending.append((record, payload, plugin_policy))
+            return
+        ensure_lc = getattr(getattr(self, 'localCapabilities', None), 'ensureRefreshed', None)
+        if callable(ensure_lc):
+            ensure_lc()
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")
@@ -414,6 +704,8 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
+            computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
@@ -422,7 +714,10 @@ class PiControllerMixin:
         if database := getattr(self, '_database', None):
             payload.update(databaseEnabled=database.enabled_for(record),
                            databaseInstalled=database.installed,
-                           databasePrivateRoot=str(database.private_root))
+                           databasePrivateRoot=str(database.private_root),
+                           databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+        if self.store.data['ui'].get('visionSetupDeclined'):
+            payload['auxiliaryVision']['setupDeclined'] = True
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -481,7 +776,7 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
-            payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         self._pool.start(record, node_executable(), bridge, payload,
@@ -493,7 +788,7 @@ class PiControllerMixin:
             action not in ("fork", "navigate", "new") and self._dangerous_allowed(record)})
         self._pool.write(record, payload)
 
-    def _command_pi(self, action, record=None, **values):
+    def _command_pi(self, action, record=None, *, _auto_resume=False, **values):
         record = record or self._view
         if getattr(record, "history_only", False):
             return False
@@ -528,9 +823,16 @@ class PiControllerMixin:
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
         record.preparing_tools = []
+        if getattr(record, 'active_tool_ids', None):
+            record.active_tool_ids.clear()
+        if getattr(record, 'recovery_pending_queue', None):
+            record.recovery_pending_queue.clear()
+        if getattr(record, 'resume_inflight_queue', None):
+            record.resume_inflight_queue.clear()
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
+        record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
         record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
@@ -547,6 +849,24 @@ class PiControllerMixin:
             payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
             if plugin_policy:
                 payload.pop("quoteMem", None)
+            if self._tracks_task_recovery(record, action, plugin_policy):
+                queued_snapshot = self._recovery_queued_snapshot(record)
+                record._recovery_tool_running = False
+                record._recovery_queued_cache = queued_snapshot
+                self._task_recovery.record_turn_started(
+                    record.id,
+                    session_key=getattr(record, 'key', ''),
+                    session_file=record.file,
+                    workspace=record.workspace,
+                    provider=record.provider,
+                    model=record.model,
+                    title=record.title,
+                    user_prompt='' if _auto_resume else str(values.get('text') or ''),
+                    queued_inputs=queued_snapshot,
+                    awaiting_approval=bool(record.approval),
+                    tool_running=False,
+                    preserve_prompt=_auto_resume,
+                )
             if record.process and not record.external_pi:
                 from .generation import generation_config, multimodal_tools_config
                 payload.update(generation=generation_config(self.store.data),
@@ -567,19 +887,60 @@ class PiControllerMixin:
             if contexts is not None:
                 contexts.release(record.generation_context_id)
                 record.generation_context_id = ""
-            record.phase, record.failed = "idle", True
-            self._finish_turn(record, failed=True)
-            record.prompt_started = None
-            self.toast.emit(str(error))
-            if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
-                record.messages[-1].update(text=str(error), error=True)
-            self.chatChanged.emit()
+            self._pi_start_failed(record, error, plugin_policy)
             return False
         self.chatChanged.emit()
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False):
+    def _stage_database_documents(self, record, text, steering, documents):
+        database = self.database
+        if record.phase == 'running' or record.stop_token:
+            self.toast.emit('请等待当前回答完成后，再发送包含参考文档的消息。')
+            return False
+        if not database.enabled_for(record):
+            self.toast.emit(database.unavailableReason or '当前对话已关闭数据库，打开上方开关即可继续查数。')
+            return False
+        key = database._key(record, True)
+        # Capture the destination on the GUI thread, including the case where
+        # this is the very first message and the workspace has no session ID.
+        workdir, workspace = database._knowledge_workspace(record)
+        original_workspace = record.workspace
+        snapshot = [dict(item) for item in record.attachments]
+        batch = [dict(item) for item in documents]
+        draft = record.draft
+        record._database_upload_lock = True
+        self.attachmentsChanged.emit()
+
+        def done(uploaded, error):
+            record._database_upload_lock = False
+            if record is self._view:
+                self.attachmentsChanged.emit()
+            if error:
+                self.toast.emit(str(error))
+                return
+            # A successful upload alone is not consent to send a different
+            # draft or leave library entries behind after a cancelled turn.
+            if (record is self._view and record.draft == draft and record.attachments == snapshot
+                    and record.workspace == original_workspace and database._key(record) == key
+                    and not record.busy and not record.stop_token and database.enabled_for(record)):
+                fields, _ = self._database_send_fields(record, text, snapshot)
+                if self._send(text, steering, _database_fields=fields, _database_documents_ready=True):
+                    if any(item['databaseUsage'] == 'turn_ref' for item in batch):
+                        record.database_turn_daemon = database.daemon
+                    for item, (doc_id, _) in zip(batch, uploaded):
+                        if item['databaseUsage'] == 'library':
+                            database.remember_source('session', key, 'document', doc_id, item['path'])
+                    database.refresh_session_sources(record)
+                    return
+            database._submit(lambda: database.rollback_documents(key, uploaded),
+                             lambda *_: database.refresh_session_sources(record))
+
+        database._submit(lambda: database.upload_documents_for_turn(
+            key, batch, workdir=workdir, workspace=workspace), done)
+        return True
+
+    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
         targeted = terminal_record or workflow_record
         record = targeted or self._view
         if targeted is None and self._cowork.active and not self._cowork.activeRole:
@@ -587,13 +948,26 @@ class PiControllerMixin:
         text = text.strip()
         use_composer = use_composer and targeted is None
         attachments = record.attachments if use_composer else []
+        if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
+            return False
+        for item in attachments:
+            if isinstance(item, dict) and item.get('databaseUsage') == 'existing':
+                if not self.database.enabled_for(record) or not self.database.existing_document(item['path']):
+                    self._last_send_error = "资料库中的文档已变更或不可用，请重新选择附件用途。"
+                    self.toast.emit(self._last_send_error)
+                    return False
+        pending_documents = [item for item in attachments
+                             if isinstance(item, dict)
+                             and item.get('databaseUsage') in ('turn_ref', 'library')
+                             and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES]
         table_files = [item for item in attachments
-                       if isinstance(item, dict) and Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
+                       if isinstance(item, dict)
+                       and item.get('databaseUsage', 'database') == 'database'
+                       and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
         if table_files and self.database.enabled_for(record):
-            try:
-                self.database.preflight(record, table_files)
-            except ValueError as error:
-                self._last_send_error = str(error)
+            _, errors = check_tables(self.database, record, table_files)
+            if errors:
+                self._last_send_error = errors[0]
                 self.toast.emit(self._last_send_error)
                 return False
         self._last_send_error = ""
@@ -629,6 +1003,10 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
+        # Stage reference documents only after every synchronous send guard has
+        # passed. A rejected mixed attachment turn must not mutate the library.
+        if pending_documents and not _database_documents_ready:
+            return self._stage_database_documents(record, text, steering, pending_documents)
         if workspace != record.workspace:
             # Keep this draft's attachments and model selection when binding its first project.
             self._project_drafts.pop(record.workspace, None)
@@ -640,13 +1018,23 @@ class PiControllerMixin:
         if record.busy and getattr(record, 'stop_token', ''):
             if terminal_record is not None or record.prompt_after_stop is not None:
                 return False
-            record.prompt_after_stop = (text, steering)
+            pending_fields, _ = self._database_send_fields(record, text, attachments) if use_composer else ({'databaseOrdinaryFiles': []}, False)
+            record.prompt_after_stop = ((text, steering, pending_fields)
+                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseIndexedDocuments') or pending_fields.get('databaseDocumentUsages') or pending_fields.get('databaseTargetSource')
+                                        else (text, steering))
             return True
         if not record.busy:
             if (not record.subagents_active and not record.background_jobs_active and
                     terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
+                record.acp_session = False
                 record.stale = bool(record.process)
+            # Changing terminal protocols must rebuild the tool set before this turn.
+            if terminal_record is not None and not record.subagents_active and not record.background_jobs_active:
+                if not record.terminal_owned or record.acp_session != acp:
+                    record.terminal_owned = True
+                    record.acp_session = acp
+                    record.stale = bool(record.process)
             self._apply_pending_selection(record)
         paths_only = self._cowork.image_paths_only(record)
         images = [] if paths_only else [
@@ -667,10 +1055,10 @@ class PiControllerMixin:
         else:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
-        if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
+        if images and not vision_enabled:
             images = []
-            vision = self._auxiliary_vision()
-            if not (vision['model'] and vision['toolEnabled']):
+            # Keep image paths identifiable for analyze_image, never send pixels to text models.
+            if record.external_pi or 'analyze_image' in record.blocked_tools:
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
@@ -680,6 +1068,31 @@ class PiControllerMixin:
                      (item['kind'] == 'file' and Path(item['path']).suffix.lower() in
                       ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.gif'))] if paths_only else []
         ocr_input = {'ocrFiles': ocr_files} if ocr_files else {}
+        if use_composer:
+            if _database_fields is None:
+                database_input, had_starter_target = self._database_send_fields(record, user_text, attachments)
+            else:
+                database_input = dict(_database_fields)
+                had_starter_target = bool(database_input.get('databaseTargetSource'))
+        else:
+            database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
+        turn_input = {**ocr_input, **database_input}
+        # Only interactive local desktop and ACP turns can request computer control.
+        if not _auto_resume and not record.task_attempt:
+            if use_composer:
+                turn_input["desktopComposer"] = True
+            elif terminal_record is not None and acp and record.acp_session:
+                turn_input["acpPrompt"] = True
+            if (use_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
+                turn_input["computerUseAutoApprove"] = True
+        # A queued desktop message needs the same eligibility check and original
+        # composer text as an idle prompt, before paths and tool hints are added.
+        memory = getattr(self, "quoteMem", None)
+        if (memory and use_composer and not record.task_attempt and not record.prepared_task and user_text
+                and not user_text.startswith(("/", "!"))
+                and not self.store.data.get("sessionMeta", {}).get(record.id, {}).get("pluginSession")):
+            if client := memory.client(record):
+                turn_input["quoteMem"] = {**client, "text": user_text}
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -691,8 +1104,15 @@ class PiControllerMixin:
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
             kind = "steer" if steering else "native-steer" if native_steer else "follow-up"
+            message_id = _message_id or uuid.uuid4().hex
             self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else kind, "text": text, "images": images,
-                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold, **ocr_input}, record)
+                "model": model, "reasoningEffort": effort, "messageId": message_id, "hold": hold, **turn_input}, record)
+            if terminal_record is None and not hold:
+                queue_mode = "steering" if (steering or native_steer) else "followUp"
+                if _message_id is None:
+                    _record_list(record, "recovery_pending_queue").append({"text": text, "mode": queue_mode})
+                self._sync_recovery_queue(record)
+            self._consume_database_starter(record, had_starter_target)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -703,36 +1123,58 @@ class PiControllerMixin:
         if terminal_record is not None and not model:
             return False
         record.model, record.provider = model, provider
-        from .conversation_titles import eligible
-        # Respect the existing opt-out for extra composer model requests.
+        from .conversation_titles import eligible, title_input_for_turn
+        meta_before = self.store.data['sessionMeta'].get(record.id) if record.id else None
+        is_fresh_turn = not record.messages and not record.transcript and not record.history and not record.file
+        auto_title_enabled = self.store.data.get('desktop', {}).get('autoTitleEnabled', True) is not False
         # Programmatic sends also use _send but have no matching user draft.
-        first = (use_composer and eligible(record, self.store.data['sessionMeta'].get(record.id))
-                 and record.draft.strip() == user_text
-                 and self.store.data.get('desktop', {}).get('composerSuggestions', True))
+        composer_text_match = use_composer and record.draft.strip() == user_text
+        title_text = title_input_for_turn(record, user_text) if composer_text_match else ''
+        want_title = (
+            auto_title_enabled
+            and hasattr(self, "_titles")
+            and composer_text_match
+            and bool(title_text)
+            and eligible(record, meta_before, allow_backfill=True)
+        )
+        track_fallback = (
+            auto_title_enabled
+            and use_composer
+            and is_fresh_turn
+            and eligible(record, meta_before, allow_backfill=False)
+        )
         if not record.id:
             record.id = "pending-" + record.key
         if record.database_enabled is not None:
             self.store.data["sessionMeta"].setdefault(record.id, {})["databaseEnabled"] = bool(record.database_enabled)
         if getattr(record, "data_qa_id", ""):
             self.store.data["sessionMeta"].setdefault(record.id, {})["dataQaId"] = record.data_qa_id
-        if not record.messages and not record.transcript and not record.initial_title:
+        if not _auto_resume and not record.messages and not record.transcript and not record.initial_title:
             title = user_text or "、".join(item.get("name", "") for item in attachments)
-            record.title = " ".join((title or text).split())[:28]
+            record.title = " ".join((title or text).split())[:28].strip()
+        if track_fallback:
+            meta = self.store.data["sessionMeta"].setdefault(record.id, {})
+            if not meta.get("titleManual") and not meta.get("titleAutoDone"):
+                meta["titleFallback"] = record.title
+                if not record.id.startswith("pending-"):
+                    save_store = getattr(self.store, "save", None)
+                    if callable(save_store):
+                        try:
+                            save_store()
+                        except OSError:
+                            pass
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        memory = getattr(self, "quoteMem", None)
-        if (memory and targeted is None and use_composer and not record.task_attempt
-                and user_text and not user_text.startswith(("/", "!"))):
-            if client := memory.client(record):
-                tracking["quoteMem"] = {**client, "text": user_text}
         if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
-        if first:
-            tracking.update(titleKey=record.key, fallbackTitle=record.title)
+        if track_fallback or (is_fresh_turn and record.title):
+            tracking["fallbackTitle"] = record.title
+        if want_title:
+            tracking["titleKey"] = record.key
         delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
             # A background report run can start before the desktop sees it;
@@ -741,9 +1183,12 @@ class PiControllerMixin:
         if record.external_pi:
             tracking["externalProvider"] = provider
             tracking["externalModel"] = model
-        if self._command_pi("prompt", record=record, text=text, images=images, **ocr_input, **tracking):
-            if first:
-                self._titles.start(record, user_text)
+        # Only a new clarification result can extend the reference for another turn.
+        record.database_clarification = ''
+        if self._command_pi("prompt", record=record, text=text, images=images, _auto_resume=_auto_resume, **turn_input, **tracking):
+            self._consume_database_starter(record, had_starter_target)
+            if want_title:
+                self._titles.start(record, title_text)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -771,22 +1216,52 @@ class PiControllerMixin:
 
     def _restore_queued(self, record, texts, images=None, *, images_by_message=None):
         drafts = [record.draft] if record.draft else []
-        rows = [split_attachments(raw) for raw in texts]
+        parsed = []
+        for raw in texts:
+            if isinstance(raw, dict):
+                value = raw.get('text', '')
+                ordinary = raw.get('databaseOrdinaryFiles') or []
+                usages = raw.get('databaseDocumentUsages') or {}
+            else:
+                value, ordinary, usages = raw, [], {}
+            parsed.append((split_attachments(value), ordinary, usages))
+        rows = [row[0] for row in parsed]
         # A legacy flat list is safe only if every image path has a payload.
         if images and len(images) != sum(item["kind"] == "image" for _, items in rows for item in items):
             images = None
         flat = iter(images or [])
         grouped = iter(images_by_message) if images_by_message is not None else None
-        for text, attachments in rows:
+        for (text, attachments), ordinary, usages in parsed:
             media = flat if grouped is None else iter(next(grouped, []))
             if text: drafts.append(text)
+            ordinary_paths = set()
+            for path in ordinary:
+                try:
+                    ordinary_paths.add(os.path.normcase(str(Path(path).resolve())))
+                except (OSError, RuntimeError, ValueError):
+                    ordinary_paths.add(os.path.normcase(str(path)))
             for item in attachments:
                 # Images arrive in prompt order, so take one per image line even
                 # when the line is skipped as a duplicate.
                 image = next(media, None) if item["kind"] == "image" else None
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
-                    record.attachments.append({**item, "id": uuid.uuid4().hex,
+                    metadata = {}
+                    if ordinary_paths and os.path.normcase(str(Path(item['path']).resolve())) in ordinary_paths:
+                        metadata['databaseUsage'] = 'ordinary'
+                    normalized = os.path.normcase(str(Path(item['path']).resolve()))
+                    if isinstance(usages, dict):
+                        for raw_path, usage in usages.items():
+                            try:
+                                candidate = os.path.normcase(str(Path(raw_path).resolve()))
+                            except (OSError, RuntimeError, ValueError):
+                                candidate = os.path.normcase(str(raw_path))
+                            if candidate == normalized and usage in ('turn_ref', 'library', 'existing'):
+                                metadata['databaseUsage'] = usage
+                                if usage == 'existing':
+                                    metadata['databaseSource'] = True
+                                break
+                    record.attachments.append({**item, **metadata, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
                         **({"data": image["data"], "mime": image["mimeType"]} if image else {})})
         record.draft = "\n\n".join(drafts)
@@ -846,6 +1321,20 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_request':
+            self._browser_control.handle(record, event)
+            return
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+            if kind == 'browser_end':
+                return
+        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+            self._vision_setup.discard(record, event)
+        if kind in ('ui_request', 'side_approval'):
+            request = event['approval'] if kind == 'side_approval' else event
+            if request.get('visionSetup') and request.get('desktopOnly'):
+                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
@@ -857,6 +1346,34 @@ class PiControllerMixin:
             self._titles.discard_unstarted(record)
         if kind == "auto-title":
             self._titles.accept(record, event)
+            return
+        if kind == "rename":
+            acked = event.get("title", "")
+            if event.get("ok"):
+                if getattr(record, "pending_manual_title", "") == acked:
+                    record.pending_manual_title = ""
+                    record.previous_manual_title = ""
+                if acked and not getattr(record, "pending_manual_title", ""):
+                    record.title = acked
+                    if record.home_fallback or record.initial_title:
+                        record.initial_title = record.title
+                    self._index_record(record)
+                    self._save_session()
+                    self.chatChanged.emit()
+            else:
+                if getattr(record, "pending_manual_title", "") and (not acked or record.pending_manual_title == acked):
+                    previous = getattr(record, "previous_manual_title", "")
+                    record.pending_manual_title = ""
+                    record.previous_manual_title = ""
+                    if previous:
+                        record.title = previous
+                        if record.home_fallback or record.initial_title:
+                            record.initial_title = previous
+                        self._index_record(record)
+                        self._save_session()
+                        self.chatChanged.emit()
+                if visible and event.get("error"):
+                    self.toast.emit(str(event["error"]))
             return
         if (kind in ("error", "exit") or event.get("stopReason") == "error") and hasattr(self, "_titles"):
             self._titles.cancel(record)
@@ -924,7 +1441,12 @@ class PiControllerMixin:
             return
         if kind in ('warm_error', 'exit') and getattr(record, 'prewarming', False):
             command = record.warm_command
+            pending_title = getattr(record, 'pending_manual_title', '')
+            record.pending_manual_title = ''
+            record.previous_manual_title = ''
             self._pool.retire(record)
+            if pending_title and record.id and not record.id.startswith('pending-') and not command:
+                self._session_action('rename', record.id, title=pending_title)
             if not command:
                 return
             kind = 'exit'
@@ -1039,7 +1561,23 @@ class PiControllerMixin:
                 record.action, record.failed, record.cancelled = 'prompt', False, False
                 record.pet_activity = 'thinking'
                 record.prompt_started = time.monotonic()
+                record.prompt_started_at = int(time.time() * 1000)
                 record.phase, record.tool_status = 'running', '正在生成'
+                recovery = getattr(self, '_task_recovery', None)
+                if recovery is not None and self._is_recoverable_record(record):
+                    recovery.record_turn_started(
+                        record.id,
+                        session_key=getattr(record, 'key', ''),
+                        session_file=record.file,
+                        workspace=record.workspace,
+                        provider=record.provider,
+                        model=record.model,
+                        title=record.title,
+                        queued_inputs=self._recovery_queued_snapshot(record),
+                        awaiting_approval=bool(record.approval),
+                        tool_running=bool(getattr(record, 'active_tool_ids', None)),
+                        preserve_prompt=True,
+                    )
         elif kind == "external_pi_info":
             if isinstance(event.get("models"), list):
                 record.external_models = event["models"]
@@ -1109,10 +1647,19 @@ class PiControllerMixin:
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
             text = event["text"]
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            if inflight_queue:
+                for inflight_id, inflight_item in list(inflight_queue.items()):
+                    if inflight_item.get("text") == text:
+                        inflight_queue.pop(inflight_id, None)
+                        break
             if record.optimistic_user:
                 record.optimistic_user = False
             else:
-                record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
+                user = {"role": "user", "text": text, "error": False}
+                if record.global_agent and isinstance(event.get("fromPet"), bool):
+                    user["fromPet"] = event["fromPet"]
+                record.messages.extend([user, {"role": "assistant", "text": "", "error": False}])
                 transcript = True
             if event.get("timestamp"):
                 for message in reversed(record.messages):
@@ -1120,6 +1667,8 @@ class PiControllerMixin:
                         message["timestamp"] = event["timestamp"]
                         transcript = True
                         break
+            if getattr(record, "resume_queued_inputs", None) and record.phase == "running" and not record.cancelled:
+                self._flush_resume_queued_inputs(record)
         elif kind == "assistant_start":
             if event.get("retry") and record.messages and (record.messages[-1]["role"] == "assistant" and record.messages[-1].get("customType") != "umeko-compaction") and not record.messages[-1].get("tools"):
                 record.messages[-1] = {"role": "assistant", "text": "", "error": False}
@@ -1130,12 +1679,36 @@ class PiControllerMixin:
             if record.messages and event.get("timestamp"):
                 record.messages[-1]["timestamp"] = event["timestamp"]
                 transcript = True
+            if getattr(record, "resume_queued_inputs", None) and record.phase == "running" and not record.cancelled:
+                self._flush_resume_queued_inputs(record)
+            if getattr(record, "_recovery_tool_running", False) and not getattr(record, "active_tool_ids", None):
+                record._recovery_tool_running = False
+                recovery = getattr(self, "_task_recovery", None)
+                if recovery is not None and self._is_recoverable_record(record):
+                    recovery.update_state(record.id, session_key=getattr(record, "key", ""), tool_running=False)
         elif kind == "queue":
             record.queue = event.get("items", [{"text": text, "mode": "steering"} for text in event.get("steering", [])] + [{"text": text, "mode": "followUp"} for text in event.get("followUp", [])])
+            if getattr(record, "recovery_pending_queue", None):
+                record.recovery_pending_queue.clear()
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            if inflight_queue:
+                queued_ids = {item.get("id") for item in record.queue if isinstance(item, dict) and item.get("id")}
+                for inflight_id in list(inflight_queue):
+                    if inflight_id in queued_ids:
+                        inflight_queue.pop(inflight_id, None)
+            self._sync_recovery_queue(record)
         elif kind == "queue_edited":
             self._restore_queued(record, [event["text"]], event.get("images"))
         elif kind == "queue_rejected":
-            self._restore_queued(record, [event.get("text", "")])
+            rejected_id = event.get("messageId", "")
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            inflight = inflight_queue.pop(rejected_id, None) if (rejected_id and inflight_queue) else None
+            if inflight is not None and not record.cancelled and not record.failed:
+                _record_list(record, "resume_followup_after_done").append(inflight)
+                if record.phase == "idle":
+                    self._schedule_resume_followup(record)
+                return
+            self._restore_queued(record, [event])
             if visible:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
@@ -1214,9 +1787,24 @@ class PiControllerMixin:
                         record.messages[-1]["thinkingSummary"] = True
                 transcript = True
         elif kind == "tool":
+            tool_call_id = event.get("id") or event.get("toolCallId") or ""
+            active_tools = _record_set(record, "active_tool_ids")
+            if tool_call_id:
+                if event.get("state") == "running":
+                    active_tools.add(tool_call_id)
+                elif event.get("state") in ("done", "error"):
+                    active_tools.discard(tool_call_id)
+            now_tool_running = bool(active_tools)
+            if now_tool_running != getattr(record, "_recovery_tool_running", False):
+                record._recovery_tool_running = now_tool_running
+                recovery = getattr(self, "_task_recovery", None)
+                if recovery is not None and self._is_recoverable_record(record):
+                    recovery.update_state(record.id, session_key=getattr(record, "key", ""), tool_running=now_tool_running)
             if event.get("state") == "done" and event.get("name") in (
                     "mcp__umeko_database__add_data_file", "mcp__umeko_database__list_data",
                     "mcp__umeko_database__data_status"):
+                if event["name"] == "mcp__umeko_database__add_data_file":
+                    self.database.remember_table_import(record, event)
                 self.database.refresh_session_sources(record)
             record.pet_activity = 'working'
             cleared_preparing = False
@@ -1326,6 +1914,9 @@ class PiControllerMixin:
             # in Pi, which resolves the dialog shown here without an answer.
             if record.approval.get("id") == event.get("id"):
                 record.approval = {}
+                recovery = getattr(self, "_task_recovery", None)
+                if recovery is not None and self._is_recoverable_record(record):
+                    recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=False)
                 if visible:
                     self.approvalChanged.emit()
         elif kind == "ui_request":
@@ -1337,6 +1928,9 @@ class PiControllerMixin:
             if service and service.approval(record, event):
                 return
             record.approval = event
+            recovery = getattr(self, "_task_recovery", None)
+            if recovery is not None and self._is_recoverable_record(record):
+                recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=True)
             if visible:
                 self.approvalChanged.emit()
             else:
@@ -1376,6 +1970,17 @@ class PiControllerMixin:
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True
+            if record.id and record.messages:
+                from .session_timestamps import extract_messages_last_run_ms, normalize_epoch_ms
+                msg_ts = extract_messages_last_run_ms(record.messages)
+                if msg_ts > 0:
+                    meta_entry = self.store.data["sessionMeta"].get(record.id)
+                    if isinstance(meta_entry, dict) and msg_ts > normalize_epoch_ms(meta_entry.get("lastRunAt")):
+                        meta_entry["lastRunAt"] = msg_ts
+            if record.id and record.file:
+                invalidate = getattr(self, "_invalidate_session_run_time", None)
+                if callable(invalidate):
+                    invalidate(record.id, record.file)
             self._update_pi_resources(record, event["resources"])
             self._subagents.sync(record)
             record.context_usage = event.get("contextUsage") or {}
@@ -1435,27 +2040,82 @@ class PiControllerMixin:
                     record.generation_context_id = ""
                 elif not adopting:
                     record.update_generation_children(contexts, done=True)
+            if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
+                record.database_clarification = ''
+            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
+                self.database.cleanup_documents(record)
             record.prompt_started = None
+            record.prompt_started_at = 0
+            if getattr(record, 'active_tool_ids', None):
+                record.active_tool_ids.clear()
+            record._recovery_tool_running = False
+            record._recovery_queued_cache = None
+            pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
+            if getattr(record, 'recovery_pending_queue', None):
+                record.recovery_pending_queue.clear()
             if record.queue:
-                self._restore_queued(record, [row["text"] for row in record.queue])
+                self._restore_queued(record, record.queue)
                 record.queue = []
             record.phase, record.tool_status = "idle", ""
             if kind == 'exit' or not record.approval.get('subagent'):
                 record.approval = {}
+            recovery = getattr(self, '_task_recovery', None)
+            if recovery is not None:
+                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+            inflight_queue = getattr(record, 'resume_inflight_queue', None)
+            queued_inputs = getattr(record, 'resume_queued_inputs', None)
+            after_done = getattr(record, 'resume_followup_after_done', None)
+            if kind == 'done' and not record.cancelled and not record.failed:
+                if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
+                    _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
+                    inflight_queue.clear()
+                    after_done = getattr(record, 'resume_followup_after_done', None)
+                elif inflight_queue:
+                    stale_ids = tuple(inflight_queue.keys())
+                    def expire_unacked_inflight(rec=record, ids=stale_ids):
+                        q = getattr(rec, 'resume_inflight_queue', None)
+                        if not self._closing and not rec.busy and q:
+                            for mid in ids:
+                                q.pop(mid, None)
+                    QTimer.singleShot(500, self, expire_unacked_inflight)
+                if queued_inputs:
+                    _record_list(record, 'resume_followup_after_done').extend(queued_inputs)
+                    queued_inputs.clear()
+                    after_done = getattr(record, 'resume_followup_after_done', None)
+                if after_done:
+                    self._schedule_resume_followup(record)
+            else:
+                leftover = self._dedupe_queued_items((
+                    inflight_queue.values() if inflight_queue else (),
+                    queued_inputs or (),
+                    after_done or (),
+                    pending_pre_echo,
+                ))
+                if queued_inputs:
+                    queued_inputs.clear()
+                if after_done:
+                    after_done.clear()
+                if inflight_queue:
+                    inflight_queue.clear()
+                if leftover:
+                    self._restore_queued(record, leftover)
             if getattr(record, 'stop_token', ''):
                 record.stop_token = ''
                 pending, record.prompt_after_stop = record.prompt_after_stop, None
                 if pending is not None:
                     def send_after_stop():
-                        text, steering = pending
-                        if record is not self._view or not self._send(text, steering):
-                            self._restore_queued(record, [text])
+                        text, steering = pending[:2]
+                        pending_fields = pending[2] if len(pending) > 2 and isinstance(pending[2], dict) else None
+                        if record is not self._view or not self._send(text, steering, _database_fields=pending_fields):
+                            self._restore_queued(record, [{"text": text, **(pending_fields or {})}])
                     QTimer.singleShot(0, send_after_stop)
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
                 self._side_chat.process_ready(record)
             if kind == "exit":
+                record.pending_manual_title = ""
+                record.previous_manual_title = ""
                 self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
@@ -1509,11 +2169,51 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
-        if record.phase == "running" and not record.cancelled:
+        if hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+        pending = getattr(self, "_pending_pi_starts", None)
+        waiting = pending and any(item[0] is record for item in pending)
+        if waiting or (record.phase == "running" and not record.cancelled):
             if hasattr(self, "_titles"):
                 self._titles.cancel(record)
             record.cancelled = True
             record.preparing_tools = []
+            if getattr(record, "active_tool_ids", None):
+                record.active_tool_ids.clear()
+            record._recovery_tool_running = False
+            record._recovery_queued_cache = None
+            recovery = getattr(self, "_task_recovery", None)
+            if recovery is not None:
+                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
+            inflight_queue = getattr(record, "resume_inflight_queue", None)
+            queued_inputs = getattr(record, "resume_queued_inputs", None)
+            after_done = getattr(record, "resume_followup_after_done", None)
+            pending_queue = getattr(record, "recovery_pending_queue", None)
+            leftover = self._dedupe_queued_items((
+                inflight_queue.values() if inflight_queue else (),
+                queued_inputs or (),
+                after_done or (),
+                pending_queue or (),
+            ))
+            if queued_inputs:
+                queued_inputs.clear()
+            if after_done:
+                after_done.clear()
+            if inflight_queue:
+                inflight_queue.clear()
+            if pending_queue:
+                pending_queue.clear()
+            if leftover:
+                self._restore_queued(record, leftover)
+            if waiting:
+                self._pending_pi_starts = [item for item in pending if item[0] is not record]
+                record.phase = "idle"
+                record.tool_status = ""
+                self._finish_turn(record, failed=False)
+                record.prompt_started = None
+                record.prompt_started_at = 0
+                self.chatChanged.emit()
+                return
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}

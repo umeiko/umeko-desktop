@@ -12,15 +12,19 @@ COMPLETION_SOUND_PRESETS = ('beep', 'chime', 'bell', 'smile')
 COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 # What Enter does while a task runs: after the current tool round, now, or after the task.
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
-DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
+DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
+            'computerUseEnabled': True, 'computerUseAutoApprove': False,
+            'browserUseEnabled': True, 'browserUseReadOnly': False,
             'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
-            'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
+            'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24,
+            'composerSuggestions': True, 'autoTitleEnabled': True,
             'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
-            'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True, 'soundVolume': 70}
+            'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True,
+            'databaseGuideDismissed': False, 'databaseFirstSuccess': False, 'soundVolume': 70}
 
 
 def custom_completion_sound_file(value):
@@ -36,9 +40,11 @@ def normalize(value):
     sound = value.get('taskCompletionSound')
     volume = value.get('soundVolume')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
+            'autoResumeInterruptedTasks': value.get('autoResumeInterruptedTasks') if type(value.get('autoResumeInterruptedTasks')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
+            'autoTitleEnabled': value.get('autoTitleEnabled') is not False,
             'runningInputDelivery': value.get('runningInputDelivery') if value.get('runningInputDelivery') in RUNNING_INPUT_DELIVERY else 'afterTask',
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
@@ -47,6 +53,10 @@ def normalize(value):
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
             'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
             'coworkEnabled': value.get('coworkEnabled') is not False,
+            'computerUseEnabled': value.get('computerUseEnabled') is not False,
+            'computerUseAutoApprove': value.get('computerUseAutoApprove') is True,
+            'browserUseEnabled': value.get('browserUseEnabled') is not False,
+            'browserUseReadOnly': value.get('browserUseReadOnly') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is not False,
             'externalPiEnabled': value.get('externalPiEnabled') is True,
             'externalPiPath': value['externalPiPath'].strip() if isinstance(value.get('externalPiPath'), str) else '',
@@ -55,7 +65,9 @@ def normalize(value):
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
             'subagentConcurrency': limit if valid_subagent_limit(limit) else None,
             'backgroundJobLogRetentionHours': 1 if type(retention) is int and retention == 1 else 24,
-            'databaseDefaultEnabled': value.get('databaseDefaultEnabled') is not False}
+            'databaseDefaultEnabled': value.get('databaseDefaultEnabled') is not False,
+            'databaseGuideDismissed': value.get('databaseGuideDismissed') is True,
+            'databaseFirstSuccess': value.get('databaseFirstSuccess') is True}
 
 
 def validate_patch(value):
@@ -68,11 +80,15 @@ def validate_patch(value):
         raise ValueError('Unknown Umeko Desktop setting')
     if 'autoOpenSubmissions' in value and type(value['autoOpenSubmissions']) is not bool:
         raise ValueError('autoOpenSubmissions must be boolean')
+    if 'autoResumeInterruptedTasks' in value and type(value['autoResumeInterruptedTasks']) is not bool:
+        raise ValueError('autoResumeInterruptedTasks must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
-                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
-                'taskCompletionSoundEnabled', 'databaseDefaultEnabled'):
+    for key in ('computerUseEnabled', 'computerUseAutoApprove', 'browserUseEnabled', 'browserUseReadOnly',
+                'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
+                'preferGitBash', 'composerSuggestions', 'autoTitleEnabled', 'showVoiceInputButton', 'quickWakeEnabled',
+                'taskCompletionSoundEnabled', 'databaseDefaultEnabled',
+                'databaseGuideDismissed', 'databaseFirstSuccess'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):

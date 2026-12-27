@@ -1,5 +1,7 @@
 # Generation（多模态工具与语音转写）
 
+需要切换本地语音引擎、部署 Irodori、调整后端或重启语音进程时，请查看[语音合成引擎](speech-engine.md)，也可用 `help` 的 `speech` 主题。
+
 桌面入口是「设置 → 账号与供应商 → 多模态模型选项」。Agent 用 `umeko_desktop` 调用 `help`，传 `{"topic":"generation"}` 即可读取本指南。已安装并配置账号时，直接查询模型，然后选择并启用功能。
 
 ## 查询账号和模型
@@ -23,6 +25,12 @@
 | `video` | `toolEnabled` 控制 `video_gen`，默认开启 | `seconds` 为正整数字符串，`size` 形如 `1280x720`。空字符串沿用供应商默认值 |
 | `transcription` | `toolEnabled` 控制 `audio_recognition`，处理本地工作区中已有的音频文件。 `voiceInputEnabled` 控制输入框麦克风。两个开关独立，默认关闭 | `microphoneId`、`correctionProviderId`、`correctionModel` |
 
+### 交付视频
+
+`video_gen` 完成后会自动展示视频卡片。其他工具生成的视频可通过 `submit_to_chatbox` 交付，例如 `{"items":[{"path":"output/早报.mp4","kind":"video","title":"视频早报"}]}`。也可以省略 `kind`，客户端会按扩展名识别。支持 MP4、MOV、WebM、MKV 等文件，实际解码能力取决于本机。网页链接仍按网页打开，需要视频卡片时请提交工作区中的视频文件。
+
+收到卡片时不会自行播放。用户点击后进入与 CoWorker 产物相同的无边框播放器，按 Esc 退出。远程工作区使用完整的本地预览副本，文件过大或下载失败时会提示原因。
+
 打开语音转写页的「启用语音输入」后，用户可点输入框的麦克风开始或停止连续转写，也可以在应用前台按住右 Alt 说话。设备 ID 从 `generation.get` 的 `voiceInput.microphones` 获取，`""` 表示系统默认。录音和麦克风测试由用户在界面操作。语音输入卡片底部的「文本纠错」用于麦克风转写。可从 `correctionModels` 选择已配置的聊天模型，保存其 `providerId` 和 `model` 到对应的 `correction*` 字段。两个字段填空字符串可取消纠错。`audio_recognition` 直接返回语音转写供应商给出的文本。
 
 下面的调用同时启用一个已配置账号的音频识别和麦克风输入：
@@ -43,7 +51,7 @@
 }
 ```
 
-图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
+图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 设置辅助模型和 `analyze_image`。
 
 ## 生图提示词说明
 

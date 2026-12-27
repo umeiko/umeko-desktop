@@ -228,7 +228,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                     'audioUnderstanding': {'providerId': gem['id'], 'model': 'gemini-4-neon', 'toolEnabled': True},
                 })))
                 self.assertTrue(controller.saveAuxiliaryVision(json.dumps({
-                    'videoProviderId': oai['id'], 'videoModel': 'gpt-6.3-astra', 'videoToolEnabled': True,
+                    'videoProviderId': oai['id'], 'videoModel': 'gpt-6.3-astra',
                 })))
 
                 gen_cfg = generation_config(controller.store.data)

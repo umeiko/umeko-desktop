@@ -6,6 +6,7 @@ from PySide6.QtGui import QImageReader
 from .document_preview import document_kind
 
 AUDIO_SUFFIXES = frozenset(('.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac'))
+VIDEO_SUFFIXES = frozenset(('.mp4', '.mov', '.webm', '.mkv', '.avi', '.mpeg', '.mpg', '.m4v', '.flv', '.wmv', '.m2ts'))
 REMOTE_FIELDS = ("source", "environment", "host", "platform", "serverPath", "display")
 
 
@@ -25,14 +26,21 @@ def media_view(items):
         if not isinstance(item, dict): continue
         path, kind = item.get("path"), item.get("kind")
         if isinstance(path, str): kind = document_kind(path, kind) or kind
-        if isinstance(path, str) and kind in ('file', 'audio') and Path(path).suffix.lower() in AUDIO_SUFFIXES:
-            kind = 'audio'
+        if isinstance(path, str) and kind in ('file', 'audio', 'video'):
+            suffix = Path(path).suffix.lower()
+            if suffix in AUDIO_SUFFIXES:
+                kind = 'audio'
+            elif suffix in VIDEO_SUFFIXES:
+                # Older submit_to_chatbox and video_gen entries stored videos as files.
+                kind = 'video'
+            elif kind == 'video':
+                kind = 'file'
         if kind=='web' and isinstance(path,str):
             url=QUrl(path,QUrl.StrictMode)
             if url.isValid() and url.scheme() in ('http','https') and url.host() and not url.userInfo():
                 out.append({'path':url.toString(),'url':url.toString(),'kind':'web','name':url.host(),'title':str(item.get('title') or url.host())[:160],'caption':str(item.get('caption') or '')[:1000]})
             continue
-        if not isinstance(path, str) or not Path(path).is_absolute() or any(c in path for c in "\0\r\n") or kind not in ("image", "audio", "file", "folder", "markdown", "code", "text"):
+        if not isinstance(path, str) or not Path(path).is_absolute() or any(c in path for c in "\0\r\n") or kind not in ("image", "audio", "video", "file", "folder", "markdown", "code", "text"):
             continue
         title, caption = item.get("title"), item.get("caption")
         try:
@@ -70,7 +78,10 @@ def _media_item(path, kind, title, caption, modified, stamp=None):
         exists, size = False, 0
     row = {"path": path, "name": file.name, "title": title, "caption": caption, "kind": kind,
            "bytes": size, "url": QUrl.fromLocalFile(path).toString(QUrl.FullyEncoded), "preview": False, "previewNote": ""}
-    if kind == "image":
+    if kind == "video":
+        # Never probe or decode video while scrolling through the transcript.
+        row["preview"] = exists and size > 0 and file.is_file()
+    elif kind == "image":
         reader = QImageReader(path)
         dimensions = reader.size()
         row.update(pixelWidth=dimensions.width(), pixelHeight=dimensions.height())

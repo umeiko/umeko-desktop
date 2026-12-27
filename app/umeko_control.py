@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .app_changelog import read_version_and_changelog
 from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
 from .session_requests import SessionRequests
@@ -117,6 +118,8 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
+        if spec.get('method') == 'renameSession' and args.get('id'):
+            return args['id'] in self.b._management_jobs or args['id'] in self.b._session_files.pending
         return False
 
     def allows_ocr_asset_request(self, caller, request):
@@ -360,7 +363,7 @@ class UmekoControl(QObject):
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
                 if result is None:
                     return None
-            elif operation in ('sessions.send', 'sessions.status', 'sessions.result'):
+            elif operation in ('sessions.send', 'sessions.status', 'sessions.result', 'sessions.recover'):
                 result = self.session_requests.execute(operation, args, caller, reply)
                 if result is None:
                     return None
@@ -397,8 +400,12 @@ class UmekoControl(QObject):
             if not b.localCapabilities.release_runtime_lease(args['leaseId'], owner=caller.key):
                 raise ValueError('Runtime lease does not belong to this session')
             return {'released': True}
-        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
-            raise ValueError('Quick OCR cannot change global vision settings')
+        if operation == 'vision.configure' and caller:
+            if caller.cowork and b.cowork.image_paths_only(caller):
+                raise ValueError('Quick OCR cannot change global vision settings')
+            if (b.store.data['ui'].get('visionSetupDeclined') or b._vision_setup.waiting) and (
+                    {'model', 'providerId', 'toolEnabled'}.intersection(args.get('config', {}))):
+                raise ValueError('Only the user can enable auxiliary vision in Settings after a setup request.')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
@@ -428,18 +435,18 @@ class UmekoControl(QObject):
         if operation == 'help':
             docs = b.store.directory/'agent-docs'
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
-            topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
+            topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
-                    'agents':'global-agents.md','sessions':'sessions.md','command_rules':'command-rules.md',
-                    'local-capabilities':'local-capabilities.md', 'database':'database.md', 'cowork':'cowork.md'}
+                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md',
+                    'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
-            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database'}.get(str(topic).lower(),str(topic).lower())
+            topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
             if topic and not (docs/topics[topic]).is_file():
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','generation','settings','themes','local-capabilities','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -453,14 +460,27 @@ class UmekoControl(QObject):
                 if not {'string':isinstance(value,str),'boolean':type(value) is bool,'integer':type(value) is int,'json':isinstance(value,dict)}[kind]:raise ValueError(name+' must be '+kind)
                 values[name]=value
             sandbox = getattr(b, 'windowsSandbox', None)
-            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open') or (
+            if sandbox is not None and sandbox.state['enabled']:
+                if operation == 'widgets.import':
+                    raise ValueError('Importing custom Widgets is disabled while the Windows sandbox is enabled.')
+                if operation == 'widgets.hotReload' and values['enabled']:
+                    raise ValueError('Enabling Widget hot-reload is disabled while the Windows sandbox is enabled.')
+            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open', 'widgets.reload') or (
                 operation in ('widgets.enable', 'widgets.activate') and values['enabled'])
             if sandbox is not None and sandbox.state['enabled'] and starts_widget_code:
                 identifier = values['id']
                 plugin = b.desktopPlugins.entries.get(identifier, {})
+                perms = set(plugin.get('permissions', []))
+                if operation == 'widgets.reload' and identifier in b.desktopPlugins.entries and not b.desktopPlugins.is_builtin(identifier):
+                    try:
+                        disk_manifest = json.loads((b.desktopPlugins.path(identifier) / 'manifest.json').read_text(encoding='utf-8-sig'))
+                        if isinstance(disk_manifest, dict) and isinstance(disk_manifest.get('permissions'), list):
+                            perms.update(p for p in disk_manifest['permissions'] if isinstance(p, str))
+                    except (OSError, ValueError):
+                        pass
                 terminal_read = (identifier == 'terminal' and operation == 'widgets.call'
                                  and values['method'] in ('list', 'read', 'interrupt'))
-                if 'process.execute' in plugin.get('permissions', []) and not terminal_read:
+                if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
             return b.desktopPlugins.bridge.execute(operation,values,caller,self)
         if operation == 'operations.list':
@@ -563,6 +583,16 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if operation == 'system.changelog':
+            version, limit, include_notes, max_chars = values
+            return read_version_and_changelog(
+                b.root,
+                kernel_version=getattr(b, 'kernelVersion', ''),
+                version=version,
+                limit=limit,
+                include_notes=include_notes,
+                max_chars=max_chars,
+            )
         if spec.get('target') == 'cowork':
             from .cowork_builder import manage
             if not spec.get('async'):
@@ -673,6 +703,10 @@ class UmekoControl(QObject):
         if operation == 'desktop.configure':
             from .desktop_preferences import validate_patch
             validate_patch(values[0])
+            if values[0].get("computerUseAutoApprove") is True:
+                raise ValueError("Enable automatic computer control in Desktop settings.")
+            if values[0].get("browserUseEnabled") is True or values[0].get("browserUseReadOnly") is False:
+                raise ValueError("Enable browser control or turn off read-only mode in Desktop settings.")
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
         if operation == 'items.pin':

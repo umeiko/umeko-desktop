@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from .provider_plugins import ProtectedSecrets
@@ -31,6 +31,8 @@ class QuoteMem(QObject):
         # is still finishing its one-time-code request.
         self._console_jobs = 0
         self._console_lock = threading.Lock()
+        self._switch_timer = QTimer(self, singleShot=True)
+        self._switch_timer.timeout.connect(self.refresh)
         self._client = {}
         self._status = 'off'
         self._injections = {}
@@ -94,7 +96,7 @@ class QuoteMem(QObject):
     def state(self):
         paths = self._paths()
         return dict(phase=self._status, error=self._error, service=bool(paths[SERVICE]), defaultEmbedding=self._default,
-                    embedding=bool(paths[ENGINE] and paths[WEIGHTS]))
+                    embedding=bool(paths[ENGINE] and paths[WEIGHTS]), updatePending=self._switch_timer.isActive())
 
     def client(self, record):
         # Only direct, local, built-in Pi desktop prompts are eligible.
@@ -109,23 +111,28 @@ class QuoteMem(QObject):
     # indexes or settings. Pi keeps the user timestamp when rebuilding history.
     @Property('QVariantMap', notify=injectionsChanged)
     def injectionKeys(self):
-        return dict.fromkeys(self._injections, True)
+        return {key: kind for key, (kind, _, _) in self._injections.items()}
 
     @Slot(str, result=str)
     def injection(self, key):
-        return self._injections.get(key, '')
+        return self._injections.get(key, (None, ''))[1]
 
     @Slot(str, result=str)
     def injectionPreview(self, key):
         # QuoteMem 0.6.2 escapes these text nodes. Show them without the
         # surrounding model instructions, keeping the full prompt available.
-        raw = self.injection(key)
+        kind, raw, _ = self._injections.get(key, (None, '', []))
         blocks = re.findall(r'^<(said-recently|memory)(?: [^<>\n]*)?>\n([^<]*)\n</\1>$', raw, re.MULTILINE)
-        return '\n\n'.join(unescape(body) for _, body in blocks) or raw
+        return '\n\n'.join(unescape(body) for _, body in blocks) or ('' if kind == 'forget' else raw)
+
+    @Slot(str, result='QVariantList')
+    def forgetReceipts(self, key):
+        return self._injections.get(key, (None, '', []))[2]
 
     def record_injection(self, record, event):
         session, stamp, text = event.get('sessionId'), event.get('timestamp'), event.get('context')
         if (not self._settings['enabled'] or not self._client or event.get('url') != self._client['url']
+                or event.get('instance') != self._client.get('instance')
                 or not session or session != record.id or not isinstance(stamp, int) or stamp <= 0
                 or not isinstance(text, str) or not text.strip() or len(text) > 65536):
             return
@@ -134,7 +141,9 @@ class QuoteMem(QObject):
             return
         if len(self._injections) >= 128:
             del self._injections[next(iter(self._injections))]
-        self._injections[key] = text
+        kind = 'forget' if event.get('kind') == 'forget' else 'recall'
+        receipts = event.get('receipts') if kind == 'forget' else None
+        self._injections[key] = (kind, text, receipts if isinstance(receipts, list) else [])
         self.injectionsChanged.emit()
 
     def clear_injections(self, sessions=None):
@@ -206,7 +215,8 @@ class QuoteMem(QObject):
         client = self._client
         if not client:
             return
-        python = self._paths()[SERVICE].get('engine')
+        # A verified update may be waiting for the old service's last user.
+        python = self._target[1][SERVICE]['engine']
         # The bundled CLI verifies the listener before minting a one-time code.
         # Do not put the service token in URLs, process arguments or logs.
         with self._console_lock:
@@ -261,6 +271,9 @@ class QuoteMem(QObject):
 
     @Slot()
     def refresh(self):
+        self._switch_timer.stop()
+        if getattr(self.b, '_closing', False):
+            return
         self._default = default_embedding(self.b.store.data)
         config = dict(self._settings)
         paths = self._paths()
@@ -278,6 +291,16 @@ class QuoteMem(QObject):
         if self._target == target:
             self.changed.emit()
             return
+        # A versioned service install does not replace files of the running process.
+        # Keep its URL, token and hooks alive for existing turns. Explicit config
+        # changes (including disabling memory) still take effect immediately.
+        if (self._target and paths[SERVICE] and self.occupies(SERVICE)
+                and self._target == (config, {**paths, SERVICE: self._target[1][SERVICE]}, unavailable)):
+            pool = self.b._pool
+            if any(pool.protected(record) for record in pool.records.values()):
+                self._switch_timer.start(3000)
+                self.changed.emit()
+                return
         self._client = {}
         self.clear_injections()
         if self._stop:
@@ -333,14 +356,18 @@ class QuoteMem(QObject):
                 self._target = None
                 self.refresh()
                 return
+            # Cancel any pending cleanup or retry if a ready service exited.
+            stop.set()
             self._status = 'failed'
             self._error = result
         elif not stop.is_set():
             self._status = 'ready'
             self._client = result
+            self.b.localCapabilities.quote_mem_ready(self._target[1][SERVICE], stop)
         self.changed.emit()
 
     def close(self):
+        self._switch_timer.stop()
         self._client = {}
         if self._stop:
             self._stop.set()

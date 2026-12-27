@@ -2,13 +2,17 @@
 
 var ITEMS = [
     { id: "quotemem", title: "长期记忆（QuoteMem）", titleEn: "Long-term memory (QuoteMem)", category: "模型与能力", categoryEn: "Models & capabilities",
-      keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 embedding haidass quotemem memory", tab: 14, target: "quoteMemSettings" },
-    { id: "database", title: "Database（表格数据问答）", titleEn: "Database (Spreadsheet Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
-      keywords: "database 数据库 问数 表格 excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
-    { id: "database-default", title: "新对话默认启用 Database", titleEn: "Enable Database by default in new chats", category: "Database", categoryEn: "Database",
+      keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 自动更新 检查更新 embedding haidass quotemem memory release", tab: 14, target: "quoteMemSettings" },
+    { id: "computer-use", title: "电脑操作", titleEn: "Computer use", category: "模型与能力", categoryEn: "Models & capabilities",
+      keywords: "CUA Umeko CUA 默认同意电脑控制 自动授权 ACP auto approve computer_use desktop control 电脑操作 桌面控制 本机应用 安装 组件 macOS 权限 辅助功能 屏幕录制 录屏与系统录音 权限检查 Accessibility Screen Recording permissions", tab: 16, target: "computerUseSettings" },
+    { id: "browser-use", title: "浏览器操纵", titleEn: "Browser control", category: "电脑操作", categoryEn: "Computer use",
+      keywords: "browser_use browser automation embedded webview read-only 内置浏览器 内嵌浏览器 浏览器操作 浏览器控制 网页操纵 网页控制 网页自动化 只读模式 网页授权", tab: 16, target: "browserUseSettings" },
+    { id: "database", title: "数据库（表格、文档与业务规则问答）", titleEn: "Database (Spreadsheets, Docs & Rules Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
+      keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
+    { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",
       keywords: "database 默认启用 新对话 widgets skill 表格 问数", tab: 15, target: "databaseDefaultSwitch" },
-    { id: "database-sources", title: "全局与项目数据源管理", titleEn: "Global & project data sources", category: "Database", categoryEn: "Database",
-      keywords: "database 数据源 全局 项目 导入 excel csv 刷新 删除 表结构", tab: 15, target: "databaseSourcesSection" },
+    { id: "database-sources", title: "打开对话资料库", titleEn: "Open library in chat", category: "数据库", categoryEn: "Database",
+      keywords: "database 数据源 侧栏 资料库 全局 项目 导入 excel csv sidebar library", tab: 15, target: "databaseSourcesSection" },
     // --- 模型与供应商 (tab 0) ---
     { id: "common-providers", title: "常见供应商", titleEn: "Common providers", category: "模型与供应商", categoryEn: "Models & Providers",
       keywords: "kimi claude codex openai deepseek glm api key 密钥 添加 供应商 预设 preset",
@@ -88,6 +92,9 @@ var ITEMS = [
     { id: "composer-suggestions", title: "推荐后续提问", titleEn: "Follow-up suggestions", category: "常规", categoryEn: "General",
       keywords: "补全 联想 tab 建议 输入框",
       tab: 10, target: "desktopComposerSuggestions" },
+    { id: "auto-title", title: "自动生成会话标题", titleEn: "Auto-generate conversation titles", category: "常规", categoryEn: "General",
+      keywords: "标题 自动标题 会话名称 总结 重命名 title auto title summary rename",
+      tab: 10, target: "desktopAutoTitleEnabled" },
     { id: "show-voice-btn", title: "显示语音输入按钮", titleEn: "Show voice input button", category: "常规", categoryEn: "General",
       keywords: "麦克风 语音 按钮 输入框",
       tab: 10, target: "desktopShowVoiceInputButton" },
@@ -110,6 +117,9 @@ var ITEMS = [
     { id: "font-zoom-shortcuts", title: "字体缩放快捷键 (Ctrl+/Ctrl-/Ctrl+0)", titleEn: "Font zoom shortcuts", category: "快捷键设置", categoryEn: "Shortcuts",
       keywords: "字体 缩放 放大 缩小 重置 ctrl+ ctrl- cmd+ cmd- zoom font scale",
       tab: 12, target: "shortcutsResetFontScale" },
+    { id: "auto-resume-interrupted-tasks", title: "重新打开后自动续接中断的任务", titleEn: "Auto-resume interrupted tasks on reopen", category: "常规", categoryEn: "General",
+      keywords: "自动续接 恢复 中断 任务 重启 崩溃 更新 auto resume interrupted tasks restart crash",
+      tab: 10, target: "desktopAutoResumeInterruptedTasks" },
     { id: "login-umeko", title: "开机启动 Umeko", titleEn: "Launch Umeko at login", category: "常规", categoryEn: "General",
       keywords: "开机 自启 托盘 startup",
       tab: 10, target: "desktopLoginUmeko" },
@@ -127,8 +137,8 @@ var ITEMS = [
     { id: "local-capabilities", title: "本地能力管理 (引擎与权重)", titleEn: "Local capabilities", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "本地模型 引擎 权重 asr tts 生图 cowork 远程引擎 remote engine 下载",
       tab: 11, target: "openLocalCapabilities" },
-    { id: "cowork", title: "Cowork 协作模式 (实验性)", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "cowork 角色 目录 侧栏 实验性",
+    { id: "cowork", title: "Cowork 协作模式", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
+      keywords: "cowork 协同办公 角色 目录 侧栏",
       tab: 11, target: "desktopCoworkEnabled" },
     { id: "external-pi", title: "外部 Pi 运行时 (实验性)", titleEn: "External Pi runtime", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "external pi 外部 pi login oauth omp cli 实验性",
@@ -185,7 +195,7 @@ var ITEMS = [
 
     // --- 插件 (Widgets) (tab 7) ---
     { id: "widgets-manager", title: "Widgets 插件管理与导入", titleEn: "Widgets & plugin manager", category: "插件 (Widgets)", categoryEn: "Plugins (Widgets)",
-      keywords: "插件 widget 导入 zip 导出 sdk 开关",
+      keywords: "插件 widget 导入 zip 导出 export sdk 开关 热重载 hot reload 自定义仓库 git market",
       tab: 7 },
 
     // --- 外观 (tab 5) ---
@@ -213,7 +223,7 @@ var ITEMS = [
 
     // --- 关于与更新 (tab 6) ---
     { id: "about-updates", title: "客户端版本、更新通道与检查更新", titleEn: "Version, channel & updates", category: "关于与更新", categoryEn: "About & Updates",
-      keywords: "版本 更新 预览版 preview release 检查更新 github",
+      keywords: "版本 更新 预览版 preview release 检查更新 github 自动下载 静默更新 自动删除安装包 重启更新 auto download delete package restart",
       tab: 6, target: "checkAppUpdatesButton" },
     { id: "native-diagnostics", title: "原生模块回退诊断", titleEn: "Native module diagnostics", category: "关于与更新", categoryEn: "About & Updates",
       keywords: "rust dll 回退 fallback 诊断 调试",

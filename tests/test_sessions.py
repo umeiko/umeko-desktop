@@ -36,14 +36,15 @@ class SessionTests(unittest.TestCase):
         self.controller.store.data["agent"]["agentDir"] = str(self.path / "agent")
         self.started = {name: threading.Event() for name in ("A", "B")}
         self.gates = {name: threading.Event() for name in ("A", "B")}
-        self.requests = []
+        self.requests = {}
         owner = self
         class Fixture:
             def complete(self, model, messages, tools, max_tokens):
-                owner.requests.append(messages)
                 content = next(message["content"] for message in reversed(messages) if message["role"] == "user")
                 if isinstance(content, list):
                     content = " ".join(block.get("text", "") for block in content)
+                # A background greeting can arrive between completion and an assertion.
+                owner.requests[content] = messages
                 name = content.rsplit(" ", 1)[-1]
                 if name in owner.gates:
                     owner.started[name].set()
@@ -71,11 +72,11 @@ class SessionTests(unittest.TestCase):
         folder = self.path / 'agent/skills/gate-guide'
         folder.mkdir(parents=True)
         (folder / 'SKILL.md').write_text('---\nname: gate-guide\ndescription: UNIQUE_SKILL_ROUTING_MARKER\n---\nRead me only when needed.\n')
-        def advertised():
-            return 'UNIQUE_SKILL_ROUTING_MARKER' in str([m for m in self.requests[-1] if m['role'] == 'system'])
+        def advertised(task):
+            return 'UNIQUE_SKILL_ROUTING_MARKER' in str([m for m in self.requests[task] if m['role'] == 'system'])
         self.assertTrue(c.send('TASK A'))
         self.wait_for(lambda: self.started['A'].is_set(), 'enabled skill prompt')
-        self.assertTrue(advertised())
+        self.assertTrue(advertised('TASK A'))
         record = c._view
         process = record.process
         c.desktopPlugins.setSessionEnabled('skill-manager', False)
@@ -86,11 +87,11 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(record.cancelled)
         self.assertTrue(c.send('TASK C'))
         self.wait_for(lambda: not record.busy, 'disabled skill prompt')
-        self.assertFalse(advertised())
+        self.assertFalse(advertised('TASK C'))
         c.desktopPlugins.setSessionEnabled('skill-manager', True)
         self.assertTrue(c.send('TASK D'))
         self.wait_for(lambda: not record.busy, 'restored skill prompt')
-        self.assertTrue(advertised())
+        self.assertTrue(advertised('TASK D'))
         self.assertIn('Read me only', (folder / 'SKILL.md').read_text())
 
     def test_widget_catalogs_reuse_the_streaming_chat_process(self):
@@ -209,15 +210,19 @@ class SessionTests(unittest.TestCase):
         second = c._view
         self.wait_for(lambda: self.started['B'].is_set(), timeout=20000)
         second_start = second.prompt_started
-        first.prompt_started = time.monotonic() - 181
-        self.gates['A'].set()
-        self.wait_for(lambda: not first.busy)
-        self.assertEqual(events, [(first.id, first.title, True, True)])
-        self.assertIsNone(first.prompt_started)
-        self.assertEqual(second.prompt_started, second_start)
-        second.prompt_started = time.monotonic() - 179
-        self.gates['B'].set()
-        self.wait_for(lambda: not second.busy)
+        # Only freeze the controller's elapsed time. The real Pi round trip
+        # after releasing a gate can take longer than the one-second margin.
+        with patch("app.controller_runtime.time", wraps=time) as clock:
+            now = clock.monotonic.return_value = time.monotonic()
+            first.prompt_started = now - 181
+            self.gates['A'].set()
+            self.wait_for(lambda: not first.busy)
+            self.assertEqual(events, [(first.id, first.title, True, True)])
+            self.assertIsNone(first.prompt_started)
+            self.assertEqual(second.prompt_started, second_start)
+            second.prompt_started = now - 179
+            self.gates['B'].set()
+            self.wait_for(lambda: not second.busy)
         self.assertEqual(events[-1], (second.id, second.title, True, False))
         self.assertIsNone(second.prompt_started)
         c._handle_pi_event(first, {'type': 'done'})

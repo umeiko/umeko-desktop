@@ -401,6 +401,13 @@ class LocalCapabilityOccupancyTests(unittest.TestCase):
         self.assertEqual(self.quote_mem.occupancy_reason(ENGINE), "")
         self.assertFalse(self.blocker("remove", ENGINE)["blocked"])
 
+    def test_running_memory_allows_side_by_side_update_but_not_removal_or_migration(self):
+        self.quote_mem._thread = SimpleNamespace(is_alive=lambda: True)
+        self.assertFalse(self.blocker("update", SERVICE)["blocked"])
+        self.assertFalse(self.blocker("updatePackage", "quotemem")["blocked"])
+        self.assertEqual(self.blocker("remove", SERVICE)["reason"], "memory_running")
+        self.assertEqual(self.blocker("moveRoot", "")["reason"], "memory_running")
+
     def test_console_cli_keeps_quotemem_service_locked_after_service_exit(self):
         self.quote_mem._console_jobs = 1
         self.quote_mem._thread = None

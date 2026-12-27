@@ -238,6 +238,24 @@ class RemoteChatFilesTests(unittest.TestCase):
         self.assertFalse(info['truncated'])
         self.assertFalse(self.files.loading)
 
+    def test_video_preview_fetches_a_complete_server_copy(self):
+        target = '/home/umeko-dev/app/早报 #1.MP4'
+        data = b'video body' * 3000
+        self.server.files[target] = data
+        with mock.patch.object(WorkspaceExecutor, 'preview_server_file', side_effect=AssertionError('partial read')):
+            request = self.files.open(self.tool_item(target), 'preview')
+            self.settle(lambda: self.opened)
+        rid, item = self.opened[0]
+        self.assertEqual(rid, request)
+        self.assertEqual(item['kind'], 'video')
+        self.assertEqual(item['serverPath'], target)
+        self.assertEqual(Path(item['path']).read_bytes(), data)
+        self.assertEqual(item['serverBytes'], len(data))
+        self.assertFalse(item['truncated'])
+        self.assertTrue(self.files.useCopy(item))
+        self.assertFalse(self.files.useCopy({**item, 'serverBytes': len(data) + 1}))
+        self.assertFalse(self.files.useCopy({**item, 'truncated': True}))
+
     def test_preview_uses_shared_limit_and_timeout(self):
         from app import workspace_executor
         big_log = b'line\n' * 200000  # about 1 MiB, more than the text pane reads

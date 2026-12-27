@@ -58,7 +58,7 @@ Column {
             title: I18n.t("权限、上下文与资源")
             expanded: true
             query: search.text
-            searchTerms: I18n.t("权限 询问 全自动 沙箱 sandbox 工作树 上下文 自动压缩 compaction 资源 路径 Skills 提示词 自定义指令 instructions token 回答 上限 运行 ") + [backend.config.agent.agentDir, backend.config.agent.instructions, ...(backend.config.agent.skillPaths || []), ...(backend.config.agent.extensionPaths || [])].join(" ")
+            searchTerms: I18n.t("权限 询问 全自动 沙箱 sandbox 工作树 上下文 自动压缩 compaction 资源 路径 Skills 提示词 自定义指令 instructions token 回答 上限 运行 ") + [UiSettings.agent.agentDir, UiSettings.agent.instructions, ...(UiSettings.agent.skillPaths || []), ...(UiSettings.agent.extensionPaths || [])].join(" ")
             AgentSettings { width: parent.width; query: search.text; enabled: !backend.busy; opacity: enabled ? 1 : 0.6 }
         }
 

@@ -1,9 +1,11 @@
 """Parity, bounds, and fallback tests for the native Rust `umeko-core` library."""
+import ctypes
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app import conversation_links, native_core, native_diagnostics, syntax_highlight, text_links
+from app.document_blocks import source_blocks
 
 
 SAMPLES = {
@@ -34,6 +36,88 @@ class NativeCoreTests(unittest.TestCase):
 
     def tearDown(self):
         native_core.reset_cache()
+
+    def test_source_offsets_match_python_at_unicode_and_long_line_boundaries(self):
+        if not hasattr(native_core._library(), 'umeko_core_source_pages'):
+            self.skipTest('Source page index not built')
+        text = ('\n' * 81 + '😀中\n' * 150 + ''.join('𠮷' * n + '\n' for n in
+                (1999, 2000, 2001, 4000, 8191, 8192, 8193, 42000)) + 'print("tail")')
+        for language in ('python', ''):
+            with patch('app.document_blocks._python_page_ends', side_effect=AssertionError('unexpected fallback')):
+                native = source_blocks(text, language=language)
+            with patch.object(native_core, '_library', return_value=object()):  # old ABI
+                python = source_blocks(text, language=language)
+            self.assertEqual(native.ends, python.ends)
+            self.assertEqual(''.join(row['text'] for row in native), text)
+            self.assertIs(native.text, text)
+            self.assertTrue(native[-1]['text'].endswith('print("tail")'))
+        with self.assertRaises(InterruptedError):
+            source_blocks(text, cancelled=lambda: True)
+
+    def test_broken_page_index_falls_back_before_any_row_is_displayed(self):
+        text = SAMPLES['python'] * 120
+        def broken(*args):
+            args[-2][:3] = [77, 33, len(text)]
+            return 3
+        for error in (broken, OSError('read error'), lambda *_: 0):
+            native_core.reset_cache()
+            lib = Mock()
+            lib.umeko_core_source_pages.side_effect = error
+            with patch.object(native_core, '_library', return_value=lib):
+                pages = source_blocks(text, language='python')
+                self.assertEqual(''.join(row['text'] for row in pages), text)
+                self.assertTrue(syntax_highlight.tokenize(pages[0]['text'], 'python').count)
+                self.assertEqual(source_blocks(text, language='python').ends, pages.ends)
+                lib.umeko_core_source_pages.assert_called_once()
+                lib.umeko_core_highlight.assert_not_called()
+            self.assertFalse(native_core.available())
+
+    def test_highlight_ffi_failure_retries_same_text_in_python(self):
+        code = 'def name():\n    return "中文😀"\n'
+        bad_span = ctypes.create_string_buffer(native_core._HIGHLIGHT_SPAN_STRUCT.pack(0, 100, 2, 0))
+        def invalid(*args):
+            view = args[-1]._obj
+            view.count, view.spans = 1, ctypes.addressof(bad_span)
+            return True
+        for error in (invalid, RuntimeError('lexer failure'), lambda *_: False):
+            native_core.reset_cache()
+            lib = Mock()
+            lib.umeko_core_highlight.side_effect = error
+            with patch.object(native_core, '_library', return_value=lib):
+                for _ in range(2):
+                    result = syntax_highlight.tokenize(code, 'python')
+                    self.assertIn((0, 3, 'keyword'), result.lines[0])
+                    self.assertTrue(any(group == 'string' for _, _, group in result.lines[1]))
+                lib.umeko_core_highlight.assert_called_once()
+            fallback = next(row for row in native_diagnostics.fallbacks(probe=False) if row['id'] == 'umeko-core')
+            self.assertIn('highlight', fallback['reason'])
+            self.assertNotIn('中文', str(fallback))
+
+    def test_highlight_overflow_retries_one_block_without_disabling_core(self):
+        def overflow(*args):
+            args[-1]._obj.overflow = True
+            return True
+        lib = Mock()
+        lib.umeko_core_highlight.side_effect = overflow
+        with patch.object(native_core, '_library', return_value=lib):
+            self.assertTrue(syntax_highlight.tokenize('return 42', 'python').count)
+            self.assertFalse(native_core._RUNTIME_DISABLED)
+
+    def test_python_fallback_covers_all_supported_languages(self):
+        with patch.object(native_core, '_library', return_value=None):
+            for lang, code in SAMPLES.items():
+                with self.subTest(language=lang):
+                    self.assertGreater(syntax_highlight.tokenize(code, lang).count, 0)
+
+    def test_highlight_context_is_hidden_and_visible_offsets_are_local(self):
+        text = 'def f():\n    """hidden\nvisible😀"""\n    return 42'
+        for lib in (native_core._library(), None):
+            with patch.object(native_core, '_library', return_value=lib):
+                result = syntax_highlight.tokenize(text, 'python', skip_lines=2)
+                self.assertEqual(set(result.lines), {0, 1})
+                self.assertEqual(result.lines[0][0][2], 'string')
+                self.assertIn((4, 6, 'keyword'), result.lines[1])
+                self.assertEqual(result.count, sum(map(len, result.lines.values())))
 
     def test_all_18_languages_produce_valid_utf16_spans(self):
         if not native_core.available():

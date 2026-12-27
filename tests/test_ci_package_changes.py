@@ -64,6 +64,7 @@ class PackageChangesTests(unittest.TestCase):
     def test_build_dependencies_resources_and_unknown_inputs_request_packages(self):
         for path in ('build.ps1','build.sh','setup.sh','requirements.txt','requirements-dev.txt',
                      'runtime/package-lock.json','runtime/umeko-docs/help.md','runtime/webview-component.json',
+                     'docs/releases/v0.9.15.md',
                      'app/icons/app.ico','app/qml/qmldir','app/qml/skill.svg','app/new-data.json',
                      'runtime/new-data.json','app/native-adapter.cpp','app/theme-prompt.txt','README.md',
                      'plugin-runtime/sdk.js','umeko-plugins/terminal/main.qml','licenses/MPL.txt',

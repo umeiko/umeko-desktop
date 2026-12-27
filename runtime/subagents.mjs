@@ -937,10 +937,6 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       }));
     }
   }
-  function automaticTool(sessionId,event) {
-    const owner = [...sessions].find(([_id,value]) => value.session.sessionManager.getSessionId() === sessionId);
-    if (owner && watching === owner[0]) emit({type:'subagent_event',id:owner[0],event});
-  }
   function loadedSessionCounts() {
     const counts = { running: 0, queued: 0, completed: 0, error: 0, stopped: 0 };
     for (const id of sessions.keys()) {
@@ -955,5 +951,5 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   }
   const runningIds = () => [...rows.values()].map(row=>row.tool.subagent)
     .filter(row=>active.has(row.status)).map(row=>row.id);
-  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts, allowedMcpTools, runningIds };
+  return { extension, dispose, command, hydrate, loadedSessionCounts, allowedMcpTools, runningIds };
 }

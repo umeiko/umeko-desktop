@@ -58,9 +58,12 @@ class PetSoulIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '内置角色'):
             self.bus.handle('delete', {'id': pet_id})
 
-    def test_experimental_soul_toggle_overlay_note_and_disgust_lock(self):
+    def test_soul_toggle_overlay_note_and_disgust_lock(self):
         pet_id, record = self.bind()
 
+        self.assertTrue(self.helper.soul_enabled)
+        self.assertIn('SOUL.md', self.helper.soul_prompt_for(record))
+        self.assertTrue(self.pet.soulAction('update', {'enabled': False})['ok'])
         self.assertFalse(self.helper.soul_enabled)
         self.assertEqual(self.helper.soul_prompt_for(record), '')
         self.assertNotIn('soul_note', self.bus.automatic_tools(pet_id))
@@ -244,8 +247,8 @@ class PetSoulIntegrationTests(unittest.TestCase):
         self.assertTrue(any(d['title'] == '晚风和热可可' for d in after_sleep['diary']))
         self.assertTrue(after_sleep['sleep']['lastSleepDay'])
 
-    def test_new_user_defaults_soul_enabled_while_existing_and_non_yanami_keep_off(self):
-        # 1. Brand-new user profile (no settings.json, no providers/projects, default yanami) -> soulEnabled defaults True & persists
+    def test_soul_defaults_on_for_new_and_existing_profiles_and_respects_opt_out(self):
+        # A new profile uses the default without writing plugin preferences.
         with tempfile.TemporaryDirectory(prefix='umeko_pet_new_') as td:
             host = Host(Path(td))
             host.characterPacks = [{'id': host.characterStyle['id'], 'portrait': '', 'replyPortrait': ''}]
@@ -256,7 +259,7 @@ class PetSoulIntegrationTests(unittest.TestCase):
                 self.assertEqual(mgr.pet.config['soulPersona'], 'yanami')
             finally:
                 mgr.close()
-            # Re-opening after providers are added must still keep soulEnabled True because it persisted
+            # Adding a provider must not change the default.
             host.store.data['providers'] = [{'id': 'p1', 'name': 'Kimi'}]
             mgr2 = DesktopPlugins(host)
             try:
@@ -264,7 +267,7 @@ class PetSoulIntegrationTests(unittest.TestCase):
             finally:
                 mgr2.close()
 
-        # 2. Existing user upgrading (has providers even without desktop-pet config) -> stays False
+        # An existing provider does not determine the companion's persona setting.
         with tempfile.TemporaryDirectory(prefix='umeko_pet_existing_') as td:
             host = Host(Path(td))
             host.store.data['providers'] = [{'id': 'p1', 'name': 'Kimi'}]
@@ -272,11 +275,18 @@ class PetSoulIntegrationTests(unittest.TestCase):
             host.gateway = SimpleNamespace(models=lambda **_: [{'id': 'fixture-model', 'providerID': 'demo'}])
             mgr = DesktopPlugins(host)
             try:
-                self.assertFalse(mgr.pet.config['soulEnabled'])
+                self.assertTrue(mgr.pet.config['soulEnabled'])
+                mgr.pet.configure({'soulEnabled': False})
             finally:
                 mgr.close()
+            reopened = DesktopPlugins(host)
+            try:
+                self.assertFalse(reopened.pet.config['soulEnabled'])
+                self.assertFalse(reopened.pet.assistant.soul_enabled)
+            finally:
+                reopened.close()
 
-        # 3. Non-yanami appearance without explicit soulEnabled -> stays False
+        # A different skin gets the same default. A missing skin preserves opt-out.
         with tempfile.TemporaryDirectory(prefix='umeko_pet_non_yanami_') as td:
             host = Host(Path(td))
             host.characterPacks = [{'id': host.characterStyle['id'], 'portrait': '', 'replyPortrait': ''}]
@@ -286,9 +296,16 @@ class PetSoulIntegrationTests(unittest.TestCase):
             cfg.write_text(json.dumps({'config': {'desktop-pet': {'appearance': 'komari'}}}), encoding='utf-8')
             mgr = DesktopPlugins(host)
             try:
-                self.assertFalse(mgr.pet.config['soulEnabled'])
+                self.assertTrue(mgr.pet.config['soulEnabled'])
             finally:
                 mgr.close()
+            cfg.write_text(json.dumps({'config': {'desktop-pet': {
+                'appearance': 'missing-skin', 'soulEnabled': False}}}), encoding='utf-8')
+            reopened = DesktopPlugins(host)
+            try:
+                self.assertFalse(reopened.pet.config['soulEnabled'])
+            finally:
+                reopened.close()
 
     def test_open_persona_manager_signal_and_fallback_safety(self):
         opened = []

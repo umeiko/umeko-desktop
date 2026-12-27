@@ -6,16 +6,30 @@
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{},
+  canQueueNative=()=>true,onNativeDelivery=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
-    const previous=[...items];
+    const previous=items.filter(item=>!item.deferred);
+    // Pi removes one native row immediately before message_start. Consume the
+    // first matching row, even for consecutive identical answers. take() clears
+    // items first, so editing, cancelling and promotion never count as delivery.
+    if (!adding && previous.length===steering.length+followUp.length+1) {
+      const mode=previous.filter(item=>item.mode==="steering").length>steering.length ? "steering" : "followUp";
+      const index=previous.findIndex(item=>item.mode===mode);
+      if (index>=0) onNativeDelivery(previous.splice(index,1)[0]);
+    }
     items=[["steering",steering],["followUp",followUp]].flatMap(([mode,texts])=>texts.map(text=>{
       const index=previous.findIndex(item=>item.nativeText===text && item.mode===mode);
       const item=index>=0 ? previous.splice(index,1)[0] : adding || {id:crypto.randomUUID(),text,images:[]};
       return {...item,nativeText:text,mode};
     })).concat(deferred.map(item=>({...item,mode:item.mode || "followUp",deferred:true})));
-    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold,deferred})=>({id,text,mode,...(hold ? {hold} : {}),...(deferred ? {deferred} : {})})));
+    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold,deferred,databaseOrdinaryFiles,databaseIndexedDocuments,databaseDocumentUsages,databaseTargetSource})=>({id,text,mode,
+      ...(databaseOrdinaryFiles?.length ? {databaseOrdinaryFiles} : {}),
+      ...(databaseIndexedDocuments?.length ? {databaseIndexedDocuments} : {}),
+      ...(databaseDocumentUsages && Object.keys(databaseDocumentUsages).length ? {databaseDocumentUsages} : {}),
+      ...(databaseTargetSource ? {databaseTargetSource} : {}),
+      ...(hold ? {hold} : {}),...(deferred ? {deferred} : {})})));
   }
   function publish() {
     const session=getSession();
@@ -27,7 +41,9 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
   async function enqueue(queued,mode=queued.mode || "followUp") {
     const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (deferred.length || preparingPrompt() || item.ocrFiles?.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
+    // Desktop chat needs its own prompt boundary to route the reply.
+    if (deferred.length || preparingPrompt() || !canQueueNative(item) || item.fromPet || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
+        item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
       deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
@@ -86,7 +102,10 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
         else if (remaining.length) onReturned(remaining);
       } else if (["steer","promote-queue","steer-queued"].includes(input.type)) {
         if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
-        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort}
+        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,quoteMem:input.quoteMem,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
+          databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
+          model:input.model,reasoningEffort:input.reasoningEffort}
           : input.type==="promote-queue" ? items[0] : items.find(item=>item.id===input.id);
         if (!selected) throw new Error("这条消息已经开始处理");
         const remaining=take().filter(item=>item!==selected);
@@ -103,7 +122,10 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
         for (const item of pending) if (item!==selected) await enqueue(item);
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
         if (!isRunning() || (session.isIdle && !preparingPrompt())) throw new Error("当前任务已结束，请重新发送这条消息");
-        await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
+        await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,quoteMem:input.quoteMem,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
+          databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
+          model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");
     });
     chain=work.catch(()=>{});

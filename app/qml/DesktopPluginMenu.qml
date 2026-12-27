@@ -66,7 +66,7 @@ Item {
         onAboutToHide: focus = false
         onClosed: if (backend.sideChat.state.open) root.sideChatFocusRequested()
         parent: root; alignRight: true; padding: 6
-        fullWidth: root.manager.sessionPlugins.some(function(row) { return row.id === "database" }) ? Theme.control(268) : Theme.control(240)
+        fullWidth: Theme.control(240)
         fullHeight: Math.min(Theme.control(330), Math.max(1, root.manager.sessionPlugins.length) * Theme.control(34) + Theme.control(48) + 12)
         contentItem: Item {
             clip: true; opacity: menu.contentOpacity
@@ -94,41 +94,62 @@ Item {
                         Rectangle { anchors.fill: parent; radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
                         RowLayout {
                             id: rowContent
+                            objectName: entry.databaseEntry ? "databaseMenuContent" : ""
                             anchors.fill: parent
                             anchors.leftMargin: 8
-                            anchors.rightMargin: entry.databaseEntry ? 48 : 8
+                            anchors.rightMargin: 8
                             spacing: 9
                             WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
-                            Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
+                            ColumnLayout {
+                                visible: entry.databaseEntry
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    font.family: Theme.fontFamily
+                                    text: I18n.t("数据库")
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: Theme.font(12, visible)
+                                    color: Theme.ink
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    visible: entry.databaseEntry && entry.databaseSecondary.length > 0
+                                    text: entry.databaseSecondary
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(10, visible)
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            Text {
+                                visible: !entry.databaseEntry
+                                font.family: Theme.fontFamily
+                                text: entry.text
+                                textFormat: Text.PlainText
+                                font.pixelSize: Theme.font(12, visible)
+                                color: Theme.ink
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Glyph { name: "check"; visible: !entry.databaseEntry && entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
+                        }
+                        readonly property string databaseSecondary: {
+                            if (!entry.databaseEntry || !backend.database) return ""
+                            if (!backend.database.sessionEnabled) return I18n.t("已关闭")
+                            const count = Number(backend.database.readySourceCount || 0)
+                            return count > 0 ? I18n.t("%1 项可用").arg(count) : ""
                         }
                         MouseArea {
-                            id: leftHit
-                            visible: entry.databaseEntry
-                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            anchors.right: databaseSwitch.left
-                            anchors.rightMargin: 4
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { menu.close(); if (entry.pageOpen) root.manager.closePage(); else root.manager.openPage("database") }
-                        }
-                        MouseArea {
-                            id: ordinaryHit
-                            visible: !entry.databaseEntry
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: { menu.close(); root.manager.openPage(entry.modelData.id) }
-                        }
-                        Switch {
-                            id: databaseSwitch
-                            visible: entry.databaseEntry
-                            objectName: entry.databaseEntry ? "databaseSessionSwitch" : ""
-                            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                            Accessible.name: I18n.t("在当前对话启用")
-                            scale: 0.82
-                            checked: !!backend.database.sessionEnabled
-                            enabled: !backend.config.agent.safeMode
-                            onToggled: backend.database.setSessionEnabled(checked)
-                            HoverTip { active: databaseSwitch.hovered && backend.config.agent.safeMode; text: I18n.t("安全模式下 Database 暂停使用。关闭安全模式后即可继续。") }
+                            onClicked: {
+                                menu.close()
+                                if (entry.databaseEntry && entry.pageOpen) root.manager.closePage()
+                                else root.manager.openPage(entry.modelData.id)
+                            }
                         }
                     }
                     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: pluginList.count === 0; text: I18n.t("暂无已启用的插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }

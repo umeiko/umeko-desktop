@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
 from . import qwen_bangdream as bangdream
-from .multimodal_settings import QWEN_BASE, QWEN_TTS, default_speech_voice
+from .multimodal_settings import IRODORI_TTS, QWEN_BASE, QWEN_TTS, default_speech_voice
 from .voice_models import QWEN_DEFAULT_VOICE, qwen_engine
 
 import copy
@@ -44,20 +44,40 @@ class ProtectedSecrets:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.account = "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()
+        self.account = ("plugin:" + self.path.name if sys.platform == "darwin" else
+                        "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest())
         self._cache = None
         self._stamp = None
         self._redactions = {}
 
-    def _read(self):
+    def _file_stamp(self):
         try:
             stat = self.path.stat()
         except FileNotFoundError:
-            stamp = None
-        else:
-            stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def needs_unlock(self):
+        if sys.platform != "darwin":
+            return False
+        stamp = self._file_stamp()
+        return stamp is not None and (self._cache is None or self._stamp != stamp)
+
+    def _read(self):
+        stamp = self._file_stamp()
         if self._cache is None or stamp != self._stamp:
-            self._cache = json.loads(protect(self.path.read_text(encoding="utf-8"), True)) if stamp else {}
+            token = self.path.read_text(encoding="utf-8") if stamp else ""
+            data = json.loads(protect(token, True, account=self.account)) if stamp else {}
+            if not isinstance(data, dict):
+                raise ValueError("无效的供应商凭据")
+            if sys.platform == "darwin" and token.startswith("keyring:"):
+                try:
+                    self._write(data, migrating=stamp)
+                    return self._cache
+                except (OSError, RuntimeError, ValueError):
+                    # The old file still works. Retry migration next launch.
+                    pass
+            self._cache = data
             self._stamp = stamp
             self._redactions.clear()
         return self._cache
@@ -69,28 +89,37 @@ class ProtectedSecrets:
         with self.lock:
             data = dict(self._read())
             data[name] = value
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def delete(self, name):
         with self.lock:
             data = dict(self._read())
             data.pop(name, None)
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def clear(self, keep_credentials=False):
         with self.lock:
             credentials = self._read().get("credentials") if keep_credentials else None
             self._write({"credentials": credentials} if credentials else {})
 
-    def _write(self, data):
+    def _write(self, data, *, migrating=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
         # The system keyring may already have the new value if the final write
         # fails. Do not serve the old value from memory after a write attempt.
         self._cache = None
         self._redactions.clear()
-        temp.write_text(protect(json.dumps(data, ensure_ascii=False), account=self.account), encoding="utf-8")
+        plain = json.dumps(data, ensure_ascii=False)
+        protected = protect(plain, account=self.account)
+        if migrating and self._file_stamp() != migrating:
+            # An edit made while waiting for the macOS prompt takes precedence.
+            raise OSError("凭据已更新")
+        temp.write_text(protected, encoding="utf-8")
         temp.replace(self.path)
+        self._cache = json.loads(plain)
+        self._stamp = self._file_stamp()
 
     @staticmethod
     def variants(value):
@@ -311,17 +340,17 @@ class ProviderPlugins(QObject):
     def importError(self):
         return self._import_error
 
-    def _voice_cloning_uses(self, provider_id):
+    def _voice_cloning_uses(self, provider_id, owner=None):
         cloning = getattr(self.c, 'voiceCloning', None)
         if not cloning:
             return False
-        return cloning.occupies(asset_id=provider_id)
+        return cloning.occupies(asset_id=provider_id, owner=owner)
 
     def _account_in_use(self, provider_id, owner=None):
         paused = provider_id in self._paused_local
         owned_pause = paused and owner is not None and self._pause_owners.get(provider_id) == owner
         return (provider_id in self.busy or (paused and not owned_pause) or provider_id in self._stopping_local
-                or self.leases.get(provider_id, 0) or self._voice_cloning_uses(provider_id)
+                or self.leases.get(provider_id, 0) or self._voice_cloning_uses(provider_id, owner)
                 or self.c._models_busy(provider_id))
 
     def local_activity(self, identifier):
@@ -632,6 +661,10 @@ class ProviderPlugins(QObject):
         _, (manifest, _, _) = self._package(record)
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
+        if (kind == 'speech' and manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
+                and self._managed_generation and self._managed_generation.assets.rows):
+            from .irodori import bind_library
+            bind_library(self, provider_id, self._managed_generation.assets)
         with self._lease(provider_id) as client:
             if kind == 'video':
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
@@ -643,7 +676,9 @@ class ProviderPlugins(QObject):
             if plugin == QWEN_TTS and record.get('localCapability') == capability:
                 # The upstream default speaker (Vivian) belongs to CustomVoice.
                 if model == bangdream.MODEL:
-                    parameters = {**parameters, 'voice': bangdream.voice_id(parameters.get('voice'))}
+                    parameters = bangdream.synthesis_parameters(
+                        parameters, manifest['version'], self._managed_generation.assets.platform,
+                        client.context.config)
                 elif model == QWEN_BASE and not parameters.get('voice'):
                     parameters = {**parameters, 'voice': default_speech_voice(record, QWEN_BASE) or QWEN_DEFAULT_VOICE}
             credentials = self._secrets(provider_id).get('credentials', {})
@@ -706,6 +741,10 @@ class ProviderPlugins(QObject):
         if not preserve_refresh:
             self._pending_refresh.pop(provider_id, None)
         return self.clients.pop(provider_id, None)
+
+    def manage_speech_engine(self, provider_id, raw):
+        from .irodori import manage
+        return manage(self, provider_id, json.loads(raw))
 
     def _invalidate(self, provider_id):
         client = self._detach_client(provider_id)
@@ -935,6 +974,15 @@ class ProviderPlugins(QObject):
         except ProviderError:
             return []
 
+    @Slot(str)
+    def loadSavedLogin(self, provider_id):
+        try:
+            self._secrets(provider_id).get("credentials", {})
+        except (OSError, ValueError, RuntimeError):
+            self.c.toast.emit("无法读取已保存的登录信息，请检查系统钥匙串")
+        else:
+            self.accountDetailsChanged.emit(provider_id)
+
     def _account_row(self, record):
         identifier = record["id"]
         row = {"id": identifier, "name": record["name"], "version": record["pluginVersion"], "description": "",
@@ -960,8 +1008,13 @@ class ProviderPlugins(QObject):
                 return row
             if client:
                 row["cardStatus"] = self._public_message(identifier, client.card_status())
-            values = self._secrets(identifier).get("credentials", {})
-            for field in manifest.get("auth", {}).get("fields", []):
+            fields = manifest.get("auth", {}).get("fields", [])
+            if not fields:
+                return row
+            vault = self._secrets(identifier)
+            row["loginLocked"] = vault.needs_unlock()
+            values = {} if row["loginLocked"] else vault.get("credentials", {})
+            for field in fields:
                 row["fields"].append({**field, "secret": bool(field.get("secret")),
                     "value": "" if field.get("secret") else values.get(field["key"], ""),
                     "hasValue": bool(values.get(field["key"]))})

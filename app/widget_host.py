@@ -58,6 +58,10 @@ OPERATIONS = {
     'market.open': ('pi.read', None),
     'market.browse': ('pi.read', None),
     'market.importLocal': ('pi.read', None),
+    'market.importGit': ('pi.read', None),
+    'market.sources': ('pi.read', None),
+    'market.addSource': ('pi.manage', None),
+    'market.removeSource': ('pi.manage', None),
     'pi.status': ('pi.read', None),
     'pi.network': ('pi.read', None),
     'pi.preset': ('pi.manage',None),
@@ -123,7 +127,7 @@ DIRECT_SKILL_IMPORTS = frozenset(('skills.paste', 'skills.importLocal'))
 def requires_confirmation(name):
     if name.startswith('systemPrompt.'):
         return False  # Restore is confirmed in the built-in page before dispatch.
-    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable') and name not in DIRECT_SKILL_IMPORTS
+    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable', 'market.addSource', 'market.removeSource') and name not in DIRECT_SKILL_IMPORTS
 
 
 class WidgetHost(QObject):
@@ -444,9 +448,10 @@ class WidgetHost(QObject):
                 if self._sessions is None: self._sessions = PluginSessions(self)
                 self._sessions.request(request)
                 return
-            fields = {'market.list': {'force'}, 'market.prepare': {'id'}, 'market.install': {'token'},
+            fields = {'market.list': {'force', 'sourceId'}, 'market.prepare': {'id', 'sourceId'}, 'market.install': {'token'},
                       'market.discard': {'token'}, 'market.uninstall': {'id'}, 'market.enable': {'id'},
-                      'market.open': {'id'}, 'market.browse': {'target','id'}, 'market.importLocal': set(),
+                      'market.open': {'id'}, 'market.browse': {'target', 'id', 'sourceId'}, 'market.importLocal': set(),
+                      'market.importGit': set(), 'market.sources': set(), 'market.addSource': {'url', 'name'}, 'market.removeSource': {'id'},
                       'pi.status': {'offset', 'limit', 'query', 'details', 'toolOffset'}, 'pi.inventory': set(), 'pi.toolVisibility': {'id','name','visible'}, 'pi.network': set(), 'pi.scan': set(), 'pi.refresh': set(),
                       'pi.enable': {'id', 'enabled'}, 'pi.install': {'source', 'project'},
                       'pi.mcpCheck': {'text', 'project', 'name', 'replace', 'probe'}, 'pi.mcpAdd': {'id', 'replace'},
@@ -468,6 +473,15 @@ class WidgetHost(QObject):
                     raise ValueError('Open the built-in Widget market to use this operation')
                 if 'force' in args and type(args['force']) is not bool:
                     raise ValueError('force must be boolean')
+                if 'sourceId' in args and (not isinstance(args['sourceId'], str) or (args['sourceId'] and not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['sourceId']))):
+                    raise ValueError('A valid market source id is required')
+                if operation == 'market.addSource':
+                    if not isinstance(args.get('url'), str) or not args['url'].strip() or len(args['url']) > 4096:
+                        raise ValueError('A valid Git repository URL is required')
+                    if 'name' in args and (not isinstance(args['name'], str) or len(args['name']) > 80):
+                        raise ValueError('Invalid repository name')
+                if operation == 'market.removeSource' and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
+                    raise ValueError('A valid market source id is required')
                 if (operation in ('market.prepare', 'market.uninstall', 'market.enable', 'market.open') or operation=='market.browse' and args.get('target')=='readme') and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
                     raise ValueError('A valid Widget id is required')
                 if operation=='market.browse' and (args.get('target') not in ('repository','readme') or args.get('target')=='repository' and 'id' in args):

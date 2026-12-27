@@ -20,4 +20,3 @@ class NativeCapabilityError(ValueError):
     @property
     def error(self) -> str:
         return self.message
-

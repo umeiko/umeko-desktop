@@ -577,15 +577,27 @@ def briefing_task_prompt(
                  "Wait for ready before writing the script. Use the current request ID for both commands.\n")
         target_min, target_max = BRIEFING_VIDEO_LENGTHS[settings['length']]
         details['videoScriptPath'] = str(video_script)
+        speech_guide = (
+            'For Chinese, follow the Skill’s broadcast guidance. Keep original numbers and technical names in '
+            'caption; write spoken as a natural 50–85 character thought with unambiguous Chinese readings for '
+            'quantities, dates, identifiers and symbols. Use no Arabic digits or raw slashes in spoken. '
+            'Keep both scripts factually equivalent. If speech review fails after automatic retries, rewrite '
+            'only that segment’s spoken text and render the same request again. Check speechCheck.mode; '
+            'rate-only means no ASR verification. '
+            if lang_code == 'zh' else ''
+        )
         delivery = (
             f'2. Read `{raw_feed}`, collect any delegated findings, and verify the selected stories against their sources.\n'
             f'3. Write a UTF-8 JSON video script to {json.dumps(str(video_script), ensure_ascii=False)}. '
-            'Use {"segments":[{"headline":"Short on-screen title","caption":"One complete spoken sentence",'
+            'Use {"segments":[{"headline":"Short on-screen title","caption":"Exact on-screen text",'
+            '"spoken":"Natural narration of the same facts",'
             '"url":"verified original article URL","focus":"one brief fact or figure from the story"}]}. '
             f'Write the captions and headlines in language `{lang_code}` using only verified facts. '
             f'Aim for {target_min}–{target_max} seconds of spoken narration. Lead with the most important stories and use only as much of the time as the verified material warrants. '
             'Use up to 20 segments, with a headline of at most 100 characters and one caption of at most 140 characters per segment. '
-            'Each caption is read verbatim by the selected Umeko voice, so use natural spoken text without markdown or URLs. '
+            'Only spoken is sent to the voice when present (up to 280 characters). Never put pronunciation hints '
+            'in visible text. Avoid markdown or URLs in either script. '
+            f'{speech_guide}'
             'Keep the exact source URL for every online segment, even without a known image. If you found a better '
             'photo in the article, set imageUrl to its real URL. Use "fit":"contain" for screenshots and diagrams. '
             'Never invent links. For local-only stories, omit '
@@ -598,7 +610,9 @@ def briefing_task_prompt(
             'Choose whether music suits this edition. Follow the Skill for sourcing and optional top-level '
             'music metadata. Respect local-only requests and any user preferences.\n'
             f"5. Run `node '{script}' render {request}` in the same session. Wait for HyperFrames and track "
-            "verification. Correct script errors in place and repeat the render command. Stop on cancellation.\n"
+            "verification. Omit a shell timeout. Correct script errors in place and retry. On timeout or disconnect, "
+            f"run `node '{script}' status {request}` then `node '{script}' resume {request}` for an unfinished job. "
+            "Reuse the edition ID for retries, including after cancellation. No extra click is needed.\n"
             f'6. Only report success on verified completion at `{output_path}`. Link the MP4 and include a short summary '
             'and source links. If blocked, report the failed stage, reason and what is needed to proceed.\n'
         )

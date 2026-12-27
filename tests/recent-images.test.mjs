@@ -281,3 +281,22 @@ test("extension reads the current getLimit value on each context event", t => {
   limit = 1;
   assert.deepEqual(retainedIds(extension.apply()), ["d"]);
 });
+
+test("computer control retains a distinct prior page and the newest state within the image limit", t => {
+  const files = fixture(t);
+  const frames = ["list", "details", "edit", "saved"];
+  const messages = frames.map((id, i) => ({
+    role:"toolResult", toolName:"computer_use", timestamp:i, content:[{
+      ...image(id), data: i === 0 ? "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC" : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+    }]
+  }));
+  const options = {limit:3, screens:new Map(), resolvePath:() => files.path("frame")};
+  const filtered = filterRecentImages(freeze(messages), options);
+  assert.deepEqual(retainedIds(filtered), ["list", "edit", "saved"]);
+  assert.deepEqual(retainedIds(messages), frames);
+  assert.deepEqual(retainedIds(filterRecentImages(messages, {...options, limit:1})), ["saved"]);
+  const later = [messages[0], {role:"user",content:[]}, ...messages.slice(1)];
+  assert.ok(!retainedIds(filterRecentImages(later, options)).includes("list"));
+  const normal = messages.map(m => ({...m, toolName:"read"}));
+  assert.deepEqual(retainedIds(filterRecentImages(normal, options)), ["edit", "saved"]);
+});

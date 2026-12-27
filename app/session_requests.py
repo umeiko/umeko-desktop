@@ -22,6 +22,8 @@ class Request:
     status: str = 'queued'
     answer: str = ''
     error: str = ''
+    recovery: bool = False
+    model_update: tuple | None = None
 
 
 class SessionRequests:
@@ -30,6 +32,7 @@ class SessionRequests:
         self.requests = {}
         self.running = {}  # runtime key -> the request that started this turn
         self.waiters = []
+        self.pending_limits = {}
         self.timer = QTimer(backend)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.drain)
@@ -58,18 +61,38 @@ class SessionRequests:
     def execute(self, operation, args, caller, reply):
         if not caller or not self.ordinary(caller) or self.b._pool.records.get(caller.key) is not caller:
             raise ValueError('仅普通桌面 Pi 会话可发起跨会话请求')
-        if operation == 'sessions.send' or operation == 'sessions.status' and 'id' in args:
+        if operation in ('sessions.send', 'sessions.recover') or operation == 'sessions.status' and 'id' in args:
             identifier = args.get('id')
             if not isinstance(identifier, str) or not identifier:
                 raise ValueError('请用 sessions.list 查询目标会话 id')
-            _, record = self.target(identifier)
+            row, record = self.target(identifier)
             if operation == 'sessions.status':
                 if set(args) != {'id'}:
                     raise ValueError('请单独提供 id 或 requestId')
                 status = 'working' if identifier in self.b._management_jobs else self.state(record)
                 return {'id': identifier, 'status': status, 'busy': status != 'idle'}
-            text = args.get('text')
-            if set(args) != {'id', 'text'} or not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            recovery = operation == 'sessions.recover'
+            text = args.get('text', '')
+            if recovery:
+                if caller.external_pi or caller.agent_task_read_only:
+                    raise ValueError('当前会话无恢复权限')
+                if set(args) - {'id', 'contextWindow', 'saveAutomaticLimit'}:
+                    raise ValueError('sessions.recover 只接受 id、contextWindow 和 saveAutomaticLimit')
+                window = args.get('contextWindow', 0)
+                if type(window) is not int or (window != 0 and not 1024 <= window <= 16777216):
+                    raise ValueError('contextWindow 应为 1024–16777216 之间的整数')
+                save_limit = args.get('saveAutomaticLimit', False)
+                if type(save_limit) is not bool or (save_limit and not window):
+                    raise ValueError('saveAutomaticLimit 需要布尔值，启用时必须指定 contextWindow')
+                if not record:
+                    record = self.b._saved_pi_record(row, read_transcript=False)
+                    self.b._pool.touch(record, dirty=False)
+                if (not self.ordinary(record) or record.external_pi or record.agent_task_read_only
+                        or record.busy or record.approval or record.async_compaction_running
+                        or record.key in self.running or identifier in self.b._management_jobs
+                        or any(r.target == identifier and r.status in ACTIVE for r in self.requests.values())):
+                    raise ValueError('请选择空闲的普通桌面会话，等待当前任务结束后再恢复。')
+            elif set(args) != {'id', 'text'} or not isinstance(text, str) or not text.strip() or len(text) > 8000:
                 raise ValueError('sessions.send 需要 id 和 1–8000 字符的 text')
             if record is caller or caller.id == identifier:
                 raise ValueError('不能向自己发起会话')
@@ -88,7 +111,15 @@ class SessionRequests:
             while len(self.requests) >= 128:
                 oldest = next(key for key, r in self.requests.items() if r.status not in ACTIVE)
                 del self.requests[oldest]
-            request = Request(caller.id, caller.key, caller.title[:128], identifier, text)
+            request = Request(caller.id, caller.key, caller.title[:128], identifier, text, recovery=recovery)
+            if recovery:
+                if save_limit:
+                    request.model_update = self._automatic_model(record, window)
+                if not self.b._command_pi('compact', record, recovery={
+                        'id': identifier, 'window': window}):
+                    raise ValueError('无法启动会话恢复。')
+                request.status, request.started = 'running', time.monotonic()
+                self.running[record.key] = request
             self.requests[request.id] = request
             if not self.timer.isActive():
                 self.timer.start()
@@ -125,11 +156,47 @@ class SessionRequests:
             value['result'] = request.answer
         return value
 
+    def _automatic_model(self, record, limit):
+        for provider in self.b.store.data['providers']:
+            if provider['id'] != record.provider:
+                continue
+            for model in provider['models']:
+                if (model['alias'] == record.model
+                        and model.get('contextWindowAuto', 'contextWindow' not in model)
+                        and limit < model.get('contextWindow', 128000)):
+                    return (provider['id'], record.model, provider.get('baseUrl'), dict(model), limit)
+        return None
+
+    def _save_limits(self):
+        for key, (pid, alias, url, previous, limit) in list(self.pending_limits.items()):
+            if self.b._models_busy(pid):
+                continue
+            self.pending_limits.pop(key)
+            # Never overwrite edits made while the agent was running.
+            model = next((m for p in self.b.store.data['providers'] if p['id'] == pid
+                          and p.get('baseUrl') == url for m in p['models'] if m == previous), None)
+            if model is None:
+                continue
+            model.update(contextWindow=limit, providerContextWindow=limit, contextWindowAuto=True)
+            try:
+                self.b.store.save()
+            except (OSError, ValueError, RuntimeError):
+                model.clear()
+                model.update(previous)
+                self.b.toast.emit('自动上限未保存，已保留当前会话的恢复记录。')
+                continue
+            for record in self.b._pool.records.values():
+                if record.provider == pid and record.model == alias:
+                    record.stale = True
+            self.b.changed.emit()
+
     def drain(self):
         if self.b._closing:
             self.timer.stop()
             self.waiters.clear()
             return
+        if self.pending_limits:
+            self._save_limits()
         now = time.monotonic()
         for key, request in list(self.running.items()):
             if request.status == 'starting' and now - request.started > 120:
@@ -172,7 +239,7 @@ class SessionRequests:
                 break  # At most one cold session start per GUI tick.
             except (ValueError, OSError, RuntimeError) as error:
                 request.status, request.error = 'failed', str(error)
-        if not self.waiters and not any(r.status in ('queued', 'starting') for r in self.requests.values()):
+        if not self.pending_limits and not self.waiters and not any(r.status in ('queued', 'starting') for r in self.requests.values()):
             self.timer.stop()
 
     def observe(self, record, event):
@@ -183,6 +250,33 @@ class SessionRequests:
                     request.source = record.id
         request = self.running.get(record.key)
         if not request:
+            return
+        if request.recovery:
+            if kind == 'compaction_event' and event.get('state') == 'success' and event.get('verified'):
+                window = event.get('window')
+                request.answer = f"原会话已恢复，已通过原模型验证。上下文预算 {window} tokens，未重发原任务。"
+                if request.model_update and (not event.get('confirmedLimit') or window != request.model_update[-1]):
+                    request.model_update = None
+            elif kind == 'error' or (kind == 'compaction_event' and event.get('state') == 'failure'):
+                # Pass back only a locally defined explanation, never raw server text.
+                request.error = request.error or {
+                    'empty': '原会话没有可恢复的历史。',
+                    'changed': '原会话或模型已变化，请重新检查最新报错。',
+                    'budget': '分段摘要仍然超限，请检查上限或选用更大窗口的模型。',
+                    'verify': '原模型验证未通过，未写入恢复摘要。请检查模型连接、系统提示词和工具占用。',
+                }.get(event.get('recoveryError'), '恢复失败，请查看原会话的压缩记录。')
+            elif kind == 'exit' or kind == 'done' and event.get('action') == 'compact':
+                self.running.pop(record.key)
+                if record.cancelled:
+                    request.status, request.error = 'cancelled', '已停止恢复。'
+                elif kind == 'exit' or record.failed or request.error or not request.answer:
+                    request.status, request.error = 'failed', request.error or '未确认原会话恢复成功。'
+                else:
+                    request.status = 'completed'
+                    if request.model_update:
+                        self.pending_limits[request.model_update[:2]] = request.model_update
+                        request.answer += ' 该模型的自动上限将在空闲时更新。'
+                        self.timer.start()
             return
         if kind == 'widget_delivery' and event.get('id') == request.id:
             if event.get('status') == 'delivered':

@@ -183,6 +183,9 @@ class RemoteProjectConfig(QObject):
         display = self.mcp_display(remote)
         global_raw = self.b.readMcp('global')
         def save():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
             from .pi_runtime import CREATE_NO_WINDOW, node_executable
             from .windows_job import run_managed
             # Pi's own check of the merged configuration; it parses, it does not connect.

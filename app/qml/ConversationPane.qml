@@ -31,6 +31,62 @@ Item {
         && viewKey === backend.conversationToken ? backend.quoteMem.injectionKeys : null
     readonly property string memorySession: memoryKeys ? backend.activeSession : ""
     property string expandedMemory: ""
+    Component {
+        id: repairDialog
+        Popup {
+            id: confirmRepair
+            objectName: "repairDialog"
+            required property string sourceView
+            required property int sourceRow
+            required property string failureKey
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            focus: true
+            padding: 22
+            width: Math.min(440, parent.width - 32)
+            onClosed: destroy()
+            background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+            contentItem: Column {
+                spacing: 14
+                Row {
+                    spacing: 10
+                    Rectangle {
+                        width: Theme.control(32); height: width; radius: 9; color: Theme.accentBg
+                        Glyph { anchors.centerIn: parent; name: "tool-auto-repair"; color: Theme.accent }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: I18n.t("让 Umeko 尝试解决这个问题？")
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(15, visible)
+                        font.weight: Font.DemiBold; color: Theme.ink
+                    }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.25
+                    text: I18n.t("将在同一目录新建普通会话，把报错信息和原会话节点 ID 发给 Umeko，由它排查并尝试修复。")
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); color: Theme.muted
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    ActionButton {
+                        objectName: "cancelRepair"
+                        quiet: true; text: I18n.t("取消")
+                        onClicked: confirmRepair.close()
+                    }
+                    ActionButton {
+                        objectName: "startRepair"
+                        primary: true; text: I18n.t("尝试自动修复")
+                        onClicked: {
+                            confirmRepair.close()
+                            backend.attemptRepair(confirmRepair.sourceView, confirmRepair.sourceRow, confirmRepair.failureKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
     onMemoryKeysChanged: if (expandedMemory && !memoryKeys?.[expandedMemory]) expandedMemory = ""
     property var turnStatus: ({})
     property var turnStatusOverride: null
@@ -682,7 +738,10 @@ Item {
             const first = Math.max(0, count - Math.max(20, pane.firstFrameRows));
             urgentFirst = first;
             urgentLast = count - 1;
-            activeFirst = first;
+            // A retained tail can include a neighbouring group. Narrowing it to
+            // the cold-start range destroys bodies that updateGroups immediately reloads.
+            const retainedTail = !pane.firstFrameRows && activeLast === count - 1;
+            activeFirst = retainedTail ? Math.min(activeFirst, first) : first;
             activeLast = count - 1;
             activeEnd = count - 1;
             pinTail();
@@ -1204,7 +1263,6 @@ Item {
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
                     readonly property bool backgroundJobNotice: modelData.customType === "umeko-background-job-result"
-                    property bool backgroundJobExpanded: false
                     readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || interruptionNotice
                         || gatewayContinuationNotice || networkRetryNotice || backgroundJobNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
@@ -1217,12 +1275,13 @@ Item {
                         const key = pane.memorySession + "/" + modelData.timestamp;
                         return pane.memoryKeys[key] ? key : "";
                     }
+                    readonly property bool forgetReceipt: !!memoryKey && pane.memoryKeys[memoryKey] === "forget"
                     function toggleMemory() {
                         conversation.resetScrollDemand();
                         conversation.beginBrowsing();
                         pane.expandedMemory = memoryDetails.active ? "" : memoryKey;
                     }
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || memoryDetails.active
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || memoryDetails.active
                         || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
                         || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
@@ -1250,16 +1309,10 @@ Item {
                             font.weight: Font.DemiBold
                         }
                     }
-                    Text {
-                        objectName: "imWeixinSource_" + messageRow.index
-                        visible: modelData.role === "user" && !!modelData.imSource && !modelData.continuation
-                        width: parent.width
-                        horizontalAlignment: Text.AlignRight
-                        text: visible ? I18n.t("来自 %1：").arg(modelData.imSource) : ""
-                        font.pixelSize: Theme.font(11, visible, chatSelection)
-                        font.weight: Font.Medium
-                        color: Theme.accent
-                        textFormat: Text.PlainText
+                    MessageSourceLabel {
+                        message: messageRow.modelData
+                        messageIndex: messageRow.index
+                        selectionController: chatSelection
                     }
                     Rectangle {
                         objectName: "messageBubble_" + messageRow.index
@@ -1270,7 +1323,7 @@ Item {
                                 duration: 180
                             }
                         }
-                        visible: !modelData._loading && !messageRow.statusNotice
+                        visible: !modelData._loading && (!messageRow.statusNotice || messageRow.backgroundJobNotice)
                         readonly property bool userMessage: modelData.role === "user"
                         readonly property real userBodyWidth: userBody.item ? userBody.item.implicitWidth : 0
                         width: userMessage ? (modelData?.text?.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
@@ -1287,6 +1340,7 @@ Item {
                             ActivityHistory {
                                 id: activityHistory
                                 width: parent.width
+                                activityModel: pane.messageModel
                                 activity: modelData.activity || []
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
@@ -1311,8 +1365,6 @@ Item {
                                 visible: active
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
-                                    scheduledWake: !!modelData.scheduledWake
-                                    origin: modelData.origin || null
                                     onTogglingText: {
                                         // Reading the beginning of a long prompt takes priority over following the tail.
                                         conversation.resetScrollDemand()
@@ -1346,21 +1398,40 @@ Item {
                         }
                     }
                     Loader {
+                        id: errorActions
                         readonly property bool showDetails: (modelData.diagnosticId || "").length > 0
+                        readonly property string repairKey: modelData.error && !modelData._loading
+                            && pane.current && pane.controller === backend && !pane.messagePrefix && !pane.officeMode
+                            && pane.viewKey === backend.conversationToken && !backend.historyOnly
+                            ? backend.repairFailureKey(pane.viewKey, messageRow.index) : ""
                         readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
-                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue)
+                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue || repairKey.length > 0)
                         visible: active
                         x: 33
-                        sourceComponent: Row {
+                        width: Math.max(1, parent.width - x - 8)
+                        sourceComponent: Flow {
                             spacing: 8
                             ActionButton {
                                 objectName: (pane.messagePrefix ? pane.messagePrefix + "RequestDetails_" : "requestDetails_") + messageRow.index
                                 visible: (modelData.diagnosticId || "").length > 0
                                 selectionController: chatSelection
                                 text: I18n.t("查看请求与返回")
-                                glyph: "code"
+                                glyph: "tool-request-details"
                                 quiet: true
                                 onClicked: backend.showRequestDetails(modelData.diagnosticId)
+                            }
+                            ActionButton {
+                                objectName: "attemptRepair_" + messageRow.index
+                                visible: errorActions.repairKey.length > 0
+                                enabled: !pane.busy && !backend.asyncCompacting
+                                selectionController: chatSelection
+                                text: I18n.t("尝试自动修复")
+                                glyph: "tool-auto-repair"
+                                quiet: true
+                                onClicked: repairDialog.createObject(pane, {
+                                    sourceView: pane.viewKey, sourceRow: messageRow.index,
+                                    failureKey: errorActions.repairKey
+                                }).open()
                             }
                             ActionButton {
                                 objectName: "stagedContinue_" + messageRow.index
@@ -1592,36 +1663,6 @@ Item {
                         }
                     }
                     Loader {
-                        active: !modelData._loading && messageRow.backgroundJobNotice
-                        visible: active
-                        x: 33
-                        width: parent.width - x
-                        sourceComponent: ToolHistory {
-                            objectName: "backgroundJobReceipt"
-                            flat: true
-                            selectionController: chatSelection
-                            messageIndex: messageRow.index
-                            tools: (modelData.backgroundJobs || []).map(job => {
-                                const output = job.output || {}
-                                const label = job.status === "completed" ? "后台任务已完成"
-                                    : job.status === "killed" ? "后台任务已停止" : "后台任务执行失败"
-                                const parts = []
-                                if (output.stdout) parts.push("stdout\n" + output.stdout)
-                                if (output.stderr) parts.push("stderr\n" + output.stderr)
-                                if (output.hasMore) parts.push(I18n.t("输出过长，完整输出见日志文件。"))
-                                return {
-                                    id: "background-result-" + job.id, name: "background_job_end", label: I18n.t(label),
-                                    state: job.status === "completed" ? "done" : job.status === "killed" ? "stopped" : "error",
-                                    arguments: {command: job.command, cwd: job.cwd, exitCode: job.exitCode,
-                                        signal: job.signal, reason: job.reason, error: job.error,
-                                        stdoutPath: output.stdoutPath, stderrPath: output.stderrPath},
-                                    result: parts.join("\n\n")
-                                }
-                            })
-                            onFoldChanged: messageRow.backgroundJobExpanded = Object.values(expansionState.details).some(Boolean)
-                        }
-                    }
-                    Loader {
                         id: reviewLoader
                         readonly property var card: !modelData._loading && modelData.role === "assistant"
                             && !messageRow.statusNotice && modelData.segmentLast !== false && modelData.timestamp
@@ -1642,15 +1683,12 @@ Item {
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
                         width: parent.width
                         height: 18
-                        readonly property bool showActions: messageRow.hovered || actionHover.hovered || memoryDetails.active
-                        opacity: showActions || memoryButton.active ? 1 : 0
+                        opacity: messageRow.hovered || actionHover.hovered ? 1 : 0
                         HoverHandler {
                             id: actionHover
                         }
                         Row {
                             x: modelData?.role === "user" ? parent.width - width : 33
-                            rightPadding: memoryButton.active ? memoryButton.width + spacing : 0
-                            visible: !memoryButton.active || messageActions.showActions
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1705,22 +1743,21 @@ Item {
                                 hint: I18n.t("插入主输入框")
                                 onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
-                        }
-                        Loader {
-                            id: memoryButton
-                            anchors.right: parent.right
-                            active: !!messageRow.memoryKey
-                            sourceComponent: ActionButton {
-                                objectName: "quoteMemInjection_" + messageRow.index
-                                selectionController: chatSelection
-                                glyph: "memory-thought"
-                                glyphColor: memoryDetails.active || interactionHovered ? Theme.accent : Theme.muted
-                                width: Theme.control(22)
-                                height: Theme.control(18)
-                                quiet: true
-                                hint: memoryDetails.active ? I18n.t("收起本轮记忆") : I18n.t("查看本轮注入的记忆")
-                                Accessible.name: hint
-                                onClicked: messageRow.toggleMemory()
+                            Loader {
+                                active: !!messageRow.memoryKey
+                                visible: active
+                                sourceComponent: ActionButton {
+                                    objectName: "quoteMemInjection_" + messageRow.index
+                                    selectionController: chatSelection
+                                    glyph: "memory-thought"
+                                    width: Theme.control(22)
+                                    height: Theme.control(18)
+                                    quiet: true
+                                    enabled: messageActions.opacity > 0
+                                    hint: I18n.t("记忆系统")
+                                    Accessible.name: hint
+                                    onClicked: messageRow.toggleMemory()
+                                }
                             }
                         }
                     }
@@ -1732,6 +1769,7 @@ Item {
                         visible: active
                         sourceComponent: QuoteMemInjection {
                             memoryKey: messageRow.memoryKey
+                            forgetReceipt: messageRow.forgetReceipt
                             messageIndex: messageRow.index
                             selectionController: chatSelection
                             onToggling: messageRow.toggleMemory()

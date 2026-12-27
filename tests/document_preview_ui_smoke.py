@@ -176,8 +176,20 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-ui-') as temporary:
     QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,start+QPoint(80,0));QTest.qWait(100)
     assert abs(find('chatPage').width()+pane.width()-find('mainArea').width())<0.1
     submit(large,'code');wait(lambda:controller.documentPreview.state.get('truncated'))
-    state=controller.documentPreview.state;assert len(state['text'])<=48002 and not state['highlight']
-    assert find('documentPreviewText').property('syntaxColors').property('status')!='highlighted'
+    state=controller.documentPreview.state;assert not state['text'] and state['highlight'] and state['chunked']
+    wait(lambda:any(i.property('syntaxColors').property('status')=='highlighted' for i in find_all('documentBlockText_')))
+    blocks = find('documentBlockList')
+    for method in ('positionViewAtEnd', 'positionViewAtBeginning', 'positionViewAtEnd'):
+        QMetaObject.invokeMethod(blocks, method)
+        QTest.qWait(40)
+    last = 'documentBlockText_' + str(controller.documentPreview.blocks.rowCount() - 1)
+    wait(lambda:any(i.objectName()==last and i.property('syntaxColors').property('status')=='highlighted'
+                    for i in find_all('documentBlockText_')))
+    assert len(find_all('documentBlockText_')) < 20
+    selection=find('documentSelection')
+    QMetaObject.invokeMethod(selection,'selectAll')
+    QMetaObject.invokeMethod(selection,'copy')
+    wait(lambda:app.clipboard().text()==controller.documentPreview._text)
     ticks=[];timer=QTimer();timer.timeout.connect(lambda:ticks.append(1));timer.start(10);QTest.qWait(150);timer.stop();assert len(ticks)>3
     submit(large,'code');submit(markdown,'markdown');wait(lambda:controller.documentPreview.state.get('kind')=='markdown' and not controller.documentPreview.state.get('busy'))
     click('closeWebPaneButton');wait(lambda:not pane.property('moving'));assert controller.documentPreview.state=={} and loader.property('item') is None

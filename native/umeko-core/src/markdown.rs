@@ -22,6 +22,7 @@ pub struct Block {
     pub text: String,
     pub language: String,
     pub indent: u8,
+    pub incomplete: bool,
 }
 
 const MONO_FONT_CSS: &str =
@@ -143,6 +144,7 @@ pub fn split_blocks(text: &str, markdown: bool, compact: bool) -> Vec<Block> {
             text: src.to_string(),
             language: String::new(),
             indent: 0,
+            incomplete: false,
         }];
     }
     let mut result: Vec<Block> = Vec::new();
@@ -163,6 +165,7 @@ pub fn split_blocks(text: &str, markdown: bool, compact: bool) -> Vec<Block> {
                 text: prose.join("\n"),
                 language: String::new(),
                 indent: 0,
+                incomplete: false,
             });
             prose.clear();
         }
@@ -203,6 +206,7 @@ pub fn split_blocks(text: &str, markdown: bool, compact: bool) -> Vec<Block> {
                     text: code.join("\n"),
                     language: std::mem::take(&mut language),
                     indent,
+                    incomplete: false,
                 });
                 code.clear();
                 in_fence = false;
@@ -220,6 +224,7 @@ pub fn split_blocks(text: &str, markdown: bool, compact: bool) -> Vec<Block> {
             text: code.join("\n"),
             language,
             indent,
+            incomplete: true,
         });
     }
     flush_prose(&mut prose, &mut result);
@@ -244,6 +249,9 @@ pub fn split_blocks_json(text: &str, markdown: bool, compact: bool) -> String {
             push_json_str(&mut out, &b.language);
             out.push_str(",\"indent\":");
             out.push_str(&b.indent.to_string());
+            if b.incomplete && b.language.eq_ignore_ascii_case("mermaid") {
+                out.push_str(",\"incomplete\":true");
+            }
         }
         out.push('}');
     }
@@ -1134,6 +1142,14 @@ pub fn render_markdown_html(text: &str, dark: bool, base_px: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mermaid_requires_a_matching_closing_fence() {
+        let open = "~~~~Mermaid\nflowchart LR\nA-->B\n~~~";
+        assert!(split_blocks_json(open, true, false).contains("\"incomplete\":true"));
+        assert!(!split_blocks_json(&format!("{open}~"), true, false).contains("incomplete"));
+        assert!(!split_blocks_json("~~~python\nx", true, false).contains("incomplete"));
+    }
 
     #[test]
     fn nested_fenced_blocks_strip_prefix_and_preserve_indent() {

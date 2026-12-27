@@ -79,6 +79,8 @@ output = ROOT/'build/image-providers-ui'; output.mkdir(parents=True, exist_ok=Tr
 try:
     with patch('app.controller.Controller.loadNativeIndex', lambda self: None):
         app, engine, b = create_application()
+        # Keep scheduled pet greetings out of the fixture's model requests.
+        b.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
     window = engine.rootObjects()[0]; window.resize(1250, 1000)
     warnings = []; engine.warnings.connect(lambda rows: warnings.extend(row.toString() for row in rows))
     def find(name):

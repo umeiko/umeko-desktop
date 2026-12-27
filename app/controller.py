@@ -11,26 +11,29 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from tempfile import TemporaryDirectory
 import urllib.request
 import uuid
 from collections import deque
 from pathlib import Path
 from dataclasses import replace
-from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
+from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
-from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, node_executable, npm_command, project_runtime, verify_runtime
+from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
+from .startup_scheduler import StartupScheduler, record_startup_phase
 from .npm_config import npm_environment
 from .storage import Store
 from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
-from .controller_runtime import PiControllerMixin
-from .remote_environments import RemoteEnvironments
+from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS
+from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
+from .remote_environments import RemoteEnvironments, valid_ssh_target
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
@@ -54,11 +57,16 @@ from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
+from .database import TABLE_SUFFIXES, check_tables
+
+from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import prepare_theme_package
+from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
+from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
@@ -70,7 +78,7 @@ from .image_providers import (
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
-from .auxiliary_vision import AuxiliaryVisionMixin
+from .auxiliary_vision import AuxiliaryVisionMixin, VisionSetup
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 
 
@@ -98,6 +106,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    computerUsePermissionsChecked = Signal('QVariantMap')
     taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
@@ -113,6 +122,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     modelSelectionChanged = Signal()
     compactionModelChanged = Signal()
     externalPiChanged = Signal()
+    startupPhase1ReadyChanged = Signal()
+    startupPhase2ReadyChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -386,6 +397,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
     approvalChanged = Signal()
+    openVisionSettingsRequested = Signal()
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
@@ -418,7 +430,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantList', notify=reasoningDetectionChanged)
     def pluginSessionModels(self):
         return [{'providerId': row['providerID'], 'model': row['id'], 'label': row['owned_by'] + ' / ' + row['id'],
-                 'reasoningLevels': self._reasoning_levels(SimpleNamespace(model=row['id'], provider=row['providerID']))}
+                 'reasoningLevels': row['reasoningLevels']}
                 for row in self.gateway.models()]
 
     @Slot(str, str, str, str, result=bool)
@@ -490,6 +502,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._refresh_direct_im()
         if 'desktop' in keys and (pool := getattr(self, '_pool', None)):
             pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+            self._publish_web_policy()
         self.changed.emit()
         if 'chatWallpaper' in keys:
             self._chat_wallpaper.changed.emit()
@@ -499,10 +512,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._remote_network_settings_changed()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
+    _startupKernelVerifyFinished = Signal(object)
 
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
+        self._startup_scheduler = StartupScheduler(self)
+        self._startup_scheduler.phase1ReadyChanged.connect(self.startupPhase1ReadyChanged)
+        self._startup_scheduler.phase2ReadyChanged.connect(self.startupPhase2ReadyChanged)
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
         self._imported_fonts = []
@@ -575,7 +592,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'],
                                    command_log_profile=self.store.directory)
         if self._owns_profile_lock:
-            QTimer.singleShot(0, self._pool, self._pool.start_command_host)
+            self._startup_scheduler.schedule(1, 'command_host', self._pool.start_command_host)
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
@@ -593,6 +610,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
+        self._vision_setup = VisionSetup(self)
         self._pool.event.connect(self._handle_pi_event)
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
@@ -611,6 +629,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_sidebar_rows = None
         self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
+        self._session_run_times = {}
+        self._session_run_time_queue = {}
+        self._session_run_time_running = False
+        self._run_time_backfill_timer = QTimer(self)
+        self._run_time_backfill_timer.setSingleShot(True)
+        self._run_time_backfill_timer.setInterval(0)
+        self._run_time_backfill_timer.timeout.connect(self._flush_run_time_backfill)
+        self._session_lookup = None
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
         self.chatChanged.connect(self._refresh_sidebar)
@@ -619,6 +645,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._management_jobs = set()
         self._mcp_jobs = {}
         self._closing = False
+        self._checking_cua_permissions = False
         self._transcript_warmup = None
         self._copy_request = 0
         self._side_selection_jobs = deque()
@@ -626,6 +653,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._selection_epoch = 0
         self.viewChanged.connect(self._invalidate_chat_selection)
         self._session_preview = SessionPreview(self)
+        self._active_open_trace = None
         from .transcript_history import RecentHistory
         self._recent_history = RecentHistory(self)
         from .conversation_search import ConversationSearch
@@ -633,6 +661,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
+        from .browser_control import BrowserControl
+        self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
         from .side_chat import SideChat
@@ -666,11 +696,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         }
         self._external_pi_check_serial = 0
         if self.store.data.get("desktop", {}).get("externalPiEnabled"):
-            QTimer.singleShot(300, self.refreshExternalPi)
+            self._startup_scheduler.schedule(2, 'external_pi_refresh', self.refreshExternalPi)
         self._view.approval = {}
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
+        self._windows_sandbox.changed.connect(self._browser_control.check_policy)
+        self._kernel_verify_lock = threading.Lock()
+        self._kernel_verify_started = False
+        self._kernel_verify_thread = None
+        self._kernel_verify_event = threading.Event()
+        self._kernel_verify_event.set()
+        self._pending_kernel_candidate = None
+        self._pending_pi_starts = []
+        self._bundled_skills_thread = None
+        self._startupKernelVerifyFinished.connect(
+            self._finish_startup_kernel_verification, Qt.QueuedConnection
+        )
         active = self.store.directory / "kernels/active.json"
         if active.exists():
             try:
@@ -679,10 +721,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 name = saved.get("directory", "coding-" + version)
                 kernels = self.store.directory / "kernels"
                 candidate = kernels / name
-                if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version) or not re.fullmatch(r"(?:coding|factory)-[\w.-]+", name) or candidate.resolve().parent != kernels.resolve():
+                if (not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version)
+                        or not re.fullmatch(r"(?:coding|factory)-[\w.-]+", name)
+                        or candidate.resolve().parent != kernels.resolve()
+                        or not (candidate / "manifest.json").is_file()):
                     raise ValueError("内核路径无效")
-                verify_runtime(candidate, self.root / "runtime/bridge.mjs")
-                self._release = candidate
+                if is_runtime_verified(candidate, self.root / "runtime/bridge.mjs"):
+                    self._release = candidate
+                    record_startup_phase("kernel_verify_done", status="cached")
+                else:
+                    self._pending_kernel_candidate = candidate
+                    self._kernel_verify_event.clear()
+                    self._kernel_status = "正在后台验证 Pi 内核…"
+                    self._startup_scheduler.schedule(1, 'kernel_verify', self._begin_startup_kernel_verification)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                 self._kernel_status = "已使用内置内核，可在此恢复配置"
         self.jobDone.connect(self._on_job_done)
@@ -710,6 +761,178 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._composer_assist = ComposerAssist(self)
         from .conversation_titles import ConversationTitles
         self._titles = ConversationTitles(self)
+        self._task_recovery = TaskRecoveryStore(self.store.directory)
+        self._auto_resume_done = False
+        self._auto_resume_notified = False
+        self._auto_resume_queue = deque()
+        self._auto_resume_timer = QTimer(self)
+        self._auto_resume_timer.setSingleShot(True)
+        self._auto_resume_timer.timeout.connect(self._run_auto_resume)
+        self._auto_resume_drain_timer = QTimer(self)
+        self._auto_resume_drain_timer.setSingleShot(True)
+        self._auto_resume_drain_timer.timeout.connect(self._drain_auto_resume_queue)
+        if self._task_recovery.has_pending() and not any(
+            flag in sys.argv for flag in ('--smoke', '--remote-environments-smoke', '--remote-workdir-smoke', '--install-update')
+        ):
+            self._auto_resume_timer.start(50)
+        self._startup_scheduler.arm_fallback()
+
+    @Property(bool, notify=startupPhase1ReadyChanged)
+    def startupPhase1Ready(self):
+        return self._startup_scheduler.phase1Ready
+
+    @Property(bool, notify=startupPhase2ReadyChanged)
+    def startupPhase2Ready(self):
+        return self._startup_scheduler.phase2Ready
+
+    @Slot()
+    def notifyFirstFrameRendered(self):
+        self._startup_scheduler.notify_first_frame(source='frame_swapped')
+
+    @Slot()
+    def ensureSettingsDependenciesReady(self):
+        """Wake deferred warmups immediately when the user opens Settings early."""
+        self._startup_scheduler.run_now('local_capabilities_refresh')
+        self._startup_scheduler.run_now('windows_sandbox_status')
+
+    @Slot()
+    def checkComputerUsePermissions(self):
+        if self._closing or self._checking_cua_permissions:
+            return
+        from .computer_use_permissions import check_permissions
+        self._checking_cua_permissions = True
+        self._job('computer-use-permissions', check_permissions)
+
+    @Slot(str, result=bool)
+    def openComputerUsePermission(self, permission):
+        from .computer_use_permissions import open_settings
+        return open_settings(permission)
+
+    def _schedule_bundled_skills(self, source: Path):
+        def run_install():
+            if self._closing:
+                return
+            agent_dir = Path(
+                self.store.data['agent'].get('agentDir')
+                or os.environ.get('PI_CODING_AGENT_DIR')
+                or Path.home() / '.pi/agent'
+            )
+            def work():
+                from . import bundled_skills
+                try:
+                    try:
+                        bundled_skills.install_bundled(source, agent_dir, cancelled=lambda: self._closing)
+                    except TypeError:
+                        # Tests may monkeypatch install_bundled with a 2-arg stub.
+                        bundled_skills.install_bundled(source, agent_dir)
+                except (OSError, ValueError) as error:
+                    print('Bundled Skills could not be installed:', error, file=sys.stderr)
+            thread = threading.Thread(target=work, name='umeko-bundled-skills', daemon=True)
+            self._bundled_skills_thread = thread
+            thread.start()
+        self._startup_scheduler.schedule(1, 'bundled_skills', run_install)
+
+    def _begin_startup_kernel_verification(self):
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is None:
+            return
+        with lock:
+            candidate = getattr(self, "_pending_kernel_candidate", None)
+            if candidate is None or getattr(self, "_kernel_verify_started", False) or getattr(self, "_closing", False):
+                return
+            self._kernel_verify_started = True
+        import time as _time
+        started = _time.monotonic()
+        record_startup_phase("kernel_verify_start")
+
+        def verify():
+            outcome = {"ok": False, "value": None}
+            try:
+                if getattr(self, "_closing", False):
+                    return
+                verify_runtime(candidate, self.root / "runtime/bridge.mjs", skip_if_verified=True)
+                with lock:
+                    if not getattr(self, "_closing", False) and getattr(self, "_pending_kernel_candidate", None) == candidate:
+                        self._release = candidate
+                record_startup_phase(
+                    "kernel_verify_done",
+                    duration_ms=(_time.monotonic() - started) * 1000.0,
+                    status="ok",
+                )
+                outcome = {"ok": True, "value": str(candidate)}
+            except Exception as error:
+                record_startup_phase(
+                    "kernel_verify_done",
+                    duration_ms=(_time.monotonic() - started) * 1000.0,
+                    status="fallback",
+                )
+                outcome = {"ok": False, "value": str(error)}
+            finally:
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+            if not getattr(self, "_closing", False):
+                try:
+                    self._startupKernelVerifyFinished.emit(outcome)
+                except RuntimeError:
+                    pass
+
+        thread = threading.Thread(target=verify, name="umeko-kernel-verify", daemon=True)
+        self._kernel_verify_thread = thread
+        thread.start()
+
+    def _wait_for_startup_kernel_verification(self):
+        """Block a background worker thread until startup kernel verification settles."""
+        event = getattr(self, "_kernel_verify_event", None)
+        if getattr(self, "_pending_kernel_candidate", None) is None or event is None or event.is_set():
+            return
+        if threading.current_thread() is threading.main_thread():
+            self._begin_startup_kernel_verification()
+            return
+        self._begin_startup_kernel_verification()
+        while not getattr(self, "_closing", False) and not event.wait(0.05):
+            pass
+
+    @Slot(object)
+    def _finish_startup_kernel_verification(self, result):
+        if getattr(self, "_closing", False):
+            return
+        lock = getattr(self, "_kernel_verify_lock", None)
+        if lock is not None:
+            with lock:
+                candidate = getattr(self, "_pending_kernel_candidate", None)
+                self._pending_kernel_candidate = None
+                event = getattr(self, "_kernel_verify_event", None)
+                if event is not None:
+                    event.set()
+                if result.get("ok") and result.get("value"):
+                    self._release = Path(result["value"])
+                    self._kernel_status = "就绪"
+                elif candidate is not None:
+                    self._kernel_status = "已使用内置内核，可在此恢复配置"
+        pending_list = getattr(self, "_pending_pi_starts", None)
+        pending = list(pending_list) if pending_list else []
+        if pending_list is not None:
+            pending_list.clear()
+        self.changed.emit()
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
+        for record, payload, plugin_policy in pending:
+            if (self._closing or record.cancelled or record.process is not None
+                    or record.phase != "loading"
+                    or record.id in pending_ids or record.id in deleted_ids):
+                continue
+            record.tool_status = "正在加载 Pi"
+            try:
+                self._start_pi(record, payload, plugin_policy)
+            except (RuntimeError, OSError) as error:
+                self._pi_start_failed(record, error, plugin_policy)
+        warmup = getattr(self, "_pi_warmup", None)
+        view = getattr(self, "_view", None)
+        if (warmup is not None and view is not None and not self._closing
+                and view.file and not view.process and not view.busy and not pending):
+            warmup.start()
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -772,6 +995,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._chat_search
 
     @Property(QObject, constant=True)
+    def browserControl(self):
+        return self._browser_control
+
+    @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
 
@@ -810,9 +1037,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
 
-    def _activate(self, record):
+    def _activate(self, record, *, existing_project=False):
+        trace = getattr(self, '_active_open_trace', None)
+        self._active_open_trace = None
+        if trace is not None and record.id and trace.session_id != sanitize_token(record.id):
+            trace = None
+        t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
+        if previous is not None and previous is not record:
+            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -873,8 +1107,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
         cowork_changed = previous.cowork != record.cowork or (
             record.cowork and previous.workspace != record.workspace)
+        # An existing project's draft has no session id. It needs the same
+        # workspace notification as an existing saved session.
         if (model_changed or projects_changed
-                or (workspace_changed and (not record.id or not record.workspace))
+                or (workspace_changed and (not record.workspace or (not record.id and not existing_project)))
                 or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
         elif workspace_changed or cowork_changed:
@@ -900,6 +1136,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.reasoningDetectionChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
+
+        if trace is not None:
+            trace.model_ms += (time.monotonic() - t_model) * 1000.0
+            if record.transcript is not None:
+                trace.partial = bool(record.transcript.partial)
+            trace.emit()
 
         # Reopening a crashed cached kernel uses the existing recovery command.
         if record.crashed and not self._pool.protected(record):
@@ -993,6 +1235,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def setDraft(self, text):
         self._view.draft = text
+        target = getattr(self._view, 'staged_starter', None)
+        if target:
+            question = target[0]
+            if not text.strip() or text.strip() != str(question).strip():
+                self._view.staged_starter = None
 
     @Property(str, notify=chatChanged)
     def greeting(self):
@@ -1026,14 +1273,156 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def runningCount(self):
         return sum(record.phase == "running" for record in self._pool.records.values())
 
+    def _queue_run_time_backfill(self, session_id, file_path):
+        if not session_id or not file_path or getattr(self, "_closing", False):
+            return
+        queue = getattr(self, "_session_run_time_queue", None)
+        timer = getattr(self, "_run_time_backfill_timer", None)
+        if queue is None or timer is None:
+            return
+        queue[session_id] = file_path
+        if not getattr(self, "_session_run_time_running", False) and not timer.isActive():
+            timer.start()
+
+    def _invalidate_session_run_time(self, session_id, file_path="", *, drop_cached=False):
+        if not session_id:
+            return
+        if drop_cached:
+            run_times = getattr(self, "_session_run_times", None)
+            if isinstance(run_times, dict):
+                run_times.pop(session_id, None)
+            queue = getattr(self, "_session_run_time_queue", None)
+            if isinstance(queue, dict):
+                queue.pop(session_id, None)
+        if file_path:
+            self._queue_run_time_backfill(session_id, file_path)
+
+    def _flush_run_time_backfill(self):
+        if getattr(self, "_closing", False) or getattr(self, "_session_run_time_running", False):
+            return
+        queue = getattr(self, "_session_run_time_queue", None)
+        if not queue:
+            return
+        batch = dict(queue)
+        queue.clear()
+        run_times = getattr(self, "_session_run_times", None)
+        existing = {sid: run_times.get(sid) for sid in batch} if isinstance(run_times, dict) else {}
+        self._session_run_time_running = True
+
+        def scan():
+            results = {}
+            for sid, file_path in batch.items():
+                if getattr(self, "_closing", False):
+                    break
+                try:
+                    info = Path(file_path).stat()
+                    mtime_ns = getattr(info, "st_mtime_ns", 0)
+                    size = info.st_size
+                except OSError:
+                    results[sid] = (file_path, -1, -1, 0)
+                    continue
+                prev = existing.get(sid)
+                if prev is not None and len(prev) == 4 and prev[0] == file_path and prev[1] == mtime_ns and prev[2] == size:
+                    results[sid] = prev
+                    continue
+                ts = extract_jsonl_last_run_ms(file_path)
+                results[sid] = (file_path, mtime_ns, size, ts)
+            return results
+
+        self._job("session-run-times", scan)
+
+    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None):
+        if not session_id:
+            return 0
+        if meta is None:
+            store = getattr(self, "store", None)
+            data = getattr(store, "data", {}) if store is not None else {}
+            raw_meta = data.get("sessionMeta", {}).get(session_id) if isinstance(data, dict) else None
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
+        ts = normalize_epoch_ms(meta.get("lastRunAt"))
+        if ts > 0:
+            return ts
+        last_turn = meta.get("lastTurn")
+        if isinstance(last_turn, dict):
+            ts = normalize_epoch_ms(last_turn.get("finishedAt"))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            ts = normalize_epoch_ms(session.get("lastRunAt"))
+            if ts > 0:
+                return ts
+        if record is not None:
+            ts = extract_messages_last_run_ms(getattr(record, "messages", None))
+            if ts > 0:
+                return ts
+        if isinstance(session, dict):
+            ts = extract_messages_last_run_ms(session.get("messages")) or extract_messages_last_run_ms(session.get("history"))
+            if ts > 0:
+                return ts
+        file_path = ""
+        if record is not None and getattr(record, "file", ""):
+            file_path = record.file
+        elif isinstance(session, dict) and isinstance(session.get("file"), str):
+            file_path = session["file"]
+        if file_path:
+            run_times = getattr(self, "_session_run_times", None)
+            if isinstance(run_times, dict):
+                cached = run_times.get(session_id)
+                if cached is not None and len(cached) == 4 and cached[0] == file_path:
+                    if cached[3] > 0:
+                        return cached[3]
+                    if cached[1] >= 0:
+                        return 0
+                else:
+                    self._queue_run_time_backfill(session_id, file_path)
+                    return 0
+        if isinstance(session, dict):
+            for key in ("fileModifiedAt", "modifiedAt", "updatedAt"):
+                ts = normalize_epoch_ms(session.get(key))
+                if ts > 0:
+                    return ts
+        return 0
+
     def _session_flags(self, session_id):
-        record = self._pool.find(session_id)
-        meta = self.store.data["sessionMeta"].get(session_id, {})
+        pool = getattr(self, "_pool", None)
+        record = pool.find(session_id) if pool is not None else None
+        store = getattr(self, "store", None)
+        store_data = getattr(store, "data", {}) if store is not None else {}
+        meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
         status = self._turn_status(record) if record else meta.get('lastTurn', {})
-        return {"running": bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping'))), "loading": bool(record and record.phase in ("loading", "working")),
-            "waiting": bool(record and record.approval), "unread": bool(meta.get("unread")),
+        running = bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping')))
+        waiting = bool(record and record.approval)
+        waiting_subagent = bool(running and status.get('waitingSubagent'))
+        started_at = 0
+        if running and record is not None:
+            if getattr(record, 'prompt_started_at', 0) > 0:
+                started_at = int(record.prompt_started_at)
+            elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
+                started_at = int(round(status['startedAt']))
+                record.prompt_started_at = started_at
+        lookup = getattr(self, "_session_lookup", None)
+        sessions_list = getattr(self, "_sessions", ())
+        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
+                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
+        last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
+        mgmt_jobs = getattr(self, "_management_jobs", ())
+        session_files = getattr(self, "_session_files", None)
+        pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
+        flags = {
+            "running": running,
+            "loading": bool(record and record.phase in ("loading", "working")),
+            "waiting": waiting,
+            "waitingSubagent": waiting_subagent,
+            "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending}
+            "busy": bool(record and record.busy) or session_id in mgmt_jobs or session_id in pending_files,
+            "lastRunAt": last_run_at,
+        }
+        if started_at > 0:
+            flags["startedAt"] = started_at
+        if not running and isinstance(status.get('elapsed'), (int, float)):
+            flags["lastElapsed"] = max(0, int(round(status['elapsed'])))
+        return flags
 
     @Slot()
     def _local_activity_changed(self):
@@ -1088,6 +1477,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return validate(self.store.data.get('requestHeaders', []))
         except ValueError:
             return validate([])
+
+    @Property("QVariantMap", notify=changed)
+    def interfaceSettings(self):
+        """Small, credential-free settings shared by ordinary QML controls."""
+        data = self.store.data
+        return {key: copy.deepcopy(data[key]) for key in ('agent', 'ui', 'fontFamily', 'theme')} | {
+            'server': {k: v for k, v in data['server'].items() if k != 'keys'}}
+
+    @Property("QVariantList", notify=changed)
+    def modelPickerProviders(self):
+        hide_internal = isinstance(self.adapter, UnconfiguredAdapter)
+        return [{'id': p['id'], 'name': p['name'], 'api': p['api'],
+                 'generationOnly': bool(p.get('generationOnly')),
+                 'models': [{'upstream': m.get('upstream', ''), 'alias': m['alias']}
+                            for m in p['models'] if m.get('hidden') is not True]}
+                for p in self.store.data['providers'] if not (hide_internal and p['api'] == 'internal')]
 
     @Property("QVariantMap", notify=changed)
     def config(self):
@@ -1201,7 +1606,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .provider_models import fetch_available_models
         try:
             existing = self.gateway.provider(provider_id) if provider_id else None
-            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            key = (api_key or "").strip() or provider_key(existing)
             if not key:
                 raise ValueError("请先填写或保存 API Key")
             url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
@@ -1527,13 +1932,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = os.fspath(path)
         if not isinstance(path, str) or not path or "\0" in path:
             return None
+        cache = getattr(self, '_project_workspace_keys', None)
+        if cache is None:
+            cache = self._project_workspace_keys = {}
+        cached_key = cache.get(path)
+        if cached_key is not None:
+            project_id = hashlib.sha256(cached_key.encode("utf-8", errors="replace")).hexdigest()[:16]
+            if project_id in self.store.data["removedProjects"]:
+                if not reopen:
+                    return None
+                self.store.data["removedProjects"].remove(project_id)
+            project = next(
+                (p for p in self.store.data["projects"]
+                 if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.normcase(p["path"]) == cached_key),
+                None,
+            )
+            if project is not None:
+                return project
         try:
             resolved = str(Path(path).expanduser().resolve())
         except (OSError, ValueError, RuntimeError):
             resolved = path
         key = os.path.normcase(resolved)
-        self._project_workspace_keys[path] = key
-        self._project_workspace_keys[resolved] = key
+        cache[path] = key
+        cache[resolved] = key
         project_id = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16]
         if project_id in self.store.data["removedProjects"]:
             if not reopen:
@@ -1663,18 +2085,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
-        _append_project_group(local_projects)
-        remote_rows_start = len(rows)
-        if remote_projects:
-            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
-            _append_project_group(remote_projects)
-            if len(rows) == remote_rows_start + 1:
-                rows.pop()
-        ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
-        if ungrouped:
-            rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
-        return rows
+        previous_lookup = getattr(self, "_session_lookup", None)
+        self._session_lookup = {s["id"]: s for s in self._sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]}
+        try:
+            _append_project_group(local_projects)
+            remote_rows_start = len(rows)
+            if remote_projects:
+                rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+                _append_project_group(remote_projects)
+                if len(rows) == remote_rows_start + 1:
+                    rows.pop()
+            ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
+            if ungrouped:
+                rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
+                rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
+            return rows
+        finally:
+            self._session_lookup = previous_lookup
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):
@@ -1714,6 +2141,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             project['archived'] = False
         if archived:
             self._clear_dangerous_approval(session_id)
+            if getattr(self, '_task_recovery', None) is not None:
+                self._task_recovery.clear_session(session_id)
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
@@ -1734,6 +2163,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.data["sessionMeta"].setdefault(session_id, {})["archived"] = archived
             if archived:
                 self._clear_dangerous_approval(session_id)
+        if archived and ids and getattr(self, '_task_recovery', None) is not None:
+            self._task_recovery.clear_sessions(ids)
         if archived and not self._view.cowork and (self._view.id in ids or self._project_workspace_key(self._view.workspace) == self._project_workspace_key(project['path'])):
             self.store.data.update(activeProject='', workspace='')
             self._clear_current()
@@ -1780,18 +2211,80 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.changed.emit()
             self.chatChanged.emit()
 
-    @Slot(str, str)
+    _DISALLOWED_TITLE_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
+
+    @classmethod
+    def _clean_session_title(cls, raw):
+        if not isinstance(raw, str):
+            return ""
+        if cls._DISALLOWED_TITLE_CTRL.search(raw):
+            return ""
+        collapsed = " ".join(raw.split())
+        if not collapsed or len(collapsed) > 120:
+            return ""
+        return collapsed
+
+    @Slot(str, str, result=bool)
     def renameSession(self, session_id, title):
-        title = title.strip()
+        title = self._clean_session_title(title)
+        if not title:
+            self.toast.emit("会话名称需为 1–120 个字符，且不能包含控制字符")
+            return False
+        if session_id in self._session_files.pending:
+            self.toast.emit("会话数据正在删除，请稍后再试")
+            return False
+        if session_id in self._management_jobs:
+            self.toast.emit("会话操作正在进行，请稍后再试")
+            return False
+        session = next((s for s in self._sessions if s["id"] == session_id), None)
         record = self._pool.find(session_id)
-        if (record and record.busy) or not title or len(title) > 120:
-            return self.toast.emit("请等待任务结束，并填写 1–120 个字符的名称")
+        if (session and is_history_only(session)) or (record and (
+                getattr(record, "history_only", False)
+                or getattr(record, "cowork_builder", "")
+                or getattr(record, "global_agent", ""))):
+            return False
+        if not session and not record:
+            return False
+        live_process = False
+        if record and record.process is not None:
+            if hasattr(record.process, "state") and record.process.state() == QProcess.NotRunning:
+                self._pool.retire(record)
+            else:
+                live_process = True
+        if not live_process and record and record.busy:
+            self.toast.emit("请等待当前会话就绪后再重命名")
+            return False
         if record:
             self._titles.cancel(record)
-        if record and record.process:
-            self._command_pi("rename", record=record, title=title)
-        else:
-            self._session_action("rename", session_id, title=title)
+        if live_process:
+            meta = self.store.data["sessionMeta"].setdefault(session_id, {})
+            meta["titleManual"] = True
+            meta.pop("titleFallback", None)
+            self.store.save()
+            if not record.pending_manual_title:
+                record.previous_manual_title = record.title
+            record.title = title
+            record.pending_manual_title = title
+            if record.home_fallback or record.initial_title:
+                record.initial_title = title
+            self._index_record(record)
+            self._save_session()
+            self._write_pi({
+                "type": "rename",
+                "id": "" if record.id.startswith("pending-") else record.id,
+                "key": record.key,
+                "title": title,
+                "nonBlocking": True,
+            }, record)
+            self.chatChanged.emit()
+            return True
+        if not self._session_action("rename", session_id, title=title):
+            return False
+        meta = self.store.data["sessionMeta"].setdefault(session_id, {})
+        meta["titleManual"] = True
+        meta.pop("titleFallback", None)
+        self.store.save()
+        return True
 
     @Slot(str, str)
     def exportSession(self, session_id, url):
@@ -1834,16 +2327,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session or is_history_only(session):
-            return
+            return False
         payload = {"action": action, "sessionFile": session.get("file"), "history": session.get("history", []),
             "cwd": session.get("workspace") or self.store.data["workspace"] or str(self.store.directory),
             "sessionDir": str(self._cowork.session_directory(session["cowork"]) if session.get("cowork")
                               else self.store.directory / "pi/sessions"), **values}
         if session_id in self._management_jobs or session_id in self._session_files.pending:
-            return
+            return False
         self._management_jobs.add(session_id)
         self.chatChanged.emit()
         def execute():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                raise RuntimeError("应用正在退出")
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--session-action"],
                 input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=30, creationflags=CREATE_NO_WINDOW)
@@ -1852,10 +2348,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 raise RuntimeError(output.get("error", "会话操作失败"))
             return {"oldId": session_id, "action": action, "session": output["session"]}
         self._job("session-action:" + session_id, execute)
+        return True
 
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
-        return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+        items = [{k: v for k, v in item.items() if k != "data"} for item in self._view.attachments]
+        if getattr(self._view, '_database_upload_lock', False):
+            for item in items:
+                if item.get('databaseUsage') in ('turn_ref', 'library'):
+                    item['indexing'] = True
+        return items
 
     @Slot(str, str, str, bool, result=bool)
     def reorderProjectSession(self, project_id, session_id, target_id, after):
@@ -1931,8 +2433,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if is_remote:
                 remote_projects.check_folder(self, project)
             return True
-        project = self._ensure_project(str(resolved), reopen=True)
-        self._use_project(project, fresh=fresh)
+        project = self._use_project(str(resolved), fresh=fresh)
         if is_remote:
             remote_projects.check_folder(self, project)
         return True
@@ -1989,18 +2490,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
-        table_files = [item for item in added
-                       if Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
-        if table_files and self.database.enabled_for(self._view):
-            try:
-                self.database.preflight(self._view, table_files)
-            except ValueError as error:
-                added_paths = {item.get('path') for item in table_files}
-                self._view.attachments = [item for item in self._view.attachments
-                                          if item.get('path') not in added_paths]
-                # Consume a rejected file paste so Qt does not insert its URI as text.
-                accepted = True
-                self.toast.emit(str(error))
+        database = getattr(self, 'database', None)
+        if added and database is not None and database.enabled_for(self._view):
+            tables = [item for item in added if item.get('kind') == 'file'
+                      and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
+            rejected, errors = check_tables(database, self._view, tables)
+            for item in rejected:
+                self._view.attachments.remove(item)
+                added.remove(item)
+            for message in errors:
+                self.toast.emit(message)
+            for item in tables:
+                if item not in rejected:
+                    item['databaseUsage'] = 'database'
+            # Reuse registered documents without uploading them again. Other
+            # files remain ordinary until the user chooses to index them.
+            if (getattr(database, 'installed', False)
+                    and getattr(database, 'sessionEnabled', False)
+                    and getattr(database, 'supportsDocuments', False)):
+                for item in added:
+                    if (item.get('kind') == 'file'
+                            and Path(item.get('path', '')).suffix.lower() in DOCUMENT_SUFFIXES):
+                        if getattr(database, 'existing_document', lambda _: False)(item['path']) is True:
+                            item.update(databaseSource=True, databaseUsage='existing')
+                        else:
+                            item['databaseUsage'] = 'ordinary'
         if accepted:
             # Remote project: upload the new local files to the server in the background.
             from .remote_attachments import service as remote_attachments
@@ -2126,6 +2640,51 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def removeAttachment(self, attachment_id):
         self._view.attachments = [item for item in self._view.attachments if item["id"] != attachment_id]
         self.attachmentsChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def setAttachmentDatabaseUsage(self, attachment_id, usage):
+        """Switch a spreadsheet or reference document's Database usage."""
+        if usage not in ('database', 'ordinary', 'turn_ref', 'library', 'existing'):
+            return False
+        item = next((row for row in self._view.attachments if row.get('id') == attachment_id), None)
+        if not item or item.get('kind') != 'file':
+            return False
+        suffix = Path(item.get('path', '')).suffix.lower()
+        is_table = suffix in TABLE_SUFFIXES
+        is_document = suffix in DOCUMENT_SUFFIXES
+        if not is_table and not is_document:
+            return False
+        if usage == 'existing' and not (is_document and item.get('databaseSource')
+                                        and self.database.sessionEnabled and self.database.existing_document(item['path'])):
+            return False
+        if (is_document and usage == 'database') or (is_table and usage in ('turn_ref', 'library')):
+            return False
+        if is_document and usage in ('turn_ref', 'library'):
+            database = getattr(self, 'database', None)
+            if (database is None or not getattr(database, 'installed', False)
+                    or not getattr(database, 'sessionEnabled', False)
+                    or not getattr(database, 'supportsDocuments', False)
+                    or getattr(database, 'engineVersionMismatch', False)):
+                return False
+            try:
+                database._knowledge_preflight('document-check', str(item.get('path', '')))
+            except (OSError, RuntimeError, ValueError) as error:
+                item['databaseUsage'] = 'ordinary'
+                self.attachmentsChanged.emit()
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
+        if usage == 'database' and item.get('databaseUsage') == 'ordinary':
+            database = getattr(self, 'database', None)
+            if database is None:
+                return False
+            try:
+                database.preflight(self._view, [item])
+            except ValueError as error:
+                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                return False
+        item['databaseUsage'] = usage
+        self.attachmentsChanged.emit()
+        return True
 
     @Property(str, notify=chatChanged)
     def activeSession(self):
@@ -2448,7 +3007,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval
+        return self._view.approval or self._vision_setup.pending
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -2569,6 +3128,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('visionSetup'):
+            self._vision_setup.answer(allowed)
+            return
         value = allowed if self._view.approval.get("method") == "confirm" else None
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
@@ -2576,12 +3138,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
         self._view.approval = {}
+        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
+            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
         self.approvalChanged.emit()
 
     @Slot(str)
     def respondPiDialog(self, value):
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
         self._view.approval = {}
+        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
+            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
         self.approvalChanged.emit()
 
     @Slot(str)
@@ -2793,6 +3359,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         global_raw = raw if scope == "global" else self.readMcp("global")
         project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace and not self._remote_project_config_service().remote_for(record) else '{"mcpServers":{}}'
         def save():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                raise RuntimeError("应用正在退出")
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--check-mcp"],
                 input=json.dumps({"global": global_raw, "project": project_raw}), capture_output=True,
@@ -2971,16 +3540,23 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        self._use_project(self._ensure_project(str(path), reopen=True))
+        self._use_project(str(path))
         return True
 
-    def _use_project(self, project, *, fresh=False):
+    def _use_project(self, path, *, fresh=False):
+        # _ensure_project may register a new project or restore a removed one
+        # before _activate can take its own snapshot.
+        data = self.store.data
+        previous = (len(data['projects']), len(data['removedProjects']))
+        project = self._ensure_project(path, reopen=True)
+        existing = previous == (len(data['projects']), len(data['removedProjects']))
         self._collapsed_projects.discard(project["id"])
         record = self._project_drafts.get(project["path"])
         if fresh or record is None or record.messages or record.busy:
             record = self._new_view(project["path"])
             self._project_drafts[project["path"]] = record
-        self._activate(record)
+        self._activate(record, existing_project=existing)
+        return project
 
     @staticmethod
     def _normalize_remote_workspace_path(remote_path: str, platform: str) -> str:
@@ -3180,9 +3756,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 'keyPath': str(auth.get('keyPath') or ''),
                 'passphrase': str(auth.get('passphrase') or ''),
             }
-        if not host:
+        if not valid_ssh_target(host):
             req_id = uuid.uuid4().hex
-            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入 OpenSSH 主机别名'}))
+            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入有效的 SSH 主机地址或别名，端口范围为 1 到 65535'}))
             return req_id
         if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex
@@ -3706,7 +4282,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
-            if issue := key_issue(kept_key):
+            if not isinstance(kept_key, StoredSecret) and (issue := key_issue(kept_key)):
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
@@ -3918,48 +4494,74 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def openSession(self, session_id):
+        pending_trace = getattr(self, '_active_open_trace', None)
+        self._active_open_trace = None
         if session_id in self._session_files.pending or session_id in self._session_files.deleted:
             return
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session:
             return
+        trace = pending_trace if (pending_trace is not None and pending_trace.session_id == sanitize_token(session_id)) else None
+        created_trace = False
+        if trace is None:
+            size_bytes = 0
+            file_path = session.get("file")
+            if file_path:
+                try:
+                    size_bytes = Path(file_path).stat().st_size
+                except OSError:
+                    size_bytes = 0
+            trace = SessionOpenTrace.begin(session_id, size_bytes=size_bytes)
+            created_trace = trace is not None
         record = self._pool.find(session_id)
         if is_history_only(session) and (record is None or not record.loaded):
-            self._session_preview.open_direct(session_id)
+            self._session_preview.open_direct(session_id, _trace=trace)
             return
         stale = record and record.transcript and not record.busy and not record.transcript.matches_source()
         if (record and (not record.loaded or stale)) or (record is None and session.get('file') and
-                (session.get('cowork') or self.transcripts.large(session['file']))):
-            self._session_preview.open_direct(session_id)
+                (session.get('cowork') or self.transcripts.needs_async_open(session['file']))):
+            self._session_preview.open_direct(session_id, _trace=trace)
             return
         if record is None:
+            t_sync = time.monotonic() if trace is not None else 0.0
             record = self._saved_pi_record(session)
+            if trace is not None:
+                trace.parse_ms += (time.monotonic() - t_sync) * 1000.0
+                trace.mode = 'sync_tiny' if session.get('file') else 'in_memory'
+        elif created_trace and trace is not None:
+            trace.mode = 'hot_cache'
+        if trace is not None:
+            self._active_open_trace = trace
         self._activate(record)
 
-    def _saved_pi_record(self, session, *, read_transcript=True):
+    def _apply_saved_session_meta(self, record, session, *, fresh=True):
         session_id = session["id"]
-        record = self._new_view(session.get("workspace", ""))
+        metadata = self.store.data["sessionMeta"].get(session_id, {})
         record.cowork = session.get("cowork", "")
         record.external_pi = (
             session.get("runtime") == "external-pi"
-            or self.store.data["sessionMeta"].get(session_id, {}).get("runtime") == "external-pi"
+            or metadata.get("runtime") == "external-pi"
         )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
-        record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
-        record.skill_modes = clean_skill_modes(self.store.data["sessionMeta"].get(session_id, {}).get("skillModes"))
-        record.blocked_tools = clean_blocked_tools(self.store.data["sessionMeta"].get(session_id, {}).get("blockedTools"))
-        record.pi_capabilities = self.store.data["sessionMeta"].get(session_id, {}).get("piCapabilities") or {}
-        metadata = self.store.data["sessionMeta"].get(session_id, {})
+        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
+        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
+        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
+        record.pi_capabilities = metadata.get("piCapabilities") or {}
         if type(metadata.get("databaseEnabled")) is bool:
             record.database_enabled = metadata["databaseEnabled"]
         if isinstance(metadata.get("dataQaId"), str):
             record.data_qa_id = metadata["dataQaId"]
-        effort = self.store.data["sessionMeta"].get(session_id, {}).get("reasoningEffort", record.reasoning_effort)
-        record.reasoning_effort = effort
+        if fresh:
+            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
         record.history = copy.deepcopy(session.get("history", []))
+        record.model = session.get("model") or record.model
+        record.provider = session.get("provider") or record.provider
+
+    def _saved_pi_record(self, session, *, read_transcript=True):
+        record = self._new_view(session.get("workspace", ""))
+        self._apply_saved_session_meta(record, session, fresh=True)
         record.messages = copy.deepcopy(session.get("messages", []))
-        record.model, record.provider = session.get("model") or record.model, session.get("provider") or record.provider
         if record.file and read_transcript:
             try:
                 record.messages, record.tree = preview(record.file)
@@ -4005,13 +4607,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         files = transcript_warmup.recent_transcripts(self._sessions)
         self._transcript_warmup = transcript_warmup.start(
             self.transcripts, files, cancelled=lambda: self._closing,
-            paused=lambda: self._session_preview.reading or self._session_preview.wheel_scrolling)
+            paused=lambda: self._session_preview.foreground_busy or self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
         directory = self.store.directory / "pi/sessions"
         if not directory.is_dir():
             return
         def load():
+            self._wait_for_startup_kernel_verification()
+            if self._closing:
+                return []
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
                 capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
@@ -4066,6 +4671,61 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         return self._command_pi("staged-continue", record=record)
 
+    def _repair_source(self, view_key, row):
+        from .context_diagnosis import failure_evidence
+        source = self._view
+        if (source.key != view_key or not source.id or source.id.startswith('pending-')
+                or source.external_pi or source.agent_task_read_only or self._cowork.active
+                or not self._umeko_control.session_requests.ordinary(source)):
+            return '', None
+        return failure_evidence(self._chat_model.message(row))
+
+    @Slot(str, int, result=str)
+    def repairFailureKey(self, view_key, row):
+        return self._repair_source(view_key, row)[0]
+
+    @Slot(str, int, str, result=bool)
+    def attemptRepair(self, view_key, row, expected):
+        key, info = self._repair_source(view_key, row)
+        if not key or expected != key:
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        if getattr(self, '_pending_repair', None):
+            return False
+        source = self._view
+        if source.busy or source.approval or source.async_compaction_running or self._kernel_busy:
+            self.toast.emit('请等待当前任务结束后再尝试修复。')
+            return False
+        request = (view_key, row, expected)
+        identifier = info.get('诊断记录 ID')
+        if identifier:
+            from .context_diagnosis import report_evidence
+            self._pending_repair = request
+            diagnostics = self.gateway.diagnostics
+            self._job('repair-evidence', lambda: report_evidence(diagnostics.read(identifier)))
+            return True
+        return self._start_repair(request, {})
+
+    def _start_repair(self, request, report):
+        from .context_diagnosis import repair_prompt
+        view_key, row, expected = request
+        key, info = self._repair_source(view_key, row)
+        source = self._view
+        if (not key or key != expected or source.busy or source.approval
+                or source.async_compaction_running or self._kernel_busy):
+            self.toast.emit('会话或报错已变化，请重新选择。')
+            return False
+        secrets = [cached_provider_key(p) for p in self.store.data['providers']]
+        prompt = repair_prompt(source, info, report, secrets)
+        # Use normal new-chat defaults, including the selected model and tool profile.
+        target = self._new_view(source.workspace)
+        self._activate(target)
+        if self._send(prompt, use_composer=False):
+            return True
+        self._activate(source)
+        self.toast.emit(self._last_send_error or '无法启动修复会话，请稍后重试。')
+        return False
+
     def _job(self, name, fn):
         self.jobStarted.emit(name)
         def run():
@@ -4077,6 +4737,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name == 'computer-use-permissions':
+            self._checking_cua_permissions = False
+            self.computerUsePermissionsChecked.emit(result['value'] if result['ok'] else {})
+            return
+        if name == 'repair-evidence':
+            request, self._pending_repair = self._pending_repair, None
+            self._start_repair(request, result['value'] if result['ok'] else {})
             return
         if name.startswith('common-catalog:'):
             return self._finish_catalog(name.split(':', 1)[1], result)
@@ -4106,6 +4774,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'session-files':
             self._session_files.complete(result)
+            return
+        if name == 'session-run-times':
+            self._session_run_time_running = False
+            if result.get('ok') and isinstance(result.get('value'), dict):
+                run_times = getattr(self, '_session_run_times', None)
+                if isinstance(run_times, dict):
+                    session_files = getattr(self, '_session_files', None)
+                    deleted = getattr(session_files, 'deleted', ()) if session_files is not None else ()
+                    pending = getattr(session_files, 'pending', ()) if session_files is not None else ()
+                    changed = False
+                    for sid, entry in result['value'].items():
+                        if sid in deleted or sid in pending:
+                            continue
+                        if run_times.get(sid) != entry:
+                            run_times[sid] = entry
+                            changed = True
+                    if changed:
+                        self._refresh_sidebar()
+            queue = getattr(self, '_session_run_time_queue', None)
+            timer = getattr(self, '_run_time_backfill_timer', None)
+            if queue and timer is not None and not timer.isActive():
+                timer.start()
             return
         if name.startswith("task-details:"):
             self._desktop_plugins.hostServices.task_result(name.split(":", 1)[1], result)
@@ -4185,6 +4875,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     meta = self.store.data["sessionMeta"].pop(old_id, {})
                     meta.pop("dangerousAllowed", None)
                     self.store.data["sessionMeta"][session["id"]] = meta
+                    self._invalidate_session_run_time(old_id, drop_cached=True)
+                if session.get("file"):
+                    self._invalidate_session_run_time(session["id"], session["file"])
+                if value["action"] == "rename":
+                    meta = self.store.data["sessionMeta"].setdefault(session["id"], {})
+                    meta["titleManual"] = True
+                    meta.pop("titleFallback", None)
                 cached = self._pool.find(old_id)
                 if cached:
                     cached.id, cached.file, cached.title = session["id"], session.get("file", ""), session["title"]
@@ -4223,6 +4920,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def checkKernel(self):
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            self._begin_startup_kernel_verification()
+            return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
             return self.toast.emit("请等待当前任务结束")
         self._kernel_busy, self._kernel_status = True, "正在检查 Pi 内核版本…"
@@ -4241,6 +4941,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def updateKernel(self):
+        if getattr(self, "_pending_kernel_candidate", None) is not None:
+            self._begin_startup_kernel_verification()
+            return self.toast.emit("请等待当前任务结束")
         if self._kernel_busy or self._view.busy:
             return self.toast.emit("请等待当前任务结束")
         if not self._latest:
@@ -4279,7 +4982,342 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return str(final)
         self._job("update", update)
 
-    def close(self):
+    def _is_plugin_session_entry(self, sid: str, session_file: str) -> bool:
+        meta = self.store.data.get('sessionMeta', {}).get(sid, {})
+        if meta.get('pluginSession'):
+            return True
+        plugin_sessions = self.store.data.get('pluginSessions')
+        if not isinstance(plugin_sessions, dict) or not plugin_sessions:
+            return False
+        resolved_target = None
+        if session_file:
+            try:
+                resolved_target = Path(session_file).resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved_target = None
+        for binding in plugin_sessions.values():
+            if isinstance(binding, dict):
+                if binding.get('sessionId') == sid:
+                    return True
+                raw_path = binding.get('file', '')
+            elif isinstance(binding, str):
+                raw_path = binding
+            else:
+                continue
+            if resolved_target is not None and isinstance(raw_path, str) and raw_path:
+                try:
+                    if Path(raw_path).resolve() == resolved_target:
+                        return True
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        return False
+
+    def _is_valid_recovery_workspace(self, workspace: str) -> bool:
+        if not workspace:
+            return True
+        if not isinstance(workspace, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in workspace):
+            return False
+        remote = self._remote_project_for_workspace(workspace)
+        if remote is not None:
+            if not self.store.data['desktop'].get('remoteWorkspaceEnabled', True):
+                return False
+            if not any(row['name'] == remote['environment'] for row in self._remote_environments.configured()):
+                return False
+            try:
+                key = self._project_workspace_key(workspace)
+            except OSError:
+                return False
+            project = next((p for p in self.store.data['projects'] if os.path.normcase(p['path']) == key), None)
+            if project is not None and project.get('archived'):
+                return False
+            return True
+        try:
+            path = Path(workspace)
+            if not path.is_absolute() or not path.is_dir():
+                return False
+            resolved = path.resolve()
+            remote_mirrors = (self.store.directory / 'remote-workspaces').resolve()
+            if resolved.is_relative_to(remote_mirrors):
+                return False
+            key = self._project_workspace_key(workspace)
+        except (OSError, RuntimeError, ValueError):
+            return False
+        removed = set(self.store.data.get('removedProjects') or ())
+        if key:
+            project_id = hashlib.sha256(key.encode('utf-8', errors='replace')).hexdigest()[:16]
+            if project_id in removed or workspace in removed or key in removed:
+                return False
+            project = next((p for p in self.store.data['projects'] if os.path.normcase(p['path']) == key), None)
+            if project is not None and project.get('archived'):
+                return False
+        return True
+
+    def _is_recovery_entry_eligible(self, entry) -> tuple[bool, bool]:
+        """Return (eligible, should_clear) before mutating sessions/projects/UI."""
+        sid = entry.get('sessionId', '')
+        sfile = entry.get('sessionFile', '')
+        if not sid or sid in self._session_files.deleted or sid in self._session_files.pending:
+            return False, True
+        meta = self.store.data.get('sessionMeta', {}).get(sid, {})
+        existing_row = next((s for s in self._sessions if s.get('id') == sid), None)
+        if (meta.get('archived') or meta.get('runtime') == 'external-pi'
+                or self._is_plugin_session_entry(sid, sfile)):
+            return False, True
+        if existing_row and (
+            is_history_only(existing_row)
+            or existing_row.get('cowork')
+            or existing_row.get('runtime') == 'external-pi'
+        ):
+            return False, True
+        if not is_valid_session_file(self.store.directory, sfile, expected_session_id=sid):
+            return False, True
+        existing = self._pool.find(sid)
+        if existing is not None:
+            if not self._is_recoverable_record(existing):
+                return False, True
+            if existing.busy or existing.cancelled or existing.approval:
+                return False, False
+        workspace = (existing_row.get('workspace') if existing_row else '') or entry.get('workspace', '')
+        if not self._is_valid_recovery_workspace(workspace):
+            return False, True
+        return True, False
+
+    def _open_recovery_foreground_record(self, sid: str, session: dict, existing):
+        if existing is not None and not existing.loaded:
+            self._activate(existing)
+            self._session_preview.open_direct(sid)
+            return existing
+        # openSession returns before the record is registered for async opens.
+        # Register it first so recovery can start while its transcript loads.
+        if existing is None and session.get('file') and self.transcripts.needs_async_open(session['file']):
+            record = self._saved_pi_record(session, read_transcript=False)
+            self._activate(record)
+            self._session_preview.open_direct(sid)
+            return record
+        self.openSession(sid)
+        return self._pool.find(sid)
+
+    def _emit_auto_resumed_toast(self):
+        if self._auto_resume_notified:
+            return
+        self._auto_resume_notified = True
+        message = (
+            'Automatically resumed interrupted task'
+            if self.language == 'en'
+            else '已自动续接上次中断的任务'
+        )
+        self.toast.emit(message)
+
+    def _ensure_recovery_session_row(self, entry):
+        sid = entry['sessionId']
+        row = next((s for s in self._sessions if s.get('id') == sid), None)
+        workspace = entry.get('workspace', '')
+        if row is None:
+            row = {
+                'id': sid,
+                'file': entry.get('sessionFile', ''),
+                'workspace': workspace,
+                'title': entry.get('title') or '新会话',
+                'model': entry.get('model', ''),
+                'provider': entry.get('provider', ''),
+            }
+            self._sessions.insert(0, row)
+            if workspace:
+                self._ensure_project(workspace)
+            self._save_session()
+        else:
+            changed = False
+            if not row.get('file') and entry.get('sessionFile'):
+                row['file'] = entry['sessionFile']
+                changed = True
+            if not row.get('workspace') and workspace:
+                row['workspace'] = workspace
+                self._ensure_project(workspace)
+                changed = True
+            if not row.get('model') and entry.get('model'):
+                row['model'] = entry['model']
+                changed = True
+            if not row.get('provider') and entry.get('provider'):
+                row['provider'] = entry['provider']
+                changed = True
+            if changed:
+                self._save_session()
+        return row
+
+    def _resolve_recovery_model(self, entry, existing_record=None, existing_row=None):
+        available = [(m['providerID'], m['id']) for m in self.gateway.models()]
+        if self.modelGroupReady:
+            available.append(GROUP_SELECTION)
+        candidates = [(entry.get('provider', ''), entry.get('model', ''))]
+        if existing_record is not None:
+            candidates.append((existing_record.provider, existing_record.model))
+        elif existing_row is not None:
+            candidates.append((existing_row.get('provider', ''), existing_row.get('model', '')))
+        if self.store.data.get('selectedModelGroup') and self.modelGroupReady:
+            candidates.append(GROUP_SELECTION)
+        candidates.append((self.store.data.get('selectedProvider', ''), self.store.data.get('selectedModel', '')))
+        for pair in candidates:
+            if pair[0] and pair[1] and pair in available:
+                return pair
+        return next(iter(available), ('', ''))
+
+    def _recovery_prompt_committed(self, entry, record):
+        saved_prompt = (entry.get('userPrompt') or '').strip()
+        if not saved_prompt:
+            return True
+        messages = record.messages
+        if not messages and record.file:
+            try:
+                messages, _ = preview(record.file, tail_bytes=65536)
+            except OSError:
+                messages = []
+        last_user = next(
+            (row.get('text', '').strip() for row in reversed(messages) if row.get('role') == 'user'),
+            '',
+        )
+        return last_user == saved_prompt
+
+    def _resume_interrupted_entry(self, entry, *, foreground: bool) -> bool:
+        if self._closing:
+            return False
+        sid = entry['sessionId']
+        eligible, should_clear = self._is_recovery_entry_eligible(entry)
+        if not eligible:
+            if should_clear:
+                self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
+            return False
+        existing = self._pool.find(sid)
+        existing_row = next((s for s in self._sessions if s.get('id') == sid), None)
+        provider, model = self._resolve_recovery_model(entry, existing_record=existing, existing_row=existing_row)
+        if not provider or not model:
+            self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
+            return False
+        session = self._ensure_recovery_session_row({**entry, 'provider': provider, 'model': model})
+        session['provider'], session['model'] = provider, model
+        if existing is not None:
+            existing.provider, existing.model = provider, model
+        if foreground:
+            record = self._open_recovery_foreground_record(sid, session, existing)
+        else:
+            record = existing or self._saved_pi_record(session, read_transcript=False)
+            self._pool.touch(record, dirty=False)
+        if record is None or not self._is_recoverable_record(record):
+            self._task_recovery.clear_session(sid, session_key=entry.get('sessionKey', ''))
+            return False
+        record.provider, record.model = provider, model
+        prompt_committed = self._recovery_prompt_committed(entry, record)
+        # Increment resumeAttempts atomically before launching Pi to prevent crash-restart loops.
+        updated = self._task_recovery.mark_resume_attempt(sid)
+        if updated is None:
+            return False
+        queued = list(updated.get('queuedInputs') or [])
+        record.resume_queued_inputs = list(queued)
+        record.resume_inflight_queue = {}
+        record.resume_followup_after_done = []
+        resume_prompt = build_resume_prompt(entry, prompt_committed=prompt_committed, language=self.language)
+        if not self._send(resume_prompt, workflow_record=record, use_composer=False, _auto_resume=True):
+            record.resume_queued_inputs.clear()
+            if queued:
+                self._restore_queued(record, queued)
+            self._task_recovery.clear_session(sid, session_key=getattr(record, 'key', ''))
+            return False
+        return True
+
+    def _drain_auto_resume_queue(self):
+        if self._closing or not self._auto_resume_queue:
+            return
+        if not self.store.data['desktop'].get('autoResumeInterruptedTasks', True):
+            self._auto_resume_queue.clear()
+            return
+        entry = self._auto_resume_queue.popleft()
+        if self._resume_interrupted_entry(entry, foreground=False):
+            self._emit_auto_resumed_toast()
+        if self._auto_resume_queue and not self._closing:
+            self._auto_resume_drain_timer.start(50)
+
+    @Slot()
+    def resumeInterruptedTasks(self):
+        """Deferred startup entry point to safely restore or auto-resume interrupted tasks."""
+        self._auto_resume_timer.stop()
+        self._run_auto_resume()
+
+    def _run_auto_resume(self):
+        if self._closing or self._auto_resume_done:
+            return
+        if not self.store.data['desktop'].get('autoResumeInterruptedTasks', True):
+            self._auto_resume_done = True
+            return
+        self._auto_resume_done = True
+        entries = self._task_recovery.load_actionable(prune=True)
+        if not entries:
+            return
+        eligible = []
+        for entry in entries:
+            ok, should_clear = self._is_recovery_entry_eligible(entry)
+            if not ok:
+                if should_clear:
+                    self._task_recovery.clear_session(entry['sessionId'], session_key=entry.get('sessionKey', ''))
+                continue
+            eligible.append(entry)
+        if not eligible:
+            return
+        if len(eligible) > MAX_CONCURRENT_RESUMES:
+            for dropped in eligible[MAX_CONCURRENT_RESUMES:]:
+                self._task_recovery.clear_session(dropped['sessionId'], session_key=dropped.get('sessionKey', ''))
+            eligible = eligible[:MAX_CONCURRENT_RESUMES]
+
+        user_active = bool(
+            self._view.id or self._view.busy or self._view.draft
+            or self._view.attachments or self._cowork.active
+        )
+        primary, others = eligible[0], eligible[1:]
+        primary_resumed = False
+        if primary.get('awaitingApproval'):
+            sid = primary['sessionId']
+            existing = self._pool.find(sid)
+            if existing is None or not (existing.busy or existing.cancelled or existing.approval):
+                self._task_recovery.clear_session(sid, session_key=primary.get('sessionKey', ''))
+                if not user_active:
+                    session = self._ensure_recovery_session_row(primary)
+                    record = self._open_recovery_foreground_record(sid, session, existing)
+                    if primary.get('queuedInputs') and record is not None:
+                        self._restore_queued(record, primary['queuedInputs'])
+                    message = (
+                        'The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.'
+                        if self.language == 'en'
+                        else '上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。'
+                    )
+                    self.toast.emit(message)
+                else:
+                    if primary.get('queuedInputs') and existing is not None:
+                        self._restore_queued(existing, primary['queuedInputs'])
+                    message = (
+                        'The previous task was interrupted while waiting for tool approval. Open that conversation from the sidebar to review and continue.'
+                        if self.language == 'en'
+                        else '上次任务在等待工具确认时中断，请在侧栏打开原会话确认后继续。'
+                    )
+                    self.toast.emit(message)
+        else:
+            primary_resumed = self._resume_interrupted_entry(primary, foreground=not user_active)
+
+        background_to_resume = []
+        for entry in others:
+            if entry.get('awaitingApproval'):
+                # Never auto-approve or re-execute unapproved tools in background sessions.
+                existing = self._pool.find(entry['sessionId'])
+                if existing is None or not (existing.busy or existing.cancelled or existing.approval):
+                    self._task_recovery.clear_session(entry['sessionId'], session_key=entry.get('sessionKey', ''))
+                continue
+            background_to_resume.append(entry)
+
+        if primary_resumed:
+            self._emit_auto_resumed_toast()
+
+        if background_to_resume:
+            self._auto_resume_queue.extend(background_to_resume)
+            self._auto_resume_drain_timer.start(50)
+
+    def close(self, *, reason="app_exit"):
         if self._app_about._preview is not None:
             self._app_about._preview.cancel()
         self._chat_search.close()
@@ -4287,7 +5325,37 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.piManagement.cancel_mcp_test()
         if self._closing:
             return
+        self._auto_resume_timer.stop()
+        self._auto_resume_drain_timer.stop()
+        self._auto_resume_queue.clear()
+        active_snapshots = [
+            self._recovery_record_snapshot(record)
+            for record in self._pool.records.values()
+            if record.busy
+            and record.action in RECOVERABLE_ACTIONS
+            and not record.cancelled
+            and self._is_recoverable_record(record)
+        ]
+        if active_snapshots:
+            try:
+                self._task_recovery.mark_shutdown(active_snapshots, reason=reason)
+            except OSError:
+                pass
         self._closing = True
+        scheduler = getattr(self, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.close()
+        pending_pi = getattr(self, '_pending_pi_starts', None)
+        if pending_pi is not None:
+            pending_pi.clear()
+        verify_event = getattr(self, '_kernel_verify_event', None)
+        if verify_event is not None:
+            verify_event.set()
+        bundled_thread = getattr(self, '_bundled_skills_thread', None)
+        if bundled_thread is not None and bundled_thread.is_alive():
+            bundled_thread.join(timeout=5.0)
+        from .update import stop_update_cleanup
+        stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
         self._voice_cloning.close()
         self._voice_input.close()
@@ -4307,6 +5375,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._recent_history.close()
         self.conversationViewsClosing.emit()
         self._conversation_views.close()
+        self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
         self._side_chat.close()

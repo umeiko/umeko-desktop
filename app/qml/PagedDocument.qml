@@ -6,6 +6,7 @@ Item {
     id: root
     objectName: "pagedDocumentPreview"
     required property var preview
+    readonly property bool sourceCode: preview.state.kind === "code"
     property bool areaHovered: false
     QtObject {
         id: selectionSource
@@ -16,7 +17,7 @@ Item {
     ListView {
         id: documentList; objectName:"documentBlockList"
         anchors.fill:parent;anchors.leftMargin:18;anchors.rightMargin:18
-        clip:true;reuseItems:true;cacheBuffer:height;spacing:8
+        clip:true;reuseItems:true;cacheBuffer:height;spacing:root.sourceCode ? 0 : 8
         currentIndex:-1
         boundsBehavior:Flickable.StopAtBounds
         model:root.preview.blocks
@@ -35,7 +36,11 @@ Item {
                 if (!body) return
                 const current = part.block
                 const rich = !!(current && current.html)
-                const nextText = current ? (current.html || current.text || "") : ""
+                let nextText = current ? (current.html || current.text || "") : ""
+                // The next delegate starts on a new line. Retain the separator
+                // in the model for selection/copy, not as a blank display row.
+                if (root.sourceCode && nextText.endsWith("\n"))
+                    nextText = nextText.slice(0, -1)
                 const nextFormat = rich ? TextEdit.RichText : TextEdit.PlainText
                 // Reset text before changing textFormat so recycled delegates never
                 // serialize old RichText as HTML source or parse code as HTML.
@@ -51,6 +56,7 @@ Item {
             Text {x:12;y:6;visible:part.code;text:(part.block.language || I18n.t("代码")).toUpperCase();color:Theme.muted;font.pixelSize:Theme.font(10);font.family:Theme.monoFont;font.weight:Font.Medium}
             SelectableText {
                 id:body;objectName:"documentBlockText_"+part.index
+                readonly property var syntaxColors: colors
                 x:part.code ? 12 : 0;y:part.code ? 27 : 0
                 width:part.width-2*x;height:contentHeight
                 selectionController:selection;messageIndex:part.pooled ? -1 : part.index;blockIndex:0
@@ -64,9 +70,11 @@ Item {
                     else if(/^https?:\/\//i.test(link))Qt.openUrlExternally(link)
                 }
                 SyntaxHighlighter {
+                    id: colors
                     document:body.textDocument;language:part.block.language || "";dark:Theme.dark
+                    context:part.block.context || ""
                     debounceMs:0
-                    enabled:!part.pooled && part.code && (part.block.text || "").length<=48000
+                    enabled:!part.pooled && (part.code || root.sourceCode && !!root.preview.state.highlight)
                 }
                 Item {
                     id:links;anchors.fill:parent;enabled:!part.pooled

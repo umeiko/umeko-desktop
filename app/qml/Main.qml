@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Window
 import "coworkTone.js" as CoworkTone
+import "sidebarTime.js" as SidebarTime
 
 ApplicationWindow {
     id: window
@@ -27,6 +28,20 @@ ApplicationWindow {
     }
     readonly property var appWindow: window
     readonly property var scheduledSessions: backend.desktopPlugins.scheduledSessions
+    readonly property var scheduledSessionDetails: backend.desktopPlugins.scheduledSessionDetails
+    property double sidebarNowMs: Date.now()
+    Timer {
+        id: sidebarElapsedClock
+        objectName: "sidebarElapsedClock"
+        interval: 30000
+        repeat: true
+        running: window.visible && window.visibility !== Window.Minimized
+                 && !window.sidebarLayoutCollapsed && !window.searchVisible
+        onTriggered: window.sidebarNowMs = Date.now()
+    }
+    onVisibilityChanged: if (window.visible && window.visibility !== Window.Minimized) sidebarNowMs = Date.now()
+    onSidebarLayoutCollapsedChanged: if (!sidebarLayoutCollapsed) sidebarNowMs = Date.now()
+    onSearchVisibleChanged: if (!searchVisible) sidebarNowMs = Date.now()
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
     property bool wallpaperDialogVisible: false
     readonly property var sharedRequestInspector: requestInspector
@@ -50,9 +65,31 @@ ApplicationWindow {
     onMathStyleChanged: mathRenderer.setStyle(mathStyle[0], mathStyle[1], mathStyle[2], mathStyle[3])
     property string page: "chat"
     readonly property var settingsPage: settingsLoader.item
+    property bool settingsVisited: false
     property bool settingsPreload: false
-    Timer { id: settingsPreloadTimer; interval: 800; onTriggered: window.settingsPreload = true }
-    onFrameSwapped: if (!settingsPreload && !settingsPreloadTimer.running) settingsPreloadTimer.start()
+    function deferSettingsPreload() {
+        if (backend.startupPhase2Ready && !settingsPreload && !sidebarWidthMotion.moving && !webPane.moving)
+            settingsPreloadIdleTimer.restart()
+    }
+    Timer {
+        id: settingsPreloadIdleTimer
+        interval: 1200
+        running: backend.startupPhase2Ready && !window.settingsPreload && !sidebarWidthMotion.moving && !webPane.moving
+        onTriggered: window.settingsPreload = true
+    }
+    Connections {
+        target: backend
+        enabled: !window.settingsPreload
+        function onAppearanceChanged() { window.deferSettingsPreload() }
+        function onLayoutChanged() { window.deferSettingsPreload() }
+    }
+    property bool firstFrameNotified: false
+    onFrameSwapped: {
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            backend.notifyFirstFrameRendered()
+        }
+    }
     property bool searchVisible: false
     property bool searchFocusPending: false
     property int searchHighlightRow: -1
@@ -116,28 +153,36 @@ ApplicationWindow {
         sourceComponent:Component { DesktopPetWindow { pet:backend.desktopPlugins.pet; hostResizing:window.paneResizing } }
     }
     Loader {
-        id:petReminderWindowLoader;objectName:"desktopPetReminderWindowLoader"
-        active:false
-        sourceComponent:Component { DesktopPetReminderWindow { pet:backend.desktopPlugins.pet } }
+        id: petReminderWindowLoader; objectName: "desktopPetReminderWindowLoader"
+        function openReminders() {
+            if (item) item.present()
+            else setSource(Qt.resolvedUrl("DesktopPetReminderWindow.qml"), { pet: backend.desktopPlugins.pet })
+        }
     }
     Loader {
-        id:petSoulWindowLoader;objectName:"desktopPetSoulWindowLoader"
-        active:false
-        sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
+        id: petSoulWindowLoader; objectName: "desktopPetSoulWindowLoader"
+        function openSoul() {
+            if (item) item.present()
+            else setSource(Qt.resolvedUrl("DesktopPetSoulWindow.qml"), { pet: backend.desktopPlugins.pet })
+        }
     }
-    SkinCatalogDialog { id: skinCatalogDialog }
+    Loader {
+        id: skinCatalogDialogLoader
+        function openScope(scope) {
+            if (!item) source = Qt.resolvedUrl("SkinCatalogDialog.qml")
+            if (item) item.openScope(scope)
+        }
+    }
     Connections {
         target:backend.desktopPlugins.pet
         function onSkinCatalogRequested(scope) {
-            skinCatalogDialog.openScope(scope)
+            skinCatalogDialogLoader.openScope(scope)
         }
         function onRemindersRequested() {
-            if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
-            else petReminderWindowLoader.active=true
+            petReminderWindowLoader.openReminders()
         }
         function onPersonaManagerRequested() {
-            if(petSoulWindowLoader.item)petSoulWindowLoader.item.present()
-            else petSoulWindowLoader.active=true
+            petSoulWindowLoader.openSoul()
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
         function onAssistantSettingsRequested() {
@@ -149,7 +194,7 @@ ApplicationWindow {
             window.settingsTab=8;window.page="settings"
         }
     }
-    readonly property bool mediaOverlayActive: imageViewer.visible || chatDrop.containsDrag
+    readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
@@ -255,7 +300,7 @@ ApplicationWindow {
             else window.page = "chat"
             return
         }
-        backend.sessionPreview.cancel(); sidebarToken++
+        sidebarToken++
         pendingSidebarKind = row.kind; pendingSidebarTitle = row.title; pendingSidebarId = row.id
         pendingSidebarProject = row.kind === "project" ? row : null
         sidebarPrepared = false
@@ -265,6 +310,7 @@ ApplicationWindow {
         if (cached && conversationHost.panes[cached]) chatCover.cancel()
         else chatCover.begin()
         if (pendingSidebarKind === "project") {
+            backend.sessionPreview.cancel()
             sidebarPrepared = true
             Qt.callLater(window.commitSidebarSelection)
         } else {
@@ -359,11 +405,29 @@ ApplicationWindow {
         settingsTab = tab === 2 ? 1 : tab
         page = "settings"
     }
-    function openVoiceInputSettings() { settings(13); Qt.callLater(settingsPage.openTranscriptionSettings) }
-    function openSpeechSettings() { settings(13); Qt.callLater(settingsPage.openSpeechSettings) }
+    function runSettingsAction(action) {
+        if (settingsPage) {
+            Qt.callLater(() => { if (settingsPage) action(settingsPage) })
+        } else {
+            settingsLoader.pendingAction = action
+        }
+    }
+    function openVoiceInputSettings() { settings(13); runSettingsAction(page => page.openTranscriptionSettings()) }
+    function openSpeechSettings() { settings(13); runSettingsAction(page => page.openSpeechSettings()) }
+    function openDatabaseChat() {
+        // groupPageOpen is derived from page.
+        window.page = "chat"
+        if (!backend.database.sessionSupported || backend.historyOnly || !backend.desktopPlugins.openPage("database")) {
+            backend.toast("当前会话暂不支持本地数据库，已切回对话页面。")
+            return false
+        }
+        backend.database.viewRequested("library", "")
+        return true
+    }
     function openDatabaseSettings() { settings(15) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
+        backend.localCapabilities.ensureRefreshed()
         capabilitiesDialog.packageId = packageId
         if (capabilitiesDialog.item) {
             capabilitiesDialog.item.packageId = packageId
@@ -374,7 +438,7 @@ ApplicationWindow {
         id: capabilitiesDialog
         property string packageId: ""
         active: false
-        sourceComponent: LocalCapabilitiesDialog {}
+        source: active ? Qt.resolvedUrl("LocalCapabilitiesDialog.qml") : ""
         onLoaded: window.openLocalCapabilities(packageId)
     }
     function finishProviderWelcome(focusChat) {
@@ -394,15 +458,15 @@ ApplicationWindow {
     function editCoworkType(id, folder, createInstance) {
         coworkEditorLoader.pendingFolder = folder || ""
         coworkEditorLoader.createInstanceAfterSave = !!createInstance
-        coworkEditorLoader.active = true
+        coworkEditorLoader.ensureLoaded()
         coworkEditorLoader.item.begin(id)
     }
     function createCoworker(source, folder) {
-        coworkSessionLoader.active = true
+        coworkSessionLoader.ensureLoaded()
         coworkSessionLoader.item.beginInstance(source || "", folder || "", "", "create")
     }
     function manageCoworker(id, action) {
-        coworkSessionLoader.active = true
+        coworkSessionLoader.ensureLoaded()
         coworkSessionLoader.item.beginInstance("", "", id, action)
     }
     readonly property bool coworkFeatureView: backend.cowork.sidebarView !== "time"
@@ -435,6 +499,18 @@ ApplicationWindow {
         searchVisible = true; searchFocusPending = true
     }
     readonly property bool coworkEmpty: backend.cowork.active && !backend.cowork.activeRole
+    readonly property bool canRenameActiveSession: window.page === "chat"
+        && !window.groupPageOpen
+        && !window.coworkEmpty
+        && !window.sidebarSwitching
+        && !backend.historyOnly
+        && !backend.cowork.builderMode
+        && !backend.sessionFiles.busy
+        && backend.activeSession.length > 0
+    function openActiveSessionRename() {
+        if (!canRenameActiveSession) return
+        sidebarMenus.renameSession(backend.activeSession, backend.sessionTitle)
+    }
     readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
     property string studySidebarInstance: ""
     property bool studySidebarExpanded: true
@@ -514,6 +590,10 @@ ApplicationWindow {
     }
     // Request id of the server file being fetched for a remote chat item.
     property string remoteOpenRequest: ""
+    function previewVideo(item) {
+        remoteOpenRequest = ""
+        videoViewer.show(item)
+    }
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
@@ -523,13 +603,33 @@ ApplicationWindow {
         // server file is fetched.
         if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath && !backend.remoteFiles.useCopy(item)) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
+        if (info.kind === "video") { previewVideo(info); return }
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
         else backend.openChatboxPath(item.path, false)
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
+    Connections {
+        target: backend
+        function onOpenVisionSettingsRequested() {
+            window.settings(13)
+            window.runSettingsAction(page => page.openMultimodalCategory("vision"))
+        }
+        function onApprovalChanged() {
+            if (!backend.pendingApproval.visionSetup) return
+            if (!window.visible || window.visibility === Window.Minimized) window.showNormal()
+            window.raise()
+            window.requestActivate()
+        }
+    }
     onPageChanged: {
+        if (page !== "settings") backend.cancelVisionSetup()
+        if (videoViewer.visible) videoViewer.close()
+        if (page === "settings") {
+            settingsVisited = true
+            backend.ensureSettingsDependenciesReady()
+        }
         if (page !== "chat") {
             cancelSidebarSelection()
             webPane.dismiss()
@@ -550,11 +650,41 @@ ApplicationWindow {
         : webPane.sideInputFocused ? "side" : webPane.subagentInputFocused ? "subagent" : "main"
     Shortcut { sequence: "Ctrl+,"; onActivated: window.settings(0) }
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
+    Shortcut {
+        objectName: "renameSessionShortcut"
+        sequence: "F2"
+        enabled: window.canRenameActiveSession
+            && !window.searchVisible
+            && !sidebarMenus.modalOpen
+            && !coworkLauncher.visible
+            && !coworkSessionLoader.item?.visible
+            && !coworkEditorLoader.item?.visible
+            && !modelPopup.visible
+            && !subagentMatrix.visible
+            && !workspacePicker.visible
+            && !skinCatalogDialogLoader.item?.visible
+            && !window.localCapabilitiesVisible
+            && !window.wallpaperDialogVisible
+            && !window.mediaOverlayActive
+            && !chatCover.visible
+            && !requestInspector.visible
+            && !welcomeOverlay.visible
+            && !composer.slashVisible
+            && !composer.backgroundJobDetailsVisible
+            && !webPane.sideInputFocused
+            && !webPane.subagentInputFocused
+            && !webPane.pluginInputFocused
+            && activeFocusItem?.objectName !== "globalAgentInput"
+            && backend.pendingApproval.id === undefined
+            && backend.sideChat.pendingApproval.id === undefined
+            && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+        onActivated: window.openActiveSessionRename()
+    }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -577,12 +707,14 @@ ApplicationWindow {
             if (requestId !== window.remoteOpenRequest) return
             window.remoteOpenRequest = ""
             if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
+            else if (info.kind === "video") window.previewVideo(info)
             else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
             else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
+            if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
             const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
@@ -599,6 +731,7 @@ ApplicationWindow {
             // Task records keep a remote project's files by server path; preview them from the server.
             if (widget === "task-records" && backend.remoteProjectConfig.previewRecordedFile(path, title)) return
             const info = backend.chatboxFileInfo(path)
+            if (info.kind === "video") { window.previewChatImage(info); return }
             if (info.kind === "image") {
                 if (info.preview) window.previewChatImage(info)
                 else backend.toast(info.previewNote)
@@ -634,38 +767,46 @@ ApplicationWindow {
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {
         id: coworkSessionLoader
-        active: false
-        sourceComponent: CoworkSessionDialog {
-            parent: Overlay.overlay
-            service: backend.cowork
-            onNewTypeRequested: folder => window.editCoworkType("", folder, true)
-            onConfigured: {
-                window.page = "chat"
-                Qt.callLater(composer.focusInput)
-            }
-            onClosed: Qt.callLater(() => { if (coworkSessionLoader.item && !coworkSessionLoader.item.visible) coworkSessionLoader.active = false })
+        function ensureLoaded() {
+            if (!item) setSource(Qt.resolvedUrl("CoworkSessionDialog.qml"), { parent: Overlay.overlay, service: backend.cowork })
         }
+        function unloadIfClosed() {
+            if (item && !item.visible) setSource("")
+        }
+    }
+    Connections {
+        target: coworkSessionLoader.item
+        function onNewTypeRequested(folder) { window.editCoworkType("", folder, true) }
+        function onConfigured() {
+            window.page = "chat"
+            Qt.callLater(composer.focusInput)
+        }
+        function onClosed() { Qt.callLater(coworkSessionLoader.unloadIfClosed) }
     }
     Loader {
         id: coworkEditorLoader
         property string pendingFolder: ""
         property bool createInstanceAfterSave: false
-        active: false
-        sourceComponent: CoworkEditor {
-            parent: Overlay.overlay
-            service: backend.cowork
-            onSaved: (identifier, created) => {
-                if (created && coworkEditorLoader.createInstanceAfterSave) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
-            }
-            onClosed: Qt.callLater(() => { if (coworkEditorLoader.item && !coworkEditorLoader.item.visible) coworkEditorLoader.active = false })
+        function ensureLoaded() {
+            if (!item) setSource(Qt.resolvedUrl("CoworkEditor.qml"), { parent: Overlay.overlay, service: backend.cowork })
         }
+        function unloadIfClosed() {
+            if (item && !item.visible) setSource("")
+        }
+    }
+    Connections {
+        target: coworkEditorLoader.item
+        function onSaved(identifier, created) {
+            if (created && coworkEditorLoader.createInstanceAfterSave) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
+        }
+        function onClosed() { Qt.callLater(coworkEditorLoader.unloadIfClosed) }
     }
     Connections {
         target: backend.cowork
         function onCreateRequested(template, folder) { window.createCoworker(template, folder) }
         function onTaskRequested(identifier) {
             window.cancelSidebarSelection()
-            coworkSessionLoader.active = true
+            coworkSessionLoader.ensureLoaded()
             coworkSessionLoader.item.begin(identifier)
         }
     }
@@ -715,6 +856,11 @@ ApplicationWindow {
     }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
+    VideoPreview { id: videoViewer }
+    onVisibleChanged: {
+        if (visible) sidebarNowMs = Date.now()
+        else if (videoViewer?.visible) videoViewer.close()
+    }
 
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
@@ -800,15 +946,6 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                id: coworkHeaderBadge
-                objectName: "coworkHeaderExperimentalBadge"
-                visible: window.page === "chat" && backend.cowork.active
-                anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
-                height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
-                Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
-            }
-            Rectangle {
                 id: externalPiHeaderBadge
                 objectName: "externalPiHeaderBadge"
                 visible: window.page === "chat" && !backend.cowork.active && backend.activeExternalPi
@@ -829,10 +966,17 @@ ApplicationWindow {
                 font.family: Theme.fontFamily; text: "/"; color: Theme.line
                 font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
             }
+            TextMetrics {
+                id: headerTitleMetrics
+                font: workspacePageTitleText.font
+                text: workspacePageTitleText.text
+            }
             Text {
+                id: workspacePageTitleText
                 objectName: "workspacePageTitle"
                 visible: window.page !== "chat" || !window.coworkEmpty
                 font.family: Theme.fontFamily
+                textFormat: Text.PlainText
                 text: {
                     if (window.groupPageOpen)
                         return (backend.language === "en" ? "Group chat" : "群聊")
@@ -854,21 +998,37 @@ ApplicationWindow {
                             I18n.t("快捷键设置"),
                             I18n.t("多模态能力"),
                             I18n.t("长期记忆（QuoteMem）"),
-                            I18n.t("Database")
+                            I18n.t("数据库"),
+                            I18n.t("电脑操作")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
                 }
                 color: Theme.ink; font.pixelSize: Theme.font(11, visible)
                 readonly property real rightEdge: subagentIndicator.visible ? subagentIndicator.x - 16
+                                                : headerUpdateReady.visible ? headerUpdateReady.x - 16
                                                 : windowControls.visible ? windowControls.x - 16
                                                 : header.width - 16
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
-                                                  + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
-                width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                readonly property real maxTitleWidth: Math.max(0, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                width: window.canRenameActiveSession ? Math.min(maxTitleWidth, Math.max(Math.min(40, maxTitleWidth), Math.ceil(headerTitleMetrics.advanceWidth) + 2)) : maxTitleWidth
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
+                MouseArea {
+                    id: headerTitleMouse
+                    objectName: "headerTitleRenameArea"
+                    anchors.fill: parent
+                    anchors.topMargin: -4; anchors.bottomMargin: -4
+                    enabled: window.canRenameActiveSession
+                    hoverEnabled: enabled
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onDoubleClicked: window.openActiveSessionRename()
+                }
+                HoverTip {
+                    active: headerTitleMouse.containsMouse && window.canRenameActiveSession
+                    text: I18n.t("双击重命名会话（F2）")
+                }
             }
         }
 
@@ -881,10 +1041,42 @@ ApplicationWindow {
             WindowControlButton { objectName: "maximizeWindowButton"; operation: "maximize"; width: 46; height: parent.height; maximized: window.visibility === Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
             WindowControlButton { objectName: "closeToTrayButton"; operation: "close"; width: 46; height: parent.height; hint: I18n.t("收起到托盘"); onClicked: window.close() }
         }
-        SubagentIndicator {
-            id: subagentIndicator
+        ActionButton {
+            id: headerUpdateReady
+            objectName: "headerUpdateReadyButton"
+            visible: backend.appAbout.download.state === "ready" && !backend.appAbout.notificationDismissed
             anchors.right: windowControls.visible ? windowControls.left : parent.right
             anchors.rightMargin: windowControls.visible ? 10 : 14
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: Theme.control(26)
+            implicitWidth: headerUpdateRow.implicitWidth + 18
+            enabled: !backend.appAbout.busy
+            hint: I18n.t("新版本已就绪，重启即可更新") + (backend.appAbout.release.version ? " (" + backend.appAbout.release.version + ")" : "")
+            Accessible.name: I18n.t("重启更新")
+            background: Rectangle {
+                radius: height / 2
+                color: headerUpdateReady.down ? Qt.alpha(Theme.accent, 0.24) : headerUpdateReady.interactionHovered ? Qt.alpha(Theme.accent, 0.18) : Theme.accentBg
+                border.width: 1
+                border.color: Qt.alpha(Theme.accent, 0.45)
+            }
+            contentItem: Item {
+                Row {
+                    id: headerUpdateRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Glyph { name: "refresh"; color: Theme.accent; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("重启更新"); color: Theme.accent; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                }
+            }
+            onClicked: {
+                if (backend.appAbout.busy || backend.appAbout.download.state !== "ready") return
+                if (!backend.appAbout.restartToUpdate()) appUpdateBadge.openInstallConfirmation()
+            }
+        }
+        SubagentIndicator {
+            id: subagentIndicator
+            anchors.right: headerUpdateReady.visible ? headerUpdateReady.left : (windowControls.visible ? windowControls.left : parent.right)
+            anchors.rightMargin: headerUpdateReady.visible ? 8 : (windowControls.visible ? 10 : 14)
             anchors.verticalCenter: parent.verticalCenter
             visible: window.page === "chat" && backend.subagents.activeCount > 0
         }
@@ -902,7 +1094,8 @@ ApplicationWindow {
             window.page = "chat"; webPane.showPlugin()
         }
         function onInputRequested() { window.focusChatInput() }
-        function onImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
+        function onImportRequested() { window.settingsTab=7;window.page="settings";window.runSettingsAction(page=>page.openPluginImport()) }
+        function onGitImportRequested() { window.settingsTab=7;window.page="settings";window.runSettingsAction(page=>page.openPluginGitImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
     Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }
@@ -1239,8 +1432,29 @@ ApplicationWindow {
                         : coworkType ? (featureActive ? (backend.showArchived ? 2 : 3) : 1) : 0
                     readonly property int actionsWidth: actionCount * sidebarContent.rowActionSize
                         + (coworkType && !featureActive && featureTrail.visible ? featureTrail.width + 6 : 0)
-                    readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
+                    readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 6 : 0
+                    readonly property real externalPiWidth: externalPiBadge.visible ? externalPiBadge.width + 6 : 0
                     readonly property real extraWidth: extraFeatures.active ? extraFeatures.implicitWidth + 6 : 0
+                    readonly property bool sessionRow: modelData.kind === "session"
+                    readonly property bool showElapsedSlot: sessionRow && !sidebarRowGlyph.visible && !featureLetter.visible
+                    readonly property bool alignWithElapsedSlot: (sessionRow || coworkDraft) && !sidebarRowGlyph.visible && !featureLetter.visible
+                    readonly property int elapsedFontSize: Math.min(Theme.font(9.5, true), 12)
+                    readonly property real elapsedSlotWidth: alignWithElapsedSlot ? Math.min(Math.max(30, Math.round(elapsedFontSize * 3.0)), 38) : 0
+                    readonly property double runTimestampMs: sessionRow
+                        ? (modelData.running && modelData.startedAt > 0 ? modelData.startedAt : (modelData.lastRunAt || 0))
+                        : 0
+                    readonly property string elapsedLabelText: showElapsedSlot && runTimestampMs > 0
+                        ? SidebarTime.formatElapsed(runTimestampMs, window.sidebarNowMs) : ""
+                    readonly property string elapsedTooltipText: runTimestampMs > 0
+                        ? (modelData.running ? I18n.t("开始运行：") : I18n.t("上次运行：")) + SidebarTime.formatTimestamp(runTimestampMs) : ""
+                    readonly property bool elapsedHovered: rowMouse.containsMouse && !rowVisual.lifted && sidebarElapsed.visible
+                        && rowMouse.mouseX >= sidebarElapsed.x - 2 && rowMouse.mouseX <= sidebarElapsed.x + sidebarElapsed.width + 2
+                        && rowMouse.mouseY >= 0 && rowMouse.mouseY <= sidebarItem.height
+                    readonly property bool statusHovered: rowMouse.containsMouse && !rowVisual.lifted && sidebarStatus.visible
+                        && rowMouse.mouseX >= sidebarStatus.x - 2 && rowMouse.mouseX <= sidebarStatus.x + sidebarStatus.width + 2
+                        && rowMouse.mouseY >= 0 && rowMouse.mouseY <= sidebarItem.height
+                    readonly property real externalPiBudget: sidebarItem.width - sidebarRowTitle.x - sidebarItem.pinWidth - sidebarItem.extraWidth
+                        - (sidebarStatus.visible ? sidebarStatus.implicitWidth + 18 : 16) - (externalPiBadgeText.implicitWidth + 16)
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
                     Item {
@@ -1297,14 +1511,36 @@ ApplicationWindow {
                             }
                         }
                         Text {
+                            id: sidebarElapsed
+                            objectName: "sidebarElapsed_" + modelData.id
+                            visible: sidebarItem.elapsedLabelText.length > 0
+                            x: 6
+                            width: sidebarItem.elapsedSlotWidth
+                            clip: true
+                            anchors.verticalCenter: sidebarRowTitle.verticalCenter
+                            horizontalAlignment: Text.AlignRight
+                            text: sidebarItem.elapsedLabelText
+                            textFormat: Text.PlainText
+                            font.family: Theme.monoFont
+                            font.pixelSize: sidebarItem.elapsedFontSize
+                            color: modelData.running ? Theme.accent : Theme.muted
+                            opacity: modelData.running ? 0.95 : 0.85
+                            HoverTip {
+                                objectName: "sidebarElapsedTip_" + modelData.id
+                                active: sidebarItem.elapsedHovered
+                                text: sidebarItem.elapsedTooltipText
+                            }
+                        }
+                        Text {
                             id: sidebarRowTitle; objectName: "sidebarTitle_" + modelData.id
                             font.family: Theme.fontFamily
                             x: modelData.kind === "label" ? 17
                                : Math.max(sidebarItem.coworkType || sidebarItem.coworkGrouped || sidebarItem.coworkMore ? 40 : modelData.cowork ? 48 : 42,
-                                          sidebarRowGlyph.visible || featureLetter.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
-                            width: Math.max(0, parent.width - x - sidebarItem.pinWidth - sidebarItem.extraWidth
+                                          sidebarRowGlyph.visible || featureLetter.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6
+                                          : sidebarItem.alignWithElapsedSlot ? sidebarElapsed.x + sidebarItem.elapsedSlotWidth + 6 : 0)
+                            width: Math.max(0, parent.width - x - sidebarItem.pinWidth - sidebarItem.externalPiWidth - sidebarItem.extraWidth
                                 - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
-                                    : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20
+                                    : sidebarStatus.visible ? sidebarStatus.implicitWidth + 18
                                     : draftMark.visible ? draftMark.implicitWidth + 20 : 16))
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.verticalCenterOffset: modelData.studyLabel || modelData.instanceLabel ? Theme.control(7)
@@ -1361,8 +1597,12 @@ ApplicationWindow {
                         }
                         Rectangle {
                             id: externalPiBadge; objectName: "externalPiRowBadge_" + modelData.id
-                            visible: modelData.kind === "session" && modelData.externalPi === true && !sidebarItem.actionsWidth && !sidebarStatus.visible
-                            anchors.right: parent.right; anchors.rightMargin: sidebarPin.visible ? sidebarPin.width + 14 : 10
+                            visible: modelData.kind === "session" && modelData.externalPi === true && !sidebarItem.actionsWidth
+                                     && !modelData.running && !modelData.unread && !modelData.waiting
+                                     && sidebarItem.externalPiBudget >= sidebarRowTitle.font.pixelSize * 4
+                            anchors.right: parent.right
+                            anchors.rightMargin: sidebarPin.visible ? sidebarPin.anchors.rightMargin + sidebarPin.width + 6
+                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 16 : 10
                             anchors.verticalCenter: sidebarRowTitle.verticalCenter
                             width: externalPiBadgeText.implicitWidth + 10; height: externalPiBadgeText.implicitHeight + 4
                             radius: 4; color: Theme.dark ? "#16382f" : "#e6f7f1"
@@ -1370,7 +1610,7 @@ ApplicationWindow {
                             Text {
                                 id: externalPiBadgeText; anchors.centerIn: parent
                                 text: I18n.t("外 Pi"); textFormat: Text.PlainText
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible); font.weight: Font.DemiBold
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9); font.weight: Font.DemiBold
                                 color: Theme.dark ? "#6ee7b7" : "#047857"
                             }
                         }
@@ -1409,23 +1649,32 @@ ApplicationWindow {
                             id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                             scheduled: modelData.kind === "session" && window.scheduledSessions[modelData.id] === true
+                            timerInfo: modelData.kind === "session" ? (window.scheduledSessionDetails[modelData.id] || null) : null
+                            nowMs: window.sidebarNowMs
+                            waitingApproval: modelData.kind === "session" && modelData.waiting === true
+                            externalHovered: sidebarItem.statusHovered
                             compact: true
                             boldIcons: true
                             hideUnreadIcon: !!modelData.cowork
-                            iconOnly: (state === "finished" || state === "stopped" || failed)
+                            iconOnly: (!waitingApproval && (state === "finished" || state === "stopped" || failed))
                                       || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + sidebarItem.extraWidth + fullWidth + 20 > sidebarItem.width
-                            status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
+                            status: ({
+                                state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : "",
+                                startedAt: modelData.startedAt || 0,
+                                elapsed: typeof modelData.lastElapsed === "number" ? modelData.lastElapsed : undefined,
+                                waitingSubagent: modelData.waitingSubagent === true
+                            })
                             unread: modelData.unread === true && !modelData.running
                         }
                         Glyph {
                             id: sidebarPin
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
-                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 10
+                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 16 : 10
                             width: Math.min(Theme.icon(14), 20); height: width
                             name: "pin"; sourceName: "pin-solid"
                             opacity: 0.65
-                            visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
+                            visible: modelData.pinned === true && !modelData.running && !modelData.unread && !modelData.waiting && !rowVisual.lifted && !rowMouse.containsMouse
                         }
                         // Remote project mark: a link glyph on a disc in the row's current
                         // colour, inside the folder's icon box so the title keeps its place.
@@ -1601,7 +1850,9 @@ ApplicationWindow {
                     Accessible.name: sidebarItem.coworkType ? I18n.t("%1，%2 个会话").replace("%1", modelData.title).replace("%2", modelData.count)
                                      : sidebarItem.coworkMore ? sidebarRowTitle.text
                                      : ((modelData.studyLabel || modelData.instanceLabel) ? (modelData.studyLabel || modelData.instanceLabel) + " · " : "")
-                                       + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
+                                       + (modelData.displayTitle || modelData.title)
+                                       + (sidebarItem.elapsedLabelText ? " · " + sidebarItem.elapsedLabelText : "")
+                                       + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
                                        + (modelData.extraFeatures ? " · " + modelData.extraFeatures.join(" · ") : "")
                                        + (sidebarItem.coworkDraft ? " · " + I18n.t("草稿") : "")
                     ActionButton {
@@ -1709,8 +1960,11 @@ ApplicationWindow {
                     }
                     Loader {
                         objectName: "sidebarRowTip_" + modelData.id
-                        active: (modelData.cowork === true && !sidebarItem.coworkMore || sidebarItem.remoteLabel !== "" && !rowVisual.lifted)
-                                && rowMouse.containsMouse
+                        active: (modelData.cowork === true && !sidebarItem.coworkMore
+                                 || sidebarItem.remoteLabel !== ""
+                                 || (sidebarItem.sessionRow && sidebarRowTitle.truncated))
+                                && !rowVisual.lifted && rowMouse.containsMouse
+                                && !sidebarItem.elapsedHovered && !sidebarItem.statusHovered
                         anchors.fill: parent
                         // Feature rows name the feature and a collapsed running or failed
                         // state; conversation rows show the full title, then the folder.
@@ -1797,17 +2051,17 @@ ApplicationWindow {
                 x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 9; width: parent.width - 52; height: 29
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-                Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + backend.config.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
+                Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: window.settings(1) }
             }
             ActionButton {
                 id: coworkButton; objectName: "openCoworkButton"
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
-                width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
+                width: settingsButton.width; height: Math.max(Theme.control(40), modeLabel.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
                 text: backend.cowork.active ? I18n.t("返回 Umeko") : I18n.t("协同办公")
                 Accessible.name: text
-                hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
+                hint: text
                 onClicked: window.openCowork()
                 background: Rectangle {
                     radius: 8
@@ -1824,27 +2078,13 @@ ApplicationWindow {
                         sourceSize: Qt.size(width, height)
                         fillMode: Image.PreserveAspectFit
                     }
-                    TextMetrics { id: modeLabelMetrics; font: modeLabel.font; text: modeLabel.text }
-                    Flow {
-                        id: modeContent
+                    Text {
+                        id: modeLabel; objectName: "coworkSidebarModeLabel"
                         anchors.left: modeGlyph.right; anchors.leftMargin: 8
                         anchors.right: parent.right; anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
-                        Item {
-                            width: Math.min(modeContent.width, Math.ceil(modeLabelMetrics.advanceWidth) + 4)
-                            height: Math.max(modeLabel.implicitHeight, coworkBadge.visible ? coworkBadge.implicitHeight : 0)
-                            Text {
-                                id: modeLabel; objectName: "coworkSidebarModeLabel"
-                                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
-                            }
-                        }
-                        ExperimentalBadge {
-                            id: coworkBadge; objectName: "coworkSidebarExperimentalBadge"
-                            visible: !backend.cowork.active
-                        }
+                        text: coworkButton.text; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
                     }
                 }
             }
@@ -1852,11 +2092,17 @@ ApplicationWindow {
                 id: settingsButton; objectName: "settingsButton"
                 x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 17; width: parent.width - 24; height: Theme.control(44); quiet: true
                 onClicked: window.page === "settings" ? window.page = "chat" : window.settings(0)
-                contentItem: Item { Row { x: 14; spacing: 8; anchors.verticalCenter: parent.verticalCenter
-                    Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; anchors.verticalCenter: parent.verticalCenter }
-                    Text { font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
-                } }
-                AppUpdateBadge { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
+                contentItem: Item {
+                    RowLayout {
+                        anchors.left: parent.left; anchors.leftMargin: 14
+                        anchors.right: parent.right; anchors.rightMargin: appUpdateBadge.width + 22
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; Layout.alignment: Qt.AlignVCenter }
+                        Text { objectName: "sidebarSettingsLabel"; font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; elide: Text.ElideRight; Layout.alignment: Qt.AlignVCenter }
+                    }
+                }
+                AppUpdateBadge { id: appUpdateBadge; compact: settingsButton.width < 220 || Theme.fontScale > 1.15; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
             ConversationSearch {
@@ -1934,7 +2180,7 @@ ApplicationWindow {
             readonly property bool showing: window.page === "chat" && window.coworkEmpty
             readonly property bool wanted: showing || (coworkButton.hovered && !backend.cowork.active)
             property bool retained: false
-            active: backend.desktopSettings.coworkEnabled && (wanted || retained)
+            readonly property bool shouldLoad: backend.desktopSettings.coworkEnabled && (wanted || retained)
             asynchronous: !showing
             visible: showing
             onWantedChanged: if (wanted) retained = true
@@ -1943,21 +2189,27 @@ ApplicationWindow {
                 running: coworkHomeLoader.retained && !coworkHomeLoader.wanted
                 onTriggered: coworkHomeLoader.retained = false
             }
-            sourceComponent: CoworkOverview {
-                service: backend.cowork
-                onCreateRequested: typeId => window.createCoworker(typeId, "")
-                onEditTypeRequested: typeId => window.editCoworkType(typeId, "")
-                onOpenInstanceRequested: instanceId => {
-                    backend.cowork.openRole(instanceId)
-                    Qt.callLater(window.focusWorkArea)
-                }
-                onNewSessionRequested: instanceId => backend.cowork.requestTask(instanceId)
-                onCloneInstanceRequested: instanceId => window.manageCoworker(instanceId, "clone")
-                onDeleteInstanceRequested: (instanceId, name) => sidebarMenus.confirmDeleteInstance(instanceId, name)
-                onRenameInstanceRequested: (instanceId, name) => sidebarMenus.renameInstance(instanceId, name)
-                onChangeFolderRequested: instanceId => window.manageCoworker(instanceId, "folder")
+            function syncSource() {
+                if (shouldLoad) setSource(Qt.resolvedUrl("CoworkOverview.qml"), { service: backend.cowork })
+                else setSource("")
             }
+            onShouldLoadChanged: syncSource()
+            Component.onCompleted: syncSource()
             onLoaded: if (showing) Qt.callLater(window.focusWorkArea)
+        }
+        Connections {
+            target: coworkHomeLoader.item
+            function onCreateRequested(typeId) { window.createCoworker(typeId, "") }
+            function onEditTypeRequested(typeId) { window.editCoworkType(typeId, "") }
+            function onOpenInstanceRequested(instanceId) {
+                backend.cowork.openRole(instanceId)
+                Qt.callLater(window.focusWorkArea)
+            }
+            function onNewSessionRequested(instanceId) { backend.cowork.requestTask(instanceId) }
+            function onCloneInstanceRequested(instanceId) { window.manageCoworker(instanceId, "clone") }
+            function onDeleteInstanceRequested(instanceId, name) { sidebarMenus.confirmDeleteInstance(instanceId, name) }
+            function onRenameInstanceRequested(instanceId, name) { sidebarMenus.renameInstance(instanceId, name) }
+            function onChangeFolderRequested(instanceId) { window.manageCoworker(instanceId, "folder") }
         }
 
         Item {
@@ -2290,7 +2542,7 @@ ApplicationWindow {
                 color: Theme.muted
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
             }
-            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !imageViewer.visible }
+            ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !window.mediaOverlayActive }
             ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible && !backend.historyOnly; chatWindow: window }
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
@@ -2340,13 +2592,19 @@ ApplicationWindow {
             }
             visible: window.groupPageOpen
             active: visited
-            sourceComponent: SessionGroupPage {
-                active: window.groupPageOpen
-                onOpenAgent: id => window.selectSidebar({
+            source: active ? Qt.resolvedUrl("SessionGroupPage.qml") : ""
+            onLoaded: {
+                item.active = Qt.binding(() => window.groupPageOpen)
+            }
+        }
+        Connections {
+            target: workspaceGroupLoader.item
+            function onOpenAgent(id) {
+                window.selectSidebar({
                     kind: "session", id, title: backend.sessionGroup.memberRows.find(row => row.id === id)?.name || ""
                 })
-                onPreviewDocument: item => webPane.showDocument(item, "")
             }
+            function onPreviewDocument(item) { webPane.showDocument(item, "") }
         }
 
         WebPane {
@@ -2360,15 +2618,16 @@ ApplicationWindow {
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
             passiveResizing: sidebarResizeHandle.resizing
-            deferContentLayout: window.resizeLayoutHold
+            deferContentLayout: window.resizeLayoutHold && mode !== "database"
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
         MouseArea {
             id: webResizeHandle; objectName: "webPaneResizeHandle"
             // Keep the extra hit area on the chat side, clear of the native browser.
-            readonly property int paneOverhang: 6
-            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
+            readonly property bool databasePanel: webPane.mode === "database"
+            readonly property int paneOverhang: databasePanel ? 10 : 6
+            x: webPane.x - (width - paneOverhang); width: databasePanel ? 22 : 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
             visible: resizing || webPane.visible && webPane.opened && !webPane.moving
             enabled: !webPane.blocked && !chatSelection.dragging
             cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -2411,31 +2670,50 @@ ApplicationWindow {
             onReleased: finishResize(webGesture.collapseReady)
             onCanceled: finishResize(false)
             Rectangle { x: parent.width - parent.paneOverhang - 1; width: 2; height: parent.height; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
+            Rectangle {
+                objectName: "databaseWidthGrip"
+                visible: parent.databasePanel
+                x: parent.width - parent.paneOverhang - 1
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3; height: Theme.control(32); radius: 2
+                color: parent.containsMouse || parent.pressed ? Theme.accent : Theme.muted
+                opacity: parent.containsMouse || parent.pressed ? 1 : 0.55
+            }
         }
 
-        // Settings are built after the first frame, in idle frame time. Opening
-        // them before that finishes completes the remaining work at once.
+        // Settings are compiled and built only after the first frame settles
+        // (Phase 2), avoiding synchronous compilation of SettingsPage and its
+        // tabs on cold post-update launch. Opening Settings earlier loads at once.
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
+            property var pendingAction: null
             anchors.top: parent.top; anchors.bottom: parent.bottom
+            visible: window.page === "settings"
             Component.onCompleted: width = mainArea.width
             Binding on width {
                 value: mainArea.width
                 when: window.page === "settings"
                 restoreMode: Binding.RestoreNone
             }
-            active: window.settingsPreload || window.page === "settings"
+            active: window.settingsPreload || window.settingsVisited || window.page === "settings"
             asynchronous: window.page !== "settings"
-            sourceComponent: Component {
-                SettingsPage {
-                    objectName: "settingsPage"
-                    visible: window.page === "settings"
-                    tab: window.settingsTab
-                    onTabSelected: value => window.settingsTab = value
-                    onBack: window.page = "chat"
+            source: active ? Qt.resolvedUrl("SettingsPage.qml") : ""
+            onLoaded: {
+                item.objectName = "settingsPage"
+                item.visible = Qt.binding(() => window.page === "settings")
+                item.tab = Qt.binding(() => window.settingsTab)
+                if (pendingAction) {
+                    const action = pendingAction
+                    pendingAction = null
+                    Qt.callLater(() => { if (settingsLoader.item) action(settingsLoader.item) })
                 }
             }
+        }
+        Connections {
+            target: settingsLoader.item
+            function onTabSelected(value) { window.settingsTab = value }
+            function onBack() { window.page = "chat" }
         }
     }
 
@@ -2487,11 +2765,13 @@ ApplicationWindow {
             y: welcomeOverlay.projectGuide ? header.height + 18
                : welcomeOverlay.guiding ? Math.max(header.height + 12, header.height + composer.y - height - 14)
                : (parent.height - height) / 2 - 12
-            sourceComponent: ProviderWelcome {
-                onFinished: focusChat => window.finishProviderWelcome(focusChat)
-                onProjectGuideStarted: window.sidebarCollapsed = false
-                onChatGuideStarted: Qt.callLater(composer.focusInput)
-            }
+            source: active ? Qt.resolvedUrl("ProviderWelcome.qml") : ""
+        }
+        Connections {
+            target: providerWelcome.item
+            function onFinished(focusChat) { window.finishProviderWelcome(focusChat) }
+            function onProjectGuideStarted() { window.sidebarCollapsed = false }
+            function onChatGuideStarted() { Qt.callLater(composer.focusInput) }
         }
     }
 

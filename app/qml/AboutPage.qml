@@ -76,7 +76,7 @@ Column {
             }
             Text { font.family: Theme.fontFamily; objectName: "appUpdateStatus"; Layout.fillWidth: true; text: I18n.t(root.about.release.message) || (root.about.updateChannel === "custom" ? I18n.t("检查第三方更新通道的最新版本。") : I18n.t("检查 GitHub 上的最新正式发布版本。")); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.about.release.state === "error" ? Theme.danger : root.about.release.state === "available" ? Theme.accent : Theme.ink; font.pixelSize: Theme.font(12, visible) }
             Text { font.family: Theme.fontFamily; visible: root.about.checkedAt !== ""; text: I18n.t("上次检查：") + root.about.checkedAt; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-            Text { font.family: Theme.fontFamily; objectName: "appDownloadStatus"; Layout.fillWidth: true; visible: !!root.about.download.state; text: I18n.t(root.about.download.message) + (root.about.download.state === "downloading" ? " " + (root.about.download.progress || 0) + "%" : root.about.download.state === "ready" ? " · " + root.about.download.path : ""); color: root.about.download.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
+            Text { font.family: Theme.fontFamily; objectName: "appDownloadStatus"; Layout.fillWidth: true; visible: !!root.about.download.state; text: I18n.t(root.about.download.message) + (root.about.download.state === "downloading" ? " " + (root.about.download.progress || 0) + "%" : root.about.download.state === "ready" && root.about.download.path ? " · " + root.about.download.path : ""); color: root.about.download.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
             Text { font.family: Theme.fontFamily;
                 objectName: "appDownloadDetails"
                 Layout.fillWidth: true; visible: !!root.about.download.total && root.about.download.state !== "ready"
@@ -105,12 +105,60 @@ Column {
                     background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
                 }
             }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line; opacity: 0.7 }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 3
+                    Text { font.family: Theme.fontFamily; text: I18n.t("自动后台下载更新"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("发现新版本后在后台静默下载并校验，完成后提醒重启，不打断当前工作。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                }
+                Toggle {
+                    objectName: "autoDownloadUpdateToggle"
+                    checked: root.about.autoDownload
+                    Accessible.name: I18n.t("自动后台下载更新")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.about.autoDownload)
+                        root.about.setAutoDownload(value)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 3
+                    Text { font.family: Theme.fontFamily; text: I18n.t("更新后自动删除安装包"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("安装完成后自动清理已下载的安装包，节省磁盘空间。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                }
+                Toggle {
+                    objectName: "deleteUpdatePackageToggle"
+                    checked: root.about.deletePackageAfterInstall
+                    Accessible.name: I18n.t("更新后自动删除安装包")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.about.deletePackageAfterInstall)
+                        root.about.setDeletePackageAfterInstall(value)
+                    }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "openAppReleasesButton"; visible: root.about.updateChannel !== "custom" || !!(root.about.release.url || root.about.customChannelUrl); text: root.about.updateChannel === "custom" ? I18n.t("打开通道地址") : I18n.t("查看发布页"); glyph: "external-link"; onClicked: root.about.openReleases() }
                 ActionButton { objectName: "downloadAppUpdateButton"; visible: !!root.about.release.asset && root.about.download.state !== "ready"; text: I18n.t(root.about.download.state === "paused" || root.about.download.resumable ? "继续下载" : "下载更新"); glyph: "download"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.downloadUpdate() }
-                ActionButton { objectName: "installAppUpdateButton"; visible: root.about.download.state === "ready"; text: I18n.t("安装新版本"); glyph: "refresh"; primary: true; enabled: !root.about.busy; onClicked: installConfirmation.open() }
+                ActionButton {
+                    objectName: "installAppUpdateButton"
+                    visible: root.about.download.state === "ready"
+                    text: I18n.t("重启更新")
+                    glyph: "refresh"
+                    primary: true
+                    enabled: !root.about.busy
+                    onClicked: {
+                        if (root.about.busy || root.about.download.state !== "ready") return
+                        if (!root.about.restartToUpdate()) installConfirmation.open()
+                    }
+                }
                 ActionButton { objectName: "cancelAppDownloadButton"; visible: root.transferring; text: I18n.t("暂停下载"); onClicked: root.about.cancelUpdate() }
                 ActionButton { visible: root.about.download.state === "ready"; glyph: "folder"; quiet: true; hint: I18n.t("在文件夹中查看"); onClicked: root.about.showDownloadedUpdate() }
             }

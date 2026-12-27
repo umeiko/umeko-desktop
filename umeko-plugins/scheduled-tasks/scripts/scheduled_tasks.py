@@ -319,6 +319,56 @@ class ScheduledTasks:
                 """SELECT DISTINCT owner FROM schedules WHERE enabled=1 AND next_at IS NOT NULL
                    AND owner LIKE 'session:%'""")}
 
+    def scheduled_session_details(self, now=None, *, include_paused_expiry=False):
+        # Privacy-preserving per-session timer summary for sidebar badges/tooltips.
+        # No prompts, titles, or run history leave the worker.
+        if now is None:
+            now = int(datetime.now(timezone.utc).timestamp())
+        details = {}
+        earliest_paused_oneshot = None
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT owner, enabled, next_at, schedule, model_oneshot
+                   FROM schedules WHERE owner LIKE 'session:%'""").fetchall()
+        for row in rows:
+            session_id = row['owner'].removeprefix('session:')
+            if not session_id:
+                continue
+            enabled = bool(row['enabled'])
+            next_at = row['next_at']
+            if enabled and next_at is not None:
+                entry = details.setdefault(session_id, {
+                    'state': 'active', 'activeCount': 0, 'pausedCount': 0, 'nextAt': 0,
+                })
+                entry['activeCount'] += 1
+                next_ms = int(round(float(next_at) * 1000))
+                if next_ms > 0 and (entry['nextAt'] == 0 or next_ms < entry['nextAt']):
+                    entry['nextAt'] = next_ms
+                continue
+            if not enabled:
+                try:
+                    sched = Schedule.from_dict(json.loads(row['schedule']))
+                except (ValueError, TypeError, KeyError):
+                    continue
+                # Expired one-shots are completed timers, not paused schedules.
+                if sched.frequency == 'once':
+                    if row['model_oneshot']:
+                        continue
+                    future_due = sched.next_after(now)
+                    if future_due is None:
+                        continue
+                    if earliest_paused_oneshot is None or future_due < earliest_paused_oneshot:
+                        earliest_paused_oneshot = future_due
+                entry = details.setdefault(session_id, {
+                    'state': 'paused', 'activeCount': 0, 'pausedCount': 0, 'nextAt': 0,
+                })
+                entry['pausedCount'] += 1
+        for entry in details.values():
+            entry['state'] = 'active' if entry['activeCount'] > 0 else 'paused'
+        if include_paused_expiry:
+            return details, earliest_paused_oneshot
+        return details
+
     def bind_session(self, session):
         token, identifier = session.get('token'), session.get('id')
         if not isinstance(token, str) or not token:

@@ -3,13 +3,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 work = tempfile.TemporaryDirectory(prefix='umeko-memory-ui-')
 os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name) / 'agent'),
                   UMEKO_LANGUAGE='zh', QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -33,6 +34,22 @@ def click(name):
     position = item.mapToScene(item.boundingRect().center()).toPoint()
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, position)
     QTest.qWait(150)
+
+
+def hover_memory():
+    actions = find('messageActions_0')
+    button = find('quoteMemInjection_0')
+    QTest.mouseMove(window, QPoint(50, 40))
+    QTest.qWait(100)
+    assert actions.opacity() == 0 and not button.isEnabled()
+    bubble = find('messageBubble_0')
+    QTest.mouseMove(window, bubble.mapToScene(bubble.boundingRect().center()).toPoint())
+    QTest.qWait(100)
+    assert actions.opacity() == 1 and button.isEnabled()
+    assert button.property('hint') == '记忆系统'
+    QTest.mouseMove(window, button.mapToScene(button.boundingRect().center()).toPoint())
+    QTest.qWait(100)
+    assert button.property('interactionHovered')
 
 
 def next_provider(role):
@@ -71,6 +88,23 @@ try:
     console = find('quoteMemServiceAction')
     assert console.isVisible() and not console.isEnabled()
     assert console.property('text') == '打开 QuoteMem 管理页'
+    manager = backend.localCapabilities
+    if manager.platform in ('windows-x64', 'macos-arm64'):
+        auto = find('quoteMemAutoUpdate')
+        assert auto.property('checked')
+        for enabled in (False, True):
+            click('quoteMemAutoUpdate')
+            assert auto.property('checked') is enabled and manager.quoteMemUpdate['enabled'] is enabled
+        with patch.object(manager._quote_updates, 'fetch', return_value={'latest':'0.6.5','updates':{}}), \
+                patch.object(manager, 'prepare') as download:
+            click('quoteMemCheckUpdate-quotemem')
+            for _ in range(120):
+                if not manager.busy:
+                    break
+                QTest.qWait(50)
+            assert find('quoteMemUpdateStatus').property('text') == '官方最新稳定版 0.6.5'
+            download.assert_not_called()
+        assert not backend.quoteMem.settings['enabled']
     assert find('chat-source').property('currentIndex') == -1
     assert find('chat-source').property('displayText') == '选择供应商'
     assert not find('chat-modelId').isEnabled()
@@ -111,6 +145,7 @@ try:
         timestamp=record.messages[0]['timestamp'], context=context, url=memory._client['url']))
     QTest.qWait(100)
     assert find('quoteMemInjection_0').property('glyph') == 'memory-thought'
+    hover_memory()
     click('quoteMemInjection_0')
     fork, bubble = find('forkMessage_0'), find('quoteMemInjection_0')
     assert fork.isVisible() and bubble.isVisible()
@@ -118,6 +153,33 @@ try:
     assert find('quoteMemContext_0').property('text') == '杭州 & <上海>'
     click('quoteMemOriginal_0')
     assert find('quoteMemContext_0').property('text') == context
+    memory.clear_injections()
+    QTest.qWait(100)
+    receipt = 'Which memory should I forget?'
+    backend._handle_pi_event(record, dict(type='quotemem_injected', sessionId=record.id,
+        timestamp=record.messages[0]['timestamp'], kind='forget', context=receipt, url=memory._client['url'],
+        receipts=[dict(status='nothing', earlier=True, reason='held'),
+                  dict(status='failed', earlier=True, reason='delivery_busy'),
+                  dict(status='choose', choices=[dict(n=1, statement='杭州', takes='whole')])]))
+    QTest.qWait(100)
+    hover_memory()
+    click('quoteMemInjection_0')
+    assert find('quoteMemInjection_0').property('hint') == '记忆系统'
+    QTest.mouseMove(window, QPoint(50, 40))
+    QTest.qWait(100)
+    assert find('messageActions_0').opacity() == 0 and not find('quoteMemInjection_0').isEnabled()
+    assert find('quoteMemContext_0').isVisible()
+    summary = find('quoteMemContext_0').property('text')
+    assert '回复编号' in summary and '1. 遗忘整条记忆 · 杭州' in summary and receipt not in summary
+    assert '无法单独移除' in summary and '服务繁忙' in summary and '没有找到' not in summary
+    backend.setLanguage('en')
+    QTest.qWait(150)
+    assert find('quoteMemInjection_0').property('hint') == 'Memory system'
+    summary = find('quoteMemContext_0').property('text')
+    assert 'could not isolate' in summary and 'service was busy' in summary
+    assert '1. Forget the entire memory · 杭州' in summary
+    click('quoteMemOriginal_0')
+    assert find('quoteMemContext_0').property('text') == receipt
     assert memory.save(dict(enabled=False))
     QTest.qWait(150)
     assert not memory.injectionKeys

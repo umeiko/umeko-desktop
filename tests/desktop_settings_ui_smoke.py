@@ -94,11 +94,28 @@ try:
     assert find('remoteEngineStartupHint').isVisible()
     assert find('teamRole_planningModelPicker') is None
     assert find('remoteEnvironmentHostInput').isVisible()
+    host = find('remoteEnvironmentHostInput')
+    port = find('remoteEnvironmentPortInput')
+    add = find('remoteEnvironmentAddButton')
+    assert port.isVisible() and port.property('placeholderText') == '22'
+    host.setProperty('editText', 'dev@127.0.0.1')
+    port.setProperty('text', '65536')
+    assert not add.isEnabled() and find('remoteEnvironmentActionError').isVisible()
+    port.setProperty('text', '2222')
+    assert add.isEnabled() and port.property('endpoint') == 'dev@127.0.0.1:2222'
+    find('remoteEnvironmentPlatformInput').setProperty('currentIndex', 1)
+    click('remoteEnvironmentAddButton')
+    wait(lambda: bool(backend.remoteEnvironments), 'Remote environment was not added')
+    saved = Store(store.directory).data['remoteEnvironments'][0]
+    assert saved['host'] == 'dev@127.0.0.1:2222' and saved['platform'] == 'linux'
+    assert not port.property('text') and not host.property('editText')
+    backend.removeRemoteEnvironment(saved['name'])
     click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
     assert Store(store.directory).data['desktop']['coworkEnabled'] is False
     click('desktopCoworkEnabled')
-    assert find('coworkSidebarExperimentalBadge').isVisible()
+    assert find('openCoworkButton').isVisible()
+    assert find('coworkSidebarExperimentalBadge') is None
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert not find('remoteEngineStartupHint').isVisible()

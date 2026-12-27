@@ -308,8 +308,8 @@ def verify_windows_preview(executable, environment, report_dir):
             server.shutdown()
 
 
-def verify_formula_service(node, resources, environment):
-    """Chat formulas need the bundled MathJax service and Qt's SVG module in the package."""
+def verify_chat_renderers(node, resources, environment):
+    """Verify the packaged MathJax and Mermaid services and Qt SVG support."""
     service = resources / "runtime/math-service.mjs"
     if not service.is_file():
         raise RuntimeError("Bundled formula service is missing")
@@ -321,6 +321,34 @@ def verify_formula_service(node, resources, environment):
     lines = [json.loads(line) for line in reply.stdout.splitlines() if line.strip()]
     if reply.returncode or not any(line.get("id") == 1 and line.get("svg", "").startswith("<svg") for line in lines):
         raise RuntimeError("Packaged formula service failed: " + reply.stdout[-500:] + reply.stderr[-500:])
+    diagram = subprocess.run([str(node), str(resources / 'runtime/mermaid-service.cjs')],
+                             input='flowchart LR\nA-->B', env=environment, capture_output=True,
+                             text=True, encoding='utf-8', timeout=30)
+    if diagram.returncode or '<svg' not in diagram.stdout or 'data-from="A"' not in diagram.stdout:
+        raise RuntimeError('Packaged Mermaid rendering failed')
+
+
+def verify_computer_use(binary, resources, node, runtime):
+    """Install only from the packaged archive, independent of the user's profile."""
+    with TemporaryDirectory(prefix="umeko-cua-") as root:
+        def asset(operation):
+            request = dict(operation=operation, root=root, resources=str(resources.resolve()), id="umeko-cua")
+            result = subprocess.run([str(binary)], input=json.dumps(request), encoding="utf-8",
+                                    capture_output=True, check=True, timeout=90)
+            response = json.loads(result.stdout)
+            if not response["ok"]:
+                raise RuntimeError(response["error"])
+            return response["result"]
+
+        asset("download")
+        row = asset("verify")
+        paths = row["paths"]
+        if row["state"] != "installed" or not os.access(paths["helper"], os.X_OK if sys.platform == "darwin" else os.R_OK):
+            raise RuntimeError("CUA native helper is unavailable")
+        subprocess.run([str(node), str(ROOT / "scripts/computer-use-smoke.mjs"),
+                        str(runtime / "computer-use.mjs"), paths["entry"]], check=True, timeout=45)
+        if asset("remove")["state"] != "missing":
+            raise RuntimeError("CUA uninstall failed")
 
 
 def main():
@@ -351,9 +379,12 @@ def main():
         if (resources/'umeko-plugins'/identifier).exists():
             raise RuntimeError('Withheld Widget was bundled: ' + identifier)
     with zipfile.ZipFile(resources/'desktop-plugin-resources/umeko-plugin-sdk.zip') as sdk:
-        if any(name.startswith('examples/'+identifier+'/') for name in sdk.namelist()
+        names = set(sdk.namelist())
+        if any(name.startswith('examples/'+identifier+'/') for name in names
                for identifier in WITHHELD_BUILTIN_WIDGETS):
             raise RuntimeError('Withheld Widget leaked into SDK examples')
+        if 'examples/custom-starter/manifest.json' not in names:
+            raise RuntimeError('SDK package is missing examples/custom-starter/manifest.json')
     skill_source = resources / 'bundled-skills/sources.json'
     skills = json.loads(skill_source.read_text(encoding='utf-8'))
     if len(skills) != 9 or any(not (skill_source.parent / row['name'] / 'SKILL.md').is_file() for row in skills):
@@ -424,7 +455,7 @@ def main():
     if not (resources / "runtime/pet-catalog.mjs").is_file():
         raise RuntimeError("Missing pet catalog helper")
     for name in ("context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs",
-                 "tool-spill.mjs", "session-archive.mjs", "compaction-policy.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+                 "tool-spill.mjs", "session-archive.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         if hashlib.sha256((runtime / name).read_bytes()).digest() != hashlib.sha256((ROOT / "runtime" / name).read_bytes()).digest():
             raise RuntimeError("Packaged Pi bridge differs from the source: " + name)
     for name in ("subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "rpc-ui.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs"):
@@ -434,13 +465,22 @@ def main():
     for document in (ROOT/'runtime/umeko-docs').glob('*.md'):
         if (runtime/'umeko-docs'/document.name).read_bytes() != document.read_bytes():
             raise RuntimeError('Packaged Umeko document differs: ' + document.name)
+    release_notes = list((ROOT/'docs/releases').glob('*.md'))
+    if not release_notes:
+        raise RuntimeError('Source docs/releases contains no release notes')
+    for note in release_notes:
+        packaged_note = resources / 'docs/releases' / note.name
+        if not packaged_note.is_file() or packaged_note.read_bytes() != note.read_bytes():
+            raise RuntimeError('Packaged release note differs: ' + note.name)
+    if not (resources / 'docs/releases' / f'v{VERSION}.md').is_file():
+        raise RuntimeError(f'Packaged release note for current version is missing: v{VERSION}.md')
     subprocess.run([str(node), str(npm), "--version"], env=environment, check=True, capture_output=True, timeout=15)
     pi = subprocess.run([str(node), str(runtime / "bridge.mjs"), "--self-test"],
         env=environment, timeout=60, capture_output=True, text=True, encoding="utf-8", errors="replace")
     (report_dir / "pi.log").write_text(pi.stdout + pi.stderr, encoding="utf-8")
     if pi.returncode or '"ok":true' not in pi.stdout or '"version":"' + PINNED_VERSION + '"' not in pi.stdout:
         raise RuntimeError("Packaged Pi self-test failed: " + pi.stdout[-1500:] + pi.stderr[-1500:])
-    verify_formula_service(node, resources, environment)
+    verify_chat_renderers(node, resources, environment)
     command_host = resources / "command-host" / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
     host_test = subprocess.run([str(node), "--test", str(ROOT / "tests/native-command-host.test.mjs")],
         env={**environment, "UMEKO_TEST_COMMAND_HOST": str(command_host)}, timeout=45, capture_output=True)
@@ -459,6 +499,7 @@ def main():
     asset_rows = {row["id"]: row for row in json.loads(check.stdout)["result"]["assets"]}
     if asset_rows["frontend-slides"]["state"] != "bundled" or asset_rows["quick-ocr-engine"]["state"] != "missing":
         raise RuntimeError("Packaged capability catalog did not resolve application resources")
+    verify_computer_use(assets_binary, resources, node, runtime)
     pet_speech = ("umeko_pet_speech.dll" if sys.platform == "win32" else
                   "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
     if not (resources / "pet-speech" / pet_speech).is_file():

@@ -37,7 +37,11 @@ class PreviewChannel(QObject):
         self.progress.connect(self._progress)
         controller.jobDone.connect(self._finished)
         if getattr(sys, 'frozen', False) and self.cleanupPending:
-            QTimer.singleShot(0, self.finishRemoval)
+            scheduler = getattr(controller, '_startup_scheduler', None)
+            if scheduler is not None:
+                scheduler.schedule(3, 'preview_channel_cleanup', self.finishRemoval)
+            else:
+                QTimer.singleShot(0, self.finishRemoval)
 
     @Property(str, notify=changed)
     def channel(self): return self._state.get('channel', 'release')
@@ -198,5 +202,6 @@ class PreviewChannel(QObject):
             self._status = {'state': 'error', 'message': '无法启动所选通道，当前应用保持运行。', 'detail': str(error)}
             self.changed.emit()
             return
-        self.controller.close()
+        from .task_recovery import close_controller_with_reason
+        close_controller_with_reason(self.controller, reason='update_restart')
         QGuiApplication.instance().quit()

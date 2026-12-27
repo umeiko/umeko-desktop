@@ -9,8 +9,9 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Signal
 
 from app import quotemem_service
 from app.gateway import Gateway, LocalServer
@@ -204,6 +205,43 @@ class MemorySettingsTests(unittest.TestCase):
             finally:
                 settings.close()
 
+    def test_only_the_live_services_readiness_can_schedule_retirement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Backend(Path(tmp))
+            backend.quote_mem_ready = Mock()
+            settings = QuoteMem(backend)
+            stop = settings._stop = threading.Event()
+            settings._update(threading.Event(), 'ready', {})
+            settings._update(stop, 'finished', 'failed to start')
+            backend.quote_mem_ready.assert_not_called()
+            stop = settings._stop = threading.Event()
+            settings._update(stop, 'ready', {'url': 'active'})
+            backend.quote_mem_ready.assert_called_once_with(settings._target[1]['quotemem-service'], stop)
+            settings._update(stop, 'finished', 'exited before cleanup')
+            self.assertTrue(stop.is_set())
+
+    def test_service_upgrade_keeps_the_current_client_until_chat_is_idle(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Backend(Path(tmp))
+            backend._pool = SimpleNamespace(records={'chat': object()}, protected=Mock(return_value=True))
+            backend.paths = lambda asset: {'engine': 'old'} if asset == 'quotemem-service' else {}
+            settings = QuoteMem(backend)
+            settings._thread = Mock()
+            settings._thread.is_alive.return_value = True
+            settings._stop = threading.Event()
+            settings._client = {'url': 'active'}
+            backend.paths = lambda asset: {'engine': 'new'} if asset == 'quotemem-service' else {}
+            backend.assetsChanged.emit()
+            self.assertTrue(settings.state['updatePending'])
+            self.assertEqual(settings._client, {'url': 'active'})
+            self.assertFalse(settings._stop.is_set())
+            backend._pool.protected.return_value = False
+            settings.refresh()
+            self.assertFalse(settings.state['updatePending'])
+            self.assertTrue(settings._stop.is_set())
+            self.assertFalse(settings._client)
+
     def test_injection_previews_are_transient_bounded_and_scoped_to_session_and_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             backend = Backend(Path(tmp))
@@ -216,12 +254,13 @@ class MemorySettingsTests(unittest.TestCase):
             self.assertTrue(settings.save(dict(enabled=True, chatSource='custom', chatUrl='http://127.0.0.1:8181/v1',
                                                chatModel='chat', embedSource='umeko')))
             settings._client = {'url': 'local'}
-            for invalid in (dict(sessionId='other'), dict(url='old'), dict(context=''), dict(timestamp=0)):
+            for invalid in (dict(sessionId='other'), dict(url='old'), dict(instance='old'),
+                            dict(context=''), dict(timestamp=0)):
                 settings.record_injection(record, {**event, **invalid})
             self.assertFalse(settings.injectionKeys)
             settings.record_injection(record, event)
             settings.record_injection(record, dict(event, context='changed'))
-            self.assertEqual(settings.injectionKeys, {key: True})
+            self.assertEqual(settings.injectionKeys, {key: 'recall'})
             self.assertEqual(settings.injection(key), event['context'])
             self.assertEqual(settings.injectionPreview(key), event['context'])
             context = ('instructions\n<said-recently said_at="now">\n杭州 &amp; &lt;上海&gt;\n</said-recently>\n'
@@ -229,10 +268,17 @@ class MemorySettingsTests(unittest.TestCase):
             settings.record_injection(record, dict(event, context=context, timestamp=29))
             self.assertEqual(settings.injectionPreview('one/29'), '杭州 & <上海>\n\n第二条')
             self.assertEqual(settings.injection('one/29'), context)
+            receipts = [dict(status='pending'), dict(status='forgotten', earlier=True, memories=2)]
+            settings.record_injection(record, dict(event, timestamp=30, kind='forget',
+                                                   context=context, receipts=receipts))
+            self.assertEqual(settings.injectionKeys['one/30'], 'forget')
+            self.assertEqual(settings.injectionPreview('one/30'), '杭州 & <上海>\n\n第二条')
+            self.assertEqual(settings.injection('one/30'), context)
+            self.assertEqual(settings.forgetReceipts('one/30'), receipts)
             self.assertNotIn('杭州', json.dumps(backend.store.data, ensure_ascii=False))
             settings.record_injection(SimpleNamespace(id='two'), dict(event, sessionId='two'))
             settings.clear_injections({'two'})
-            self.assertEqual(settings.injectionKeys, {key: True, 'one/29': True})
+            self.assertEqual(settings.injectionKeys, {key: 'recall', 'one/29': 'recall', 'one/30': 'forget'})
             for stamp in range(1, 129):
                 settings.record_injection(record, dict(event, timestamp=stamp))
             self.assertEqual(len(settings.injectionKeys), 128)
@@ -281,7 +327,11 @@ class MemoryWorkspaceTests(unittest.TestCase):
         # output that must never be forwarded to the UI.
         seen = []
 
+        self.ports = []
+
         def launch(*_args, **_kwargs):
+            command = _args[1]
+            self.ports.append(command[command.index('--port') + 1])
             self.assertTrue(self.root.is_dir())
             seen.append(self.data.exists())
             diagnostic = json.dumps(dict(code=code, message='secret detail')).encode()
@@ -312,6 +362,23 @@ class MemoryWorkspaceTests(unittest.TestCase):
                 args = launch.call_args.args[1]
                 self.assertEqual(args.count('--privacy-data'), 1)
                 self.assertEqual(args[args.index('--privacy-data') + 1], expected)
+
+    def test_start_errors_use_only_known_codes(self):
+        for code, expected in quotemem_service.START_ERRORS.items():
+            self.assertEqual(self.supervise_failure(code)[1], expected)
+        self.assertIn('已退出', self.supervise_failure('unknown')[1])
+
+    def test_reuse_store_port_and_retry_once_on_conflict(self):
+        self.data.mkdir(parents=True)
+        hint = self.data.with_suffix('.port')
+        hint.write_text('50201')
+        self.supervise_failure('workspace_locked')
+        self.assertEqual(self.ports, ['50201'])
+        self.supervise_failure('port_in_use')
+        self.assertEqual(self.ports, ['50201', '0'])
+        hint.write_text('65536')
+        self.supervise_failure('port_in_use')
+        self.assertEqual(self.ports, ['0'])
 
     def test_service_creates_its_own_private_store(self):
         seen, _ = self.supervise_failure('workspace_unsafe')
@@ -345,6 +412,88 @@ class MemoryWorkspaceTests(unittest.TestCase):
 
 
 class MemoryGatewayTests(unittest.TestCase):
+    def memory_chat(self, **settings):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        model = dict(alias='reader', upstream='exact', reasoningLevels=['high'], **settings)
+        provider = dict(id='a', api='openai', name='Local', key='', models=[model],
+                        baseUrl='http://127.0.0.1:8000/v1', proxy={'mode': 'direct'})
+        group = dict(enabled=True, members=[dict(provider='a', model='reader', effort='high')])
+        data = dict(providers=[provider], selectedModelGroup=True, modelGroup=group)
+        gateway = Gateway(SimpleNamespace(data=data, directory=Path(tmp.name)), None,
+                          reasoning_rejected=Mock())
+        return MemoryGateway(gateway, ('a', 'reader'), None)
+
+    @staticmethod
+    def answer(payload=None):
+        response = io.BytesIO(json.dumps(payload or {
+            'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}).encode())
+        response.status, response.headers = 200, {'Content-Type': 'application/json'}
+        return response
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_uses_the_models_off_format_without_changing_chat(self, build):
+        send = build.return_value.open
+        send.side_effect = lambda *args, **kwargs: self.answer()
+        detection = dict(state='known', offVerified=True, offFormat='qwen')
+        options = {'response_format': {'type': 'json_object'}, 'stream': False}
+        for settings, expected in [
+            ({}, {}), (dict(reasoningFormat='openai'), {}), (dict(reasoningFormat='unknown'), {}),
+            (dict(reasoningFormat='deepseek'), {'thinking': {'type': 'disabled'}}),
+            (dict(reasoningFormatDetection=detection), {'enable_thinking': False}),
+            (dict(reasoningFormatDetection=detection, reasoningFormatAuto=False,
+                  reasoningFormat='openai-none'), {'reasoning_effort': 'none'}),
+        ]:
+            with self.subTest(settings=settings):
+                view = self.memory_chat(**settings)
+                self.assertEqual(view.complete(CHAT_ID, [], max_tokens=123, parameters=options).text, 'ok')
+                body = json.loads(send.call_args.args[0].data)
+                self.assertEqual(body, dict(model='exact', messages=[], max_tokens=123,
+                                            **options, **expected))
+        self.assertEqual(options, {'response_format': {'type': 'json_object'}, 'stream': False})
+        list(view.gateway.group_events([]))
+        self.assertEqual(json.loads(send.call_args.args[0].data)['reasoning_effort'], 'high')
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_retries_rejected_off_without_teaching_chat(self, build):
+        send = build.return_value.open
+        for status, format, field, value in [(400, 'openai-none', 'reasoning_effort', 'none'),
+                                             (422, 'qwen', 'enable_thinking', False),
+                                             (200, 'openai-none', 'reasoning_effort', 'none')]:
+            with self.subTest(status=status):
+                view = self.memory_chat(reasoningFormat=format)
+                error = {'error': {'param': field, 'message': f'invalid {field}'}}
+                send.reset_mock()
+                send.side_effect = [self.answer(error) if status == 200 else
+                                    HTTPError('', status, '', {}, io.BytesIO(json.dumps(error).encode())),
+                                    self.answer()]
+                self.assertEqual(view.complete(CHAT_ID, [], parameters={'temperature': 0}).text, 'ok')
+                first, second = [json.loads(call.args[0].data) for call in send.call_args_list]
+                self.assertEqual(first.pop(field), value)
+                self.assertEqual(first, second)
+                self.assertEqual(second['temperature'], 0)
+                view.gateway.reasoning_rejected.assert_not_called()
+                self.assertFalse(view.gateway.compatibility.rejections)
+
+    @patch('app.gateway.urllib.request.build_opener')
+    def test_memory_does_not_replay_auth_errors_or_an_open_stream(self, build):
+        send = build.return_value.open
+        view = self.memory_chat(reasoningFormat='openai-none')
+        error = b'{"error":{"message":"invalid reasoning_effort"}}'
+        send.side_effect = HTTPError('', 401, '', {}, io.BytesIO(error))
+        with self.assertRaises(ValueError):
+            view.complete(CHAT_ID, [])
+        self.assertEqual(send.call_count, 1)
+        stream = io.BytesIO(b'data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: ' + error + b'\n\n')
+        stream.status, stream.headers = 200, {'Content-Type': 'text/event-stream'}
+        send.side_effect = [stream]
+        events = view.events(CHAT_ID, [])
+        self.assertEqual(next(events)['choices'][0]['delta']['content'], 'first')
+        with self.assertRaises(ValueError):
+            list(events)
+        self.assertEqual(send.call_count, 2)
+        view.gateway.reasoning_rejected.assert_not_called()
+
     @patch('app.multimodal_understanding.openai_embeddings_request')
     def test_hub_binds_provider_even_with_colliding_aliases_and_validates_width(self, send):
         plugin = dict(id='first', api='plugin', generationCapabilities=['embedding'],
@@ -385,7 +534,8 @@ class MemoryGatewayTests(unittest.TestCase):
         view = MemoryGateway(gateway, ('a', 'reader'), None, selection)
         data['multimodal']['embedding'] = dict(providerId='other', model='v', dimensions='2048')
         view.events(CHAT_ID, [])
-        gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a', parameters=None)
+        gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a',
+                                               parameters=None, prefer_no_thinking=True)
         gateway.group_events.assert_not_called()
         gateway.embeddings.return_value = dict(data=[dict(embedding=[0.0] * 1024)])
         view.embeddings(dict(model=EMBED_ID, input=['sample']))

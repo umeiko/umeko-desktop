@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,6 +27,21 @@ test('system.get always asks the local desktop', async () => {
   control.extension({registerTool:value=>{desktop=value;},registerCommand(){}});
   const response = await desktop.execute('system', {operation:'system.get',arguments:{}});
   assert.deepEqual(JSON.parse(response.content[0].text), {ok:true,operation:'system.get'});
+});
+
+test('system.changelog always asks the local desktop and forwards arguments', async () => {
+  let desktop;
+  const control = createUmekoControl({
+    emit(event) {
+      assert.equal(event.operation, 'system.changelog');
+      assert.deepEqual(event.arguments, {version: '0.9.14', limit: 3});
+      control.response({id:event.id,result:{ok:true,operation:'system.changelog',umekoVersion:'0.9.15'}});
+    },
+    remoteOperation() { assert.fail('system.changelog must stay in the local desktop'); },
+  });
+  control.extension({registerTool:value=>{desktop=value;},registerCommand(){}});
+  const response = await desktop.execute('changelog', {operation:'system.changelog',arguments:{version:'0.9.14',limit:3}});
+  assert.deepEqual(JSON.parse(response.content[0].text), {ok:true,operation:'system.changelog',umekoVersion:'0.9.15'});
 });
 
 test('the desktop tool routes environment refresh and command rules locally', async () => {
@@ -99,6 +115,8 @@ test('separate conversation tool and directory-only desktop help keep management
     assert.doesNotMatch(text, /agent_bus|global.subagent|coordinator|requestKey/i);
     assert.match(text, /widgets\.docs/);
   }
+  assert.equal(help.topics.database, 'database.md');
+  assert.ok(existsSync(join(help.docsRoot, help.topics.database)));
   assert.equal(help.topics.agents, 'global-agents.md');
   assert.ok(readFileSync(help.entry, 'utf8').includes('providers.md'));
 });

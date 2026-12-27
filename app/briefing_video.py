@@ -3,6 +3,7 @@
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from html import escape
 import json
 import os
@@ -16,11 +17,12 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtNetwork import QLocalServer
 from umeko_provider_sdk import request_scope
 
+from . import briefing_speech as speech
 from .local_provider_deployment import PROVIDERS
 from .multimodal_settings import provider_models, speech_voices
 from .pi_runtime import node_environment, node_executable
@@ -31,73 +33,44 @@ MAX_SEGMENTS = 20
 MAX_CAPTION = 140
 SAMPLE_RATE = 24000
 FPS = 25
+# Leave the last syllable room to finish, both for ASR and between scenes.
+SPEECH_TAIL = bytes(2 * SAMPLE_RATE * 240 // 1000)
 
 
 class VideoSession(QLocalServer):
-    """One local Skill command at a time, only during the requesting video turn."""
+    """A client observes a job. Losing a client must never cancel the job."""
 
-    command = Signal(str)
-
-    def __init__(self, parent, session, request, cancelled):
+    def __init__(self, parent, session, dispatch):
         super().__init__(parent)
-        self._active = None
-        self._cancelled = cancelled
+        self._dispatch = dispatch
         self.setSocketOptions(QLocalServer.UserAccessOption)
         self.newConnection.connect(self._accept)
-        if not self.listen(f'umeko-video-{session}-{request}'):
+        if not self.listen(f'umeko-video-{session}'):
             self.deleteLater()
             raise OSError(self.errorString())
 
     def _accept(self):
         client = self.nextPendingConnection()
-        client.setReadBufferSize(32)
+        client.setReadBufferSize(4096)
         client.disconnected.connect(client.deleteLater)
-        timer = QTimer(client)
-        timer.setSingleShot(True)
-        timer.timeout.connect(client.abort)
-        timer.start(5000)
-
-        def disconnected():
-            if self._active is client:
-                self._active = None
-                self._cancelled.set()
+        QTimer.singleShot(5000, client, client.abort)
 
         def read():
             if not client.canReadLine():
                 return
-            timer.stop()
             client.readyRead.disconnect(read)
-            line = bytes(client.readLine())
-            if self._active or line not in (b'prepare\n', b'render\n') or not self.isListening():
-                self._send(client, {'status': 'failed', 'message': 'Busy or invalid video command'})
-                return
-            self._active = client
-            self.command.emit(line.strip().decode('ascii'))
+            try:
+                data = json.loads(bytes(client.readLine()))
+                if not self.isListening() or not isinstance(data, dict):
+                    raise ValueError('Invalid video command')
+                result = self._dispatch(data)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                result = {'status': 'failed', 'message': str(error)[:400]}
+            # Do not close a Windows named pipe until the client has received the line.
+            client.write((json.dumps(result, ensure_ascii=False) + '\n').encode())
 
-        client.disconnected.connect(disconnected)
         client.readyRead.connect(read)
         read()
-
-    @staticmethod
-    def _send(client, data):
-        client.write((json.dumps(data, ensure_ascii=False) + '\n').encode())
-        if 'status' in data:
-            # Let Node consume the final line before closing a Windows pipe.
-            QTimer.singleShot(5000, client, client.abort)
-
-    def progress(self, phase):
-        if self._active:
-            self._send(self._active, {'phase': phase})
-
-    def finish(self, result):
-        client, self._active = self._active, None
-        if client:
-            self._send(client, result)
-
-    def stop(self):
-        self.close()
-        self.finish({'status': 'cancelled'})
-        self.deleteLater()
 
 
 def local_video_tools(managed=None):
@@ -145,6 +118,7 @@ class Segment:
     focus: str = ''
     source: str = ''
     contain: bool = False
+    spoken: str = ''
 
 
 def read_script(path):
@@ -179,9 +153,10 @@ def read_script(path):
         paths = row.get('images')
         paths = [row.get('image'), *(paths if isinstance(paths, list) else [])]
         images = tuple(dict.fromkeys(p for p in paths if isinstance(p, str) and 0 < len(p) < 512))[:3]
+        spoken = text(row, index, 'spoken', 280) if 'spoken' in row else ''
         segments.append(Segment(headline, text(row, index, 'caption', MAX_CAPTION), images,
                                 focus if len(focus) <= 48 and focus != headline else '', source,
-                                row.get('fit') == 'contain'))
+                                row.get('fit') == 'contain', spoken))
     return segments, data.get('music')
 
 
@@ -395,8 +370,103 @@ def _render_project(stage, package, tools, duration, cancelled):
             raise ValueError(f'HyperFrames returned a missing or incomplete {kind} track')
 
 
+def _decode_voice(media, stage, tools, index, cancelled):
+    if not isinstance(media, bytes) or not 0 < len(media) <= 16 * 1024**2:
+        raise ValueError('The Umeko voice returned invalid audio')
+    (stage / 'clip.audio').write_bytes(media)
+    pcm = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file',
+                '-i', 'clip.audio', '-t', '46', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
+                '-f', 's16le', '-'], stage, cancelled, 45)
+    if not 0 < len(pcm) <= 45 * SAMPLE_RATE * 2 or len(pcm) % 2:
+        raise ValueError(f'Segment {index}: narration is empty or longer than 45 seconds')
+    return pcm
+
+
+@dataclass
+class BroadcastCheck:
+    """Only the installed local X-ASR may receive a briefing audio clip."""
+    engine: str | None = None
+    models: str | None = None
+    retries: int = 0
+
+    @property
+    def mode(self):
+        return 'local-asr' if self.engine and self.models else 'rate-only'
+
+    def issue(self, text, pcm, stage, cancelled):
+        duration = len(pcm) / (2 * SAMPLE_RATE)
+        if duration < 1.2:
+            return 'silent or truncated audio'
+        rate = speech.syllables(text) / duration
+        if not 3.05 <= rate <= 5.6:
+            return f'unusual pace ({rate:.1f} syllables/s)'
+        if self.mode == 'rate-only':
+            return ''
+        clip = stage / 'review.wav'
+        with wave.open(str(clip), 'wb') as stream:
+            stream.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', ''))
+            stream.writeframes(pcm + SPEECH_TAIL)
+        try:
+            raw = _run([self.engine, '--model-dir', self.models, 'transcribe', str(clip), '--json'],
+                       stage, cancelled, 60).decode('utf-8').strip()
+            result = json.loads(raw[raw.rfind('\n{') + 1:])
+            if not isinstance(result, dict) or not isinstance(result.get('text'), str):
+                raise ValueError('Invalid transcription')
+        except InterruptedError:
+            raise
+        except (OSError, ValueError) as error:
+            raise ValueError('Local speech review failed. Check asr-engine and asr-weights in Local Capabilities. '
+                             + str(error)[:200]) from error
+        return speech.audit_issue(text, result['text'])
+
+
+def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache, voice, *,
+                     spoken='', broadcast=None):
+    text = spoken or caption
+    if broadcast:
+        text = speech.pronunciation(speech.spoken_copy(text))
+    # An interrupted render can reuse only checked audio with the same review level.
+    if voice:
+        key = [voice, caption, SAMPLE_RATE]
+        if broadcast:
+            key.extend([text, broadcast.mode, speech.SAMPLING, speech.NEWS_STYLE, speech.SEEDS,
+                        speech.PAUSE_MS, len(SPEECH_TAIL)])
+        elif spoken:
+            key.append(spoken)
+        digest = sha256(json.dumps(key).encode()).digest()
+        target = cache / f'{index}.pcm'
+        if (target.resolve() == target and target.is_file()
+                and 32 < target.stat().st_size <= 32 + 45 * SAMPLE_RATE * 2):
+            block = target.read_bytes()
+            if block[:32] == digest and len(block) % 2 == 0:
+                return block[32:]
+    if not broadcast:
+        pcm = _decode_voice(synthesize(text), stage, tools, index, cancelled)
+    else:
+        for attempt, seed in enumerate(speech.SEEDS):
+            if cancelled.is_set():
+                raise InterruptedError('Briefing video cancelled')
+            if attempt:
+                broadcast.retries += 1
+            media = synthesize(text, seed=seed)
+            pcm = speech.level_voice(_decode_voice(media, stage, tools, index, cancelled), SAMPLE_RATE, text=text)
+            issue = broadcast.issue(text, pcm, stage, cancelled)
+            if not issue:
+                break
+        else:
+            raise ValueError(f'Segment {index}: speech review failed after {len(speech.SEEDS)} takes ({issue}). '
+                             'Rewrite only this segment’s spoken wording, preserving facts and caption, then render '
+                             'the same edition again.')
+    if voice:
+        with TemporaryDirectory(dir=cache) as tmp:
+            clip = Path(tmp) / 'segment'
+            clip.write_bytes(digest + pcm)
+            os.replace(clip, target)
+    return pcm
+
+
 def render_video(script, destination, workspace, synthesize, cancelled, *, max_seconds, language,
-                 prepare, template, progress):
+                 prepare, template, progress, voice_key=None, broadcast=None):
     if (not script.is_relative_to(workspace) or destination.parent != workspace / 'output'
             or destination.resolve() != destination or destination.exists()):
         raise ValueError('Invalid briefing video output')
@@ -410,6 +480,11 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
     cache = Path(package['cacheDir'])
     cache.mkdir(parents=True, exist_ok=True)
     progress('speech')
+    speech_cache = script.parent / '.narration'
+    if voice_key:
+        if speech_cache.resolve() != speech_cache:
+            raise ValueError('Invalid narration cache')
+        speech_cache.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=cache, prefix='briefing-') as draft:
         stage = Path(draft)
         (stage / 'assets').mkdir()
@@ -421,15 +496,11 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
             for index, row in enumerate(rows, 1):
                 if cancelled.is_set():
                     raise InterruptedError('Briefing video cancelled')
-                media = synthesize(row.caption)
-                if not isinstance(media, bytes) or not 0 < len(media) <= 16 * 1024**2:
-                    raise ValueError('The Umeko voice returned invalid audio')
-                (stage / 'clip.audio').write_bytes(media)
-                pcm = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file',
-                            '-i', 'clip.audio', '-t', '46', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
-                            '-f', 's16le', '-'], stage, cancelled, 45)
-                if not 0 < len(pcm) <= 45 * SAMPLE_RATE * 2 or len(pcm) % 2:
-                    raise ValueError(f'Segment {index}: narration is empty or longer than 45 seconds')
+                pcm = _narration_block(stage, tools, synthesize, row.caption, index, cancelled,
+                                       speech_cache, (voice_key, language) if voice_key else None,
+                                       spoken=row.spoken, broadcast=broadcast)
+                if broadcast:
+                    pcm += SPEECH_TAIL
                 # Round each scene to a video frame and pad its audio by the same amount.
                 frames = (len(pcm) // 2 + samples_per_frame - 1) // samples_per_frame
                 length = frames * samples_per_frame
@@ -439,10 +510,10 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
                                      f'(limit {max_seconds}s). Shorten the script and render again.')
                 track.writeframes(pcm.ljust(length * 2, b'\0'))
                 scenes.append((row, frames))
-        mix = {}
+        details = {}
         if music:
             progress('music')
-            mix['music'] = _mix_music(stage, workspace, music, tools['ffmpeg'], samples / SAMPLE_RATE, cancelled)
+            details['music'] = _mix_music(stage, workspace, music, tools['ffmpeg'], samples / SAMPLE_RATE, cancelled)
         progress('render')
         duration, coverage = _write_project(stage, template, workspace, scenes, language, package['launcher'],
                                             cancelled=cancelled)
@@ -458,5 +529,13 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
             if cancelled.is_set():
                 raise InterruptedError('Briefing video cancelled')
             os.replace(temp, destination)
+    if voice_key and speech_cache.resolve() == speech_cache:
+        for index in range(1, MAX_SEGMENTS + 1):
+            with suppress(OSError):
+                (speech_cache / f'{index}.pcm').unlink(missing_ok=True)
+        with suppress(OSError):
+            speech_cache.rmdir()
+    if broadcast:
+        details['speechCheck'] = {'mode': broadcast.mode, 'retries': broadcast.retries}
     return {'path': str(destination), 'durationSeconds': duration, 'segments': len(scenes),
-            'verifiedTracks': ['video', 'audio'], **coverage, **mix}
+            'verifiedTracks': ['video', 'audio'], **coverage, **details}

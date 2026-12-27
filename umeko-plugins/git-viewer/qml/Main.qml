@@ -256,7 +256,11 @@ Rectangle {
         ScrollView {
             id: diffScroll; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: availableWidth
             TextArea { id: diffText; objectName: "gitDiffText"; width: diffScroll.availableWidth; text: root.diff; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere; font.family: "Consolas"; font.pixelSize: 12 * root.s; color: root.c.ink; background: null; padding: 10 * root.s
-                SyntaxHighlighter { document: diffText.textDocument; language: "diff"; dark: root.c.dark; enabled: root.diff.length <= 24000 && root.diff.split("\n").length <= 500 }
+                SyntaxHighlighter {
+                    document: diffText.textDocument; language: "diff"; dark: root.c.dark; enabled: diffText.visible
+                    visiblePosition: diffText.positionAt(diffText.leftPadding, Math.max(0, diffScroll.contentItem.contentY))
+                    debounceMs: 35
+                }
                 MouseArea {id:diffContextMouse;anchors.fill:parent;acceptedButtons:Qt.RightButton;onClicked:event=>{if(root.diffEntry.path){root.contextEntry=root.diffEntry;root.contextMenuAt(diffContextMouse,event.x,event.y)}}}
             }
         }

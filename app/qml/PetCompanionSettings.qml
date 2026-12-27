@@ -111,10 +111,17 @@ Column {
             width: parent.width
             active: root.visible && root.pluginEnabled && !!root.detail.settingsUrl
             property string settingsUrl: root.detail.settingsUrl || ""
-            onActiveChanged: if (active && settingsUrl) setSource(settingsUrl, { sdk: settingsSdk })
-            onSettingsUrlChanged: if (active && settingsUrl) setSource(settingsUrl, { sdk: settingsSdk })
-            onLoaded: if (item && item.refresh) Qt.callLater(item.refresh)
-            Component.onCompleted: if (active && settingsUrl) setSource(settingsUrl, { sdk: settingsSdk })
+            function syncSource() {
+                if (active && settingsUrl) {
+                    if (String(source) !== settingsUrl || !item) setSource(settingsUrl, { sdk: settingsSdk })
+                } else {
+                    setSource("")
+                }
+            }
+            onActiveChanged: syncSource()
+            onSettingsUrlChanged: syncSource()
+            onLoaded: Qt.callLater(() => { if (petSettingsLoader.item && petSettingsLoader.item.refresh) petSettingsLoader.item.refresh() })
+            Component.onCompleted: syncSource()
         }
     }
 

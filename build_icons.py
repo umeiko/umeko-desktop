@@ -22,8 +22,8 @@ def gear():
         path.append('Q' + coord(vertex) + ' ' + coord(after))
     return '<path d="' + ' '.join(path) + 'Z"/><circle cx="12" cy="12" r="3.2"/>'
 
+# The hand-authored pin, terminal and refresh SVGs live in app/icons.
 paths = {
-    "pin": '<g transform="rotate(35 12 12)"><rect x="7" y="3" width="10" height="4" rx="1"/><path d="M9 7v4l-3 4h12l-3-4V7M12 15v6"/></g>',
     "archive": '<rect x="3" y="3" width="18" height="5" rx="1"/><path d="M5 8v13h14V8M9 12h6"/>',
     "download": '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
     "file": '<path d="M14 2H5v20h14V7Zm0 0v5h5M8 12h8m-8 4h6"/>',
@@ -38,7 +38,6 @@ paths = {
     "folder": '<path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>',
     "folder-code": '<path d="M3 7V5h6l2 3h10v12H3Z"/><path d="m10 12-3 3 3 3m4-6 3 3-3 3"/>',
     "code": '<path d="m8 5-6 7 6 7m8-14 6 7-6 7m-3-16-2 18"/>',
-    "terminal": '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 8 4 4-4 4m6 0h4"/>',
     "clock": '<circle cx="12" cy="12" r="8.75"/><path d="M12 7.5V12l3.25 1.9"/>',
     "bulb": '<path d="M9 18v-2c0-2-4-3-4-7a7 7 0 0 1 14 0c0 4-4 5-4 7v2m-6 0h6m-5 3h4m-2-3v-7m-2-2 2 2 2-2"/>',
     "layers": '<path d="m12 3 10 5-10 5L2 8Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
@@ -65,7 +64,6 @@ paths = {
     "copy": '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
     "eye": '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     "eye-off": '<path d="m3 3 18 18M9 5a12 12 0 0 1 13 7 18 18 0 0 1-4 4M6 6a19 19 0 0 0-4 6s4 7 10 7a12 12 0 0 0 4-1"/>',
-    "refresh": '<path d="M20 9a8 8 0 0 0-14-5L3 7m0-5v5h5m-4 8a8 8 0 0 0 14 5l3-3m0 5v-5h-5"/>',
     "stop": '<rect x="6" y="6" width="12" height="12" rx="1"/>',
 }
 root = Path(__file__).resolve().parent / "app/icons"

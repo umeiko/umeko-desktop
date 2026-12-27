@@ -33,7 +33,7 @@ from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
 from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, QWEN_SAMPLES, is_speech_provider, _sniff_audio_ext
-from .multimodal_settings import QWEN_TTS, provider_models, speech_voices
+from .multimodal_settings import IRODORI_TTS, QWEN_TTS, provider_models, speech_voices
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
@@ -45,7 +45,7 @@ DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop':
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
             'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechEngine': 'bibibobo', 'speechVoiceMode': 'follow_pack',
             'speechLanguage': '', 'speechInstruct': '',
-            'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
+            'soulEnabled': True, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
             'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
             'personas': {}}
 
@@ -236,28 +236,18 @@ class DesktopPet(QObject):
             stored.pop('taskCompletionSoundPath', None)
         else:
             stored = {}
-        is_new_user = not (
-            bool(stored)
-            or manager.registry.is_file()
-            or (self.b.store.directory / 'global-agents' / 'state.json').is_file()
-            or bool(getattr(self.b.store, 'data', {}).get('providers'))
-            or bool(getattr(self.b.store, 'data', {}).get('projects'))
-        )
         migrated_appearance = False
         if stored.get('appearance') == 'doubao' and 'doubao' not in self._packs:
             stored['appearance'] = DEFAULTS['appearance']
             migrated_appearance = True
-        effective_appearance = stored.get('appearance', DEFAULTS['appearance'])
-        auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
-        if auto_enable_soul:
-            stored['soulEnabled'] = True
         from .external_pet_bridge import ExternalPetBridge
         self.external_bridge = ExternalPetBridge(self)
         try:
-            self.configure(stored, persist=auto_enable_soul or migrated_appearance)
+            self.configure(stored, persist=migrated_appearance)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
-            self.configure(DEFAULTS, persist=False)
+            # An unavailable skin must not undo a saved persona opt-out.
+            self.configure({**DEFAULTS, 'soulEnabled': stored.get('soulEnabled') is not False}, persist=False)
 
         self.voice_bridge = PetVoiceEventBridge(self)
         self._external_tracking = False
@@ -354,7 +344,7 @@ class DesktopPet(QObject):
             'soundEnabled': bool(self._config['speechSoundEnabled']),
             'voiceMode': self._config['speechVoiceMode'],
             'volumePercent': int(round(getattr(self._voice, '_volume', 0.7) * 100)),
-            'soulEnabled': bool(self._config.get('soulEnabled', False)),
+            'soulEnabled': self._config['soulEnabled'],
             'soulPersona': str(self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)),
             'soulExpressionEnabled': bool(self.external_bridge.config.get('soulExpressionEnabled', True)),
             'remindersDue': len(self.reminderCard),
@@ -1383,6 +1373,8 @@ class DesktopPet(QObject):
             for m in target_models:
                 for row in all_voices.get(m, []):
                     add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''), m, installed=True)
+            if provider.get('pluginId') == IRODORI_TTS:
+                add_voice('default', 'Provider default', '供应商默认', current_model)
             if current_voice:
                 add_voice(current_voice, current_voice, current_voice, current_model, installed=True)
 

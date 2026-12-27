@@ -57,6 +57,55 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(snapshot.row(0)['imSource'], 'IM_weixin')
         self.assertEqual(snapshot.row(0)['text'], 'From Weixin')
 
+    def test_desktop_chat_source_in_cached_super_agent_history(self):
+        marker = '(input from pet)\n'
+        entries = [self.message('u', None, 'user', marker + '第一行\n第二行'),
+                   self.message('a', 'u', 'assistant', marker + 'quoted'),
+                   self.message('q', 'a', 'user', 'quoted ' + marker)]
+        self.write(entries)
+        self.assertEqual(self.repo.open(self.file).row(0)['text'], marker + '第一行\n第二行')
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        self.write(entries)
+        original = self.file.read_bytes()
+        first = self.repo.open(self.file)
+        with transcript_index.connect(first.database) as db:
+            db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(transcript_index.SCHEMA),))
+        self.assertFalse(self.repo.current(self.file))
+        snapshot = self.repo.open(self.file)
+        self.assertTrue(self.repo.current(self.file))
+        self.assertTrue(snapshot.row(0)['fromPet'])
+        self.assertEqual(snapshot.copy_text(0), '第一行\n第二行')
+        self.assertEqual(snapshot.question(0)['title'], '第一行 第二行')
+        self.assertEqual(snapshot.row(1)['text'], marker + 'quoted')
+        self.assertNotIn('fromPet', snapshot.row(2))
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_desktop_chat_source_metadata_survives_reopen_and_literal_quotes(self):
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        quote = '(input from pet)\n用户引用的原文'
+        self.write([self.message('a', None, 'user', '你好', fromPet=True),
+                    self.message('b', 'a', 'user', quote, fromPet=False),
+                    self.message('c', 'b', 'user', quote, fromPet=True)])
+        snapshot = self.repo.open(self.file)
+        for i, (body, source) in enumerate([('你好', True), (quote, False), (quote, True)]):
+            self.assertEqual(snapshot.row(i)['text'], body)
+            self.assertEqual(bool(snapshot.row(i).get('fromPet')), source)
+            self.assertEqual(snapshot.copy_text(i), body)
+
+    def test_desktop_chat_source_on_first_open_of_long_history(self):
+        self.file = self.path / 'global-agents' / 'sessions' / 'pet' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        self.write([self.message('old', None, 'user', 'x' * 4096),
+                    self.message('u', 'old', 'user', '(input from pet)\n查看进度'),
+                    self.message('a', 'u', 'assistant', '已完成')])
+        recent = self.repo.open_recent(self.file, messages=2, chunk=1024)
+        self.assertTrue(recent.partial)
+        self.assertTrue(recent.row(0)['fromPet'])
+        self.assertEqual(recent.row(0)['text'], '查看进度')
+        self.assertEqual(recent.copy_text(0), '查看进度')
+
     def rows(self, snapshot):
         result = []
         for i in range(snapshot.count):
@@ -151,6 +200,59 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(row['activity'][-1]['error'], True)
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_hidden_outputs_stay_together_on_append_and_reload(self):
+        entries = [self.message('u', None, 'user', 'inspect')]
+        for i in range(144):
+            call = f'call{i}'
+            name = 'analyze_image' if i % 4 == 3 else 'bash'
+            entries.append(self.message(f'a{i}', entries[-1]['id'], 'assistant', [
+                {'type':'thinking', 'thinking':f'Step {i} ' + 'x' * 4000},
+                {'type':'toolCall', 'id':call, 'name':name, 'arguments':{}}], stopReason='toolUse'))
+            entries.append(self.message(f'r{i}', f'a{i}', 'toolResult', [
+                {'type':'text', 'text':f'Output {i} ' + 'y' * 2200}], toolCallId=call))
+        self.write(entries[:15])
+        self.assertEqual(self.repo.open(self.file).count, 2)
+        entries.append(self.message('f', 'r143', 'assistant', 'Verified', stopReason='stop'))
+        with self.file.open('a', encoding='utf-8') as stream:
+            for entry in entries[15:]:
+                stream.write(json.dumps(entry) + '\n')
+        before = self.file.read_bytes()
+        for repo in (self.repo, TranscriptRepository(self.path/'cache'), TranscriptRepository(self.path/'fresh')):
+            snap = repo.open(self.file)
+            self.assertEqual(snap.count, 2)
+            reply = snap.row(1)
+            self.assertEqual(len(reply['tools']), 144)
+            self.assertEqual(reply['tools'][-1]['name'], 'analyze_image')
+            self.assertTrue(reply['tools'][-1]['result'].startswith('Output 143 '))
+            self.assertEqual(snap.copy_text(1), 'Verified')
+            self.assertEqual(fork_entry_id(reply), 'f')
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_background_results_keep_the_assistant_chain_on_append_and_reload(self):
+        entries = [self.message('u', None, 'user', 'check'),
+                   self.message('a', 'u', 'assistant', [
+                       {'type':'thinking', 'thinking':'compare'},
+                       {'type':'toolCall', 'id':'call', 'name':'bash', 'arguments':{'command':'echo one'}}],
+                       stopReason='toolUse')]
+        self.write(entries)
+        self.repo.open(self.file)
+        with self.file.open('a', encoding='utf-8') as stream:
+            for i, state in enumerate(('killed', 'completed', 'failed')):
+                job = {'id':str(i), 'command':'echo one', 'status':state, 'output':{'stdout':'out'}}
+                entry = dict(type='custom_message', customType='umeko-background-job-result', id=str(i),
+                             parentId=str(i-1) if i else 'a', details={'version':1, 'jobs':[job]})
+                stream.write(json.dumps(entry) + '\n')
+            stream.write(json.dumps(self.message('f', '2', 'assistant', 'All done', stopReason='stop')) + '\n')
+        before = self.file.read_bytes()
+        for snapshot in (self.repo.open(self.file), self.repo.open(self.file)):
+            self.assertEqual(snapshot.count, 2)
+            self.assertEqual(self.rows(snapshot), ChatModel.project(preview(self.file)[0]))
+            reply = snapshot.row(1)
+            self.assertEqual(fork_entry_id(reply), 'f')
+            self.assertEqual(reply['_entries'], ['a', '0', '1', '2', 'f'])
+            self.assertEqual(snapshot.copy_text(1), 'All done')
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_active_branch_tools_deliveries_and_original_file_are_preserved(self):
         entries = [self.message('u', None, 'user', 'task'),
                    self.message('old', 'u', 'assistant', 'unselected branch'),
@@ -232,6 +334,20 @@ class TranscriptIndexTests(unittest.TestCase):
                     self.message('ok','edit','assistant','recovered')])
         snapshot = self.repo.open(self.file)
         self.assertEqual(self.rows(snapshot), ChatModel.project(preview(self.file)[0]))
+
+    def test_unresolved_context_edit_visible_only_until_recovery(self):
+        entries = [self.message('u', None, 'user', 'first'),
+                   self.message('a', 'u', 'assistant', '', stopReason='error', errorMessage='context_length_exceeded'),
+                   {'type': 'context_edit', 'id': 'edit', 'parentId': 'a', 'targetId': 'a', 'replacement': None}]
+        self.write(entries)
+        rows = self.rows(self.repo.open(self.file))
+        self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
+        self.assertTrue(rows[-1]['error'])
+        with self.file.open('a', encoding='utf-8') as output:
+            output.write(json.dumps(self.message('ok', 'edit', 'assistant', 'recovered')) + '\n')
+        rows = self.rows(self.repo.open(self.file))
+        self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
+        self.assertEqual([m['text'] for m in rows], ['first', 'recovered'])
 
     def test_large_single_reply_is_bounded_and_copy_recovers_original_markdown(self):
         text = '```rust\n' + 'println!("a long code line");\n' * 4000 + '```\n\n| key | value |\n| --- | --- |\n' + '| item | data |\n' * 3000

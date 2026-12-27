@@ -15,7 +15,7 @@ Item {
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
     // Local files attached in a remote project are uploaded first; send waits.
-    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading)
+    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading || !!item.indexing)
     // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
     readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
     height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset
@@ -101,7 +101,7 @@ Item {
         // bottom-anchored composer moves after its first layout pass.
         maximumHeight: Math.min(Theme.control(360), Math.max(Theme.control(66), root.y + root.parent.mapToItem(null, 0, 0).y - 90))
         visible: root.slashVisible
-        entries: backend.slashCommands.entries
+        entries: root.slashVisible ? backend.slashCommands.entries : []
         loading: backend.slashCommands.loading
         query: prompt.text
         onChosen: entry => root.chooseSlash(entry)
@@ -238,7 +238,7 @@ Item {
                     visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
-                    readonly property string fullText: (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
+                    readonly property string fullText: (UiSettings.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
@@ -256,8 +256,8 @@ Item {
                             y = requestedPosition.y
                             Qt.callLater(fitToWindow)
                         }
-                        ContextAction { text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
-                        ContextAction { text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
+                        ContextAction { text: I18n.t("自动"); glyph: UiSettings.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
+                        ContextAction { text: I18n.t("询问"); glyph: UiSettings.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
                         MenuSeparator { visible: backend.dangerousAllowed; height: visible ? implicitHeight : 0 }
                         ContextAction {
                             objectName: "revokeDangerousApproval"

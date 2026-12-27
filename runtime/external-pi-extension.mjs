@@ -16,6 +16,7 @@ const CODE_EXTS = new Set(
 );
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif"]);
 const AUDIO_EXTS = new Set(["wav", "mp3", "m4a", "aac", "ogg", "opus", "flac"]);
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "avi", "mpeg", "mpg", "m4v", "flv", "wmv", "m2ts"]);
 
 async function postHost(pathname, body, signal) {
   if (!CONTROL_URL) return { ok: false, error: "Umeko host control endpoint is unavailable" };
@@ -38,8 +39,10 @@ async function postHost(pathname, body, signal) {
 
 function inferKind(filePath, requested) {
   const req = String(requested || "").toLowerCase();
-  if (["image", "markdown", "code", "text", "web", "audio", "file"].includes(req)) return req;
   const suffix = extname(filePath).slice(1).toLowerCase();
+  if (VIDEO_EXTS.has(suffix) && ["", "auto", "file", "video"].includes(req)) return "video";
+  if (req === "video") throw new Error("Submit a video file such as MP4, MOV, WebM or MKV");
+  if (["image", "markdown", "code", "text", "web", "audio", "file"].includes(req)) return req;
   const name = basename(filePath).toLowerCase();
   if (IMAGE_EXTS.has(suffix)) return "image";
   if (AUDIO_EXTS.has(suffix)) return "audio";
@@ -146,7 +149,7 @@ export default function umekoExternalPiExtension(pi) {
     name: "submit_to_chatbox",
     label: "Submit to Umeko Preview",
     description:
-      "Submit generated local files (HTML, Markdown, code, images, audio) or URLs to Umeko Desktop's preview pane and chat delivery card.",
+      "Submit local files (HTML, Markdown, code, images, audio, video) or URLs to Umeko Desktop. Click video cards to play them.",
     parameters: {
       type: "object",
       properties: {
@@ -158,7 +161,7 @@ export default function umekoExternalPiExtension(pi) {
             properties: {
               path: { type: "string", description: "Local file path." },
               url: { type: "string", description: "HTTP(S) URL." },
-              kind: { type: "string", description: "Optional kind: web, markdown, code, text, image, audio, file." },
+              kind: { type: "string", description: "Optional kind: web, markdown, code, text, image, audio, video, file." },
               title: { type: "string", description: "Optional display title." },
             },
           },

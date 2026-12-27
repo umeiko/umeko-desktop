@@ -21,8 +21,8 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from . import remote_paths, remote_previews
-from .chatbox import AUDIO_SUFFIXES, media_view
+from . import remote_cache, remote_paths, remote_previews
+from .chatbox import AUDIO_SUFFIXES, VIDEO_SUFFIXES, media_view
 from .document_preview import document_kind
 from .remote_requests import RemoteRequests
 from .workspace_executor import MAX_PREVIEW_BYTES
@@ -41,6 +41,8 @@ def _kind_for(name: str) -> str:
         return 'image'
     if suffix in AUDIO_SUFFIXES:
         return 'audio'
+    if suffix in VIDEO_SUFFIXES:
+        return 'video'
     return document_kind(name, '') or 'file'
 
 
@@ -55,6 +57,16 @@ class RemoteChatFiles(QObject):
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
         self._loading = ''
+        self._video = ''
+
+    @Slot(str)
+    def holdVideo(self, path):
+        """Prevent eviction of the active playback copy until the overlay closes."""
+        if self._video:
+            remote_cache.release(self._video)
+        self._video = path
+        if path:
+            remote_cache.mark_in_use(path)
 
     # ----- session helpers ---------------------------------------------------
     def _executor(self):
@@ -135,6 +147,8 @@ class RemoteChatFiles(QObject):
                 return False
             size = item.get('serverBytes')
             size = int(size) if isinstance(size, (int, float)) else local.stat().st_size
+            if local.suffix.lower() in VIDEO_SUFFIXES and (item.get('truncated') or local.stat().st_size != size):
+                return False
         except (OSError, ValueError):
             return False
         known = remote_previews.lookup(local)
@@ -171,7 +185,7 @@ class RemoteChatFiles(QObject):
     def open(self, item, mode):
         """Fetch the server file of ``item`` in the background; ``''`` when the item is local.
 
-        ``mode`` ``preview``: text/code/markdown and images open in Umeko's
+        ``mode`` ``preview``: text/code/markdown, images and videos open in Umeko's
         viewers, other files as a read-only copy in the system program,
         folders in the file tree. ``external``: always the system program.
         """
@@ -204,7 +218,9 @@ class RemoteChatFiles(QObject):
                 return result
             result = executor.download_server_file(remote, server)
             if result.get('ok'):
-                result.update(action='external', kind=kind)
+                # A video needs the full file, even when its index is at the end.
+                preview_video = mode == 'preview' and kind == 'video'
+                result.update(action='preview' if preview_video else 'external', kind=kind)
             return result
 
         request_id = self._requests.submit('open', view.key, work)

@@ -125,6 +125,25 @@ function preparationFixture(t) {
   return { preparation, gitRoot, ready, update, requests: () => requests };
 }
 
+test('Windows auto-detection prefers Git Bash and never implicitly starts a WSL alias', async t => {
+  const { workspace } = fixture(t);
+  const git = join(workspace, 'bash.exe');
+  writeFileSync(git, 'fixture; never executed');
+  for (const alias of ['C:\\Windows\\System32\\bash.exe', 'D:/Windows/Sysnative/BASH.EXE',
+    'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe']) {
+    const getShellConfig = (shell = alias) => ({ shell });
+    const options = { platform: 'win32', getShellConfig, policy: { ordinaryBash: git } };
+    assert.equal((await resolveLocalBash(options)).shell, git);
+    assert.equal((await resolveLocalBash({ ...options, shellPath: alias })).shell, alias);
+    await assert.rejects(resolveLocalBash({ ...options, policy: {} }), /WSL/);
+    await assert.rejects(resolveLocalBash({ ...options, policy: { ordinaryBash: git + '.gone' } }), /WSL/);
+  }
+  const getShellConfig = (shell = 'C:/msys64/usr/bin/bash.exe') => ({ shell });
+  assert.equal((await resolveLocalBash({ platform: 'win32', getShellConfig })).shell, 'C:/msys64/usr/bin/bash.exe');
+  assert.equal((await resolveLocalBash({ platform: 'linux', getShellConfig, shellPath: '/bin/bash',
+    policy: { ordinaryBash: git } })).shell, '/bin/bash');
+});
+
 test('ordinary Windows Bash honors Git for Windows while sandbox Bash prepares its component', async t => {
   const { policy } = fixture(t);
   const { preparation, gitRoot, ready } = preparationFixture(t);

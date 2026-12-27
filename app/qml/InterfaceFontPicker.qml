@@ -7,11 +7,11 @@ Picker {
     objectName: "interfaceFontFamily"
     plainText: true
     model: backend.availableFonts
-    currentIndex: Math.max(0, model.indexOf(backend.config.fontFamily || "系统默认"))
+    currentIndex: Math.max(0, model.indexOf(UiSettings.fontFamily || "系统默认"))
     displayText: label(currentText)
     Accessible.name: I18n.t("界面字体")
     onActivated: index => {
-        if (index >= 0 && index < count && model[index] !== (backend.config.fontFamily || "系统默认"))
+        if (index >= 0 && index < count && model[index] !== (UiSettings.fontFamily || "系统默认"))
             backend.setFontFamily(model[index])
     }
 

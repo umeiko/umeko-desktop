@@ -239,7 +239,7 @@ class CoworkWeb(QObject):
             raise ValueError('Web settings changed during testing')
         return current
 
-    def _store(self, changes, *, desktop=False, revision=None):
+    def _store(self, changes, *, desktop=False, revision=None, migrate=None):
         path = self._tool_preferences_file
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = QLockFile(str(path.with_suffix('.lock')))
@@ -248,7 +248,12 @@ class CoworkWeb(QObject):
         try:
             previous, tools = self._read()
             self._check_revision(previous, tools, revision)
-            if desktop:
+            if migrate:
+                old, password = migrate
+                if previous['credential'] != old:
+                    return
+                value, next_tools = dict(previous, credential=''), tools
+            elif desktop:
                 value, password = self._draft(changes, previous)
                 next_tools = {'proxyDns': 'desktop', 'search': changes.get('search', tools['search'])}
             else:
@@ -348,10 +353,18 @@ class CoworkWeb(QObject):
             elif mode == 'custom':
                 credential = value['credential']
                 if credential and not password:
+                    migrate = False
                     with self._secret_lock:
                         if credential not in self._secrets:
+                            migrate = sys.platform == 'darwin' and credential.startswith('keyring:')
                             self._secrets = {credential: protect(credential, True)}
                         password = self._secrets[credential]
+                    if migrate and password:
+                        # Recheck the old reference under the settings lock.
+                        try:
+                            self._store({}, migrate=(credential, password))
+                        except (OSError, ValueError, RuntimeError):
+                            pass  # Keep using the original until next launch.
                 route = _add_credentials(value['proxy'], value['username'], password)
             result = {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode, 'proxyAuth': auth,
                       'tlsVersion': value['tlsVersion'],
@@ -391,8 +404,12 @@ class CoworkWeb(QObject):
         token = self.b.private_token
 
         def work():
+            wait_kernel = getattr(self.b, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            current_executable = getattr(self.b, '_release', executable.parent) / 'bridge.mjs'
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(executable), '--cowork-web-test'],
+            result = run_managed([node_executable(), str(current_executable), '--cowork-web-test'],
                 input=json.dumps(dict(url=url, gateway=address, token=token, scope=scope)),
                 capture_output=True, text=True, encoding='utf-8', env=node_environment(),
                 timeout=20, creationflags=CREATE_NO_WINDOW)
