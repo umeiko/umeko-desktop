@@ -13,7 +13,7 @@ from tests.test_provider_errors import error_server, provider
 from umeko_provider_sdk import request_scope
 from umeko_provider_sdk.network import (
     _SSE_DIAGNOSTIC_LIMIT as LIMIT, _SSE_TRUNCATION as MARKER,
-    RequestCancellation, RequestCancelled, TracedResponse, check_cancelled,
+    RequestCancellation, RequestCancelled, TracedResponse, check_cancelled, redact,
 )
 from umeko_provider_sdk.streaming import response_events
 
@@ -96,6 +96,28 @@ class SseDiagnosticTests(unittest.TestCase):
         self.assertEqual(response.record['response'], {'body': partial.decode()})
         self.assertEqual(response.record['timing']['bytesReceived'], len(partial))
 
+    def test_utf8_cuts_and_malformed_bytes_only_affect_diagnostics(self):
+        for width in range(1, 4):
+            head = b'a' * (LIMIT // 2 - len(MARKER) - width)
+            tail = b'b' * (LIMIT // 2 - width)
+            raw = head + '🌸'.encode() + b'x' * LIMIT + '🌸'.encode() + tail
+            with traced(raw) as response:
+                self.assertEqual(response.read(), raw)
+            self.assertEqual(response.record['response']['body'], head.decode() + MARKER + tail.decode())
+        raw = b'\xff' * LIMIT
+        with traced(raw) as response:
+            self.assertEqual(response.read(), raw)
+        self.assertLessEqual(len(response.record['response']['body'].encode()), LIMIT)
+
+    def test_non_sse_json_keeps_full_body_and_parses(self):
+        payload = {'text': '中文🌸' * 20000, 'end': True}
+        raw = json.dumps(payload, ensure_ascii=False).encode()
+        stream = Stream(raw)
+        stream.headers = {'Content-Type': 'application/json; charset=utf-8'}
+        with TracedResponse(stream, {'response': {'body': ''}}) as response:
+            self.assertEqual(list(response_events(response)), [payload])
+        self.assertEqual(response.record['response'], {'body': raw.decode()})
+
     def test_disconnect_after_long_unterminated_comment(self):
         raw = b':first\n:' + b'x' * (LIMIT * 4)
         with traced(raw) as response:
@@ -164,3 +186,26 @@ class SseDiagnosticTests(unittest.TestCase):
         self.assertNotIn(key[:10], body)
         self.assertNotIn(key[-10:], body)
         self.assertIn('[REDACTED]' + MARKER + '[REDACTED]', body)
+
+    def test_header_values_cannot_hide_the_marker_or_mask_a_partial_match(self):
+        key = 'fixture-token-private'
+        raw = ('x' * (LIMIT // 2 - len(MARKER) - 16) + key + '-' * LIMIT
+               + key + 'y' * (LIMIT // 2 - 16)).encode()
+        with traced(raw) as response:
+            response.read()
+        for header in ('SSE', 'token'):
+            with self.subTest(header=header):
+                body = redact(response.record['response'], [key, header])['body']
+                self.assertIn(MARKER, body)
+                self.assertNotIn('fixture', body)
+                self.assertNotIn('private', body)
+                self.assertLessEqual(len(body.encode()), LIMIT)
+
+    def test_overlapping_credentials_and_proxy_urls_are_redacted_before_clipping(self):
+        key = 'fixture-token-private'
+        stream = 'https://user:pwd@example/' + key + '!' + MARKER + 'pwd@example/' + key
+        result = redact({'truncated': True, 'streamBody': stream, 'body': 'error'},
+                        ['token', key, 'private!more'])
+        self.assertEqual(result['body'], 'error')
+        self.assertEqual(result['streamBody'], 'https://[REDACTED]@example/[REDACTED]' + MARKER
+                         + '[REDACTED]@example/[REDACTED]')

@@ -315,12 +315,17 @@ class _SseCapture:
 
     def text(self, truncated):
         if not truncated:
-            return (self.head + self.tail).decode('utf-8', 'replace')
-        # Reserve space for the marker and drop partial UTF-8 at the two cuts.
-        head, tail = memoryview(self.head), memoryview(self.tail)
-        raw = b''.join((head[:-len(_SSE_TRUNCATION)], _SSE_TRUNCATION.encode(),
-                        tail[self.position:], tail[:self.position]))
-        return raw.decode('utf-8', 'ignore')
+            # Invalid bytes must not expand into three-byte replacement characters.
+            return (self.head + self.tail).decode('utf-8', 'ignore')
+        tail = self.tail[self.position:] + self.tail[:self.position]
+        return _sse_excerpt(self.head, tail)
+
+
+def _sse_excerpt(head, tail):
+    # Decode each side separately so neither cut can split a visible character.
+    half = _SSE_DIAGNOSTIC_LIMIT // 2
+    return (head[:half - len(_SSE_TRUNCATION)].decode('utf-8', 'ignore')
+            + _SSE_TRUNCATION + tail[-half:].decode('utf-8', 'ignore'))
 
 
 class TracedResponse:
@@ -501,43 +506,61 @@ def secret_values(value):
     return found
 
 
+def _redact_sse_part(text, secrets, *, head):
+    # Match on the original text. Replacing a short header value first can
+    # obscure part of a longer credential and leave its other bytes visible.
+    mask = bytearray(len(text))
+
+    def hide(start, end):
+        mask[start:end] = b'\x01' * (end - start)
+
+    for secret in secrets:
+        if not isinstance(secret, str) or len(secret) < 3:
+            continue
+        start = text.find(secret)
+        while start >= 0:
+            hide(start, start + len(secret))
+            start = text.find(secret, start + 1)
+        for size in range(min(len(secret) - 1, len(text)), 0, -1):
+            if head and text.endswith(secret[:size]):
+                hide(len(text) - size, len(text))
+                break
+            if not head and text.startswith(secret[-size:]):
+                hide(0, size)
+                break
+    for match in re.finditer(r'https?://([^\s/@]+:[^\s/@]+)@', text, re.I):
+        hide(*match.span(1))
+    edge = r'https?://([^\s/@]+)$' if head else r'^([^\s/@]+)@'
+    if match := re.search(edge, text, re.I):
+        hide(*match.span(1))
+    parts, offset = [], 0
+    for run in re.finditer(b'\x01+', mask):
+        parts.extend((text[offset:run.start()], '[REDACTED]'))
+        offset = run.end()
+    parts.append(text[offset:])
+    return ''.join(parts).encode()
+
+
 def _redact_sse_edges(text, secrets):
     # A clipped credential no longer matches the full value used by redact().
     # If the upstream also sent the marker, keep only the outermost fragments.
     head, _, rest = text.partition(_SSE_TRUNCATION)
     tail = rest.rpartition(_SSE_TRUNCATION)[2]
-    left = right = 0
-    for secret in secrets:
-        if not isinstance(secret, str) or len(secret) < 3:
-            continue
-        for size in range(min(len(secret) - 1, len(head)), left, -1):
-            if head.endswith(secret[:size]):
-                left = size
-                break
-        for size in range(min(len(secret) - 1, len(tail)), right, -1):
-            if tail.startswith(secret[-size:]):
-                right = size
-                break
-    if left:
-        head = head[:-left] + '[REDACTED]'
-    if right:
-        tail = '[REDACTED]' + tail[right:]
-    head = re.sub(r'(https?://)[^\s/@]*$', r'\1[REDACTED]', head)
-    tail = re.sub(r'^[^\s/@]+@', '[REDACTED]@', tail)
-    return head + _SSE_TRUNCATION + tail
+    return _sse_excerpt(_redact_sse_part(head, secrets, head=True),
+                        _redact_sse_part(tail, secrets, head=False))
 
 
 def redact(value, secrets=()):
     if isinstance(value, dict):
-        result = {
-            k: '[REDACTED]' if re.search(r'authorization|api_?key|cookie|password|token$|client_secret',
-                                         k.lower().replace('-', '_')) else redact(v, secrets)
-            for k, v in value.items()
-        }
-        if result.get('truncated') is True:
-            key = 'streamBody' if 'streamBody' in result else 'body'
-            if isinstance(result.get(key), str) and _SSE_TRUNCATION in result[key]:
-                result[key] = _redact_sse_edges(result[key], secrets)
+        stream = 'streamBody' if 'streamBody' in value else 'body'
+        result = {}
+        for k, v in value.items():
+            if re.search(r'authorization|api_?key|cookie|password|token$|client_secret', k.lower().replace('-', '_')):
+                result[k] = '[REDACTED]'
+            elif k == stream and value.get('truncated') is True and isinstance(v, str) and _SSE_TRUNCATION in v:
+                result[k] = _redact_sse_edges(v, secrets)
+            else:
+                result[k] = redact(v, secrets)
         return result
     if isinstance(value, list):
         return [redact(v, secrets) for v in value]
