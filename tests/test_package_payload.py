@@ -3,6 +3,7 @@ import json
 import os
 import random
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,10 @@ QtObject {
             plugin = root / 'umeko-plugins/example/Main.qml'
             plugin.parent.mkdir(parents=True)
             plugin.write_text('import QtQml\nQtObject {}')
+            plugin.with_suffix('.qmlc').write_bytes(b'stale')
+            sdk = root / 'plugin-runtime/examples/style.jsc'
+            sdk.parent.mkdir(parents=True)
+            sdk.write_bytes(b'stale')
 
             report = payload.optimize_payload(root)
             self.assertEqual(report['qmlCache']['files'], 2, report)
@@ -49,9 +54,17 @@ QtObject {
             self.assertTrue((qml / 'WelcomeMascot.qmlc').is_file())
             self.assertTrue((qml / 'index.jsc').is_file())
             self.assertFalse(plugin.with_suffix('.qmlc').exists())
+            self.assertFalse(sdk.exists())
 
             # A fresh engine must use the sidecars without writing a runtime copy.
-            dest = root.rename(Path(temporary) / 'installed')
+            archive = shutil.make_archive(str(Path(temporary) / 'release'), 'zip', root)
+            dest = Path(temporary) / 'installed'
+            shutil.unpack_archive(archive, dest)
+            # A fresh install may assign new mtimes independently of the cache.
+            for name in ('WelcomeMascot.qml', 'index.js'):
+                installed = dest / 'app/qml' / name
+                changed = installed.stat().st_mtime + 3600
+                os.utime(installed, (changed, changed))
             cache = dest / 'cold'
             env = dict(os.environ, QML_DISK_CACHE_PATH=str(cache), QT_QPA_PLATFORM='offscreen',
                        QT_QUICK_BACKEND='software', UMEKO_PET_TEST_MUTE='1')
@@ -75,6 +88,23 @@ assert obj.property('fallbackSource') == '../icons/portraits/01.webp'
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, b'')
             self.assertEqual(list(cache.rglob('*.*c')), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows extended paths')
+    def test_deep_windows_staging_replaces_inherited_cache(self):
+        if not payload.qmlcachegen():
+            self.skipTest('Requires the PySide6 build tools')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            qml = payload.staged_path(root) / 'app/qml' / ('a' * 150) / ('b' * 100)
+            qml.mkdir(parents=True)
+            try:
+                (qml / 'Main.qml').write_text('import QtQml\nQtObject {}')
+                (qml / 'Main.qmlc').write_bytes(b'stale')
+                report = payload.optimize_payload(root)['qmlCache']
+                self.assertEqual(report['files'], 1, report)
+                self.assertGreater((qml / 'Main.qmlc').stat().st_size, 5)
+            finally:
+                shutil.rmtree(payload.staged_path(root) / 'app')
 
     def test_missing_compiler_removes_stale_sidecars(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(payload, 'qmlcachegen', return_value=None):
