@@ -4,6 +4,7 @@ import re
 import urllib.error
 import urllib.request
 
+from .credentials import cached_provider_key
 from .gateway import NoRedirect, validate_base_url
 from .model_capabilities import audio_input_suggestion, video_input_suggestion, vision_suggestion
 from .model_context import context_suggestion, provider_context_window
@@ -59,7 +60,7 @@ def fetch_model_windows(provider, request_headers=None, timeout=15):
     from .request_headers import build, OmitHeaders
     headers, omitted = build(request_headers, provider)
     headers.setdefault('Accept', 'application/json')
-    secrets = [provider['key'], *headers.values()]
+    secrets = [cached_provider_key(provider), *headers.values()]
     opener = urllib.request.build_opener(proxy_handler(provider.get("proxy")),
                                         urllib.request.HTTPSHandler(context=tls_context(provider.get("proxy"))), NoRedirect(), OmitHeaders(omitted))
     windows = ModelWindows()

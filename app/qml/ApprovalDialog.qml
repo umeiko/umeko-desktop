@@ -152,13 +152,13 @@ Popup {
                 id: denyButton
                 objectName: root.actionPrefix + "denyToolButton"
                 Layout.minimumWidth: Math.max(74, implicitWidth)
-                text: I18n.t("拒绝")
+                text: root.request.visionSetup ? I18n.t("否") : I18n.t("拒绝")
                 onClicked: root.approvalBackend.respondApproval(false)
             }
             ActionButton {
                 objectName: root.actionPrefix + "allowToolButton"
                 Layout.minimumWidth: Math.max(84, implicitWidth)
-                text: root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
+                text: root.request.visionSetup ? I18n.t("是") : root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
                 primary: true
                 onClicked: {
                     if (root.confirming) root.approvalBackend.respondApproval(true)

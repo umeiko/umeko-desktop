@@ -22,6 +22,7 @@ from dataclasses import replace
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, Qt, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
 
+from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
@@ -77,7 +78,7 @@ from .image_providers import (
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
-from .auxiliary_vision import AuxiliaryVisionMixin
+from .auxiliary_vision import AuxiliaryVisionMixin, VisionSetup
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 
 
@@ -105,6 +106,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    computerUsePermissionsChecked = Signal('QVariantMap')
     taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
@@ -395,6 +397,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
     approvalChanged = Signal()
+    openVisionSettingsRequested = Signal()
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
@@ -499,6 +502,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._refresh_direct_im()
         if 'desktop' in keys and (pool := getattr(self, '_pool', None)):
             pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+            self._publish_web_policy()
         self.changed.emit()
         if 'chatWallpaper' in keys:
             self._chat_wallpaper.changed.emit()
@@ -607,6 +611,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
+        self._vision_setup = VisionSetup(self)
         self._pool.event.connect(self._handle_pi_event)
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
@@ -641,6 +646,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._management_jobs = set()
         self._mcp_jobs = {}
         self._closing = False
+        self._checking_cua_permissions = False
         self._transcript_warmup = None
         self._copy_request = 0
         self._side_selection_jobs = deque()
@@ -656,6 +662,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
+        from .browser_control import BrowserControl
+        self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
         from .side_chat import SideChat
@@ -694,6 +702,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
+        self._windows_sandbox.changed.connect(self._browser_control.check_policy)
         self._kernel_verify_lock = threading.Lock()
         self._kernel_verify_started = False
         self._kernel_verify_thread = None
@@ -781,6 +790,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         """Wake deferred warmups immediately when the user opens Settings early."""
         self._startup_scheduler.run_now('local_capabilities_refresh')
         self._startup_scheduler.run_now('windows_sandbox_status')
+
+    @Slot()
+    def checkComputerUsePermissions(self):
+        if self._closing or self._checking_cua_permissions:
+            return
+        from .computer_use_permissions import check_permissions
+        self._checking_cua_permissions = True
+        self._job('computer-use-permissions', check_permissions)
+
+    @Slot(str, result=bool)
+    def openComputerUsePermission(self, permission):
+        from .computer_use_permissions import open_settings
+        return open_settings(permission)
 
     def _schedule_bundled_skills(self, source: Path):
         def run_install():
@@ -967,6 +989,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def chatSearch(self):
         return self._chat_search
+
+    @Property(QObject, constant=True)
+    def browserControl(self):
+        return self._browser_control
 
     @Property(QObject, constant=True)
     def documentPreview(self):
@@ -1553,7 +1579,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .provider_models import fetch_available_models
         try:
             existing = self.gateway.provider(provider_id) if provider_id else None
-            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            key = (api_key or "").strip() or provider_key(existing)
             if not key:
                 raise ValueError("请先填写或保存 API Key")
             url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
@@ -2954,7 +2980,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval
+        return self._view.approval or self._vision_setup.pending
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -3075,6 +3101,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('visionSetup'):
+            self._vision_setup.answer(allowed)
+            return
         value = allowed if self._view.approval.get("method") == "confirm" else None
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
@@ -4229,7 +4258,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
-            if issue := key_issue(kept_key):
+            if not isinstance(kept_key, StoredSecret) and (issue := key_issue(kept_key)):
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
@@ -4694,7 +4723,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 or source.async_compaction_running or self._kernel_busy):
             self.toast.emit('会话或报错已变化，请重新选择。')
             return False
-        secrets = [p.get('key') for p in self.store.data['providers']]
+        secrets = [cached_provider_key(p) for p in self.store.data['providers']]
         prompt = repair_prompt(source, info, report, secrets)
         # Use normal new-chat defaults, including the selected model and tool profile.
         target = self._new_view(source.workspace)
@@ -4716,6 +4745,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name == 'computer-use-permissions':
+            self._checking_cua_permissions = False
+            self.computerUsePermissionsChecked.emit(result['value'] if result['ok'] else {})
             return
         if name == 'repair-evidence':
             request, self._pending_repair = self._pending_repair, None
@@ -5352,6 +5385,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._recent_history.close()
         self.conversationViewsClosing.emit()
         self._conversation_views.close()
+        self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
         self._side_chat.close()

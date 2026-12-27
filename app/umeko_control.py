@@ -332,8 +332,12 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
-        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
-            raise ValueError('Quick OCR cannot change global vision settings')
+        if operation == 'vision.configure' and caller:
+            if caller.cowork and b.cowork.image_paths_only(caller):
+                raise ValueError('Quick OCR cannot change global vision settings')
+            if (b.store.data['ui'].get('visionSetupDeclined') or b._vision_setup.waiting) and (
+                    {'model', 'providerId', 'toolEnabled'}.intersection(args.get('config', {}))):
+                raise ValueError('Only the user can enable auxiliary vision in Settings after a setup request.')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
@@ -631,6 +635,10 @@ class UmekoControl(QObject):
         if operation == 'desktop.configure':
             from .desktop_preferences import validate_patch
             validate_patch(values[0])
+            if values[0].get("computerUseAutoApprove") is True:
+                raise ValueError("Enable automatic computer control in Desktop settings.")
+            if values[0].get("browserUseEnabled") is True or values[0].get("browserUseReadOnly") is False:
+                raise ValueError("Enable browser control or turn off read-only mode in Desktop settings.")
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
         if operation == 'items.pin':

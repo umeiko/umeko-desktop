@@ -716,6 +716,7 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
@@ -727,6 +728,8 @@ class PiControllerMixin:
                            databaseInstalled=database.installed,
                            databasePrivateRoot=str(database.private_root),
                            databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+        if self.store.data['ui'].get('visionSetupDeclined'):
+            payload['auxiliaryVision']['setupDeclined'] = True
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -785,7 +788,7 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
-            payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         self._pool.start(record, node_executable(), bridge, payload,
@@ -1052,7 +1055,7 @@ class PiControllerMixin:
                 self.chatChanged.emit()
         QTimer.singleShot(0, self, dispatch)
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None, _desktop_composer=False):
+    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None, _desktop_composer=False):
         targeted = terminal_record or workflow_record
         record = targeted or _target_record or self._view
         if targeted is None and _target_record is None and self._cowork.active and not self._cowork.activeRole:
@@ -1172,7 +1175,14 @@ class PiControllerMixin:
             if (not record.subagents_active and not record.background_jobs_active and
                     terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
+                record.acp_session = False
                 record.stale = bool(record.process)
+            # Changing terminal protocols must rebuild the tool set before this turn.
+            if terminal_record is not None and not record.subagents_active and not record.background_jobs_active:
+                if not record.terminal_owned or record.acp_session != acp:
+                    record.terminal_owned = True
+                    record.acp_session = acp
+                    record.stale = bool(record.process)
             self._apply_pending_selection(record)
         paths_only = self._cowork.image_paths_only(record)
         images = [] if paths_only else [
@@ -1193,10 +1203,10 @@ class PiControllerMixin:
         else:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
-        if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
+        if images and not vision_enabled:
             images = []
-            vision = self._auxiliary_vision()
-            if not (vision['model'] and vision['toolEnabled']):
+            # Keep image paths identifiable for analyze_image, never send pixels to text models.
+            if record.external_pi or 'analyze_image' in record.blocked_tools:
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
@@ -1218,10 +1228,14 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
-        # A workflow, terminal client or automatic recovery can also submit a
-        # prompt. Only a local composer turn may use the interactive desktop.
-        if (use_composer or _desktop_composer) and not _auto_resume and not record.task_attempt:
-            turn_input["desktopComposer"] = True
+        # Only interactive local desktop and ACP turns can request computer control.
+        if not _auto_resume and not record.task_attempt:
+            if use_composer or _desktop_composer:
+                turn_input["desktopComposer"] = True
+            elif terminal_record is not None and acp and record.acp_session:
+                turn_input["acpPrompt"] = True
+            if (use_composer or _desktop_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
+                turn_input["computerUseAutoApprove"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)
@@ -1491,6 +1505,20 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_request':
+            self._browser_control.handle(record, event)
+            return
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+            if kind == 'browser_end':
+                return
+        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+            self._vision_setup.discard(record, event)
+        if kind in ('ui_request', 'side_approval'):
+            request = event['approval'] if kind == 'side_approval' else event
+            if request.get('visionSetup') and request.get('desktopOnly'):
+                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
@@ -2447,6 +2475,8 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        if hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
         waiting = pending and any(item[0] is record for item in pending)
         if waiting or (record.phase == "running" and not record.cancelled):

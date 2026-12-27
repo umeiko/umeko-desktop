@@ -51,7 +51,7 @@
 }
 ```
 
-图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
+图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 设置辅助模型和 `analyze_image`。
 
 ## 生图提示词说明
 

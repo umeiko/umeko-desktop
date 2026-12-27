@@ -146,6 +146,15 @@ fn supports_cpu_feature(feature: &str) -> bool {
     }
 }
 
+fn cua_url(platform: &str) -> String {
+    let suffix = if platform == "windows-x64" {
+        "win-x64"
+    } else {
+        platform
+    };
+    format!("bundle://local-capabilities/umeko-cua-{suffix}.zip")
+}
+
 fn platform() -> String {
     let arch = match env::consts::ARCH {
         "x86_64" => "x64",
@@ -538,8 +547,7 @@ impl Store<'_> {
             migrated_base = Some(base);
             files
         } else {
-            let found = if downloading
-                && source.url == "bundle://local-capabilities/umeko-cua-win-x64.zip"
+            let found = if downloading && asset.id == "umeko-cua" && source.url == cua_url(platform)
             {
                 checked_path(self.root, &archive)?;
                 let path = Path::new("local-capabilities").join(source.filename());
@@ -638,6 +646,9 @@ impl Store<'_> {
             if source.executable.contains(&name) {
                 executable(&path)?;
             }
+        }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &payload, &files)?;
         }
         let record = Installed {
             schema: 1,
@@ -840,15 +851,18 @@ impl Store<'_> {
             .context("No verifiable package for this platform")?;
         let saved = self.installed(asset, platform, source)?;
         let folder = self.folder(asset, platform);
-        for (relative, info) in saved.files {
-            let path = folder.join(portable_path(&relative)?);
+        for (relative, info) in &saved.files {
+            let path = folder.join(portable_path(relative)?);
             checked_path(&folder, &path)?;
-            if let Err(error) = archive::verify_file(&path, &info) {
+            if let Err(error) = archive::verify_file(&path, info) {
                 let marker = folder.join("asset.invalid");
                 checked_path(&folder, &marker)?;
                 File::create(marker)?;
                 return Err(error);
             }
+        }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &folder, &saved.files)?;
         }
         self.row(asset)
     }
@@ -1147,15 +1161,17 @@ fn run(request: Request) -> Result<Value> {
         platform: platform(),
     };
     // Only builds with a pinned offline package advertise this optional engine.
-    if store.platform == "windows-x64" {
-        if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
-            catalog.assets.push(serde_json::from_str(entry)?);
+    if let Some(entry) = option_env!("UMEKO_CUA_CATALOG_ENTRY") {
+        let asset: Asset = serde_json::from_str(entry)?;
+        if asset.id != "umeko-cua" || !asset.variants.contains_key(&store.platform) {
+            bail!("Incompatible bundled CUA platform");
         }
+        catalog.assets.push(asset);
     }
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
         "check-updates" => updates::check(&request, &store, &catalog),
-        "check-quotemem" => updates::check_quotemem(&request, &store, &catalog),
+        "check-quotemem" | "check-cua" => updates::check_release(&request, &store, &catalog),
         "cleanup-quotemem" => updates::cleanup::run(&request, &store, &catalog),
         "initialize" | "list" => {
             if request.operation == "initialize" {
