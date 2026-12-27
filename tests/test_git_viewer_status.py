@@ -100,6 +100,75 @@ class GitStatusTests(unittest.TestCase):
         rows = self.plugin().handle('status', {})['entries']
         self.assertEqual([(r['path'], r['group'], r['status']) for r in rows], [('子 模块', 'changes', 'M')])
 
+    def test_conflict_pairs_are_single_unmerged_changes(self):
+        (self.root / 'base').write_text('base')
+        self.git('add', 'base')
+        self.git('commit', '-qm', 'base')
+        mode, oid, *_ = self.git('ls-files', '-s').split()
+        # Stage 1 = ancestor, 2 = ours, 3 = theirs. No stage-zero entry exists.
+        conflicts = {'DD': '1', 'AU': '2', 'UD': '12', 'UA': '3', 'DU': '13', 'AA': '23', 'UU': '123'}
+        records = ''.join(f'{mode} {oid} {stage}\t{pair}.txt\n'
+                          for pair, stages in conflicts.items() for stage in stages)
+        subprocess.run(['git', '-C', self.root, 'update-index', '--index-info'],
+                       input=records.encode(), check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        rows = self.plugin().handle('status', {})['entries']
+        self.assertCountEqual([(r['path'], r['group'], r['status']) for r in rows],
+                              [(pair+'.txt', 'changes', pair) for pair in conflicts])
+
+    def test_git_warnings_are_not_branch_names_or_porcelain_records(self):
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        (self.root / '新 文件').touch()
+        self.git('config', 'core.fsync', 'fixture-only')
+        status = self.plugin().handle('status', {})
+        self.assertNotIn('fixture-only', str(status))
+        self.assertEqual(Path(status['root']), self.root)
+        self.assertEqual(status['branch'], 'main')
+        self.assertEqual([r['path'] for r in status['entries']], ['新 文件'])
+
+    def test_literal_quotes_and_arrows_in_git_tree(self):
+        # Build the old tree without checking out names forbidden by Windows.
+        (self.root / 'source').write_text('original')
+        self.git('add', 'source')
+        mode, oid, *_ = self.git('ls-files', '-s').split()
+        names = ['中 "原" -> 目标.txt', 'text -> with spaces', '尾 文件']
+        records = ''.join(f'{mode} blob {oid}\t{name}\0' for name in names)
+        tree = subprocess.check_output(['git', '-C', self.root, 'mktree', '-z'], input=records.encode(),
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).decode().strip()
+        self.git('update-ref', 'HEAD', self.git('commit-tree', tree, '-m', 'base'))
+        rows = self.plugin().handle('status', {})['entries']
+        self.assertCountEqual([r['status'] for r in rows], ['R', 'D', 'D'])
+        self.assertCountEqual([r['oldPath'] if r['status'] == 'R' else r['path'] for r in rows], names)
+
+    def test_copy_consumes_source_before_following_record(self):
+        source = self.root / '原 文件'
+        source.write_text('original')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
+        self.git('config', 'status.renames', 'copies')
+        (self.root / 'copy').write_bytes(source.read_bytes())
+        source.write_text('changed')
+        self.git('add', '.')
+        rows = self.plugin().handle('status', {})['entries']
+        self.assertEqual([(r['status'], r['path'], r['oldPath']) for r in rows],
+                         [('C', 'copy', source.name), ('M', source.name, '')])
+
+    def test_upstream_behind_ahead_and_gone(self):
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        self.git('remote', 'add', 'origin', '.')
+        self.git('switch', '-qc', 'other')
+        self.git('commit', '--allow-empty', '-qm', 'upstream')
+        ref = 'refs/remotes/origin/main'
+        self.git('update-ref', ref, 'HEAD')
+        self.git('switch', '-q', 'main')
+        self.git('branch', '--set-upstream-to=origin/main')
+        plugin = self.plugin()
+        self.assertEqual(plugin.handle('status', {})['branch'], 'main')
+        self.git('update-ref', ref, 'HEAD')
+        self.git('commit', '--allow-empty', '-qm', 'ahead')
+        self.assertEqual(plugin.handle('status', {})['branch'], 'main')
+        self.git('update-ref', '-d', ref)
+        self.assertEqual(plugin.handle('status', {})['branch'], 'main')
+
     def test_remote_subdirectory_uses_server_prefix(self):
         plugin = self.plugin()
         plugin.context.session['remoteWorkspace'] = {
@@ -109,17 +178,33 @@ class GitStatusTests(unittest.TestCase):
             ('rev-parse', '--show-toplevel'): '/repo\n',
             ('rev-parse', '--show-prefix'): '子 目录/\n',
             ('symbolic-ref', '--short', '-q', 'HEAD'): 'main\n',
-            ('status', '--porcelain=v1', '-z', '--untracked-files=all'): '?? outside\0 M 子 目录/a b\0',
+            ('status', '--porcelain=v1', '-z', '--untracked-files=all'):
+                '?? outside\0 M 子 目录/a b\0R  子 目录/"新" -> 名\0子 目录/旧\n名\0?? 子 目录/a\\b\0',
         }
 
         def remote(argv, **kwargs):
             args = tuple(argv[argv.index('status'):] if 'status' in argv else argv[1:])
-            return {'exitCode': 0, 'stdout': replies[args]}
+            return {'exitCode': 0, 'stdout': replies[args], 'stderr': 'warning: fixture-only\n'}
 
         with patch.object(plugin.context, 'workspace_exec', remote):
             status = plugin.handle('status', {})
         self.assertEqual(status['root'], '/repo')
-        self.assertEqual([e['path'] for e in status['entries']], ['a b'])
+        self.assertEqual([e['path'] for e in status['entries']], ['a b', '"新" -> 名', 'a\\b'])
+        self.assertEqual(status['entries'][1]['oldPath'], '子 目录/旧\n名')
+
+    def test_remote_discard_never_targets_a_normalized_sibling(self):
+        plugin = self.plugin()
+        ctx = plugin.context
+        ctx.session['remoteWorkspace'] = {
+            'environment': 'test', 'platform': 'linux', 'remotePath': '/repo',
+        }
+        ctx.permissions = set(ctx.permissions) | {'git.write'}
+        with patch.object(ctx, 'workspace_stat') as stat, patch.object(ctx, 'workspace_remove') as remove:
+            for path in (' a.txt', 'a.txt ', 'a\\b', '\ufeffa.txt'):
+                with self.subTest(path=path), self.assertRaises(viewer.PluginError):
+                    plugin.handle('discard', {'path': path, 'group': 'untracked'})
+            stat.assert_not_called()
+            remove.assert_not_called()
 
     def test_upstream_credentials_and_environment_are_not_exposed(self):
         self.git('commit', '--allow-empty', '-qm', 'base')
