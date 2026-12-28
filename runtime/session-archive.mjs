@@ -26,6 +26,10 @@ export function isArchiveEnabled({config, session, currentRun} = {}) {
 function callCount(entries) {
   const calls = new Set();
   for (const {message, id} of entries) {
+    if (message?.role === "toolResult" && message.toolName === "codemode") {
+      for (const call of message.nestedCalls?.calls ?? [])
+        if (names.includes(call.name) && call.status === "ok") calls.add(call.id);
+    }
     if (message?.role === "toolResult" && names.includes(message.toolName) &&
         !(message.isError === true && message.details?.archiveExecuted === undefined) &&
         message.details?.archiveExecuted !== false) calls.add(message.toolCallId || id);
@@ -103,14 +107,26 @@ export function createSessionArchive({config, sessionManager, getSession = () =>
         return {...result, results:hits, truncated:!!result.truncated, partial:!!result.partial || hits.some(h => h.partialIndexed)};
       });
     },
-    expand(args = {}) {
-      return execute(() => {
+    expand(args = {}, nested = false) {
+      return execute(async () => {
         const {spillId, fromEntryId, toEntryId, maxTokens=2048} = args;
         if (spillId !== undefined) {
           if (typeof spillId !== "string" || !SPILL_ID_RE.test(spillId)) return {ok:false, code:"invalid_arguments"};
           if (!resolveActiveBranch(sessionManager).some(row => row.spillRef?.spillId === spillId))
             return {ok:false, code:"not_in_branch"};
-          return readSpillSlice({...args, sessionFile, maxTokens});
+          const page = await readSpillSlice({...args, sessionFile, maxTokens, jsonBudget:args.json && nested});
+          if (!args.json || !page.ok) return page;
+          if (page.hasMore || page.actualStartByte !== 0 || page.actualEndByte !== page.totalBytes)
+            return {ok:false, code:"partial_json", message:"Use json:true with a complete spill in codemode (up to 1 MiB), or omit json and read byte slices."};
+          try {
+            let value = JSON.parse(page.content);
+            if (typeof value === "string" && /^\s*[[{]/.test(value)) {
+              try { value = JSON.parse(value); } catch { /* a literal JSON string */ }
+            }
+            return {...page, content:value};
+          } catch {
+            return {ok:false, code:"invalid_json", message:"Spill is not JSON. Omit json to read plain text."};
+          }
         }
         if (fromEntryId) return getIndex().expandEntries({sessionManager, fromEntryId, toEntryId, maxTokens});
         return {ok:false, code:"invalid_arguments", message:"Provide spillId or fromEntryId."};
@@ -137,6 +153,7 @@ function makeParameters(Type) {
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })), maxTokens: Type.Optional(Type.Integer({ minimum: 128, maximum: 4096 })),
     }, {additionalProperties:false}),
     expand: Type.Object({
+      json: Type.Optional(Type.Boolean()),
       fromEntryId: Type.Optional(Type.String()), toEntryId: Type.Optional(Type.String()), spillId: Type.Optional(Type.String()),
       startLine: Type.Optional(Type.Integer({ minimum: 1 })), lineCount: Type.Optional(Type.Integer({ minimum: 1 })),
       query: Type.Optional(Type.String()), contextLines: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -147,13 +164,32 @@ function makeParameters(Type) {
 
 export function createArchiveExtension(service, Type) {
   const factory = pi => {
+    // The same service and quota back both model and codemode calls.
+    const parents = new Set(), codemodeCalls = new Set();
+    pi.on("tool_call", event => {
+      if (!event.parentToolCallId && event.toolName === "codemode") parents.add(event.toolCallId);
+      if (names.includes(event.toolName) && event.parentToolCallId) {
+        if (!parents.has(event.parentToolCallId)) return {block:true, reason:"Archive access requires the model or codemode."};
+        codemodeCalls.add(event.toolCallId);
+      }
+    });
+    pi.on("tool_result", event => {
+      parents.delete(event.toolCallId);
+      codemodeCalls.delete(event.toolCallId);
+    });
+    pi.on("agent_end", () => { parents.clear(); codemodeCalls.clear(); });
+    const structured = async result => {
+      const reply = await result;
+      return {...reply, structuredContent:JSON.parse(reply.content[0].text)};
+    };
+    const outputSchema = Type.Object({ok:Type.Boolean()}, {additionalProperties:true});
     const parameters = makeParameters(Type);
     pi.registerTool({ name: ARCHIVE_GREP, label: "Search session archive", description: "Search this conversation and archived tool outputs. Use plain text, then expand an entry or spill handle.",
-      exposure: "model-only", annotations: { readOnlyHint: true, destructiveHint: false }, parameters: parameters.grep,
-      async execute(_id, args) { return service.grep(args); } });
-    pi.registerTool({ name: ARCHIVE_EXPAND, label: "Expand session archive", description: "Retrieve a passage by fromEntryId (optionally through toEntryId) or spillId. Use byteOffset for long single lines.",
-      exposure: "model-only", annotations: { readOnlyHint: true, destructiveHint: false }, parameters: parameters.expand,
-      async execute(_id, args) { return service.expand(args); } });
+      exposure: "direct", outputSchema, annotations: { readOnlyHint: true, destructiveHint: false }, parameters: parameters.grep,
+      async execute(_id, args) { return structured(service.grep(args)); } });
+    pi.registerTool({ name: ARCHIVE_EXPAND, label: "Expand session archive", description: "Retrieve a passage by fromEntryId (optionally through toEntryId) or spillId. Use byteOffset for long lines. In codemode use (await tools.session_archive_expand({spillId,json:true})).content to process a complete JSON spill up to 1 MiB.",
+      exposure: "direct", outputSchema, annotations: { readOnlyHint: true, destructiveHint: false }, parameters: parameters.expand,
+      async execute(_id, args) { return structured(service.expand(args, codemodeCalls.has(_id))); } });
     pi.on("tool_result", event => service.onToolResult(event));
     pi.on("session_tree", () => service.onSessionTree());
     pi.on("session_shutdown", event => service.close(event.reason !== "reload"));

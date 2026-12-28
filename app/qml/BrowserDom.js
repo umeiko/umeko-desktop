@@ -2,7 +2,7 @@
 
 // Runs inside the page's world on WKWebView, WebView2 and Qt WebEngine.
 // Never put host objects, permission decisions or a callable bridge here.
-// Pass a JSON literal containing only data, never a selector or script.
+// Pass a JSON literal containing only data, never concatenate untrusted source code.
 function script(request) {
     const args = {}
     for (const key of ["action", "url", "ref", "text", "key", "value", "direction"])
@@ -13,6 +13,8 @@ function script(request) {
         for (const key of ["x", "y", "width", "height"])
             if (Number.isFinite(request.expectedPoint?.[key])) args.expectedPoint[key] = request.expectedPoint[key]
     }
+    if (typeof request.selector === "string") args.selector = request.selector
+    if (Number.isInteger(request.offset)) args.offset = request.offset
     const data = JSON.stringify(args).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")
     return implementation + "(" + data + ")"
 }
@@ -24,6 +26,23 @@ var implementation = `(request => {
         const {action, url, ref} = request
         if (window !== window.top || !/^https?:$/.test(location.protocol) || url?.length > 8192
                 || location.username || location.password || location.href !== url || !document.body) return stale()
+        if (action === "text") {
+            const nodes = request.selector ? document.querySelectorAll(request.selector) : [document.body]
+            if (!nodes.length) return fail("Selector not found.")
+            const offset = request.offset || 0
+            let text = "", size = 0
+            for (const el of nodes) {
+                if (!el.getClientRects().length) continue
+                const part = (size ? "\\n" : "") + (el.innerText || "")
+                text += part.slice(Math.max(0,offset-size), Math.max(0,offset+24001-size))
+                size += part.length
+                if (size > offset+24000) break
+            }
+            let end = Math.min(24000,text.length)
+            if (end && text.charCodeAt(end-1) >= 0xd800 && text.charCodeAt(end-1) <= 0xdbff) end--
+            return JSON.stringify({ok:true,text:text.slice(0,end),contentType:document.contentType,
+                charset:document.characterSet, nextOffset:text.length > end ? offset+end : null})
+        }
         const pointAt = (x,y) => ({x,y,width:innerWidth,height:innerHeight})
         const located = point => JSON.stringify({ok:true, point})
         function matchesPoint(point) {
@@ -241,7 +260,7 @@ var implementation = `(request => {
                 truncated = true
             }
             document[storage] = {url,nodes}
-            const result = {ok:true, url, title:clean(document.title,300), text, elements, scroll:scroll(), truncated}
+            const result = {ok:true, url, title:clean(document.title,300), text, elements, scroll:scroll(), truncated, contentType:document.contentType, charset:document.characterSet}
             let output = JSON.stringify(result)
             if (output.length > 50000) {
                 result.truncated = true
@@ -340,4 +359,25 @@ var implementation = `(request => {
         } else return fail("Unsupported browser action.")
         return JSON.stringify({ok:true, action, ref})
     } catch { return fail("Page unavailable. Take a fresh snapshot.") }
+})`
+
+function capture(params, crop, next) {
+    const input = {selector:params.selector, region:params.region, fullPage:params.fullPage, crop, next}
+    return captureScript + "(" + JSON.stringify(input).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029") + ")"
+}
+var captureScript = `(p => {
+    try {
+        const doc = document.documentElement, vw = innerWidth, vh = innerHeight
+        if (window !== window.top || !/^https?:$/.test(location.protocol)) return ""
+        const w = Math.max(vw, doc.scrollWidth), h = Math.max(vh, doc.scrollHeight)
+        const viewport = {x:scrollX,y:scrollY,width:vw,height:vh}
+        let area = p.crop || p.region || (p.fullPage ? {x:0,y:0,width:w,height:h} : viewport)
+        if (!p.crop && p.selector) {
+            const r = document.querySelector(p.selector).getBoundingClientRect()
+            area = {x:Math.max(0,r.x+scrollX),y:Math.max(0,r.y+scrollY),width:r.width,height:r.height}
+        }
+        if (area.x + area.width > w+1 || area.y + area.height > h+1 || area.width<=0 || area.height<=0) return ""
+        if (p.next) window.scrollTo({left:p.next.left,top:p.next.top,behavior:"instant"})
+        return JSON.stringify({...area,vw,vh,scrollX,scrollY,ok:true})
+    } catch(e) { return "" }
 })`

@@ -539,7 +539,7 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if hook in text:
+    if 'documentChunks(' in text:
         return
     replacements = {
         'const readSchema = Type.Object({':
@@ -589,6 +589,18 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
+    if hook in text:
+        replacements.clear()  # Previous prepared bridge already has the text adapter.
+    replacements.update({
+        'import { readDecodedText,': 'import { documentChunks, readDecodedText,',
+        'const chunks = ops.createReadStream && (streamable || characterRange)': 'const sourceChunks = ops.createReadStream',
+        'const slice = line => readLineSlice(chunks,': (
+            'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
+            '                            const slice = line => readLineSlice(chunks,'),
+        'When you need the full file, follow the continuation notice.': (
+            'Desktop read also extracts text from DOCX, XLSX and PDF files. '
+            'When you need the full file, follow the continuation notice.'),
+    })
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')

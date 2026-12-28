@@ -540,9 +540,9 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (status === "running") activeBackgroundJobs.set(id, { ...summary, stopping });
     else {
       activeBackgroundJobs.delete(id);
-      if (reason !== "session closed") {
+      if (reason !== "session closed" && !job.toolStop) {
         backgroundResultSession = sessionId;
-        const result = { ...summary, exitCode, signal, reason, error, sandboxFailure };
+        const result = { ...summary, exitCode, signal, reason, error, sandboxFailure, ...(job.artifact && {artifact:job.artifact}) };
         backgroundOutputReads.add(result);
         emit({ type: "background_job_result", command: summary.command, status });
         void (async () => {
@@ -1461,6 +1461,9 @@ async function init(input, testExtensions = []) {
   mcpTools.clear();
   globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => childMcpFactory(input, tools);
   windowsSandbox = input.windowsSandbox;
+  globalThis[Symbol.for("umeko:document-reader")] = !windowsSandbox?.enabled && !input.remoteWorkspace &&
+    !input.pluginSessionPolicy && !input.agent?.safeMode && !input.imChannel && !sideWorker
+    ? input.documentReader : undefined;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
     studyScope:input.cowork?.studyScope,
@@ -1700,10 +1703,11 @@ async function init(input, testExtensions = []) {
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
-            if (!input.terminalOwned && !input.acpSession && localControlSession(input, sideWorker)) {
+            const visibleACP = input.terminalOwned && input.acpSession === true && input.acpBrowserVisible === true;
+            if (((!input.terminalOwned && !input.acpSession) || visibleACP) && localControlSession(input, sideWorker)) {
               browserSessions.set(sessionManager, registerBrowserUse(pi, {
                 emit, language: () => permissionPolicy.language, policy: () => config?.webview,
-                currentTurn: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.acpPrompt &&
+                currentTurn: () => !closing && executing && currentRun?.desktopPrompt && (!currentRun.acpPrompt || visibleACP) &&
                   !currentRun.cancelled && !isExternalImTurn() && !windowsSandbox?.enabled &&
                   runtime?.session === boundSession ? currentRun.id : undefined,
               }));

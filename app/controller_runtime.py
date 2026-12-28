@@ -716,6 +716,8 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            documentReader=[sys.executable, *([] if getattr(sys, 'frozen', False) else [str(self.root / 'main.py')]),
+                            '--umeko-study-pdf'],
             computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
@@ -788,6 +790,9 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
+            # An ACP client may operate only the selected desktop session's visible browser.
+            # The desktop still owns consent and every write confirmation.
+            payload.update(acpBrowserVisible=bool(record.acp_session and record is self._view))
             payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))

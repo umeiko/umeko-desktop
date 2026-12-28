@@ -130,6 +130,14 @@ def smoke(base_url):
         first = run("open", url=base_url)
         tab, url = first["tabId"], first["url"]
         assert url == base_url + "/" and first["title"] == "First", first
+        assert "First" in run("text", tabId=tab, selector="h1")["text"]
+        if sys.platform == "win32":
+            assert first["status"] == 200
+            for mode in ({"selector":"h1"}, {"fullPage":True}, {"region":dict(x=4,y=5,width=60,height=40)}):
+                shot = run("screenshot", tabId=tab, **mode)
+                assert Path(shot["path"]).read_bytes().startswith(b"\x89PNG")
+                assert shot["height"] > 5 and shot["width"] > 10
+            assert not run("screenshot", False, tabId=tab, selector="#missing")["ok"]
         assert not window.findChild(QObject, "browserControlActivity")
         assert not find("webTabIcon_0").isVisible()
         strip = find("browserControlStrip")
