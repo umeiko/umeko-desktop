@@ -43,7 +43,7 @@ Item {
         stop_failed: "停止清理失败",
         stop_timed_out: "停止清理超时"
     })[status.stopStage] || "正在停止"
-    readonly property string runningLabel: !compact && status.waitingSubagent ? "正在等待 subagent 结果" : "运行中"
+    readonly property string runningLabel: status.waitingSubagent ? (compact ? "等待子代理" : "正在等待 subagent 结果") : "运行中"
     readonly property string label: I18n.t(waitingState ? "待确认" : ({running: runningLabel, stopping: stopLabel, finished: "已完成", failed: "失败", stopped: "已停止", stop_failed: "停止清理失败", stop_timed_out: "停止清理超时", unread: "未读"})[state] || "")
     property double clock: Date.now()
     readonly property bool hasStartedAt: typeof status.startedAt === "number" && isFinite(status.startedAt) && status.startedAt > 0

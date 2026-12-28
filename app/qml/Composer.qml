@@ -74,7 +74,7 @@ Item {
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
-        if (backend.kernelBusy || backend.loading) return
+        if (backend.kernelBusy || (launchMode && backend.loading)) return
         if (launchMode) {
             if (!prompt.text.trim().length && !backend.attachments.length) return
             if (!modelConfigured) { configureProvider(); return }
@@ -82,6 +82,7 @@ Item {
             return
         }
         if (slashInput) {
+            if (backend.loading) return
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
         }
@@ -337,7 +338,7 @@ Item {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool hasDraft: prompt.text.trim().length > 0 || backend.attachments.length > 0
                     readonly property bool stopAction: backend.running && !hasDraft
-                    readonly property bool disabled: (!stopAction && backend.loading) || backend.kernelBusy || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
+                    readonly property bool disabled: backend.kernelBusy || (!stopAction && root.launchMode && backend.loading) || (!stopAction && root.slashInput && backend.loading) || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
                     readonly property string stopHint: backend.subagents.activeCount
                         ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     function activate() {

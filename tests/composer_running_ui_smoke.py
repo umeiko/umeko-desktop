@@ -120,20 +120,23 @@ def main_chat():
         edit.setProperty("text", "继续")
         backend._view.action = "prompt"
         backend._view.prompt_started = 1
-        # During startup/loading, Send stays disabled for drafts while Stop stays enabled.
+        # During startup a draft can be queued and Stop remains available.
         for phase in ("loading", "working"):
             backend._view.phase = phase
             backend._kernel_busy = False
             backend.chatChanged.emit()
             backend.changed.emit()
-            assert backend.running and backend.loading and primary.property("disabled")
+            assert backend.running and backend.loading and not primary.property("disabled")
             primary.parentItem().forceLayout()
             assert secondary.isVisible() and secondary.isEnabled()
             send.reset_mock()
             stop.reset_mock()
             invoke(primary)
-            send.assert_not_called()
+            send.assert_called_once_with("继续")
             stop.assert_not_called()
+            edit.setProperty("text", "继续")
+            primary.parentItem().forceLayout()
+            send.reset_mock()
             click(secondary)
             stop.assert_called_once()
             send.assert_not_called()
@@ -143,6 +146,16 @@ def main_chat():
             click(primary)
             stop.assert_called_once()
             edit.setProperty("text", "继续")
+        # Slash commands remain disabled while loading so sendButton matches sendMessage().
+        edit.setProperty("text", "/compact")
+        primary.parentItem().forceLayout()
+        app.processEvents()
+        assert primary.property("disabled"), "slash command must stay disabled during loading"
+        invoke(primary)
+        send.assert_not_called()
+
+        # When kernelBusy is true, both Send and Stop stay disabled.
+        edit.setProperty("text", "继续")
         backend._view.phase = "running"
         backend._kernel_busy = True
         backend.chatChanged.emit()
