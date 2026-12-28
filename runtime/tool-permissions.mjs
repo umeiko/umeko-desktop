@@ -575,6 +575,7 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
        if(voiceConfig&&input.config?.voice===undefined)return undefined;
        // Reading the guide or setting a session seed does not contact a provider.
        if(name==='image_gen'&&Object.keys(input).every(key=>key==='seed'))return undefined;
+       if(name==='voice_gen'&&Object.keys(input).length===0)return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};

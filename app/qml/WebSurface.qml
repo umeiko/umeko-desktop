@@ -15,6 +15,7 @@ WebView {
     property bool followLinksInPlace: false
     property bool openLinksInTabs: false
     signal newTabRequested(string url)
+    readonly property bool pageReady: documentReady
     property string siteIcon: ""
     property int iconVersion: 0
     property int backgroundChecks: 0

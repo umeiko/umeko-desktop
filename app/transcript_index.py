@@ -36,6 +36,9 @@ PAGE_ROWS = 24
 GROUP_MESSAGES = 256
 GROUP_BYTES = 1024 * 1024
 FRAGMENT_CHARS = 24000
+# Each fence creates a selectable editor and a highlighter synchronously.
+# Short examples can exhaust a frame long before reaching the character cap.
+FRAGMENT_FENCES = 8
 FOLDED_CHARS = 1024 * 1024
 FOLDED_STEPS = 2 * GROUP_MESSAGES
 CACHE_BYTES = 64 * 1024 * 1024
@@ -244,6 +247,39 @@ def _detail_size(step):
     return size
 
 
+# fenced_ranges handles plain fences. Stay on the original path for quote
+# and list prefixes, invalid backtick info strings, or line separators that
+# Python splitlines() and markdown.js (LF only) interpret differently.
+_AMBIGUOUS_FENCE = re.compile(
+    r'^[ \t>]+(?:`{3,}|~{3,})|^`{3,}[^`\n]+`|\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]', re.M)
+
+
+def _text_pages(step):
+    """Yield display steps and their code card counts, never splitting a fence."""
+    text = step['text']
+    if (step.get('error') or ('```' not in text and '~~~' not in text)
+            or _AMBIGUOUS_FENCE.search(text)):
+        yield step, 0
+        return
+    from .conversation_links import fenced_ranges
+    fences = fenced_ranges(text)
+    if len(fences) <= FRAGMENT_FENCES:
+        yield step, len(fences)
+        return
+    # A character fragment may begin inside a table or a long code block.
+    # Its copy metadata applies only to the first page of that fragment.
+    continuation = {k: v for k, v in step.items() if k not in ('_copyPrefix', '_copyJoin')}
+    for index in range(0, len(fences), FRAGMENT_FENCES):
+        start = fences[index][0] if index else 0
+        stop = index + FRAGMENT_FENCES
+        # markdown.js splits on LF. Consume that separator here, otherwise
+        # adjacent fences acquire an empty prose editor and extra copy breaks.
+        # Whole-message copy uses the original native entries, not these pages.
+        end = fences[stop][0] - 1 if stop < len(fences) else len(text)
+        page = step if not index else continuation
+        yield {**page, 'text': text[start:end]}, min(FRAGMENT_FENCES, len(fences) - index)
+
+
 def _activity_runs(activity):
     """Pack a whole expandable run before deciding where to page the reply."""
     run, size = [], 0
@@ -251,15 +287,18 @@ def _activity_runs(activity):
         process = _process_step(step)
         cost = _detail_size(step)
         if run and (not process or len(run) >= FOLDED_STEPS or size + cost > FOLDED_CHARS):
-            yield True, run, size
+            yield True, run, size, 0
             run, size = [], 0
         if process:
             run.append(step)
             size += cost
+        elif step['kind'] == 'text':
+            for page, count in _text_pages(step):
+                yield False, [page], len(page['text']), count
         else:
-            yield False, [step], cost
+            yield False, [step], cost, 0
     if run:
-        yield True, run, size
+        yield True, run, size, 0
 
 
 def display_fragments(row):
@@ -279,7 +318,7 @@ def display_fragments(row):
     # Hidden output has its own limit. Keep the old layout budget for multiple
     # sections, but allow one long folded run beside its intro and answer.
     steps = []
-    prose = items = details = 0
+    prose = items = details = fences = 0
     has_process = fragmented = False
     def fragment():
         result = {**row, 'activity': [{**step, 'blockOffset': i * 10000} for i, step in enumerate(steps)]}
@@ -287,16 +326,16 @@ def display_fragments(row):
         result['thinking'] = '\n\n'.join(step['text'] for step in steps if step['kind'] == 'thinking')
         result['tools'] = [tool for step in steps if step['kind'] == 'tools' for tool in step['tools']]
         return result
-    for process, run, size in _activity_runs(activity):
+    for process, run, size, blocks in _activity_runs(activity):
         if process:
             full = has_process and (len(steps) + len(run) > ACTIVITY_BATCH_SIZE or details + size > FOLDED_CHARS)
         else:
-            full = prose + size > FRAGMENT_CHARS
+            full = prose + size > FRAGMENT_CHARS or fences + blocks > FRAGMENT_FENCES
         if steps and (full or items >= ACTIVITY_BATCH_SIZE):
             yield fragment()
             fragmented = True
             steps = []
-            prose = items = details = 0
+            prose = items = details = fences = 0
             has_process = False
         items += 1
         if process:
@@ -304,6 +343,7 @@ def display_fragments(row):
             has_process = True
         else:
             prose += size
+            fences += blocks
         steps.extend(run)
     if steps:
         yield fragment() if fragmented or len(steps) != len(activity) else row
@@ -449,6 +489,7 @@ class Snapshot:
     extends: object = None
     prefix_revision: int = -1
     prefix_rows: int = 0
+    body_revision: int = -1
 
     def __post_init__(self):
         repo = self.repository
@@ -1129,7 +1170,7 @@ class TranscriptRepository:
                         title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
                     raw_data = entry.get('data')
                     data = raw_data if isinstance(raw_data, dict) else {}
-                    raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
+                    raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link', 'umeko-batch') else ''
                     tool = raw_tool if isinstance(raw_tool, str) else ''
                     if receipt and data.get('version') == 2:
                         tool = 'umeko-compaction:' + data['eventId']
@@ -1250,6 +1291,7 @@ class TranscriptRepository:
                 db.executescript(_SCHEMA_SQL)
             meta = dict(db.execute('SELECT key,value FROM meta'))
             previous_revision = int(meta.get('revision', 0))
+            body_revision = int(meta.get('body_revision', previous_revision))
             offset = int(meta.get('offset', 0))
             reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
             # If on-disk meta diverged from our pre-write read-only snapshot, rescan cleanly.
@@ -1379,23 +1421,26 @@ class TranscriptRepository:
             stable_rows = db.execute('SELECT COUNT(*) FROM display WHERE last_native<?', (rebuild,)).fetchone()[0] if append else 0
             # The index projects the last assistant group again even on a
             # simple append. Preserve its delegates if the new rows match.
-            old_tail = db.execute('SELECT * FROM display WHERE seq>=? ORDER BY seq LIMIT 2', (stable_rows,)).fetchall() if append else ()
+            tail_sql = 'SELECT * FROM display WHERE seq>=? ORDER BY seq'
+            old_tail = db.execute(tail_sql, (stable_rows,)).fetchall() if append else ()
             db.execute('DELETE FROM display WHERE last_native>=?', (rebuild,))
             db.execute('DELETE FROM questions WHERE row >= (SELECT COUNT(*) FROM display)')
             t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
             _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
-            for old in old_tail:
-                new_row = db.execute('SELECT * FROM display WHERE seq=?', (stable_rows,)).fetchone()
-                if new_row is None or tuple(old) != tuple(new_row):
-                    break
-                stable_rows += 1
+            if old_tail:
+                for old, current in zip(old_tail, db.execute(tail_sql, (stable_rows,))):
+                    if old != current:
+                        break
+                    stable_rows += 1
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
+            if not append or stable_rows != count or count != int(meta['count']):
+                body_revision += 1
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
             values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': persisted_size, 'mtime': persisted_mtime,
                       'tail': tail, 'latest': latest, 'leaf': leaf, 'cwd': cwd, 'count': count, 'native_count': native_count,
-                      'question_count': question_count, 'revision': previous_revision + 1,
+                      'question_count': question_count, 'revision': previous_revision + 1, 'body_revision': body_revision,
                       'prefix_revision': previous_revision if append else -1, 'prefix_rows': stable_rows}
             db.executemany('INSERT OR REPLACE INTO meta VALUES(?,?)', ((k, str(v)) for k, v in values.items()))
             t_commit = time.monotonic()
@@ -1416,7 +1461,8 @@ class TranscriptRepository:
     def _snapshot_from_db(self, file, database, meta, parsed, db):
         metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
-                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
+                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)),
+                        body_revision=int(meta.get('body_revision', meta['revision'])))
 
     def _snapshot(self, file, database, meta, parsed):
         with _open_connection(database, readonly=True) as db:

@@ -143,6 +143,9 @@ jobs:
             tests/model-selection-queue.test.mjs \
             tests/running-input-delivery-queue.test.mjs \
             tests/running-input-delivery-bridge.test.mjs \
+            tests/external-pi-bridge.test.mjs \
+            tests/completion-and-always-send-bridge.test.mjs \
+            tests/pre-first-token-stop.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
@@ -167,6 +170,7 @@ jobs:
             runtime/test-plugin-session-permissions.mjs \
             tests/auxiliary-vision.test.mjs \
             tests/auxiliary-vision-bridge.test.mjs \
+            tests/vision-priority-prompt.test.mjs \
             tests/video-generation.test.mjs \
             tests/generation.test.mjs \
             tests/markdown-preview.test.mjs \
@@ -201,6 +205,7 @@ jobs:
             tests/im-bot.test.mjs \
             tests/widget-messages.test.mjs \
             tests/subagents.test.mjs \
+            tests/batch.test.mjs \
             tests/subagent-context.test.mjs \
             tests/subagent-ui.test.mjs \
             tests/subagent-queue.test.mjs \

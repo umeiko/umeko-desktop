@@ -19,10 +19,11 @@ from .message_attachments import attachment_prompt, split_attachments
 from .database import TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
-from .task_recovery import sanitize_queued_inputs
+from .task_recovery import is_batch_prompt, sanitize_queued_inputs
 
 log = logging.getLogger(__name__)
 STOP_RECEIPT_DEADLINE_MS = 6500
+FORCE_STOP_ESCALATION_GRACE_S = 1.0
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
 RECOVERABLE_ACTIONS = ('prompt', 'staged-continue', 'resume-model')
 
@@ -123,6 +124,7 @@ class PiControllerMixin:
     def _recovery_queued_snapshot(cls, record, extra=None):
         sources = (
             getattr(record, 'queue', None) or (),
+            getattr(record, 'pending_prompts', None) or (),
             getattr(record, 'recovery_pending_queue', None) or (),
             (getattr(record, 'resume_inflight_queue', None) or {}).values(),
             getattr(record, 'resume_queued_inputs', None) or (),
@@ -269,11 +271,16 @@ class PiControllerMixin:
 
     def _turn_status(self, record):
         """Execution is live only in this process; terminal UI metadata survives reopening."""
-        if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
-            elapsed = max(0, time.monotonic() - record.prompt_started)
+        if record.busy and (
+            (record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None)
+            or (record.action == 'compact' and record.cancelled)
+        ):
             state = getattr(record, 'stop_state', '')
-            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
-                'startedAt': (time.time() - elapsed) * 1000}
+            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state}
+            if record.prompt_started is not None:
+                elapsed = max(0, time.monotonic() - record.prompt_started)
+                status['elapsed'] = elapsed
+                status['startedAt'] = (time.time() - elapsed) * 1000
             if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
             elif not record.cancelled:
@@ -281,12 +288,20 @@ class PiControllerMixin:
                     if row.get('role') == 'assistant' and row.get('customType') != 'umeko-compaction'), None)
                 tools = last_assistant.get('tools', ()) if last_assistant else ()
                 waiting_subagent = any(
-                    tool.get('name') == 'subagent' and tool.get('state') == 'running'
-                    and isinstance(tool.get('subagent'), dict) and not tool['subagent'].get('isBackground')
+                    tool.get('state') == 'running' and (
+                        (tool.get('name') == 'subagent'
+                         and isinstance(tool.get('subagent'), dict) and not tool['subagent'].get('isBackground'))
+                        or (tool.get('name') == 'get_subagent_result'
+                            and isinstance(tool.get('arguments'), dict) and tool['arguments'].get('wait') is True)
+                    )
                     for tool in tools
                 )
                 other_running = any(
-                    tool.get('state') == 'running' and tool.get('name') != 'subagent'
+                    tool.get('state') == 'running' and not (
+                        tool.get('name') == 'subagent'
+                        or (tool.get('name') == 'get_subagent_result'
+                            and isinstance(tool.get('arguments'), dict) and tool['arguments'].get('wait') is True)
+                    )
                     for tool in tools
                 )
                 if waiting_subagent and not other_running:
@@ -302,13 +317,15 @@ class PiControllerMixin:
         state = 'failed' if message.get('error') or reason == 'error' else {'aborted': 'stopped', 'length': 'stopped'}.get(reason, '')
         return {'state': state}
 
-    def _finish_turn(self, record, failed=False):
-        if record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') or record.prompt_started is None:
+    def _finish_turn(self, record, failed=False, *, cancelled=None, started=None):
+        prompt_started = record.prompt_started if started is None else started
+        if record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') or prompt_started is None:
             return
+        is_cancelled = record.cancelled if cancelled is None else cancelled
         stop_state = getattr(record, 'stop_state', '')
-        state = stop_state if stop_state in STOP_TERMINAL.values() else 'stopped' if record.cancelled else 'failed' if failed or record.failed else 'finished'
+        state = stop_state if stop_state in STOP_TERMINAL.values() else 'stopped' if is_cancelled else 'failed' if failed or record.failed else 'finished'
         status = {'state': state,
-            'elapsed': max(0, time.monotonic() - record.prompt_started)}
+            'elapsed': max(0, time.monotonic() - prompt_started)}
         if getattr(record, 'stop_detail', ''):
             status['detail'] = record.stop_detail
         plugins = getattr(self, '_desktop_plugins', None)
@@ -333,7 +350,10 @@ class PiControllerMixin:
             row = next((s for s in sessions if isinstance(s, dict) and s.get('id') == record.id), None)
             if row is not None:
                 row['lastRunAt'] = finished_at
-            self.store.save()
+            try:
+                self.store.save()
+            except OSError:
+                log.warning("Failed to persist turn metadata for session %s", record.id, exc_info=True)
 
     def _queue_transcript_index(self, record, leaf=None, canonical=False, captured=None):
         if not record.file or self._closing:
@@ -623,6 +643,14 @@ class PiControllerMixin:
         self._finish_turn(record, failed=True)
         record.prompt_started = None
         record.prompt_started_at = 0
+        pending_prompts = getattr(record, 'pending_prompts', None)
+        if pending_prompts:
+            leftover_pending = list(pending_prompts)
+            pending_prompts.clear()
+            record.prompt_after_stop = None
+            self._restore_pending_prompts(record, leftover_pending)
+        else:
+            record.prompt_after_stop = None
         self.toast.emit(str(error))
         if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
             record.messages[-1].update(text=str(error), error=True)
@@ -863,11 +891,11 @@ class PiControllerMixin:
         locked = getattr(plugins, 'checkpoint_locked', None)
         if callable(locked) and locked(record.workspace):
             return False
-        if record.busy or record.approval or self._kernel_busy:
+        if record.busy or (record.approval and not record.approval.get("subagent")) or self._kernel_busy:
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
             self._pool.retire(record)
-        if ((record.stale and not (record.ready and record.background_jobs_active)) or
+        if ((record.stale and not (record.ready and (record.background_jobs_active or record.subagents_active))) or
                 (record.process and not (record.ready or record.prewarming))):
             if record.subagents_active:
                 return False
@@ -882,6 +910,9 @@ class PiControllerMixin:
         if getattr(record, 'resume_inflight_queue', None):
             record.resume_inflight_queue.clear()
         record.stop_token = record.stop_state = record.stop_detail = ''
+        record.stop_requested_at = 0.0
+        if action != "prompt":
+            record.optimistic_composer_prompt = False
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
@@ -932,7 +963,7 @@ class PiControllerMixin:
 
     def _stage_database_documents(self, record, text, steering, documents):
         database = self.database
-        if record.phase == 'running' or record.stop_token:
+        if record.busy or record.stop_token:
             self.toast.emit('请等待当前回答完成后，再发送包含参考文档的消息。')
             return False
         if not database.enabled_for(record):
@@ -977,14 +1008,136 @@ class PiControllerMixin:
             key, batch, workdir=workdir, workspace=workspace), done)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
+    @staticmethod
+    def _pending_prompt_to_legacy(entry):
+        fields = entry.get('database_fields')
+        if isinstance(fields, dict) and (
+                fields.get('databaseOrdinaryFiles') or fields.get('databaseIndexedDocuments')
+                or fields.get('databaseDocumentUsages') or fields.get('databaseTargetSource')):
+            return (entry['text'], bool(entry.get('steering')), dict(fields))
+        return (entry['text'], bool(entry.get('steering')))
+
+    @classmethod
+    def _sync_legacy_prompt_after_stop(cls, record):
+        pending = getattr(record, 'pending_prompts', None)
+        if getattr(record, 'stop_token', '') and pending:
+            record.prompt_after_stop = cls._pending_prompt_to_legacy(pending[0])
+        elif not pending:
+            record.prompt_after_stop = None
+
+    def _restore_pending_prompts(self, record, items):
+        if not items:
+            return
+        legacy_items = []
+        drafts = [record.draft] if record.draft else []
+        for entry in items:
+            saved_attachments = entry.get('attachments') or []
+            if not saved_attachments and entry.get('database_fields') and entry.get('displayText') and entry.get('displayText') != entry.get('text', ''):
+                legacy_items.append({'text': entry['displayText'], **entry['database_fields']})
+                continue
+            raw_text = entry.get('text', '')
+            if raw_text:
+                drafts.append(raw_text)
+            for item in saved_attachments:
+                if len(record.attachments) >= 20:
+                    break
+                path = item.get('path')
+                if not path or not any(existing.get('path') == path for existing in record.attachments):
+                    restored = dict(item)
+                    restored.setdefault('id', uuid.uuid4().hex)
+                    record.attachments.append(restored)
+        record.draft = "\n\n".join(drafts)
+        if legacy_items:
+            self._restore_queued(record, legacy_items)
+        elif record is self._view:
+            self.attachmentsChanged.emit()
+            self.editorText.emit(record.draft)
+
+    def _flush_pending_prompts(self, record, *, allow_steering=True):
+        pending = getattr(record, 'pending_prompts', None)
+        if not pending or record.phase != 'running' or not record.ready or getattr(record, 'stop_token', '') or record.cancelled:
+            return
+        items = list(pending)
+        pending.clear()
+        record.prompt_after_stop = None
+        failed = []
+        steered_once = False
+        for entry in items:
+            use_steering = bool(allow_steering and not steered_once and entry.get('steering'))
+            if use_steering:
+                steered_once = True
+            ok = self._send(
+                entry['text'],
+                steering=use_steering,
+                native_steer=bool(entry.get('native_steer')),
+                use_composer=False,
+                _database_fields=entry.get('database_fields'),
+                _database_documents_ready=True,
+                _attachments=entry.get('attachments') or [],
+                _target_record=record,
+                _desktop_composer=bool(entry.get('desktop_composer')),
+            )
+            if not ok:
+                failed.append(entry)
+        if failed:
+            self._restore_pending_prompts(record, failed)
+        if record is self._view:
+            self.chatChanged.emit()
+
+    def _schedule_pending_prompts(self, record):
+        if self._closing or not getattr(record, 'pending_prompts', None):
+            return
+        def dispatch():
+            pending = getattr(record, 'pending_prompts', None)
+            if self._closing or record.busy or getattr(record, 'stop_token', '') or not pending:
+                return
+            if record is not self._view and self._pool.records.get(getattr(record, 'key', None)) is not record:
+                return
+            entry = pending.pop(0)
+            # Any remaining queued prompts must follow behind the freshly
+            # dispatched first prompt instead of immediately aborting it.
+            for later in pending:
+                later['steering'] = False
+                if not later.get('native_steer'):
+                    later['mode'] = 'followUp'
+            self._sync_legacy_prompt_after_stop(record)
+            ok = self._send(
+                entry['text'],
+                steering=bool(entry.get('steering')),
+                native_steer=bool(entry.get('native_steer')),
+                use_composer=False,
+                _database_fields=entry.get('database_fields'),
+                _database_documents_ready=True,
+                _attachments=entry.get('attachments') or [],
+                _target_record=record,
+                _desktop_composer=bool(entry.get('desktop_composer')),
+            )
+            if not ok:
+                remaining = [entry, *pending]
+                pending.clear()
+                record.prompt_after_stop = None
+                self._restore_pending_prompts(record, remaining)
+                if record is self._view:
+                    self.chatChanged.emit()
+                return
+            if pending and record.phase == 'running' and record.ready and not getattr(record, 'stop_token', ''):
+                self._flush_pending_prompts(record, allow_steering=False)
+            elif record is self._view:
+                self.chatChanged.emit()
+        QTimer.singleShot(0, self, dispatch)
+
+    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None, _desktop_composer=False):
         targeted = terminal_record or workflow_record
-        record = targeted or self._view
-        if targeted is None and self._cowork.active and not self._cowork.activeRole:
+        record = targeted or _target_record or self._view
+        if targeted is None and _target_record is None and self._cowork.active and not self._cowork.activeRole:
             return False
         text = text.strip()
-        use_composer = use_composer and targeted is None
-        attachments = record.attachments if use_composer else []
+        use_composer = use_composer and targeted is None and _target_record is None
+        if use_composer and is_batch_prompt(text):
+            if record.busy or not any(row["id"] == "batch" for row in self.slashCommands.entries):
+                self.toast.emit("请在空闲的本地项目会话中使用 /batch。 / Use /batch in an idle local project chat.")
+                return False
+        attachments = list(_attachments) if _attachments is not None else (record.attachments if use_composer else [])
         if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
             return False
         for item in attachments:
@@ -1017,7 +1170,7 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
-        if (not text and not attachments) or (record.busy and record.phase != "running"):
+        if not text and not attachments:
             return False
         if any(item.get("uploading") for item in attachments):
             self._last_send_error = "附件正在上传到服务器，上传完成后再发送"
@@ -1052,13 +1205,46 @@ class PiControllerMixin:
             if record.process:
                 record.stale = True
             self._activate(record)
-        if record.busy and getattr(record, 'stop_token', ''):
-            if terminal_record is not None or record.prompt_after_stop is not None:
+        if record.busy and (record.phase != "running" or getattr(record, 'stop_token', '')):
+            if terminal_record is not None:
                 return False
-            pending_fields, _ = self._database_send_fields(record, text, attachments) if use_composer else ({'databaseOrdinaryFiles': []}, False)
-            record.prompt_after_stop = ((text, steering, pending_fields)
-                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseIndexedDocuments') or pending_fields.get('databaseDocumentUsages') or pending_fields.get('databaseTargetSource')
-                                        else (text, steering))
+            if use_composer:
+                pending_fields, had_starter_target = self._database_send_fields(record, text, attachments)
+            elif _database_fields is not None:
+                pending_fields = dict(_database_fields)
+                had_starter_target = bool(pending_fields.get('databaseTargetSource'))
+            else:
+                pending_fields, had_starter_target = {'databaseOrdinaryFiles': []}, False
+            has_db_fields = bool(
+                pending_fields.get('databaseOrdinaryFiles')
+                or pending_fields.get('databaseIndexedDocuments')
+                or pending_fields.get('databaseDocumentUsages')
+                or pending_fields.get('databaseTargetSource')
+            )
+            saved_attachments = [dict(item) for item in attachments]
+            display_text = attachment_prompt(text, saved_attachments) if saved_attachments else text
+            entry = {
+                'id': 'pending:' + (_message_id or uuid.uuid4().hex),
+                'text': text,
+                'displayText': display_text,
+                'attachments': saved_attachments,
+                'steering': bool(steering),
+                'native_steer': bool(native_steer),
+                'mode': 'steering' if (steering or native_steer) else 'followUp',
+                'deferred': True,
+                'desktop_composer': bool((use_composer or _desktop_composer) and not _auto_resume and not record.task_attempt),
+                'database_fields': dict(pending_fields) if has_db_fields else None,
+            }
+            _record_list(record, 'pending_prompts').append(entry)
+            if getattr(record, 'stop_token', '') and record.prompt_after_stop is None:
+                record.prompt_after_stop = self._pending_prompt_to_legacy(entry)
+            self._consume_database_starter(record, had_starter_target)
+            if use_composer:
+                record.attachments, record.draft = [], ""
+                self.attachmentsChanged.emit()
+                self.editorText.emit("")
+            if record is self._view:
+                self.chatChanged.emit()
             return True
         if not record.busy:
             if (not record.subagents_active and not record.background_jobs_active and
@@ -1111,21 +1297,25 @@ class PiControllerMixin:
             else:
                 database_input = dict(_database_fields)
                 had_starter_target = bool(database_input.get('databaseTargetSource'))
+        elif _database_fields is not None:
+            database_input = dict(_database_fields)
+            had_starter_target = bool(database_input.get('databaseTargetSource'))
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
         # Only interactive local desktop and ACP turns can request computer control.
         if not _auto_resume and not record.task_attempt:
-            if use_composer:
+            if use_composer or _desktop_composer:
                 turn_input["desktopComposer"] = True
             elif terminal_record is not None and acp and record.acp_session:
                 turn_input["acpPrompt"] = True
-            if (use_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
+            if (use_composer or _desktop_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
                 turn_input["computerUseAutoApprove"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)
-        if (memory and use_composer and not record.task_attempt and not record.prepared_task and user_text
+        if (memory and targeted is None and (use_composer or _target_record is not None)
+                and not record.task_attempt and not record.prepared_task and user_text
                 and not user_text.startswith(("/", "!"))
                 and not self.store.data.get("sessionMeta", {}).get(record.id, {}).get("pluginSession")):
             if client := memory.client(record):
@@ -1146,6 +1336,7 @@ class PiControllerMixin:
                 "model": model, "reasoningEffort": effort, "messageId": message_id, "hold": hold, **turn_input}, record)
             if terminal_record is None and not hold:
                 queue_mode = "steering" if (steering or native_steer) else "followUp"
+                _record_dict(record, "inflight_sends")[message_id] = {"text": text, "mode": queue_mode}
                 if _message_id is None:
                     _record_list(record, "recovery_pending_queue").append({"text": text, "mode": queue_mode})
                 self._sync_recovery_queue(record)
@@ -1180,6 +1371,10 @@ class PiControllerMixin:
             and is_fresh_turn
             and eligible(record, meta_before, allow_backfill=False)
         )
+        prev_id = record.id
+        prev_title = record.title
+        prev_messages_len = len(record.messages)
+        prev_optimistic = record.optimistic_user
         if not record.id:
             record.id = "pending-" + record.key
         if record.database_enabled is not None:
@@ -1200,9 +1395,11 @@ class PiControllerMixin:
                             save_store()
                         except OSError:
                             pass
+        prev_unread = self.store.data["sessionMeta"].setdefault(record.id, {}).get("unread")
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
+        record.optimistic_composer_prompt = bool(use_composer and not _auto_resume)
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
@@ -1233,8 +1430,34 @@ class PiControllerMixin:
             self._save_session()
             self.transcriptChanged.emit()
             return True
+        # Roll back premature optimistic bubbles unless _pi_start_failed already
+        # populated an error reply in place.
+        start_failed_bubble = len(record.messages) > prev_messages_len and bool(record.messages[-1].get("error"))
+        if not start_failed_bubble:
+            del record.messages[prev_messages_len:]
+            record.optimistic_user = prev_optimistic
+            record.body_dirty = True
+            if not prev_id:
+                pending_id = record.id
+                record.id = prev_id
+                record.title = prev_title
+                self._sessions[:] = [row for row in self._sessions if row.get("id") != pending_id]
+                self.store.data["sessionMeta"].pop(pending_id, None)
+            elif prev_unread is not None:
+                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = prev_unread
+        else:
+            record.optimistic_user = False
         if record.task_attempt:
             self._task_records.finish(record, "failed", "Pi 未能启动尝试")
+        if record is self._view and not start_failed_bubble:
+            if not self._last_send_error and not record.failed:
+                if record.approval and not record.approval.get("subagent"):
+                    self._last_send_error = "请先处理当前的确认请求后再发送消息。"
+                else:
+                    self._last_send_error = "当前会话暂时无法发送消息，请稍后再试。"
+                self.toast.emit(self._last_send_error)
+            self.chatChanged.emit()
+            self.transcriptChanged.emit()
         return False
 
     def _request_compaction(self, record=None, instructions=None):
@@ -1284,9 +1507,12 @@ class PiControllerMixin:
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
                     metadata = {}
-                    if ordinary_paths and os.path.normcase(str(Path(item['path']).resolve())) in ordinary_paths:
+                    try:
+                        normalized = os.path.normcase(str(Path(item['path']).resolve()))
+                    except (OSError, RuntimeError, ValueError):
+                        normalized = os.path.normcase(str(item['path']))
+                    if ordinary_paths and normalized in ordinary_paths:
                         metadata['databaseUsage'] = 'ordinary'
-                    normalized = os.path.normcase(str(Path(item['path']).resolve()))
                     if isinstance(usages, dict):
                         for raw_path, usage in usages.items():
                             try:
@@ -1414,6 +1640,7 @@ class PiControllerMixin:
                     record.pending_manual_title = ""
                     record.previous_manual_title = ""
                 if acked and not getattr(record, "pending_manual_title", ""):
+                    self._discard_inactive_conversation(record)
                     record.title = acked
                     if record.home_fallback or record.initial_title:
                         record.initial_title = record.title
@@ -1486,10 +1713,12 @@ class PiControllerMixin:
         if kind == 'ready' and event.get('warm'):
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
-            if command:
+            if command and not record.cancelled:
                 record.phase = 'running' if record.action in ('prompt', 'compact', 'widget-notify', 'resume-model', 'staged-continue') else 'working'
                 record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
+                if record.phase == 'running' and getattr(record, 'pending_prompts', None):
+                    self._flush_pending_prompts(record)
                 if visible:
                     self.chatChanged.emit()
             self._subagents.process_ready(record)
@@ -1518,6 +1747,7 @@ class PiControllerMixin:
             state = event.get('state')
             if state == 'cleaning':
                 record.stop_state = 'stopping'
+                record.tool_status = '正在清理进程'
             elif state in STOP_TERMINAL:
                 record.stop_state = STOP_TERMINAL[state]
                 remaining = ', '.join(str(pid) for pid in event.get('remaining') or [])
@@ -1604,6 +1834,9 @@ class PiControllerMixin:
             if record.file and (len(record.messages) > 256 or record.tail_characters > 1024 * 1024):
                 self._queue_transcript_index(record, event.get('leafId'))
             return
+        elif kind == "batch_result":
+            record.messages.append({"role": "assistant", "text": event["text"] + "\n\n", "error": False})
+            transcript = True
         elif kind == "background_job_receipt":
             row = event["row"]
             if any(message.get("entryId") == row["entryId"] for message in record.messages[-16:]):
@@ -1614,7 +1847,7 @@ class PiControllerMixin:
         elif kind == "agent_run":
             # Pi started a turn by itself, e.g. for a background subagent report.
             # Show it like a sent prompt: Running, Stop, queued input, then Done.
-            if not record.busy:
+            if record.phase == 'idle':
                 record.action, record.failed, record.cancelled = 'prompt', False, False
                 record.pet_activity = 'thinking'
                 record.prompt_started = time.monotonic()
@@ -1635,6 +1868,41 @@ class PiControllerMixin:
                         tool_running=bool(getattr(record, 'active_tool_ids', None)),
                         preserve_prompt=True,
                     )
+            if record.phase == 'running' and record.ready and getattr(record, 'pending_prompts', None):
+                self._flush_pending_prompts(record)
+        elif kind == "prompt_queued":
+            # A desktop prompt crossed an autonomous agent_run on the wire and
+            # was converted into a queued item by the bridge. Roll back the
+            # premature optimistic user bubble (and empty assistant placeholder
+            # if still untouched) so the real user_start renders in order later.
+            if record.optimistic_user:
+                queued_text = event.get("text", "")
+                idx = next(
+                    (i for i in range(len(record.messages) - 1, -1, -1)
+                     if record.messages[i].get("role") == "user"
+                     and not record.messages[i].get("entryId")
+                     and (not queued_text or record.messages[i].get("text") == queued_text)),
+                    None,
+                )
+                if idx is not None:
+                    start = idx
+                    end = idx + 1
+                    is_empty_assistant = lambda row: (
+                        row.get("role") == "assistant" and not row.get("entryId")
+                        and not row.get("customType") and not row.get("text")
+                        and not row.get("thinking") and not row.get("tools")
+                    )
+                    if end < len(record.messages) and is_empty_assistant(record.messages[end]):
+                        end += 1
+                    elif (start > 0 and is_empty_assistant(record.messages[start - 1])
+                          and end < len(record.messages) and record.messages[end].get("role") == "assistant"):
+                        # An earlier user_start inserted [user, empty assistant] before the
+                        # optimistic bubble and deltas landed on the trailing assistant row.
+                        start -= 1
+                    del record.messages[start:end]
+                    dirty = min(dirty, start)
+                    transcript = True
+                record.optimistic_user = False
         elif kind == "external_pi_info":
             if isinstance(event.get("models"), list):
                 record.external_models = event["models"]
@@ -1661,13 +1929,16 @@ class PiControllerMixin:
         elif kind == "ready":
             record.ready = True
             self._subagents.process_ready(record)
-            record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
-            record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
+            if not record.cancelled:
+                record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
+                record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
             if event.get("session"):
                 info = event["session"]
                 if record.id.startswith("pending-") and record.action == "prompt":
                     info = {**info, "title": record.title}
                 self._record_info(record, info)
+            if record.phase == "running" and getattr(record, "pending_prompts", None):
+                self._flush_pending_prompts(record)
         elif kind == "session":
             self._record_info(record, event["session"])
             if event.get("titleFile"):
@@ -1704,26 +1975,68 @@ class PiControllerMixin:
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
             text = event["text"]
+            inflight_sends = getattr(record, "inflight_sends", None)
+            if inflight_sends:
+                for mid, item in list(inflight_sends.items()):
+                    if item.get("text") == text:
+                        inflight_sends.pop(mid, None)
+                        break
+            pending_echo = getattr(record, "recovery_pending_queue", None)
+            if pending_echo:
+                for idx, item in enumerate(pending_echo):
+                    if isinstance(item, dict) and item.get("text") == text:
+                        pending_echo.pop(idx)
+                        break
             inflight_queue = getattr(record, "resume_inflight_queue", None)
             if inflight_queue:
                 for inflight_id, inflight_item in list(inflight_queue.items()):
                     if inflight_item.get("text") == text:
                         inflight_queue.pop(inflight_id, None)
                         break
+            matched_opt_idx = None
             if record.optimistic_user:
-                record.optimistic_user = False
+                opt_idx = next(
+                    (i for i in range(len(record.messages) - 1, -1, -1)
+                     if record.messages[i].get("role") == "user" and not record.messages[i].get("entryId")),
+                    None,
+                )
+                if opt_idx is not None and record.messages[opt_idx].get("text") == text:
+                    matched_opt_idx = opt_idx
+                    record.optimistic_user = False
+                    record.optimistic_composer_prompt = False
+                elif opt_idx is not None:
+                    user = {"role": "user", "text": text, "error": False}
+                    if record.global_agent and isinstance(event.get("fromPet"), bool):
+                        user["fromPet"] = event["fromPet"]
+                    if event.get("timestamp"):
+                        user["timestamp"] = event["timestamp"]
+                    record.messages[opt_idx:opt_idx] = [user, {"role": "assistant", "text": "", "error": False}]
+                    dirty = min(dirty, opt_idx)
+                    transcript = True
+                else:
+                    record.optimistic_user = False
+                    record.optimistic_composer_prompt = False
+                    user = {"role": "user", "text": text, "error": False}
+                    if record.global_agent and isinstance(event.get("fromPet"), bool):
+                        user["fromPet"] = event["fromPet"]
+                    record.messages.extend([user, {"role": "assistant", "text": "", "error": False}])
+                    transcript = True
             else:
                 user = {"role": "user", "text": text, "error": False}
                 if record.global_agent and isinstance(event.get("fromPet"), bool):
                     user["fromPet"] = event["fromPet"]
                 record.messages.extend([user, {"role": "assistant", "text": "", "error": False}])
                 transcript = True
-            if event.get("timestamp"):
-                for message in reversed(record.messages):
-                    if message["role"] == "user":
-                        message["timestamp"] = event["timestamp"]
-                        transcript = True
-                        break
+            if event.get("timestamp") and not record.optimistic_user:
+                target_idx = matched_opt_idx
+                if target_idx is None:
+                    target_idx = next(
+                        (i for i in range(len(record.messages) - 1, -1, -1) if record.messages[i].get("role") == "user"),
+                        None,
+                    )
+                if target_idx is not None:
+                    record.messages[target_idx]["timestamp"] = event["timestamp"]
+                    transcript = True
             if getattr(record, "resume_queued_inputs", None) and record.phase == "running" and not record.cancelled:
                 self._flush_resume_queued_inputs(record)
         elif kind == "assistant_start":
@@ -1747,9 +2060,15 @@ class PiControllerMixin:
             record.queue = event.get("items", [{"text": text, "mode": "steering"} for text in event.get("steering", [])] + [{"text": text, "mode": "followUp"} for text in event.get("followUp", [])])
             if getattr(record, "recovery_pending_queue", None):
                 record.recovery_pending_queue.clear()
+            queued_ids = {item.get("id") for item in record.queue if isinstance(item, dict) and item.get("id")}
+            queued_texts = {item.get("text") for item in record.queue if isinstance(item, dict) and item.get("text")}
+            inflight_sends = getattr(record, "inflight_sends", None)
+            if inflight_sends:
+                for mid, item in list(inflight_sends.items()):
+                    if mid in queued_ids or item.get("text") in queued_texts:
+                        inflight_sends.pop(mid, None)
             inflight_queue = getattr(record, "resume_inflight_queue", None)
             if inflight_queue:
-                queued_ids = {item.get("id") for item in record.queue if isinstance(item, dict) and item.get("id")}
                 for inflight_id in list(inflight_queue):
                     if inflight_id in queued_ids:
                         inflight_queue.pop(inflight_id, None)
@@ -1758,6 +2077,15 @@ class PiControllerMixin:
             self._restore_queued(record, [event["text"]], event.get("images"))
         elif kind == "queue_rejected":
             rejected_id = event.get("messageId", "")
+            inflight_sends = getattr(record, "inflight_sends", None)
+            if inflight_sends:
+                if rejected_id and rejected_id in inflight_sends:
+                    inflight_sends.pop(rejected_id, None)
+                elif event.get("text"):
+                    for mid, item in list(inflight_sends.items()):
+                        if item.get("text") == event.get("text"):
+                            inflight_sends.pop(mid, None)
+                            break
             inflight_queue = getattr(record, "resume_inflight_queue", None)
             inflight = inflight_queue.pop(rejected_id, None) if (rejected_id and inflight_queue) else None
             if inflight is not None and not record.cancelled and not record.failed:
@@ -1768,6 +2096,8 @@ class PiControllerMixin:
             self._restore_queued(record, [event])
             if visible:
                 self.toast.emit(event["message"])
+            if not record.busy and not getattr(record, "inflight_sends", None):
+                self._finish_idle_pool_cleanup(record, allow_unready_retire=True)
         elif kind == "queue_returned":
             self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])],
                                  event.get("images"), images_by_message=event.get("imagesByMessage"))
@@ -1827,7 +2157,8 @@ class PiControllerMixin:
                         dirty = min(dirty, found)
                     record.compaction_running = event.get("state") == "running"
                     record.compaction_event_id = event.get("eventId", "") if record.compaction_running else ""
-                    record.tool_status = "正在压缩上下文" if record.compaction_running else ""
+                    if not record.cancelled:
+                        record.tool_status = "正在压缩上下文" if record.compaction_running else ""
                     transcript = True
         elif kind == "message" and event.get("role") == "assistant":
             if (start := _clear_network_activity(record)) is not None:
@@ -1891,7 +2222,8 @@ class PiControllerMixin:
                     if cleared_preparing and visible:
                         self._publish_stream()
                     return
-            record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
+            if not record.cancelled:
+                record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
             tool = found[1] if found else None
             if found:
@@ -1965,7 +2297,8 @@ class PiControllerMixin:
                                     'customType': 'umeko-gateway-continuation', 'networkActivityTemporary': True})
             dirty, transcript = min(dirty, start), True
         elif kind == "status":
-            record.tool_status = event["text"]
+            if not record.cancelled:
+                record.tool_status = event["text"]
         elif kind == "notice":
             if visible:
                 self.toast.emit(event["message"])
@@ -2085,48 +2418,81 @@ class PiControllerMixin:
             if visible:
                 self.retryChanged.emit()
             was_busy = record.busy
-            if kind == 'exit' and getattr(record, 'stop_token', '') and record.stop_state not in STOP_TERMINAL.values():
+            was_cancelled = record.cancelled
+            had_stop_token = bool(getattr(record, 'stop_token', ''))
+            prompt_started = record.prompt_started
+            user_stopped_exit = kind == 'exit' and event.get('stopped') is True
+            if kind == 'exit' and had_stop_token and record.stop_state not in STOP_TERMINAL.values():
                 record.stop_state = 'stop_failed'
                 record.stop_detail = '未能确认剩余进程'
-            long_running = record.prompt_started is not None and time.monotonic() - record.prompt_started > 180
-            if record.task_attempt:
-                self._task_records.end_turn(record, exited=kind == "exit")
+            long_running = prompt_started is not None and time.monotonic() - prompt_started > 180
+            # Transition in-memory lifecycle state BEFORE any persistence or cleanup so
+            # an OSError can never leave the record wedged in running/stopping.
+            record.phase, record.tool_status = "idle", ""
             notify_finished = (was_busy and not record.global_agent and record.action in ("prompt", "staged-continue")
-                               and not record.cancelled and record.id)
-            if notify_finished:
-                # Persist unread and the final receipt together, before notifying listeners.
-                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
-                if record.prompt_started is None:
-                    self.store.save()
-            self._finish_turn(record, failed=kind == 'exit')
-            if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
-                record.database_clarification = ''
-            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
-                self.database.cleanup_documents(record)
+                               and not was_cancelled and record.id)
             record.prompt_started = None
             record.prompt_started_at = 0
+            record.stop_token = ''
+            record.stop_requested_at = 0.0
+            record.optimistic_user = False
+            record.optimistic_composer_prompt = False
+            record.preparing_tools = []
             if getattr(record, 'active_tool_ids', None):
                 record.active_tool_ids.clear()
             record._recovery_tool_running = False
             record._recovery_queued_cache = None
+            if kind == 'exit' or not record.approval.get('subagent'):
+                record.approval = {}
+            if kind == 'exit' or was_cancelled or record.failed or had_stop_token:
+                record.database_clarification = ''
+            if kind == 'exit':
+                record.ready = False
+                record.prewarming = False
+                record.warm_command = None
+                record.pending_manual_title = ""
+                record.previous_manual_title = ""
+            if record.task_attempt:
+                try:
+                    self._task_records.end_turn(record, exited=kind == "exit")
+                except OSError:
+                    log.warning("Failed to finalize task record for session %s", record.id, exc_info=True)
+            if notify_finished:
+                # Save unread with the turn receipt unless this turn has no timer.
+                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
+                if prompt_started is None:
+                    try:
+                        self.store.save()
+                    except OSError:
+                        log.warning("Failed to persist unread state for session %s", record.id, exc_info=True)
+            self._finish_turn(record, failed=(kind == 'exit' and not user_stopped_exit),
+                              cancelled=was_cancelled, started=prompt_started)
+            if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
+                try:
+                    self.database.cleanup_documents(record)
+                except OSError:
+                    log.warning("Failed to clean up database documents for session %s", record.id, exc_info=True)
             pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
             if getattr(record, 'recovery_pending_queue', None):
                 record.recovery_pending_queue.clear()
             if record.queue:
-                self._restore_queued(record, record.queue)
-                record.queue = []
-            record.phase, record.tool_status = "idle", ""
-            if kind == 'exit' or not record.approval.get('subagent'):
-                record.approval = {}
+                queued_items, record.queue = record.queue, []
+                try:
+                    self._restore_queued(record, queued_items)
+                except OSError:
+                    log.warning("Failed to restore queued inputs on %s for session %s", kind, record.id, exc_info=True)
             recovery = getattr(self, '_task_recovery', None)
             if recovery is not None and record.action != 'fork':
-                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+                try:
+                    recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+                except OSError:
+                    log.warning("Failed to clear task recovery on %s for session %s", kind, record.id, exc_info=True)
             if record.action == 'fork':
                 record.fork_source_id = ''
             inflight_queue = getattr(record, 'resume_inflight_queue', None)
             queued_inputs = getattr(record, 'resume_queued_inputs', None)
             after_done = getattr(record, 'resume_followup_after_done', None)
-            if kind == 'done' and not record.cancelled and not record.failed:
+            if kind == 'done' and not was_cancelled and not record.failed:
                 if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
                     _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
                     inflight_queue.clear()
@@ -2146,11 +2512,19 @@ class PiControllerMixin:
                 if after_done:
                     self._schedule_resume_followup(record)
             else:
+                # On a live non-cancelled done (even when record.failed is True),
+                # Node will either promote unacked in-flight follow-ups into a
+                # fresh turn via agent_run or reject them via queue_rejected.
+                keep_pending_for_bridge = (
+                    kind == 'done' and not record.cancelled
+                    and bool(getattr(record, 'inflight_sends', None))
+                    and record.process is not None and record.ready
+                )
                 leftover = self._dedupe_queued_items((
                     inflight_queue.values() if inflight_queue else (),
                     queued_inputs or (),
                     after_done or (),
-                    pending_pre_echo,
+                    () if keep_pending_for_bridge else pending_pre_echo,
                 ))
                 if queued_inputs:
                     queued_inputs.clear()
@@ -2159,24 +2533,57 @@ class PiControllerMixin:
                 if inflight_queue:
                     inflight_queue.clear()
                 if leftover:
-                    self._restore_queued(record, leftover)
-            if getattr(record, 'stop_token', ''):
-                record.stop_token = ''
-                pending, record.prompt_after_stop = record.prompt_after_stop, None
-                if pending is not None:
-                    def send_after_stop():
-                        text, steering = pending[:2]
-                        pending_fields = pending[2] if len(pending) > 2 and isinstance(pending[2], dict) else None
-                        if record is not self._view or not self._send(text, steering, _database_fields=pending_fields):
-                            self._restore_queued(record, [{"text": text, **(pending_fields or {})}])
-                    QTimer.singleShot(0, send_after_stop)
+                    try:
+                        self._restore_queued(record, leftover)
+                    except OSError:
+                        log.warning("Failed to restore leftover inputs on %s for session %s", kind, record.id, exc_info=True)
+            inflight_sends = getattr(record, 'inflight_sends', None)
+            if inflight_sends:
+                if kind == 'exit' or record.cancelled or record.process is None or not record.ready:
+                    inflight_sends.clear()
+                else:
+                    stale_send_ids = tuple(inflight_sends.keys())
+                    def expire_unacked_sends(rec=record, ids=stale_send_ids):
+                        pending_sends = getattr(rec, 'inflight_sends', None)
+                        if self._closing or not pending_sends:
+                            return
+                        changed = False
+                        if not rec.busy:
+                            for mid in ids:
+                                if pending_sends.pop(mid, None) is not None:
+                                    changed = True
+                        if changed and not rec.busy and not pending_sends:
+                            self._finish_idle_pool_cleanup(rec, allow_unready_retire=True)
+                    QTimer.singleShot(1000, self, expire_unacked_sends)
+            legacy_pending, record.prompt_after_stop = getattr(record, 'prompt_after_stop', None), None
+            pending_prompts = getattr(record, 'pending_prompts', None)
+            if legacy_pending is not None and not pending_prompts:
+                legacy_text, legacy_steering = legacy_pending[:2]
+                legacy_fields = legacy_pending[2] if len(legacy_pending) > 2 and isinstance(legacy_pending[2], dict) else None
+                _record_list(record, 'pending_prompts').append({
+                    'id': 'pending:' + uuid.uuid4().hex,
+                    'text': legacy_text,
+                    'displayText': legacy_text,
+                    'attachments': [],
+                    'steering': bool(legacy_steering),
+                    'native_steer': False,
+                    'mode': 'steering' if legacy_steering else 'followUp',
+                    'deferred': True,
+                    'database_fields': dict(legacy_fields) if legacy_fields else None,
+                })
+                pending_prompts = record.pending_prompts
+            if pending_prompts:
+                if kind == 'exit' and not had_stop_token:
+                    leftover_pending = list(pending_prompts)
+                    pending_prompts.clear()
+                    self._restore_pending_prompts(record, leftover_pending)
+                elif not record.busy:
+                    self._schedule_pending_prompts(record)
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
                 self._side_chat.process_ready(record)
             if kind == "exit":
-                record.pending_manual_title = ""
-                record.previous_manual_title = ""
                 self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
@@ -2186,8 +2593,7 @@ class PiControllerMixin:
                 for child in list(record.subagents.values()):
                     if child.get("status") in ("queued", "running"):
                         self._subagents.merge(record, {**child, "status": "stopped"})
-                record.ready = False
-                if was_busy:
+                if was_busy and not user_stopped_exit:
                     record.failed = True
                     message = event.get("message") or "Pi 内核已退出，原生会话保存在本机"
                     if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
@@ -2199,16 +2605,7 @@ class PiControllerMixin:
                 self.taskFinished.emit(record.id, record.title, kind == 'done' and not record.failed, long_running)
             if visible:
                 self.approvalChanged.emit()
-            archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
-                self._pool._clear_body(record)
-            elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
-                self._pool.retire(record)
-                if record.mcp_reload_pending:
-                    record.mcp_reload_pending = False
-                    if visible and record.model and not self._closing:
-                        QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
-            self._pool.trim()
+            self._finish_idle_pool_cleanup(record, allow_unready_retire=(kind == "done"))
         else:
             return
         if transcript:
@@ -2222,80 +2619,157 @@ class PiControllerMixin:
             return
         if visible:
             self._streaming_timer.stop()
-        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request", "ui_request_cleared"):
+        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request", "ui_request_cleared", "agent_run"):
             self.chatChanged.emit()
         if transcript and visible:
             self.transcriptChanged.emit()
+
+    def _finish_idle_pool_cleanup(self, record, *, allow_unready_retire=False):
+        if self._closing:
+            return
+        archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
+        if archived and record is not self._view and not self._pool.protected(record):
+            self._pool._clear_body(record)
+        elif (record.stale or (allow_unready_retire and not record.ready)) and not self._pool.protected(record):
+            self._pool.retire(record)
+            if record.mcp_reload_pending:
+                record.mcp_reload_pending = False
+                if record is self._view and record.model and not self._closing:
+                    QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
+        self._pool.trim()
+
+    def _cleanup_stop_queues_and_recovery(self, record, *, extra_restore=None):
+        recovery = getattr(self, "_task_recovery", None)
+        if recovery is not None:
+            try:
+                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
+            except OSError:
+                log.warning("Failed to clear task recovery while stopping session %s", record.id, exc_info=True)
+        inflight_queue = getattr(record, "resume_inflight_queue", None)
+        queued_inputs = getattr(record, "resume_queued_inputs", None)
+        after_done = getattr(record, "resume_followup_after_done", None)
+        pending_queue = getattr(record, "recovery_pending_queue", None)
+        leftover = self._dedupe_queued_items((
+            inflight_queue.values() if inflight_queue else (),
+            queued_inputs or (),
+            after_done or (),
+            pending_queue or (),
+        ))
+        if queued_inputs:
+            queued_inputs.clear()
+        if after_done:
+            after_done.clear()
+        if inflight_queue:
+            inflight_queue.clear()
+        if pending_queue:
+            pending_queue.clear()
+        to_restore = [*(extra_restore or ()), *leftover]
+        if to_restore:
+            try:
+                self._restore_queued(record, to_restore)
+            except OSError:
+                log.warning("Failed to restore queued inputs while stopping session %s", record.id, exc_info=True)
+
+    def _rollback_unsent_optimistic_prompt(self, record):
+        if not (getattr(record, "optimistic_user", False) and not record.ready
+                and len(record.messages) >= 2
+                and record.messages[-1].get("role") == "assistant"
+                and not record.messages[-1].get("text")
+                and not record.messages[-1].get("thinking")
+                and not record.messages[-1].get("tools")
+                and record.messages[-2].get("role") == "user"):
+            record.optimistic_composer_prompt = False
+            return None
+        from_composer = bool(getattr(record, "optimistic_composer_prompt", False))
+        unsent_prompt = record.messages[-2].get("text", "") if from_composer else None
+        del record.messages[-2:]
+        record.optimistic_user = False
+        record.optimistic_composer_prompt = False
+        record.body_dirty = True
+        record.projection_dirty_from = len(record.messages)
+        if record is self._view:
+            self.transcriptChanged.emit()
+        return unsent_prompt
+
+    def _force_stop(self, record, token):
+        if self._closing or not token or getattr(record, 'stop_token', '') != token:
+            return
+        if getattr(record, 'stop_state', '') not in STOP_TERMINAL.values():
+            self._pool.event.emit(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
+        self._pool.retire(record)
+        self._pool.event.emit(record, {'type': 'exit', 'stopped': True})
 
     def _stop(self, record=None):
         record = record or self._view
         if hasattr(self, '_browser_control'):
             self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
-        waiting = pending and any(item[0] is record for item in pending)
-        if waiting or (record.phase == "running" and not record.cancelled):
-            if hasattr(self, "_titles"):
-                self._titles.cancel(record)
-            record.cancelled = True
-            record.preparing_tools = []
-            if getattr(record, "active_tool_ids", None):
-                record.active_tool_ids.clear()
-            record._recovery_tool_running = False
-            record._recovery_queued_cache = None
-            recovery = getattr(self, "_task_recovery", None)
-            if recovery is not None:
-                recovery.clear_session(getattr(record, "id", ""), session_key=getattr(record, "key", ""))
-            inflight_queue = getattr(record, "resume_inflight_queue", None)
-            queued_inputs = getattr(record, "resume_queued_inputs", None)
-            after_done = getattr(record, "resume_followup_after_done", None)
-            pending_queue = getattr(record, "recovery_pending_queue", None)
-            leftover = self._dedupe_queued_items((
-                inflight_queue.values() if inflight_queue else (),
-                queued_inputs or (),
-                after_done or (),
-                pending_queue or (),
-            ))
-            if queued_inputs:
-                queued_inputs.clear()
-            if after_done:
-                after_done.clear()
-            if inflight_queue:
-                inflight_queue.clear()
-            if pending_queue:
-                pending_queue.clear()
-            if leftover:
-                self._restore_queued(record, leftover)
+        waiting = bool(pending and any(item[0] is record for item in pending))
+        # A second Stop click while already stopping escalates to force-stop once
+        # past the accidental double-click window.
+        if (not waiting and record.phase in ("running", "loading")
+                and record.cancelled and getattr(record, "stop_token", "")):
+            requested_at = getattr(record, "stop_requested_at", 0.0) or 0.0
+            if requested_at <= 0.0 or (time.monotonic() - requested_at) >= FORCE_STOP_ESCALATION_GRACE_S:
+                self._force_stop(record, record.stop_token)
+            return
+        if not (waiting or (record.phase in ("running", "loading") and not record.cancelled)):
+            return
+        if hasattr(self, "_titles"):
+            self._titles.cancel(record)
+        record.cancelled = True
+        record.preparing_tools = []
+        if getattr(record, "active_tool_ids", None):
+            record.active_tool_ids.clear()
+        record._recovery_tool_running = False
+        record._recovery_queued_cache = None
+
+        pending_prompts = getattr(record, "pending_prompts", None)
+        if pending_prompts:
+            leftover_pending = list(pending_prompts)
+            pending_prompts.clear()
+            record.prompt_after_stop = None
+            self._restore_pending_prompts(record, leftover_pending)
+
+        if waiting or record.phase == "loading":
             if waiting:
                 self._pending_pi_starts = [item for item in pending if item[0] is not record]
-                record.phase = "idle"
-                record.tool_status = ""
-                self._finish_turn(record, failed=False)
-                record.prompt_started = None
-                record.prompt_started_at = 0
-                self.chatChanged.emit()
-                return
-            token = uuid.uuid4().hex
-            record.stop_token, record.stop_state = token, 'stop_requested'
+            record.warm_command = None
+            record.stop_state = 'stopped'
+            record.stop_token = ''
+            record.stop_requested_at = 0.0
+            record.tool_status = '正在停止'
             record.network_retry = {}
             self.retryChanged.emit()
-            if (start := _clear_network_activity(record)) is not None:
-                record.body_dirty = True
-                previous = record.projection_dirty_from
-                record.projection_dirty_from = min(start, previous) if previous is not None else start
-                if record is self._view:
-                    self.transcriptChanged.emit()
-            self._pool.write(record, {"type": "abort"})
+            unsent_prompt = self._rollback_unsent_optimistic_prompt(record)
+            self._cleanup_stop_queues_and_recovery(record, extra_restore=[unsent_prompt] if unsent_prompt else None)
             if not record.approval.get('subagent'):
                 record.approval = {}
                 self.approvalChanged.emit()
-            self.chatChanged.emit()
-
-            def finish_unresponsive_stop():
-                if self._closing or record.stop_token != token:
-                    return
-                if record.stop_state not in STOP_TERMINAL.values():
-                    self._handle_pi_event(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
+            if record.process:
                 self._pool.retire(record)
-                self._handle_pi_event(record, {'type': 'exit'})
+            self._pool.event.emit(record, {'type': 'exit', 'stopped': True})
+            return
 
-            QTimer.singleShot(STOP_RECEIPT_DEADLINE_MS, finish_unresponsive_stop)
+        token = uuid.uuid4().hex
+        record.stop_token = token
+        record.stop_state = 'stop_requested'
+        record.stop_requested_at = time.monotonic()
+        record.tool_status = '正在停止'
+        record.network_retry = {}
+        self.retryChanged.emit()
+        if (start := _clear_network_activity(record)) is not None:
+            record.body_dirty = True
+            previous = record.projection_dirty_from
+            record.projection_dirty_from = min(start, previous) if previous is not None else start
+            if record is self._view:
+                self.transcriptChanged.emit()
+        if not record.approval.get('subagent'):
+            record.approval = {}
+            self.approvalChanged.emit()
+        self._pool.write(record, {"type": "abort"})
+        QTimer.singleShot(STOP_RECEIPT_DEADLINE_MS, self, lambda tok=token, rec=record: self._force_stop(rec, tok))
+        try:
+            self._cleanup_stop_queues_and_recovery(record)
+        finally:
+            self.chatChanged.emit()

@@ -687,8 +687,11 @@ class CoworkBriefingTests(unittest.TestCase):
         icon = ROOT / 'app/icons/cowork-briefing.svg'
         self.assertTrue(icon.is_file())
         svg = ET.parse(icon).getroot()
-        self.assertEqual(svg.get('viewBox'), '0 0 32 32')
-        self.assertRegex(icon.read_text(encoding='utf-8'), r'linearGradient|fill="#')
+        self.assertEqual(svg.get('viewBox'), '0 0 24 24')
+        self.assertEqual(svg.get('stroke-width'), '1.75')
+        tint_icon = ROOT / 'app/icons/tint/cowork-briefing.svg'
+        self.assertTrue(tint_icon.is_file())
+        self.assertIn('fill-opacity="0.16"', tint_icon.read_text(encoding='utf-8'))
 
         tone_js = (ROOT / 'app/qml/coworkTone.js').read_text(encoding='utf-8')
         match = re.search(r'const illustratedRoles\s*=\s*(\[[^\]]+\])', tone_js)

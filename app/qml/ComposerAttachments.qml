@@ -115,7 +115,7 @@ Flickable {
                     anchors.verticalCenter: parent.verticalCenter
                     fileName: chip.modelData.path || chip.modelData.name || ""
                     kind: chip.modelData.kind || ""
-                    width: Theme.icon(chip.terminal ? 19 : 18); height: width
+                    width: Theme.icon(18); height: width
                 }
                 Text {
                     id: attachmentName

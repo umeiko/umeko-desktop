@@ -851,7 +851,7 @@ FocusScope {
                                 Layout.columnSpan: root.briefingMode && modelData.id === "video_briefing" ? 2 : 1
                                 Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 70
                                 Layout.preferredHeight: Theme.control(36)
-                                glyph: modelData.icon; glyphColor: "transparent"
+                                glyph: modelData.icon; glyphSoftTint: true
                                 text: root.customMode ? actionLabel.elidedText : modelData.label
                                 hint: root.customMode ? modelData.label : ""
                                 TextMetrics {
@@ -1282,7 +1282,8 @@ FocusScope {
                                         Glyph {
                                             visible: !!artifact.format
                                             name: artifact.format?.icon || ""
-                                            color: "transparent"
+                                            color: Theme.iconMuted
+                                            softTint: true
                                             Layout.preferredWidth: Theme.icon(24); Layout.preferredHeight: Theme.icon(24)
                                         }
                                         ColumnLayout {

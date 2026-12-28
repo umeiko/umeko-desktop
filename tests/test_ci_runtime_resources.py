@@ -38,9 +38,9 @@ class RuntimeResourcesTest(unittest.TestCase):
             'tool-spill.mjs', 'session-archive.mjs', 'session-fork.mjs',
             'http-retry-boundary.mjs', 'mcp-connection-pool.mjs', 'recent-images.mjs',
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
-            'read-text.mjs', 'subagent-sdk.mjs', 'shell-snapshot.mjs', 'command-process.mjs',
+            'read-text.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'command-process.mjs',
             'umeko-docs', 'umeko-operations.json', 'user-hooks.mjs', 'webview-component.json',
-            'remote-exec-assets.json',
+            'remote-exec-assets.json', 'package.json',
             *(f'releases/{RELEASE_NAME}/node_modules/{name}/package.json' for name in ('parse5', 'entities')),
             *(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs')),
         }
@@ -56,6 +56,7 @@ class RuntimeResourcesTest(unittest.TestCase):
         self.verifier.write_text(VERIFY_RUNTIME, encoding='utf-8')
         for name, content in {
             'bridge.mjs': 'import "./modules/first.mjs";',
+            'package.json': '{"dependencies":{}}',
             'modules/first.mjs': 'export * from "./second.mjs";',
             'modules/second.mjs': 'import("./first.mjs");',
             'copied.mjs': (
@@ -87,7 +88,7 @@ class RuntimeResourcesTest(unittest.TestCase):
         self.assertIn('remote-exec-assets.json', required)
         verify_resources(self.package, self.source)
         missing = ('modules/second.mjs', 'modules/fourth.mjs', 'dependency.mjs',
-                   'encoding.ps1', 'docs/topic/page.md', MANIFEST)
+                   'encoding.ps1', 'docs/topic/page.md', 'package.json', MANIFEST)
         for name in missing:
             (self.package / name).unlink()
         with self.assertRaises(RuntimeError) as error:
@@ -114,6 +115,10 @@ class RuntimeResourcesTest(unittest.TestCase):
                     collect_resources(self.source)
 
     def test_fails_if_packaged_file_differs(self):
-        (self.package / 'dependency.mjs').write_text('changed', encoding='utf-8')
-        with self.assertRaisesRegex(RuntimeError, r'differs from the source: dependency\.mjs'):
-            verify_resources(self.package, self.source)
+        for name in ('dependency.mjs', 'package.json'):
+            with self.subTest(name=name):
+                path = self.package / name
+                path.write_text('changed', encoding='utf-8')
+                with self.assertRaisesRegex(RuntimeError, 'differs from the source: ' + name):
+                    verify_resources(self.package, self.source)
+                shutil.copyfile(self.runtime / name, path)

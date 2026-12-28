@@ -14,6 +14,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from functools import cache
 from http.client import HTTPConnection, HTTPException
 import re
 import shutil
@@ -945,7 +946,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                    or row.get('file_path') or row.get('path') or row.get('file'))
             if kind == 'table' and self.daemon.live() and not (isinstance(raw, str) and Path(raw).is_absolute()):
                 if cold is None:
-                    cold = {r.get('source_id'): r for r in self._cold(scope, key)}
+                    cold = {r.get('source_id'): r for r in self._cold(scope, key, self._read_catalog())}
                 cached = cold.get(uid, {})
                 raw = cached.get('original_path') or cached.get('source_path') or cached.get('path')
             if uid and isinstance(raw, str) and Path(raw).is_absolute():
@@ -1002,8 +1003,10 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self._reveal_file(path)
         return {}
 
-    def _cold(self, scope, key):
-        doc = self._read(self.daemon.home / 'bridge.json', {})
+    def _read_catalog(self):
+        return self._read(self.daemon.home / 'bridge.json', {})
+
+    def _cold(self, scope, key, doc):
         if not isinstance(doc, dict):
             return []
         bucket = doc.get('sessions' if scope == 'session' else 'scopes', {})
@@ -1107,11 +1110,14 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(str, str, result='QVariantList')
     def sourcesFor(self, scope, scope_id):
+        return self._sources_for(scope, scope_id, self._read_catalog)
+
+    def _sources_for(self, scope, scope_id, read_catalog):
         key = self._scope_key(scope, scope_id)
         if not key:
             return []
         if not self.daemon.live():
-            return self._cold(scope, key)
+            return self._cold(scope, key, read_catalog())
         if (scope, key) not in self._rows:
             self._refresh(scope, key)
         return self._rows.get((scope, key), [])
@@ -1126,11 +1132,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(int, notify=changed)
     def readySourceCount(self):
+        # Share one cold snapshot across scopes, never across property reads.
+        read_catalog = cache(self._read_catalog)
         total = 0
         for scope, scope_id in (('session', self.sessionId),
                                 ('project', self.workspaceScopeId),
                                 ('global', 'global')):
-            total += sum(1 for row in self.sourcesFor(scope, scope_id)
+            total += sum(1 for row in self._sources_for(scope, scope_id, read_catalog)
                          if isinstance(row, dict) and row.get('state') == 'ready')
             if self.supportsDocuments:
                 total += len(self.documentsFor(scope, scope_id))

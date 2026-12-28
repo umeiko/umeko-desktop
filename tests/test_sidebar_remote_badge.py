@@ -31,7 +31,7 @@ class SidebarRemoteBadgeTests(unittest.TestCase):
                 self.check(summary, float(scale), style)
 
     def check(self, summary, scale, style):
-        glyph_size = min(round((16 if style == 'line' else 18) * scale), 24)
+        glyph_size = min(round(16 * scale), 24)
         for key in ('linux', 'windows'):
             row = summary['rows'][key]
             badge, glyph = row['badge'], row['glyph']

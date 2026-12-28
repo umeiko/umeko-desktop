@@ -197,6 +197,43 @@ class PiTests(unittest.TestCase):
         self.assertTrue(any('native file access' in e.get('result','') for e in events if e.get('name')=='read'))
         self.assertTrue(any('Native coordinator tools verified' in e.get('text','') for e in events))
 
+    def test_read_pages_and_encoding_notes_reach_the_model(self):
+        source = json.dumps({"data": ("x" * 51189 + "中文🙂") * 6}, ensure_ascii=False)
+        (self.path / "long.json").write_bytes(source.encode())
+        text = "中文文件读取测试"
+        (self.path / "legacy.txt").write_bytes(text.encode("gbk"))
+        (self.path / "wide.txt").write_bytes(b"\xff\xfe" + text.encode("utf-16le"))
+        pages, notes = [], []
+
+        def response(_model, messages, _tools, _tokens):
+            if len(self.calls) > 12:
+                return Completion("Unexpected continuation")
+            args = {"path": "long.json"}
+            if messages[-1]["role"] == "tool":
+                output = messages[-1]["content"]
+                if output.startswith("[Encoding:"):
+                    notes.append(output)
+                    if len(notes) == 2:
+                        return Completion("Finished reading")
+                    args = {"path": "wide.txt"}
+                else:
+                    page, _, hint = output.rpartition("\n\n[Line ")
+                    pages.append(page)
+                    if "charOffset=" in hint and len(pages) < 10:
+                        args.update(offset=1, charOffset=int(hint.split("charOffset=")[1].split(".")[0]))
+                    else:
+                        args = {"path": "legacy.txt"}
+            return Completion(tool_calls=[{"id": f"page-{len(self.calls)}", "name": "read", "arguments": args}])
+
+        self.response_fn = response
+        self.command({**self.payload, "type": "prompt", "text": "Read the fixture files"})
+        self.assertGreater(len(pages), 1)
+        self.assertEqual("".join(pages).encode(), source.encode())
+        self.assertEqual(len(notes), 2)
+        for note, encoding in zip(notes, ("GB18030", "UTF-16 LE")):
+            self.assertIn(encoding, note)
+            self.assertTrue(note.endswith(text))
+
     def test_umeko_tool_round_trip_uses_desktop_protocol(self):
         requests = []
         def desktop(event):

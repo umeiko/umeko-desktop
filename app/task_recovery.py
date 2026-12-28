@@ -47,6 +47,10 @@ SAFE_FIELDS = (
 )
 
 
+def is_batch_prompt(text: str) -> bool:
+    return text.split(maxsplit=1)[:1] == ["/batch"]
+
+
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
@@ -564,6 +568,10 @@ class TaskRecoveryStore:
                     continue
                 idx = self._find_index(entries, sid, skey)
                 existing = entries[idx] if idx is not None else {}
+                # A queued message can be the last visible user message at shutdown.
+                prompt = existing.get("userPrompt", "")
+                if not is_batch_prompt(prompt):
+                    prompt = snap.get("userPrompt") or prompt
                 merged = sanitize_entry(
                     {
                         "sessionId": sid or existing.get("sessionId", ""),
@@ -573,7 +581,7 @@ class TaskRecoveryStore:
                         "provider": snap.get("provider") or existing.get("provider", ""),
                         "model": snap.get("model") or existing.get("model", ""),
                         "title": snap.get("title") or existing.get("title", ""),
-                        "userPrompt": snap.get("userPrompt") or existing.get("userPrompt", ""),
+                        "userPrompt": prompt,
                         "queuedInputs": snap["queuedInputs"] if "queuedInputs" in snap else existing.get("queuedInputs", []),
                         "awaitingApproval": bool(snap.get("awaitingApproval", existing.get("awaitingApproval", False))),
                         "toolRunning": bool(snap.get("toolRunning", existing.get("toolRunning", False))),
@@ -613,6 +621,11 @@ class TaskRecoveryStore:
             for entry in entries:
                 sid = entry.get("sessionId", "")
                 sfile = entry.get("sessionFile", "")
+                # Batch snapshots are history only. Never send the parent
+                # a generic continuation with its normal write tools enabled.
+                if is_batch_prompt(entry.get("userPrompt", "")):
+                    pruned = True
+                    continue
                 if not sid or sid.startswith("pending-"):
                     pruned = True
                     continue

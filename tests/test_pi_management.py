@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication
 from app.controller import Controller
 from app.pi_management import resource_command, prepare_factory
-from app.pi_terminal import prepare_terminal, powershell_literal
+from app.pi_terminal import console_runtime, prepare_terminal, powershell_literal
 from app.pi_runtime import PACKAGE, node_executable
 from app.pi_sessions import clean_extension_modes
 from app.filesystem_paths import filesystem_path
@@ -253,6 +253,21 @@ class NativeExtensionTests(unittest.TestCase):
             "builtin:generation", "builtin:umeko-control", "builtin:widget-tools",
             "builtin:background-jobs", "builtin:subagents",
         })
+
+    def test_console_copies_deep_dependencies_and_returns_an_ordinary_path(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, filesystem_path(base))
+        release = base / "release"
+        nested = Path("node_modules") / ("dependency-" * 10) / ("nested-" * 18) / "index.js"
+        source = filesystem_path(release) / nested
+        source.parent.mkdir(parents=True)
+        source.write_text("export default 1")
+        args = (release, base / "profile", base / "agent", base / "bridge.mjs")
+        with patch("app.pi_terminal.verify_runtime"):
+            runtime = console_runtime(*args)
+            self.assertEqual(console_runtime(*args), runtime)
+        self.assertFalse(str(runtime).startswith("\\\\?\\"))
+        self.assertEqual((filesystem_path(runtime) / nested).read_text(), "export default 1")
 
     def test_terminal_uses_exact_embedded_cli_and_quotes_user_paths(self):
         with tempfile.TemporaryDirectory() as temp:

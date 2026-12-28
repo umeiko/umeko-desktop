@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 
 from .phonetics import pinyin_parts
 from .skill_management import skill_command
+from .task_recovery import is_batch_prompt
 
 
 _DESCRIPTION_SPACING = re.compile(r'[\s\x00-\x1f\x7f-\x9f]+')
@@ -105,6 +106,14 @@ class SlashCommands(QObject):
                      description='Compact conversation context' if english else '压缩当前会话的上下文'),
                 dict(id='reload', group='命令', title='/reload', command='/reload', icon='refresh',
                      description='Reload Pi resources' if english else '重新加载 Pi 资源')]
+        record = self.b._view
+        if record.workspace and not any(getattr(record, key, False) for key in
+                                        ('cowork', 'global_agent', 'external_pi', 'agent_task_id')):
+            remote = getattr(self.b, '_remote_project_for_workspace', None)
+            if not remote or not remote(record.workspace):
+                rows.append(dict(id='batch', group='命令', title='/batch', command='/batch', icon='layers',
+                                 description='Batch slices · plan parallel tasks in this session' if english
+                                 else '批量切片 · 在当前会话规划并行任务'))
         side = getattr(self.b, '_side_chat', None)
         if side is not None and side.available(self.b._view):
             rows.append(dict(id='btw', group='命令', title='/btw', command='/btw', icon='side-chat',
@@ -112,7 +121,7 @@ class SlashCommands(QObject):
         for row in self.b.desktopPlugins.sessionPlugins:
             rows.append(dict(id='widget:'+row['id'], widgetId=row['id'], group='Widgets', title=row['name'], icon=row['iconGlyph'],
                              iconSource=row.get('iconSource', ''), description=row.get('summary', ''), scope='Widget',
-                             widgetIcon={k: row[k] for k in ('id', 'builtin', 'iconGlyph', 'iconSource', 'colorIconSource') if k in row}))
+                             widgetIcon={k: row[k] for k in ('id', 'builtin', 'iconGlyph', 'iconSource', 'colorIconSource', 'tintIconSource') if k in row}))
         if self._context == self.key() and self.b.desktopPlugins.skills_enabled(self.b._view):
             labels = {'project': ('项目', 'Project'), 'global': ('全局', 'Global'), 'cowork': ('Cowork', 'Cowork')}
             rows.extend({**row, 'description': row.get('descriptions', {}).get(self.b.language, row['description']),
@@ -239,6 +248,9 @@ class SlashCommands(QObject):
         if self.b.busy or self.b.kernelBusy:
             self.b.toast.emit('请等待当前操作结束 / Wait for the current operation')
             return False
+        if is_batch_prompt(text) and text.strip() != '/batch':
+            # Keep the command intact for Pi and let the composer enforce local project eligibility.
+            return self.b.send(text)
         if text.strip() == '/compact':
             return self.b._request_compaction()
         if text.strip() == '/reload':

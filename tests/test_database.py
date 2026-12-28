@@ -108,6 +108,90 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertEqual(rows[0]['tables'][0]['columns'][0]['name'], 'amount')
             self.assertFalse(manager.daemon.live())
 
+    def make_catalog(self, root):
+        backend = self.make_backend(root)
+        backend._view.data_qa_id = '000000000001'
+        backend._view.workspace = root
+        manager = DatabaseManager(backend)
+        self.addCleanup(manager.close)
+        bridge = manager.daemon.home / 'bridge.json'
+        bridge.parent.mkdir(parents=True, exist_ok=True)
+        return manager, bridge
+
+    def test_ready_count_reads_one_snapshot_for_all_scopes(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, bridge = self.make_catalog(td)
+            db._disk = {'capabilities': ['documents_v1']}
+            db._knowledge_rows[('global', 'global')] = {'documents': [{'id': 'doc'}]}
+            bridge.write_text(json.dumps({
+                'sessions': {db.sessionId: {'sources': [{'state': 'ready'}, {'state': 'paused'}]}},
+                'scopes': {db.workspaceScopeId: {'files': [{'state': 'ready'}]}},
+                'sources': {'global': [{'state': 'ready'}, {'scope': 'session', 'state': 'ready'}]},
+            }), encoding='utf8')
+            with patch.object(db, '_read', wraps=db._read) as read:
+                self.assertEqual(db.readySourceCount, 4)
+                read.assert_called_once_with(bridge, {})
+            self.assertFalse(db.daemon.live())
+
+    def test_ready_count_tracks_external_edits_even_with_same_size_and_mtime(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, bridge = self.make_catalog(td)
+            def write(state):
+                bridge.write_text(json.dumps({'sources': {'global': [{'state': state}]}}), encoding='utf8')
+            write('ready')
+            stamp = bridge.stat()
+            self.assertEqual(db.readySourceCount, 1)
+            write('error')
+            os.utime(bridge, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(db.readySourceCount, 0)
+            write('ready')
+            os.utime(bridge, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+            self.assertEqual(db.readySourceCount, 1)
+
+    def test_ready_count_tracks_source_changes_and_catalog_replacement(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, bridge = self.make_catalog(td)
+            rows = []
+            def publish(expected):
+                temp = bridge.with_suffix('.tmp')
+                temp.write_text(json.dumps({'sources': {'global': rows}}), encoding='utf8')
+                temp.replace(bridge)
+                self.assertEqual(db.readySourceCount, expected)
+            self.assertEqual(db.readySourceCount, 0)
+            rows.extend([{'source_id': 'a', 'state': 'ready'}, {'source_id': 'b', 'state': 'ready'}])
+            publish(2)
+            rows[0]['state'] = 'paused'
+            publish(1)
+            rows.pop()
+            publish(0)
+            bridge.write_text('{', encoding='utf8')
+            self.assertEqual(db.readySourceCount, 0)
+            rows[0]['state'] = 'ready'
+            publish(1)
+            bridge.unlink()
+            self.assertEqual(db.readySourceCount, 0)
+
+    def test_cold_source_mutations_do_not_escape_to_other_queries(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, bridge = self.make_catalog(td)
+            source = {'state': 'ready', 'tables': [{'columns': [{'name': 'amount'}]}]}
+            bridge.write_text(json.dumps({'sources': {'global': [source]}}), encoding='utf8')
+            rows = db.sourcesFor('global', 'global')
+            rows[0]['state'] = 'paused'
+            rows[0]['tables'][0]['columns'].clear()
+            self.assertEqual(db.readySourceCount, 1)
+            self.assertEqual(db.sourcesFor('global', 'global'), [source])
+
+    def test_live_ready_count_uses_daemon_rows_without_reading_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, _ = self.make_catalog(td)
+            db._disk = {'capabilities': []}
+            db._rows = {('session', db.sessionId): [], ('project', db.workspaceScopeId): [],
+                        ('global', 'global'): [{'state': 'ready'}]}
+            with patch.object(db.daemon, 'live', return_value=True), patch.object(db, '_read') as read:
+                self.assertEqual(db.readySourceCount, 1)
+                read.assert_not_called()
+
     def test_cold_starter_normalization_preserves_minimal_rows(self):
         with tempfile.TemporaryDirectory() as td:
             backend = self.make_backend(td)

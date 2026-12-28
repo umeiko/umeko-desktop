@@ -6,6 +6,7 @@ from PyInstaller.utils.hooks import collect_all
 
 root = Path(SPECPATH).parent
 runtime_files = (
+    'package.json',
     'coordinator-skills.mjs',
     'cowork-tools.mjs',
     'pi-web-network.mjs',
@@ -59,6 +60,7 @@ runtime_files = (
     'apply-patch.mjs',
     'read-text.mjs',
     'subagents.mjs',
+    'batch.mjs',
     'subagent-admission.mjs',
     'subagent-sdk.mjs',
     'subagent-settings.mjs',

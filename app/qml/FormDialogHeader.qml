@@ -14,16 +14,12 @@ RowLayout {
     Rectangle {
         implicitWidth: Theme.control(42)
         implicitHeight: implicitWidth
-        radius: width * .3
-        gradient: Gradient {
-            GradientStop { position: 0; color: Qt.alpha(root.tint, Theme.dark ? .20 : .075) }
-            GradientStop { position: 1; color: Qt.alpha(root.tint, Theme.dark ? .12 : .14) }
-        }
-        border.color: Qt.alpha(root.tint, .14)
+        radius: 10
+        color: Qt.alpha(root.tint, Theme.dark ? 0.16 : 0.08)
         StyledIcon {
             anchors.centerIn: parent
             assetName: root.artwork
-            width: Theme.control(useColor ? 28 : 24); height: width
+            width: Theme.control(22); height: width
             tint: root.tint
         }
     }
