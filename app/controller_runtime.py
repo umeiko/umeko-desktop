@@ -2020,6 +2020,13 @@ class PiControllerMixin:
             long_running = record.prompt_started is not None and time.monotonic() - record.prompt_started > 180
             if record.task_attempt:
                 self._task_records.end_turn(record, exited=kind == "exit")
+            notify_finished = (was_busy and not record.global_agent and record.action in ("prompt", "staged-continue")
+                               and not record.cancelled and record.id)
+            if notify_finished:
+                # Persist unread and the final receipt together, before notifying listeners.
+                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
+                if record.prompt_started is None:
+                    self.store.save()
             self._finish_turn(record, failed=kind == 'exit')
             if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
                 record.database_clarification = ''
@@ -2115,9 +2122,7 @@ class PiControllerMixin:
                         transcript = True
                     if visible:
                         self.toast.emit(message)
-            if was_busy and not record.global_agent and record.action in ("prompt", "staged-continue") and not record.cancelled and record.id:
-                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
-                self.store.save()
+            if notify_finished:
                 self.taskFinished.emit(record.id, record.title, kind == 'done' and not record.failed, long_running)
             if visible:
                 self.approvalChanged.emit()
@@ -2136,6 +2141,9 @@ class PiControllerMixin:
         if transcript:
             record.body_dirty = True
             record.projection_dirty_from = min(dirty, record.projection_dirty_from) if record.projection_dirty_from is not None else dirty
+        elif visible and kind in ('done', 'exit') and record.projection_dirty_from is None:
+            # Status-only completion can reuse the projected prefix, just like streaming.
+            record.projection_dirty_from = dirty
         if visible and kind in ("delta", "thinking_delta"):
             if not self._streaming_timer.isActive(): self._streaming_timer.start()
             return

@@ -170,6 +170,12 @@ class ChatModel(QAbstractListModel):
         selected = bisect_right([value['row'] for value in self._questions], row) - 1
         return base + selected if selected >= 0 else max(0, base - 1)
 
+    def _clear_live_rows(self):
+        self.rows, self._questions, self._source_starts = [], [], []
+        self._live_hints = []
+        self._source, self._source_count = None, 0
+        self._preparing_index = None
+
     def set_snapshot(self, snapshot):
         if self.snapshot is snapshot:
             return
@@ -189,10 +195,8 @@ class ChatModel(QAbstractListModel):
         self._height_keys.clear()
         self.snapshot = snapshot
         self._snapshot_weight = None
-        self.rows, self._questions, self._source_starts = [], [], []
-        self._live_hints = []
+        self._clear_live_rows()
         self._reset_groups()
-        self._source, self._source_count = None, 0
         if snapshot and snapshot.count:
             focus = snapshot.focus_row if snapshot.focus_row >= 0 else snapshot.count - 1
             self.requestRange(focus, focus)
@@ -238,20 +242,21 @@ class ChatModel(QAbstractListModel):
         if self._wanted:
             self._set_wanted(self._wanted)
 
-    def reconcile_snapshot(self, snapshot, stable_prefix):
+    def reconcile_snapshot(self, snapshot, stable_prefix, *, consume_live=False):
         """Apply an indexed tail refresh whose unchanged prefix the reader proved.
 
         stable_prefix is a display-row count, never a native-message count.
         The controller owns that proof; this method does no transcript reads.
-        Live unindexed rows require the ordinary replacement/update path.
+        If there are live rows the caller has established that the new
+        snapshot replaces the entire live tail.
         """
-        if self.snapshot is None or snapshot is None or self.rows:
+        if self.snapshot is None or snapshot is None or (self.rows and not consume_live):
             self.set_snapshot(snapshot)
             return False
         if snapshot is self.snapshot:
             return True
-        old_count, new_count = self.base_count, snapshot.count
-        stable_prefix = max(0, min(int(stable_prefix), old_count, new_count))
+        old_count, new_count = self.rowCount(), snapshot.count
+        stable_prefix = max(0, min(int(stable_prefix), self.base_count, new_count))
         self.snapshot.repository.cache.pin(())
         self._generation += 1
         self._pending.clear()
@@ -266,6 +271,7 @@ class ChatModel(QAbstractListModel):
             self.beginInsertRows(QModelIndex(), old_count, new_count - 1)
         elif new_count < old_count:
             self.beginRemoveRows(QModelIndex(), new_count, old_count - 1)
+        self._clear_live_rows()
         self.snapshot = snapshot
         self._snapshot_weight = None
         self._height_keys = {row: self._height_key(row) for row in self._heights}
