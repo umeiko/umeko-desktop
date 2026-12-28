@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 _WRITES = {'click', 'fill', 'press', 'select'}
-_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'diagnostics'}
+_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'diagnostics', 'screenshot', 'text'}
 
 
 def _error(message):
@@ -122,10 +122,13 @@ class BrowserControl(QObject):
     request = Signal(str, 'QVariantMap')
     cancelled = Signal(str)
     activeChanged = Signal()
+    _saved = Signal(str, object)
 
     def __init__(self, backend):
         super().__init__(backend)
         self._backend = backend
+        self._capture = None
+        self._saved.connect(self._capture_done)
         self._owner = None
         self._turn = ''
         self._pending = ''
@@ -143,7 +146,8 @@ class BrowserControl(QObject):
         b = self._backend
         return (b.webviewAvailable and b.desktopSettings.get('browserUseEnabled', True)
                 and not b.windowsSandbox.state['enabled'] and not b.store.data['agent'].get('safeMode')
-                and not (record.terminal_owned or record.global_agent or record.im_channel or record.cowork
+                and (not record.terminal_owned or (getattr(record, 'acp_session', False) and record is b._view))
+                and not (record.global_agent or record.im_channel or record.cowork
                          or record.cowork_builder or record.external_pi or getattr(record, '_plugin_policy', None))
                 and not b._remote_project_for_workspace(record.workspace))
 
@@ -178,6 +182,36 @@ class BrowserControl(QObject):
         if self._pending == key:
             self.request.emit(key, params)
 
+    @Slot(str, QObject, 'QVariantMap', result='QVariantMap')
+    def captureTile(self, key, window, spec):
+        if (not self.active or not key or key != self._pending or self._params.get('action') != 'screenshot'
+                or not self._allowed(self._owner, self._params)):
+            return _error('Browser capture cancelled.')
+        try:
+            from .browser_capture import PageCapture, client_pixels
+            if self._capture is None:
+                self._capture = PageCapture()
+            more = self._capture.append(client_pixels(window), spec)
+            if more:
+                return dict(ok=True, **more)
+            self._capture.save(self._backend.store.directory, lambda result: self._saved.emit(key, result))
+            return dict(ok=True, saving=True)
+        except (ValueError, OSError, RuntimeError, TypeError) as exc:
+            return _error(str(exc)[:200])
+
+    @Slot(str, object)
+    def _capture_done(self, key, result):
+        if key == self._pending and self.active and self._allowed(self._owner, self._params):
+            self._timer.stop()
+            self._pending = ''
+            self._capture = None
+            result['tabId'] = self._params['tabId']
+            self._params = {}
+            self._respond(self._owner, key, result)
+        elif result.get('ok'):
+            from pathlib import Path
+            Path(result['path']).unlink(missing_ok=True)
+
     @Slot(str, str)
     def reply(self, key, raw):
         if not self.active or not key or self._pending != key:
@@ -186,11 +220,25 @@ class BrowserControl(QObject):
             self.stop()
             return
         self._timer.stop()
+        self._capture = None
         self._pending = ''
         try:
             result = json.loads(raw) if len(raw) <= 262144 else None
             if not isinstance(result, dict) or type(result.get('ok')) is not bool:
                 raise ValueError()
+            if result['ok'] and self._params.get('action') in ('text', 'snapshot'):
+                # WebView2 sometimes assumes GBK for an unlabelled JSON document. Only
+                # undo a lossless misdecode; never guess or repair damaged characters.
+                if (isinstance(result.get('contentType'), str) and isinstance(result.get('charset'), str)
+                        and result['contentType'].split(';')[0].endswith(('json', 'text/plain'))
+                        and result.get('charset', '').lower() in ('gbk', 'gb2312', 'gb18030', 'windows-1252')
+                        and isinstance(result.get('text'), str)):
+                    try:
+                        result['text'] = result['text'].encode(result['charset']).decode('utf-8', 'strict')
+                    except UnicodeError:
+                        pass
+            if result['ok'] and self._params.get('action') == 'screenshot':
+                raise ValueError()  # Only native capture can supply a saved path.
             if result['ok'] and self._params.get('action') == 'snapshot' and not _validate_snapshot(result):
                 raise ValueError()
             if result['ok'] and self._params.get('action') == 'diagnostics' and not _validate_diagnostics(result, self._params):
@@ -220,6 +268,7 @@ class BrowserControl(QObject):
     def finish(self, record=None):
         if not self.active or (record is not None and record is not self._owner):
             return
+        self._capture = None
         pending = self._pending
         self._timer.stop()
         self._owner, self._pending, self._params, self._turn = None, '', {}, ''

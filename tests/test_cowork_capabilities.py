@@ -3,7 +3,10 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +49,104 @@ class CoworkCapabilitiesTests(unittest.TestCase):
             return self.cowork.runtime_config(record, self.backend.store.data['agent'])
         finally:
             record.cowork = ''
+
+    def test_offscreen_reply_keeps_unchanged_lists_and_indexed_prefix(self):
+        # The pane needs QApplication, while this suite already owns a QCoreApplication.
+        subprocess.run([sys.executable, 'tests/cowork_turn_end.py', '--check'], cwd=ROOT,
+                       check=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def test_turn_refresh_preserves_files_feeds_and_completion(self):
+        from PIL import Image
+        from app.cowork_briefing import save_briefing_schedule
+        from tests.test_session_files import wait
+
+        backend, study = self.backend, self.cowork.study
+        record = backend._view
+        record.cowork = 'briefing'
+        record.workspace, record.id = str(self.root), 'reports'
+        self.cowork.profiles['briefing'] = self.cowork._instance(
+            'briefing', 'briefing', ('Reports', 'Reports'), record.workspace)
+        backend._index_record(record)
+        workspace = Path(study.workspacePath)
+        save_briefing_schedule(workspace, ROOT, {'initialized': True, 'enabled': False})
+        study._on_instance()
+        wait(lambda: not study.images._jobs)
+        changes, feeds, busy = [], [], []
+        study.changed.connect(lambda: changes.append(True))
+        study.briefingChanged.connect(lambda: feeds.append(study.briefingSchedule['local_time']))
+        study.refreshingChanged.connect(lambda: busy.append(study.refreshing))
+
+        def finish():
+            record.action, record.phase, record.ready = 'prompt', 'running', True
+            record.prompt_started = time.monotonic()
+            with patch.object(backend.store, 'save', wraps=backend.store.save) as save, \
+                    patch.object(self.cowork, 'refresh_rows', wraps=self.cowork.refresh_rows) as sidebar:
+                backend._pool.event.emit(record, {'type': 'done', 'action': 'prompt'})
+                save.assert_called_once()
+                sidebar.assert_called_once()
+            wait(lambda: not study._refreshes and not study.images._jobs)
+            self.assertEqual(busy, ['reference', ''])
+            busy.clear()
+
+        with patch.object(study, '_save', wraps=study._save) as persist:
+            finish()
+            persist.assert_not_called()
+        self.assertEqual((changes, feeds), ([], []))
+        meta = Store().data['sessionMeta'][record.id]
+        self.assertFalse(meta['unread'])
+        self.assertEqual(meta['lastTurn']['state'], 'finished')
+        self.assertEqual(self.cowork.recent[0]['lastRunAt'], meta['lastRunAt'])
+        self.assertFalse(self.cowork.recent[0]['running'])
+
+        save_briefing_schedule(workspace, ROOT, {'local_time': '11:35', 'next_label': 'Tomorrow'})
+        finish()
+        self.assertEqual(feeds, ['11:35'])
+        self.assertEqual(changes, [])
+        reference = workspace / 'reference' / 'input.csv'
+        reference.write_text('a,b', encoding='utf-8')
+        (workspace / 'output' / 'report.md').write_text('# Summary', encoding='utf-8')
+        finish()
+        self.assertEqual([row['name'] for row in study.sources], ['input.csv'])
+        self.assertEqual([row['name'] for row in study.artifacts], ['report.md'])
+        reference.unlink()
+        finish()
+        saved = json.loads((workspace / 'index.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['sources'], [])
+        self.assertEqual(saved['artifacts'][0]['path'], 'output/report.md')
+
+        # A broken file directory must not hide an independent briefing edit.
+        save_briefing_schedule(workspace, ROOT, {'local_time': '12:40'})
+        reference.parent.rmdir()
+        reference.parent.touch()
+        Image.new('RGB', (140, 100), 'blue').save(workspace / 'output' / 'chart.png')
+        finish()
+        self.assertEqual(feeds[-1], '12:40')
+        self.assertEqual(study.artifacts[0]['name'], 'report.md')
+        self.assertEqual(study.images.images[0]['sources'], ['output/chart.png'])
+
+    def test_background_cowork_exit_publishes_unread_without_start_time(self):
+        from tests.test_session_files import wait
+
+        backend = self.backend
+        backend._view.cowork = 'office'
+        backend._view.workspace = str(self.root)
+        self.cowork.profiles['office'] = self.cowork._instance('office', 'office', ('Office', 'Office'), str(self.root))
+        record = backend._new_view(str(self.root))
+        record.id, record.cowork = 'background', 'office'
+        record.phase, record.action = 'running', 'prompt'
+        backend._pool.touch(record)
+        backend._index_record(record)
+        saved = []
+        backend.taskFinished.connect(lambda *_: saved.append(Store().data['sessionMeta'][record.id]['unread']))
+        with patch.object(self.cowork, 'refresh_rows', wraps=self.cowork.refresh_rows) as sidebar:
+            backend._pool.event.emit(record, {'type': 'exit'})
+            sidebar.assert_called_once()
+        self.assertEqual(saved, [True])
+        row = next(row for row in self.cowork.recent if row['id'] == record.id)
+        self.assertTrue(row['unread'])
+        self.assertFalse(row['running'])
+        study = self.cowork.study
+        wait(lambda: not study._refreshes and not study.images._jobs)
 
     def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
         folders = set()

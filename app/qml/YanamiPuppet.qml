@@ -30,6 +30,7 @@ Item {
     readonly property real paintedHeight: width
     readonly property string shaderBase: shaderDirectory || (directory ? directory + "shaders/" : "")
     readonly property string resolvedAtlas: atlasSource || (directory ? directory + "atlas.png" : "")
+    readonly property url softwareAtlas: meshActive ? "" : atlasImg.source
     readonly property real canvasW: (rig && rig.canvas && rig.canvas[0] > 0) ? rig.canvas[0] : 1254.0
     readonly property real canvasH: (rig && rig.canvas && rig.canvas[1] > 0) ? rig.canvas[1] : 1254.0
     readonly property real atlasW: (rig && rig.atlas && rig.atlas[0] > 0) ? rig.atlas[0] : 2048.0
@@ -214,13 +215,14 @@ Item {
     onSkeletonChanged: loadRig()
     Component.onCompleted: loadRig()
 
-    // Single shared premultiplied texture atlas uploaded ONCE to GPU
+    // Share the full-size decode with the clipped software layers. When the
+    // source changes, Qt can evict the old atlas after its last user leaves.
     Image {
         id: atlasImg
         source: puppet.resolvedAtlas
         visible: false
         asynchronous: false
-        cache: false
+        cache: true
         mipmap: true
         smooth: true
         onStatusChanged: if (status === Image.Error) puppet.failed()
@@ -276,7 +278,7 @@ Item {
             visible: !puppet.meshActive && !!wl.info.atlasRect
             clip: true
             Image {
-                source: atlasImg.source
+                source: puppet.softwareAtlas
                 width: puppet.atlasW; height: puppet.atlasH
                 x: wl.info.atlasRect ? -wl.info.atlasRect[0] : 0
                 y: wl.info.atlasRect ? -wl.info.atlasRect[1] : 0
@@ -332,7 +334,7 @@ Item {
                 height: eml.pInfo.rect[3]
                 clip: true
                 Image {
-                    source: atlasImg.source
+                    source: puppet.softwareAtlas
                     width: puppet.atlasW; height: puppet.atlasH
                     x: eml.pInfo.atlasRect ? -eml.pInfo.atlasRect[0] : 0
                     y: eml.pInfo.atlasRect ? -eml.pInfo.atlasRect[1] : 0
