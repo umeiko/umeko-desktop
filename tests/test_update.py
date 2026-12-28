@@ -15,6 +15,14 @@ from app.pi_runtime import node_executable
 APP = QCoreApplication.instance() or QCoreApplication([])
 
 class UpdateTests(unittest.TestCase):
+    def test_msi_install_refuses_zip_even_if_previously_downloaded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            with patch('app.update.is_msi_install', return_value=True), patch.object(updater, 'run') as run:
+                updater.install({'version': 'v99.0.0'}, {'path': 'portable.zip'})
+                run.assert_not_called()
+                self.assertEqual(updater.state, 'error')
+
     @unittest.skipUnless(os.name == 'nt', 'Windows process helper entrypoint')
     def test_process_helper_entrypoint_does_not_start_qt(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -63,7 +63,8 @@ def configuration(preferences=None):
     if preferences is not None:
         from .desktop_preferences import normalize
         settings = normalize(preferences)
-        result.update(display=settings['webDisplay'], autoOpen=settings['autoOpenSubmissions'])
+        result.update(display=settings['webDisplay'], autoOpen=settings['autoOpenSubmissions'],
+                      browserUseEnabled=settings['browserUseEnabled'], browserUseReadOnly=settings['browserUseReadOnly'])
         result['available'] = result['available'] and settings['webDisplay'] == 'embedded'
     return result
 

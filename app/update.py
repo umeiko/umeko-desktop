@@ -21,6 +21,12 @@ from .startup_scheduler import DEFAULT_PHASE3_DELAY_MS, env_delay_ms, record_sta
 from .windows_job import IDLE_PRIORITY_CLASS, manage_low_priority_qprocess, manage_qprocess
 
 
+def is_msi_install():
+    """Only the MSI installs this marker next to the executable."""
+    return (sys.platform == 'win32' and getattr(sys, 'frozen', False)
+            and Path(sys.executable).with_name('umeko-msi.txt').is_file())
+
+
 def update_environment():
     env = QProcessEnvironment.systemEnvironment()
     env.remove('NODE_OPTIONS'); env.remove('NODE_PATH')
@@ -94,7 +100,7 @@ def stop_update_cleanup(app=None, *, wait_ms=1500, scheduler=None):
 
 def start_update_cleanup(root, profile, *, low_priority=True):
     """Best-effort cleanup after the packaged application's UI has started."""
-    if not getattr(sys, 'frozen', False): return None
+    if not getattr(sys, 'frozen', False) or is_msi_install(): return None
     try:
         root = Path(root).resolve()
         directory = Path(sys.executable).resolve().parent
@@ -208,6 +214,9 @@ class AppUpdater(QObject):
 
     def install(self, release, download, *, auto_launch=True):
         if self.process or self.handoff_active(): return
+        if is_msi_install():
+            self.publish(state='error', message='请使用新版 MSI 安装包升级 Umeko。', busy=False)
+            return
         stop_update_cleanup(scheduler=getattr(self.controller, '_startup_scheduler', None))
         self.job = {}
         if not getattr(sys, 'frozen', False):

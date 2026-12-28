@@ -71,7 +71,8 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
             self.assertTrue(expr.evaluate()[0].startswith('guide.pdf: ' + prefix), zh)
 
         doc = dict(id='doc1', display_name='Long reference material for quarterly sales.pdf', state='ready')
-        db._knowledge_rows['global', 'global'] = dict(documents=[doc], rules=[], descriptions=[])
+        # Offline rows load descriptions on demand. A descriptions list marks a daemon snapshot.
+        db._knowledge_rows['global', 'global'] = dict(documents=[doc], rules=[])
         db.knowledgeChanged.emit()
         primary = self._find('databaseOpenLibrary')
         self.assertEqual(primary.property('text'), 'Open sidebar')
@@ -133,7 +134,7 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
         guide = profile.resolve() / 'guide.md'
         guide.write_text('# Sales\nExclude refunds.')
         db.remember_source('session', key, 'document', 'doc1', guide)
-        db._knowledge_rows['session', key] = dict(documents=[doc], rules=[], descriptions=[])
+        db._knowledge_rows['session', key] = dict(documents=[doc], rules=[])
         table = dict(source_id='sales', name=source.name, path=str(source), state='ready',
                      tables=[dict(name='main.orders', columns=[dict(name='id'), dict(name='amount', type='REAL')])])
         catalog = {'sessions': {key: {'sources': [table]}}}

@@ -35,7 +35,7 @@ Item {
         if (tab !== 7) tabSelected(7)
         else if (pluginsTabLoader.item) {
             pendingPluginImport = false
-            Qt.callLater(() => pluginsTabLoader.item.openImport())
+            pluginsTabLoader.item.openImport()
         }
     }
     function openPluginGitImport() {
@@ -44,7 +44,7 @@ Item {
         if (tab !== 7) tabSelected(7)
         else if (pluginsTabLoader.item) {
             pendingPluginGitImport = false
-            Qt.callLater(() => pluginsTabLoader.item.openGitImport())
+            pluginsTabLoader.item.openGitImport()
         }
     }
     function setMultimodalKind(kind) {
@@ -58,9 +58,7 @@ Item {
     }
     function openMultimodalCategory(kind) {
         if (tab !== 13) tabSelected(13)
-        Qt.callLater(() => {
-            root.setMultimodalKind(kind)
-        })
+        root.setMultimodalKind(kind)
     }
     function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
     function openTranscriptionSettings() {
