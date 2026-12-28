@@ -112,11 +112,23 @@ def _stable_display_prefix(previous, snapshot):
     return 0
 
 
+def _indexed_viewport_body(snapshot, index):
+    # A session can outlive its model. Keep only the identity of the displayed
+    # index, never the snapshot, decoded pages or unindexed live rows.
+    if snapshot is None or snapshot.body_revision < 0 or not 0 <= index < snapshot.count:
+        return None
+    return (snapshot.database, snapshot.row_offset, snapshot.active_compactions,
+            snapshot.count, snapshot.body_revision)
+
+
 def _can_restore_viewport(record, cached):
     snapshot = record.transcript
     if (record.follow_tail or record.scroll_index < 0 or snapshot is None
-            or cached is None or record.projection_dirty_from is not None):
+            or record.projection_dirty_from is not None):
         return False
+    if cached is None:
+        return (record.scroll_body is not None
+                and record.scroll_body == _indexed_viewport_body(snapshot, record.scroll_index))
     previous = cached.snapshot
     if previous is snapshot:
         return True
@@ -1122,6 +1134,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         cached = self._conversation_views.models.get(record.key)
         if not _can_restore_viewport(record, cached):
             record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
+            record.scroll_body = None
         self._view_open_generation += 1
         model = self._conversation_views.select(record.key, self._view_open_generation,
                                                 staged=self._stage_first_frame and record.follow_tail)
@@ -1326,6 +1339,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         # Keep a row and its offset, since estimated heights can change offscreen.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
+        self._view.scroll_body = None if follow else _indexed_viewport_body(self._chat_model.snapshot, index)
 
     @Slot(str, float)
     def recordConversationImages(self, key, size):
