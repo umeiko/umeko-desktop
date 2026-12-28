@@ -418,7 +418,8 @@ jobs:
     if: needs.changes.outputs.packages == 'true'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.platform == 'macos-arm64' && inputs.macos_26 && 'macos-26' || matrix.runner }}
-    timeout-minutes: ${{ startsWith(matrix.platform, 'windows-') && 45 || 35 }}
+    # Intel runners also compile cryptography from source before building both archives.
+    timeout-minutes: ${{ matrix.platform == 'macos-x64' && 55 || startsWith(matrix.platform, 'windows-') && 45 || 35 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
