@@ -3,7 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 _WRITES = {'click', 'fill', 'press', 'select'}
 _ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'diagnostics', 'screenshot', 'text'}
@@ -142,6 +142,12 @@ class BrowserControl(QObject):
     def active(self):
         return self._owner is not None
 
+    @Slot(QUrl, result=str)
+    def encodedUrl(self, url):
+        # String(WebView.url) pretty-decodes %20. That form is for display
+        # only and is not a valid input for the strict URL validator.
+        return url.toString(QUrl.FullyEncoded)
+
     def available(self, record):
         b = self._backend
         return (b.webviewAvailable and b.desktopSettings.get('browserUseEnabled', True)
@@ -176,7 +182,8 @@ class BrowserControl(QObject):
         self._owner, self._pending, self._turn = record, key, turn
         # Do not retain typed text, form values or page URLs.
         self._params = {k: params[k] for k in ('action', 'mode', 'kind', 'limit', 'tabId') if k in params}
-        self._timer.start()
+        # Leave room for BrowserControl's bounded navigation/observation wait.
+        self._timer.start(64000 if action in ('open', 'switch', 'snapshot', 'text', 'screenshot') else 16000)
         if new:
             self.activeChanged.emit()
         if self._pending == key:

@@ -44,6 +44,14 @@ class Fixture(BaseHTTPRequestHandler):
             <select aria-label="Color"><option>Blue</option><option>Red</option></select>
             <button style="position:fixed;bottom:10px;left:45%">Footer</button>
             <div style="height:1500px"></div><p>End</p>""".encode()
+        if self.path == "/shell":
+            data = b"""<!doctype html><body><script>
+                history.replaceState({}, '', '/route?step=1');
+                setTimeout(() => {
+                    document.body.innerHTML = '<button>Continue</button>';
+                    document.querySelector('button').onclick = () => window.open('/next?scope=user%20name');
+                }, 1100);
+            </script></body>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html;charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -268,6 +276,15 @@ def smoke(base_url):
         assert len(revoked) == 3 and not bridge.active
         QTest.qWait(650)
         turn = "third"
+        assert backend.saveDesktopSettings('{"browserUseReadOnly":false}')
+        shell = run("open", url=url + "shell")
+        ready = run("snapshot", tabId=shell["tabId"])
+        button = next(row for row in ready["elements"] if row["name"] == "Continue")
+        popup = run("click", tabId=shell["tabId"], url=ready["url"], ref=button["ref"])
+        assert popup["openedTab"] and popup["tabId"] != shell["tabId"]
+        assert run("tabs")["tabId"] == popup["tabId"]
+        loaded = run("snapshot", tabId=popup["tabId"])
+        assert loaded["title"] == "First" and "scope=user%20name" in loaded["url"]
         assert run("open", url=url)["tabId"] not in (tab, other["tabId"])
         assert backend.saveDesktopSettings('{"webDisplay":"external"}')
         run("open", False, url=url)

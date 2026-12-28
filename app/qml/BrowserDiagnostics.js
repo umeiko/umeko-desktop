@@ -21,7 +21,10 @@ function implementation() {
     try {
         const {mode, url, token = "", kind = "all", limit = 20} = request
         if (window !== window.top || !/^https?:$/.test(location.protocol) || location.username || location.password
-                || ((mode !== "stop" || url !== undefined) && location.href !== url))
+                || ((mode !== "stop" || url !== undefined) && location.href !== url
+                    && !(document[Symbol.for("umeko.browser.refs")]?.url === url
+                         && document[Symbol.for("umeko.browser.refs")]?.route === location.href
+                         && new URL(url).origin === location.origin)))
             return fail("Page changed. Check the active tab.")
         if (!["start","read","clear","stop"].includes(mode) || typeof token !== "string" || token.length > 64
                 || !["all","console","errors","network"].includes(kind) || !Number.isInteger(limit) || limit < 1)

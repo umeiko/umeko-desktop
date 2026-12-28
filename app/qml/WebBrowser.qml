@@ -245,6 +245,7 @@ FocusScope {
             id: tab
             anchors.fill: parent
             required property string controlId
+            property string controlPopupParent: ""
             property string location: ""
             property string caption: ""
             property var origin: null

@@ -122,6 +122,12 @@ Window {
         return point
 
     print("WebView backend:", js("navigator.userAgent"), flush=True)
+    js("""const list=document.createElement('section');list.id='records';
+       list.innerHTML='<div>One</div><div hidden>Hidden</div><div>Three</div>';document.body.append(list)""")
+    rows = invoke("text", selector="#records")["items"]
+    assert rows["rows"] == [[1,"One"],[3,"Three"]] and rows["childCount"] == 3, rows
+    assert invoke("text", selector=rows["selectorTemplate"].replace("N)", "3)"))["text"] == "Three"
+    js("document.getElementById('records').remove()")
     first = invoke("snapshot")
     assert first['title'] == "浏览器测试" and "Local fixture" in first["text"], first
     controls = {row["name"]: row for row in first["elements"]}
@@ -198,6 +204,27 @@ Window {
     invoke("scroll", direction="top")
     assert js("scrollY") == 0
     invoke("unknown", False)
+    # Native URLs may lag History API changes. Only fresh observations
+    # may bind a ref, and later route changes must invalidate that ref.
+    js("history.replaceState({}, '', '/spa?q=one#home')")
+    assert 'Local fixture' in invoke("text")["text"]
+    invoke("snapshot", False, url="https://example.invalid/")
+    invoke("text", False, url="https://example.invalid/")
+    spa = invoke("snapshot")
+    ref = next(e["ref"] for e in spa["elements"] if e["name"] == "Count")
+    point = locate("click", ref=ref)
+    js("history.pushState({}, '', '/spa?q=two#home')")
+    invoke("click", False, ref=ref, expectedPoint=point)
+    assert js("hits") == 1
+    ref = next(e["ref"] for e in invoke("snapshot")["elements"] if e["name"] == "Count")
+    invoke("click", ref=ref)
+    assert js("hits") == 2
+    js('window.beforeClick = window.open; document.getElementById("count").onclick = () => window.open("/checkout")')
+    assert invoke("click", ref=ref)["popup"] == url.rsplit("/", 1)[0] + "/checkout"
+    assert js("window.open === window.beforeClick")
+    js('document.getElementById("count").onclick = () => window.open("javascript:alert(1)")')
+    invoke("click", False, ref=ref)
+    assert js("window.open === window.beforeClick")
     js('document.body.textContent = "x".repeat(11999) + "😄".repeat(1000)')
     clipped = invoke("snapshot")
     assert clipped["truncated"] and clipped["text"] == "x" * 11999, clipped

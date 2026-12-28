@@ -24,8 +24,34 @@ var implementation = `(request => {
     const stale = () => fail("Page or element changed. Take a fresh snapshot.")
     try {
         const {action, url, ref} = request
-        if (window !== window.top || !/^https?:$/.test(location.protocol) || url?.length > 8192
-                || location.username || location.password || location.href !== url || !document.body) return stale()
+        if (window !== window.top || !/^https?:$/.test(location.protocol) || typeof url !== "string" || url.length > 8192)
+            return fail("Unsupported page context.")
+        // WebView2 can retain its native URL after pushState/replaceState.
+        // Only re-observe within the host-approved origin. Keep the exact live
+        // route in the document, never exporting SPA query strings or hashes.
+        const host = new URL(url), route = new URL(location.href)
+        if (route.origin !== host.origin || host.username || host.password || route.username || route.password
+                || route.href.length > 8192)
+            return fail("Page origin changed. Check the active tab before continuing.")
+        const storage = Symbol.for("umeko.browser.refs")
+        if (!document.body) return fail("Page body not ready.")
+        if (action !== "snapshot" && action !== "text" &&
+                (document[storage]?.url !== url || document[storage]?.route !== route.href)) return stale()
+        function contentState(text, elements) {
+            // A redirect can finish long before a client-side form is mounted.
+            // A title and footer links alone are not evidence of a usable form.
+            if (elements?.some(row => row.role !== "link")) return ""
+            const middle = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+            if (middle instanceof HTMLIFrameElement) return "embedded"
+            if (text.length > 512) return ""
+            if (!text.trim() && document.scripts.length) return "rendering"
+            if (middle?.matches("section:empty,main:empty,div:empty,[role=main]:empty")
+                    && middle.clientHeight > innerHeight * 0.4 && middle.clientWidth > innerWidth * 0.5)
+                return "empty-panel"
+            if (document.querySelector('[aria-busy="true"],[role="progressbar"]')?.getClientRects().length)
+                return "rendering"
+            return ""
+        }
         if (action === "text") {
             const nodes = request.selector ? document.querySelectorAll(request.selector) : [document.body]
             if (!nodes.length) return fail("Selector not found.")
@@ -40,7 +66,26 @@ var implementation = `(request => {
             }
             let end = Math.min(24000,text.length)
             if (end && text.charCodeAt(end-1) >= 0xd800 && text.charCodeAt(end-1) <= 0xdbff) end--
-            return JSON.stringify({ok:true,text:text.slice(0,end),contentType:document.contentType,
+            // Link repeated, non-interactive rows to a CSS capture without
+            // exposing HTML, attributes or form values. Index includes hidden
+            // siblings so nth-child always addresses the observed DOM row.
+            let items
+            if (request.selector && nodes.length === 1 && !offset && text && request.selector.length <= 400) {
+                const children = nodes[0].children
+                if (children.length > 1) {
+                    const prefix = ":is(" + request.selector + ") > :nth-child("
+                    const rows = []
+                    for (let i=0; i < Math.min(children.length,128); ++i) {
+                        const child = children[i]
+                        if (!child.getClientRects().length || getComputedStyle(child).visibility !== "visible") continue
+                        const label = (child.innerText || "").trim().slice(0,40)
+                        if (label) rows.push([i+1,label])
+                    }
+                    if (rows.length > 0) items = {childCount:children.length,
+                        selectorTemplate:prefix+"N)", rows}
+                }
+            }
+            return JSON.stringify({ok:true,contentState:!offset && !request.selector && contentState(text),text:text.slice(0,end),items,contentType:document.contentType,
                 charset:document.characterSet, nextOffset:text.length > end ? offset+end : null})
         }
         const pointAt = (x,y) => ({x,y,width:innerWidth,height:innerHeight})
@@ -51,7 +96,6 @@ var implementation = `(request => {
                 && Number.isFinite(expected.x) && Number.isFinite(expected.y)
                 && Math.hypot(point.x - expected.x, point.y - expected.y) <= 4)
         }
-        const storage = Symbol.for("umeko.browser.refs")
         const scroll = () => ({
             x:scrollX, y:scrollY, width:document.scrollingElement.scrollWidth,
             height:document.scrollingElement.scrollHeight, viewportWidth:innerWidth, viewportHeight:innerHeight
@@ -259,8 +303,8 @@ var implementation = `(request => {
                 if (inspected <= 12000) throw error
                 truncated = true
             }
-            document[storage] = {url,nodes}
-            const result = {ok:true, url, title:clean(document.title,300), text, elements, scroll:scroll(), truncated, contentType:document.contentType, charset:document.characterSet}
+            document[storage] = {url,route:route.href,nodes}
+            const result = {ok:true, url, contentState:contentState(text,elements), title:clean(document.title,300), text, elements, scroll:scroll(), truncated, contentType:document.contentType, charset:document.characterSet}
             let output = JSON.stringify(result)
             if (output.length > 50000) {
                 result.truncated = true
@@ -280,7 +324,7 @@ var implementation = `(request => {
         function current(entry) {
             const el = entry?.node
             if (!el || !el.isConnected || el.ownerDocument !== document || !exposed(el)
-                    || location.href !== url || document[storage] !== state) return false
+                    || location.href !== state.route || document[storage] !== state) return false
             // The visible cursor and the action use the same clipped hit point.
             // Revalidate after focus too, since a page can reflow synchronously.
             const point = hit(el, el.getBoundingClientRect())
@@ -307,7 +351,27 @@ var implementation = `(request => {
             return fail("Form submission unavailable. Ask the user to submit manually.")
         if (action === "click") {
             if (request.locateOnly) return located(point)
-            el.click()
+            // A synthetic click has no native popup gesture in WebView2.
+            // Forward just one synchronous HTTP(S) popup to the tab host.
+            const original = window.open
+            let popup
+            function openTab(value, target) {
+                if (["_top","_parent","_self"].includes(target))
+                    return original.apply(window, arguments)
+                if (popup === undefined) popup = value && allowedURL(value)
+                    ? new URL(value, document.baseURI).href : ""
+                return null
+            }
+            try {
+                window.open = openTab
+                el.click()
+            } finally {
+                if (window.open === openTab) window.open = original
+            }
+            if (popup !== undefined) {
+                if (!popup || popup.length > 8192) return fail("Popup URL unavailable. Check the tab before continuing.")
+                return JSON.stringify({ok:true, action, ref, popup})
+            }
         } else if (action === "fill") {
             if (!editable(el) || el.readOnly || (el instanceof HTMLInputElement &&
                     !["text","url","search","email","tel","number"].includes(el.type)))

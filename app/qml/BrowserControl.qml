@@ -105,10 +105,12 @@ Item {
         return clean.replace(/^(https?:\/\/[^/?#]+)(?=[?#]|$)/i, "$1/")
     }
     function location(tab) {
-        return webUrl(tab.item ? String(tab.item.url) : tab.location)
+        const url = tab.item ? bridge.encodedUrl(tab.item.url) : ""
+        return webUrl(url || (!tab.item?.documentReady && !tab.item?.errorMessage ? tab.location : ""))
     }
     function metadata(tab) {
-        return {tabId:tab.controlId, url:location(tab), title:String(tab.label || "").slice(0, 512)}
+        return {tabId:tab.controlId, url:location(tab), title:String(tab.label || "").slice(0, 512),
+                loading:!!tab.item?.loading || (!tab.item?.documentReady && !tab.item?.errorMessage)}
     }
     function start(id, params) {
         const reject = error => send(id, {ok:false, error})
@@ -147,7 +149,10 @@ Item {
         control.target = target
         if (!controlled(target))
             controlledTabs = host.tabs.filter(t => t === target || controlled(t)).map(t => t.controlId)
-        job = {id, params, target, previous, reused, started:Date.now(), phase:"ready"}
+        // Allow slow document loads without increasing the time available
+        // to dispatch a click or a form edit. Keep below the bridge watchdog.
+        const waitForPage = ["open", "switch", "snapshot", "text", "screenshot"].includes(action)
+        job = {id, params, target, previous, reused, deadline:Date.now() + (waitForPage ? 60000 : 12000), phase:"ready"}
         poll()
     }
 
@@ -160,8 +165,12 @@ Item {
     function poll() {
         const task = job
         if (!task) return
-        if (Date.now() - task.started > 12000)
+        if (Date.now() > task.deadline) {
+            if (task.phase === "ready" && metadata(task.target).loading)
+                return fail("Tab " + task.target.controlId + " is still loading. Use snapshot on that tab to wait; do not reopen it.")
             return fail("Browser operation timed out. Inspect the tab before retrying an action.")
+        }
+        if (task.retryAt > Date.now()) return
         if (!active || !available || !host.opened || task.target !== host.current)
             return fail("No longer on the requested tab.")
         const tab = task.target
@@ -350,6 +359,41 @@ Item {
             try {
                 if (typeof raw === "string" && raw.length <= 65536) result = JSON.parse(raw)
             } catch (error) { /* Returned values are controlled by the webpage. */ }
+            const reading = action === "snapshot" || action === "text"
+            if (reading && (view.loading || view.documentEpoch !== task.epoch || location(tab) !== task.url)) {
+                task.phase = "ready"
+                task.retryAt = Date.now() + 150
+                return
+            }
+            // A loaded SPA shell may not have mounted its controls yet.
+            // Poll only reads; a delayed callback must never repeat a write.
+            if (reading) {
+                const state = result?.contentState
+                const empty = result?.ok === true && !task.params.selector && !task.params.offset
+                              && typeof result.text === "string" && !result.text.trim() && !result.elements?.length
+                const rendering = state === "rendering" || result?.error === "Page body not ready."
+                if (state === "embedded") {
+                    info.contentState = state
+                    info.hint = "An embedded frame is visible. Check a screenshot. Its controls may require user interaction."
+                } else if (rendering || state === "empty-panel" || empty) {
+                    const now = Date.now()
+                    const budget = rendering ? 35000 : state === "empty-panel" ? 12000 : 2500
+                    if (!task.renderStart) task.renderStart = now
+                    const delay = Math.min(1200, 250 + (now - task.renderStart) / 6)
+                    if (now + delay < Math.min(task.deadline - 500, task.renderStart + budget)) {
+                        task.retryAt = now + delay
+                        task.phase = "ready"
+                        return
+                    }
+                    info.contentState = "incomplete"
+                    if (tab.controlPopupParent) {
+                        info.popupParentTabId = tab.controlPopupParent
+                        info.hint = "This popup opened as a separate tab. Its content did not appear and it may require its original window. Use computer_use in a desktop browser if authorized: start at the original page and click there. Do not reuse the popup URL, reload or retry this tab. Leave secrets to the user."
+                    } else {
+                        info.hint = "The main content did not appear. A title is not a loaded form. Check a screenshot once and report the blocker if blank."
+                    }
+                }
+            }
             if (result?.ok !== true)
                 return fail(typeof result?.error === "string" ? result.error.slice(0, 512) : "Invalid page response.")
             if (locateOnly) {
@@ -365,10 +409,18 @@ Item {
                 pointer.item.moveTo(task.point)
                 return
             }
+            if (reading && !info.contentState) tab.controlPopupParent = ""
             if (action === "text") {
                 if (view.documentEpoch !== task.epoch || view.loading || location(tab) !== task.url ||
                     typeof result.text !== "string" || result.text.length > 24000)
                     return fail("Page changed or invalid text.")
+                const items = result.items
+                if (items && typeof items.selectorTemplate === "string" && items.selectorTemplate.length <= 512
+                        && Array.isArray(items.rows) && items.rows.length <= 128 && Number.isInteger(items.childCount)
+                        && items.rows.every(row => Array.isArray(row) && row.length === 2
+                            && Number.isInteger(row[0]) && row[0] > 0 && row[0] <= items.childCount
+                            && typeof row[1] === "string" && row[1].length <= 40))
+                    info.items = {childCount:items.childCount, selectorTemplate:items.selectorTemplate, rows:items.rows}
                 return finish(Object.assign(info, {ok:true, text:result.text, nextOffset:result.nextOffset,
                                                     contentType:result.contentType, charset:result.charset}))
             }
@@ -382,6 +434,23 @@ Item {
                 snapshot = {target:tab, url:task.url, epoch:task.epoch, refs}
                 return finish(Object.assign(info, {ok:true, text:result.text, elements:result.elements,
                               scroll:result.scroll, truncated:!!result.truncated, contentType:result.contentType, charset:result.charset}))
+            }
+            if (action === "click" && result.popup !== undefined) {
+                const url = webUrl(result.popup)
+                if (!url || view.loading || view.documentEpoch !== task.epoch || location(tab) !== task.url)
+                    return fail("Page changed or unsupported popup URL. Check the current tab.")
+                if (host.count >= host.tabLimit) return fail("Tab limit reached. Cannot open the popup.")
+                // Selecting the popup is the intended tab change. Complete
+                // this click once, without waiting for or replaying a redirect.
+                job = null
+                host.addTab(url, "", tab.origin)
+                const opened = host.current
+                if (!opened || opened === tab) return send(task.id, {ok:false, error:"Popup did not open."})
+                opened.controlPopupParent = tab.controlId
+                control.target = opened
+                controlledTabs = host.tabs.filter(t => t === opened || controlled(t)).map(t => t.controlId)
+                return send(task.id, {ok:true, action, tabId:opened.controlId, openedTab:true,
+                                      loading:true, navigated:true})
             }
             // A link click or form submission may already be navigating at
             // callback time. Report only the host's final URL and title.
