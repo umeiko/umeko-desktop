@@ -97,6 +97,43 @@ class ControllerCacheTests(unittest.TestCase):
         self.assertEqual(c.messageModel.message(399)['text'], expected[399])
         self.assertEqual([c.messageModel.message(i, synchronous=True)['text'] for i in range(401)], expected)
 
+    def test_evicted_view_restores_only_unchanged_indexed_rows(self):
+        c = self.controller
+        c._pi_warmup.timeout.disconnect(c._warm_active_pi)
+        path = self.root / 'reading.jsonl'
+        original = history('reading', self.root, messages=4)
+        path.write_text(original, encoding='utf-8')
+        record = self.session('reading', file=str(path), transcript=c.transcripts.open(path))
+        other = self.session('other')
+        c.openSession(record.id)
+
+        def evict(index):
+            c.saveViewport(index, 4.5, False)
+            c.openSession(other.id)
+            c._pool._expire_idle(record.key)
+            self.assertFalse(c.cachedConversationToken(record.id))
+
+        evict(1)
+        for i in range(2):
+            with path.open('a', encoding='utf-8') as out:
+                print(json.dumps(dict(type='thinking_level_change', id=f'meta{i}',
+                                      parentId=record.transcript.leaf, thinkingLevel='off')), file=out)
+            record.transcript = c.transcripts.open(path)
+        c.openSession(record.id)
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (1, 4.5, False))
+
+        evict(1)
+        path.write_text(original.replace('private', 'updated'), encoding='utf-8')
+        record.transcript = c.transcripts.open(path)
+        self.assertEqual(record.transcript.count, 4)
+        c.openSession(record.id)
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (-1, 0.0, True))
+
+        # The index cannot vouch for the live reply after the last indexed row.
+        evict(record.transcript.count)
+        c.openSession(record.id)
+        self.assertTrue(c.followTail)
+
     def _return_during_idle_shutdown(self):
         from app.pi_runtime import node_executable
         c = self.controller

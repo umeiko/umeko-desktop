@@ -30,6 +30,7 @@ const optionalGroups = new Set(['workspace', 'extensions']);
 const sectionNames = {
   preamble: '角色说明', tools: '工具说明', rules: '工作规则', docs: 'Pi 文档指引',
   cwd: '当前工作目录', addendum: '附加说明', project_context: '工作区指令', skills: '技能目录',
+  vision_routing: '非视觉模型状态',
 };
 
 /**
@@ -94,6 +95,19 @@ class SystemPromptController {
   }
 
   setEnabled(value) { this.enabled = Boolean(value); return this.refresh(); }
+  isAppendSourceEnabled(id) {
+    if (!this.enabled) return true;
+    this.load();
+    const key = `group:umeko/append:${id}`;
+    const toggleEnabled = this.state.toggles[key] !== undefined
+      ? Boolean(this.state.toggles[key])
+      : this.state.toggles['group:umeko'] !== undefined
+        ? Boolean(this.state.toggles['group:umeko'])
+        : true;
+    if (!toggleEnabled) return false;
+    if (this.state.edits[key] !== undefined && !String(this.state.edits[key].text ?? '').trim()) return false;
+    return true;
+  }
   setMetadata({ appendSources } = {}) {
     if (appendSources) this.appendSources = appendSources;
     return this.refresh();
@@ -411,7 +425,11 @@ class SystemPromptController {
         const parts = names.map((name) => {
           if (record.beforeSections[name] === record.afterSections[name] && previous.has(name)) return previous.get(name);
           const leaf = this.leaf(parent, `segment:${record.key}/section:${name}`, `${record.name} · ${sectionNames[name] ?? name}`,
-            record.afterSections[name] ?? '', { path: record.path, contributionKind: 'extension-section' });
+            record.afterSections[name] ?? '', {
+              path: record.path,
+              contributionKind: 'extension-section',
+              ...(sectionNames[name] ? { labelKey: `section:${name}` } : {}),
+            });
           return { type: 'extension', previous: previous.get(name) ?? joinParts([]), leaf, mode: 'replace' };
         });
         representation = { ...joinParts(parts, '\n\n'), sectionNames: names };

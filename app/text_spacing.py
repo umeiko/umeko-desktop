@@ -227,6 +227,9 @@ class TextSpacing(QObject):
 
     # Width the text is laid out in; 0 leaves wide display formulas at full size.
     width = Property(float, get_width, set_width, notify=changed)
+    # Declare the receiver before QML caches the meta-object. Connecting an
+    # undecorated Python method adds a dynamic slot to every recycled instance.
+    _schedule = Slot()(_schedule)
 
     def _apply(self):
         if self._document is None or not shiboken6.isValid(self._document):
@@ -846,6 +849,7 @@ class InlineCodeBackdrop(QObject):
     def refresh(self):
         self._schedule_fast()
 
+    @Slot()
     def _schedule_fast(self, *_args):
         self._schedule(16)
 
@@ -906,6 +910,7 @@ class InlineCodeBackdrop(QObject):
             })
         self._items = out
 
+    @Slot()
     def _update(self):
         if self._paused:
             return
@@ -987,6 +992,7 @@ class DiffLineBackdrop(QObject):
     def refresh(self):
         self._schedule()
 
+    @Slot()
     def _schedule(self, *_args):
         if self._enabled or self._bands:
             self._timer.start()
@@ -999,6 +1005,7 @@ class DiffLineBackdrop(QObject):
         )
         self._bands = [{"y": y, "h": h, "c": colors[kind]} for y, h, kind in self._raw_bands[:MAX_DIFF_BANDS]]
 
+    @Slot()
     def _update(self):
         raw = []
         if self._enabled and self._document is not None and shiboken6.isValid(self._document):

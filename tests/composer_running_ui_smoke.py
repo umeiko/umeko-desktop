@@ -120,18 +120,42 @@ def main_chat():
         edit.setProperty("text", "继续")
         backend._view.action = "prompt"
         backend._view.prompt_started = 1
-        for phase in ("working", "running"):
+        # During startup/loading, Send stays disabled for drafts while Stop stays enabled.
+        for phase in ("loading", "working"):
             backend._view.phase = phase
-            backend._kernel_busy = phase == "running"
+            backend._kernel_busy = False
             backend.chatChanged.emit()
             backend.changed.emit()
-            assert backend.running and primary.property("disabled")
+            assert backend.running and backend.loading and primary.property("disabled")
             primary.parentItem().forceLayout()
-            assert secondary.isVisible() and not secondary.isEnabled()
-            click(secondary)
+            assert secondary.isVisible() and secondary.isEnabled()
+            send.reset_mock()
+            stop.reset_mock()
             invoke(primary)
             send.assert_not_called()
             stop.assert_not_called()
+            click(secondary)
+            stop.assert_called_once()
+            send.assert_not_called()
+            edit.setProperty("text", "")
+            assert not primary.property("disabled") and glyph.property("name") == "stop"
+            stop.reset_mock()
+            click(primary)
+            stop.assert_called_once()
+            edit.setProperty("text", "继续")
+        backend._view.phase = "running"
+        backend._kernel_busy = True
+        backend.chatChanged.emit()
+        backend.changed.emit()
+        assert backend.running and primary.property("disabled")
+        primary.parentItem().forceLayout()
+        assert secondary.isVisible() and not secondary.isEnabled()
+        send.reset_mock()
+        stop.reset_mock()
+        click(secondary)
+        invoke(primary)
+        send.assert_not_called()
+        stop.assert_not_called()
         backend._view.phase = "idle"
         backend._kernel_busy = False
         backend.changed.emit()

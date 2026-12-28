@@ -3,12 +3,13 @@ import QtQuick.Controls
 Button {
     id: control
     property string glyph: ""
+    property bool glyphSoftTint: false
     property bool primary: false
     property bool quiet: false
     property bool destructive: false
     property string hint: ""
     property color textColor:primary?Theme.buttonText:destructive?Theme.danger:Theme.ink
-    property color glyphColor:primary?Theme.buttonText:destructive?Theme.danger:interactionHovered?Theme.accent:Theme.muted
+    property color glyphColor:primary?Theme.buttonText:destructive?Theme.danger:interactionHovered?Theme.accent:Theme.iconMuted
     property var selectionController: null
     property int interactionPriority: 10
     readonly property bool interactionHovered: selectionController ? selectionController.hoveredTarget === control : hovered
@@ -33,7 +34,15 @@ Button {
             id: contents
             anchors.centerIn: parent
             spacing: 8
-            Glyph { name: control.glyph; color: control.glyphColor; visible: name !== ""; width: Theme.icon(17); height: Theme.icon(17); anchors.verticalCenter: parent.verticalCenter }
+            Glyph {
+                name: control.glyph
+                color: control.glyphColor
+                softTint: control.glyphSoftTint
+                semanticTint: control.primary || control.destructive || control.interactionHovered
+                visible: name !== ""
+                width: Theme.icon(17); height: Theme.icon(17)
+                anchors.verticalCenter: parent.verticalCenter
+            }
             Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: control.text; visible: text.length > 0; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.font(12, visible, control.selectionController)
                 color: control.textColor }
         }

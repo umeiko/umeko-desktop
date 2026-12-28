@@ -16,7 +16,7 @@ def check_rendering():
 
     class Display(QObject):
         styleChanged = Signal()
-        style = 'color'
+        style = 'line'
         @Property(str, notify=styleChanged)
         def iconStyle(self):return self.style
         @Property(float,constant=True)
@@ -35,6 +35,7 @@ def check_rendering():
         icons.extend([{}, {'iconGlyph':'terminal','iconSource':QUrl.fromLocalFile(str(fixture)).toString()},
                       {'iconGlyph':'terminal','iconSource':QUrl.fromLocalFile(str(Path(directory)/'missing.png')).toString()}])
         icons.append({'id':'file-tree', 'builtin':True, 'iconGlyph':'folder'})
+        icons.append({'id':'database', 'builtin':True, 'iconGlyph':'database'})
         files = [
             (r'C:\project\index.HTML', 'code', 'file-html'),
             ('src/theme.css', 'code', 'file-css'),
@@ -110,24 +111,29 @@ ApplicationWindow {
             for index, (name, _, expected) in enumerate(files):
                 assert artwork[f'fixtureFile_{index}'] == expected, name
                 assert_painted(index, 48)
-            # Change the preference without reloading the window. Only Umeko's
-            # own artwork should switch sources or pick up the requested tint.
-            builtin = widgets['fixtureIcon_6']
+            # Change the preference without reloading the window. Chrome stays
+            # monochrome in both modes; content-category built-in icons switch
+            # between outline and hierarchical soft tint; third-party custom
+            # icons remain untouched.
+            chrome_builtin = widgets['fixtureIcon_6']
+            content_builtin = widgets['fixtureIcon_7']
             custom = widgets['fixtureIcon_4']
-            for style in ('color', 'line', 'color'):
+            for style in ('line', 'color', 'line'):
                 display.style = style
                 display.styleChanged.emit()
                 QTest.qWait(50)
-                folder = ROOT/'app/icons'
-                if style == 'color':
-                    folder /= 'color'
-                assert Path(builtin.property('source').toLocalFile()) == folder/'sidebar-folder.svg'
-                assert builtin.property('color').alpha() == (0 if style == 'color' else 255)
+                assert Path(chrome_builtin.property('source').toLocalFile()) == ROOT/'app/icons/sidebar-folder.svg'
+                assert chrome_builtin.property('color').alpha() == 255
+                expected_content = ROOT/'app/icons'/('tint/file-database.svg' if style == 'color' else 'file-database.svg')
+                assert Path(content_builtin.property('source').toLocalFile()) == expected_content
+                assert content_builtin.property('color').alpha() == 255
                 assert Path(custom.property('source').toLocalFile()) == fixture
                 assert custom.property('color').alpha() == 0
                 screenshot = window.grabWindow()
                 assert_painted(6, 0)
-                assert_painted(6, 48)  # Spreadsheet artwork has a different legacy name.
+                assert_painted(7, 0)
+                assert_painted(6, 48)
+                assert_painted(8, 48)  # Unknown extension falls back cleanly to unified file.svg.
             print('WIDGET_ICONS_RENDERED',flush=True)
         finally:
             window.hide();shiboken6.delete(engine)

@@ -185,13 +185,13 @@ SectionCard {
                 Layout.maximumWidth: Theme.control(380)
                 spacing: 10
                 Repeater {
-                    model: ["color", "line"]
+                    model: ["line", "color"]
                     AbstractButton {
                         id: styleChoice
                         required property string modelData
                         readonly property bool outline: modelData === "line"
                         objectName: "iconStyle_" + modelData
-                        text: outline ? I18n.t("单线") : I18n.t("彩色")
+                        text: outline ? I18n.t("单线") : I18n.t("柔彩")
                         checkable: true
                         autoExclusive: true
                         checked: backend.iconStyle === modelData
@@ -215,12 +215,13 @@ SectionCard {
                         contentItem: RowLayout {
                             spacing: 6
                             Repeater {
-                                model: ["sidebar-folder", "tool-agent", "settings-image"]
+                                model: ["file-markdown", "cowork-knowledge", "tool-agent"]
                                 StyledIcon {
                                     required property string modelData
                                     required property int index
                                     assetName: modelData
                                     lineStyle: styleChoice.outline
+                                    softTint: !styleChoice.outline
                                     visible: styleChoice.width >= Theme.control(105 + index * 28)
                                     Layout.preferredWidth: Theme.control(20)
                                     Layout.preferredHeight: Layout.preferredWidth

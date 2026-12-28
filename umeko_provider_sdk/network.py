@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import http.client
 import socket
 import threading
+import urllib.error
 import urllib.request
 import urllib.parse
 import re
@@ -17,9 +18,12 @@ from pathlib import Path
 from . import current_request_cancelled
 
 policy = ContextVar('umeko_network_policy', default=None)
+_pool = ContextVar('umeko_connection_pool', default=None)
 trace = ContextVar('umeko_network_trace', default=None)
 _MACOS_CA_FILE = Path('/etc/ssl/cert.pem')
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
+_SSE_DIAGNOSTIC_LIMIT = 64 * 1024
+_SSE_TRUNCATION = '\n[... SSE truncated ...]\n'
 
 
 def _utc_now():
@@ -58,7 +62,17 @@ class RequestCancellation(threading.Event):
     def track(self, sock):
         with self._lock:
             check_cancelled(self)
-            handle = sock.dup()
+            # SSLSocket.dup() is unsupported. Duplicate the underlying
+            # descriptor solely for shutdown, never for reading TLS data.
+            if isinstance(sock, ssl.SSLSocket):
+                fd = socket.dup(sock.fileno())
+                try:
+                    handle = socket.socket(sock.family, sock.type, sock.proto, fileno=fd)
+                except BaseException:
+                    socket.close(fd)
+                    raise
+            else:
+                handle = sock.dup()
             self._sockets.add(handle)
             return handle
 
@@ -89,64 +103,10 @@ class RequestCancellation(threading.Event):
             self._close(tuple(self._sockets))
 
 
-class _CancellableResponse:
-    def __init__(self, response, cancellation, handles):
-        self._response = response
-        self._cancellation = cancellation
-        self._handles = handles
-
-    def __getattr__(self, name):
-        return getattr(self._response, name)
-
-    def __iter__(self):
-        return iter(self._response)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        try:
-            self._response.close()
-        finally:
-            self._cancellation.release(self._handles)
-
-
 class _CancellableHTTPHandler:
     def do_open(self, http_class, req, **http_conn_args):
-        cancelled = current_request_cancelled()
-        if not isinstance(cancelled, RequestCancellation):
-            return super().do_open(http_class, req, **http_conn_args)
-        check_cancelled(cancelled)
-        handles = []
-
-        def connection(*args, **kwargs):
-            conn = http_class(*args, **kwargs)
-            create_connection = conn._create_connection
-
-            def connect(*args, **kwargs):
-                check_cancelled(cancelled)
-                sock = create_connection(*args, **kwargs)
-                try:
-                    # urllib 会关闭原 socket 对象，HTTPS 也会接管它的句柄。
-                    # 用复制的 socket 中断读取，原句柄仍由请求线程关闭。
-                    handles.append(cancelled.track(sock))
-                except BaseException:
-                    sock.close()
-                    raise
-                return sock
-
-            conn._create_connection = connect
-            return conn
-
-        try:
-            response = super().do_open(connection, req, **http_conn_args)
-        except BaseException:
-            cancelled.release(handles)
-            raise
-        return _CancellableResponse(response, cancelled, handles)
+        from ._connection_pool import open_request
+        return open_request(self, http_class, req, _pool.get(), **http_conn_args)
 
 
 class CancellableHTTPHandler(_CancellableHTTPHandler, urllib.request.HTTPHandler):
@@ -163,52 +123,12 @@ class SplitTimeoutHTTPHandler(CancellableHTTPHandler):
         super().__init__(debuglevel=debuglevel)
         self._connect_timeout = connect_timeout
 
-    def http_open(self, req):
-        connect_limit = self._connect_timeout
-        sent = getattr(self, "request_sent", None)
-        class _Connection(http.client.HTTPConnection):
-            def getresponse(self):
-                if sent:
-                    sent()
-                return super().getresponse()
-
-            def connect(self):
-                read_timeout = self.timeout
-                self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit
-                try:
-                    super().connect()
-                finally:
-                    self.timeout = read_timeout
-                if self.sock is not None and read_timeout is not None:
-                    self.sock.settimeout(read_timeout)
-        return self.do_open(_Connection, req)
-
 
 class SplitTimeoutHTTPSHandler(CancellableHTTPSHandler):
     """Apply a short TCP/TLS connect timeout separately from header/stream read timeout."""
     def __init__(self, *, context=None, connect_timeout=DEFAULT_CONNECT_TIMEOUT_SECONDS, debuglevel=0):
         super().__init__(debuglevel=debuglevel, context=context)
         self._connect_timeout = connect_timeout
-
-    def https_open(self, req):
-        connect_limit = self._connect_timeout
-        sent = getattr(self, "request_sent", None)
-        class _Connection(http.client.HTTPSConnection):
-            def getresponse(self):
-                if sent:
-                    sent()
-                return super().getresponse()
-
-            def connect(self):
-                read_timeout = self.timeout
-                self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit
-                try:
-                    super().connect()
-                finally:
-                    self.timeout = read_timeout
-                if self.sock is not None and read_timeout is not None:
-                    self.sock.settimeout(read_timeout)
-        return self.do_open(_Connection, req, context=self._context)
 
 
 def validate_ca_file(value):
@@ -241,25 +161,90 @@ def system_tls_context():
     return context
 
 
-def tls_context(settings=None):
+def tls_context(settings=None, *, pool=None):
     """Extend platform trust for this provider only; keep peer/hostname checks."""
     settings = policy.get() if settings is None else settings
-    context = system_tls_context()
     files = (os.environ.get('NODE_EXTRA_CA_CERTS'), os.environ.get('UMEKO_MODEL_CA_FILE'), (settings or {}).get('caFile'))
-    for path in dict.fromkeys(file for file in files if file):
-        context.load_verify_locations(cafile=validate_ca_file(path))
-    return context
+    paths = tuple(dict.fromkeys(file for file in files if file))
+
+    def create():
+        context = system_tls_context()
+        for path in paths:
+            context.load_verify_locations(cafile=validate_ca_file(path))
+        return context
+
+    # Only the gateway's private handlers opt in. SDK clients may mutate
+    # their own SSLContext and must never change another caller's trust.
+    if pool is None:
+        return create()
+    defaults = ssl.get_default_verify_paths()
+    trust = (*paths, defaults.cafile, defaults.capath, _MACOS_CA_FILE if sys.platform == 'darwin' else None)
+    key = tuple(_ca_version(path) for path in trust)
+    return pool.context(key, create)
+
+
+def _ca_version(value):
+    if not value:
+        return None
+    path = str(value).strip()
+    if path.startswith('file:'):
+        path = urllib.request.url2pathname(urllib.parse.urlsplit(path).path)
+    try:
+        file = Path(path).expanduser().resolve()
+        stat = file.stat()
+        return str(file), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    except (OSError, ValueError):
+        return path, None  # Leave invalid CA diagnostics to validate_ca_file.
 
 
 @contextmanager
-def network_scope(settings=None, records=None):
+def network_scope(settings=None, records=None, *, pool=None):
     p = policy.set(settings)
+    active = _pool.set(pool if pool is not None else _pool.get())
     t = trace.set(trace.get() if records is None else records)
     try:
         yield
     finally:
+        _pool.reset(active)
         trace.reset(t)
         policy.reset(p)
+
+
+class _ProviderProxy(urllib.request.ProxyHandler):
+    def __init__(self, address=None):
+        # A session may outlive a change in the system proxy configuration.
+        super().__init__({})
+        self.address = address
+
+    def http_open(self, request):
+        protocol = request.type
+        proxy = self.address
+        if proxy is None:
+            proxy = urllib.request.getproxies().get(protocol)
+            if not proxy or urllib.request.proxy_bypass(request.host):
+                return None
+        # urllib would send a plaintext CONNECT even for SOCKS or an HTTPS
+        # proxy. Never silently downgrade or send credentials to that peer.
+        if '://' not in proxy:
+            proxy = 'http://' + proxy
+        url = urllib.parse.urlsplit(proxy)
+        if url.scheme != 'http' or not url.hostname:
+            raise urllib.error.URLError('此连接仅支持 HTTP 代理，HTTPS 目标使用 CONNECT 隧道')
+        if self.address is None:
+            # Keep urllib's credential parsing, but do not forward proxy
+            # credentials to a redirected request (possibly bypassed).
+            super().proxy_open(request, proxy, protocol)
+        else:
+            if url.username is not None:
+                raise urllib.error.URLError('自定义代理地址不能包含凭据')
+            request.set_proxy(url.netloc, 'http')
+        auth = request.get_header('Proxy-authorization')
+        if auth is not None:
+            request.remove_header('Proxy-authorization')
+            if request.has_proxy() or request._tunnel_host:
+                request.add_unredirected_header('Proxy-authorization', auth)
+
+    https_open = http_open
 
 
 def proxy_handler(settings=None, environment_proxy=True):
@@ -268,18 +253,52 @@ def proxy_handler(settings=None, environment_proxy=True):
     if mode == 'direct':
         return urllib.request.ProxyHandler({})
     if mode == 'custom':
-        address = settings.get('url', '')
-        class ExplicitProxy(urllib.request.ProxyHandler):
-            def proxy_open(self, request, proxy, protocol):
-                # A custom provider proxy is explicit; system NO_PROXY must not
-                # silently override it. Credentials belong to the system proxy.
-                url = urllib.parse.urlsplit(proxy)
-                original = request.type
-                request.set_proxy(url.netloc, url.scheme)
-                if original != url.scheme and original != 'https':
-                    return self.parent.open(request, timeout=request.timeout)
-        return ExplicitProxy({'http': address, 'https': address})
-    return urllib.request.ProxyHandler()
+        return _ProviderProxy(settings.get('url', ''))
+    return _ProviderProxy()
+
+
+class _SseCapture:
+    """Keep the first half and a circular last half. Decode only at stream end."""
+    _half = _SSE_DIAGNOSTIC_LIMIT // 2
+
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.position = 0
+
+    def append(self, data):
+        room = self._half - len(self.head)
+        if room:
+            self.head.extend(data[:room])
+            if len(data) <= room:
+                return
+            data = memoryview(data)[room:]
+        if len(data) >= self._half:
+            self.tail[:] = data[-self._half:]
+            self.position = 0
+            return
+        end = self.position + len(data)
+        if end <= self._half:
+            self.tail[self.position:end] = data
+        else:
+            split = self._half - self.position
+            self.tail[self.position:] = data[:split]
+            self.tail[:end - self._half] = data[split:]
+        self.position = end % self._half
+
+    def text(self, truncated):
+        if not truncated:
+            # Invalid bytes must not expand into three-byte replacement characters.
+            return (self.head + self.tail).decode('utf-8', 'ignore')
+        tail = self.tail[self.position:] + self.tail[:self.position]
+        return _sse_excerpt(self.head, tail)
+
+
+def _sse_excerpt(head, tail):
+    # Decode each side separately so neither cut can split a visible character.
+    half = _SSE_DIAGNOSTIC_LIMIT // 2
+    return (head[:half - len(_SSE_TRUNCATION)].decode('utf-8', 'ignore')
+            + _SSE_TRUNCATION + tail[-half:].decode('utf-8', 'ignore'))
 
 
 class TracedResponse:
@@ -294,12 +313,14 @@ class TracedResponse:
         self._bytes_received = 0
         self._sse_events = 0
         self._heartbeat_count = 0
-        self._sse_line_tail = ''
+        self._line_start = True
+        self._heartbeat_line = False
         self._completed_normally = False
         content_type = ''
         if getattr(response, 'headers', None) is not None:
             content_type = str(response.headers.get('Content-Type', '') or '').lower()
         self._is_sse = 'event-stream' in content_type
+        self._capture = _SseCapture() if self._is_sse else None
         self.record['timing'] = {
             'phase': 'waiting_first_sse' if self._is_sse else 'waiting_body',
             'requestStartedAt': started_at or now_iso,
@@ -326,15 +347,20 @@ class TracedResponse:
         now_iso = _utc_now()
         self._bytes_received += len(data)
         self._last_data_mono = now_mono
-        decoded = data.decode('utf-8', 'replace')
-        self.record['response']['body'] += decoded
-        if self._is_sse:
-            combined = self._sse_line_tail + decoded
-            lines = combined.split('\n')
-            self._sse_line_tail = lines.pop()
-            for line in lines:
-                if line.rstrip('\r').startswith(':'):
-                    self._heartbeat_count += 1
+        if self._capture is not None:
+            self._capture.append(data)
+            # Only the first byte matters for comments, even on very long lines.
+            if self._line_start:
+                self._heartbeat_line = data.startswith(b':')
+            last = data.rfind(b'\n')
+            if last >= 0:
+                # Count comment starts, deferring the unfinished last line.
+                pending = data.startswith(b':', last + 1)
+                self._heartbeat_count += self._heartbeat_line + data.count(b'\n:') - pending
+                self._heartbeat_line = pending
+            self._line_start = last == len(data) - 1
+        elif not self._is_sse:
+            self.record['response']['body'] += data.decode('utf-8', 'replace')
         timing = self.record['timing']
         timing['lastDataAt'] = now_iso
         timing['bytesReceived'] = self._bytes_received
@@ -351,7 +377,20 @@ class TracedResponse:
         self._sse_events += 1
         timing['sseEvents'] = self._sse_events
 
+    def _finish_capture(self):
+        if self._capture is None:
+            return
+        response = self.record['response']
+        truncated = self._bytes_received > _SSE_DIAGNOSTIC_LIMIT
+        # Gateway may already have replaced body with a structured SSE error.
+        key = 'streamBody' if 'streamBody' in response else 'body'
+        response[key] = self._capture.text(truncated)
+        if truncated:
+            response['truncated'] = True
+        self._capture = None
+
     def mark_completed(self):
+        self._finish_capture()
         now_mono = time.monotonic()
         self._completed_normally = True
         timing = self.record['timing']
@@ -360,6 +399,7 @@ class TracedResponse:
         timing['totalMs'] = max(0, round((now_mono - self._started_mono) * 1000))
 
     def mark_failed(self, error):
+        self._finish_capture()
         timing = self.record['timing']
         if timing['lastDataToErrorMs'] is not None:
             return
@@ -383,10 +423,16 @@ class TracedResponse:
         try:
             data = getattr(self.response, method)(*args)
         except (OSError, http.client.HTTPException) as error:
+            if self._is_sse and isinstance(error, http.client.IncompleteRead) and error.partial:
+                self._observe_chunk(error.partial)
             if not current_request_cancelled().is_set():
                 self.mark_failed(error)
+            else:
+                self._finish_capture()
             raise
         self._observe_chunk(data)
+        if (not data and args != (0,)) or (method == 'read' and (not args or args[0] in (None, -1))):
+            self._finish_capture()
         return data
 
     def read(self, *args):
@@ -401,8 +447,12 @@ class TracedResponse:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
+    def close(self):
+        self._finish_capture()
         self.response.close()
+
+    def __exit__(self, *args):
+        self.close()
 
     def __iter__(self):
         return iter(self.readline, b'')
@@ -429,10 +479,62 @@ def secret_values(value):
     return found
 
 
+def _redact_sse_part(text, secrets, *, head):
+    # Match on the original text. Replacing a short header value first can
+    # obscure part of a longer credential and leave its other bytes visible.
+    mask = bytearray(len(text))
+
+    def hide(start, end):
+        mask[start:end] = b'\x01' * (end - start)
+
+    for secret in secrets:
+        if not isinstance(secret, str) or len(secret) < 3:
+            continue
+        start = text.find(secret)
+        while start >= 0:
+            hide(start, start + len(secret))
+            start = text.find(secret, start + 1)
+        for size in range(min(len(secret) - 1, len(text)), 0, -1):
+            if head and text.endswith(secret[:size]):
+                hide(len(text) - size, len(text))
+                break
+            if not head and text.startswith(secret[-size:]):
+                hide(0, size)
+                break
+    for match in re.finditer(r'https?://([^\s/@]+:[^\s/@]+)@', text, re.I):
+        hide(*match.span(1))
+    edge = r'https?://([^\s/@]+)$' if head else r'^([^\s/@]+)@'
+    if match := re.search(edge, text, re.I):
+        hide(*match.span(1))
+    parts, offset = [], 0
+    for run in re.finditer(b'\x01+', mask):
+        parts.extend((text[offset:run.start()], '[REDACTED]'))
+        offset = run.end()
+    parts.append(text[offset:])
+    return ''.join(parts).encode()
+
+
+def _redact_sse_edges(text, secrets):
+    # A clipped credential no longer matches the full value used by redact().
+    # If the upstream also sent the marker, keep only the outermost fragments.
+    head, _, rest = text.partition(_SSE_TRUNCATION)
+    tail = rest.rpartition(_SSE_TRUNCATION)[2]
+    return _sse_excerpt(_redact_sse_part(head, secrets, head=True),
+                        _redact_sse_part(tail, secrets, head=False))
+
+
 def redact(value, secrets=()):
     if isinstance(value, dict):
-        return {k: '[REDACTED]' if re.search(r'authorization|api_?key|cookie|password|token$|client_secret', k.lower().replace('-', '_'))
-                else redact(v, secrets) for k, v in value.items()}
+        stream = 'streamBody' if 'streamBody' in value else 'body'
+        result = {}
+        for k, v in value.items():
+            if re.search(r'authorization|api_?key|cookie|password|token$|client_secret', k.lower().replace('-', '_')):
+                result[k] = '[REDACTED]'
+            elif k == stream and value.get('truncated') is True and isinstance(v, str) and _SSE_TRUNCATION in v:
+                result[k] = _redact_sse_edges(v, secrets)
+            else:
+                result[k] = redact(v, secrets)
+        return result
     if isinstance(value, list):
         return [redact(v, secrets) for v in value]
     if isinstance(value, str):

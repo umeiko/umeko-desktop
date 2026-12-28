@@ -102,7 +102,7 @@ Rectangle {
         : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
     Accessible.onPressAction: activate()
     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
-    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
+    color: listening ? Theme.danger : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
     border.width: listening ? 0 : 1
     border.color: Theme.line
     opacity: processing || busyElsewhere ? 0.6 : 1
@@ -113,7 +113,7 @@ Rectangle {
         objectName: control.name("VoiceGlyph")
         anchors.centerIn: parent
         name: control.listening ? "stop" : "mic"
-        color: control.listening ? "#ffffff" : control.available ? Theme.ink : Theme.muted
+        color: control.listening ? (Theme.dark ? Theme.buttonText : "#ffffff") : control.available ? Theme.ink : Theme.iconMuted
         width: Theme.icon(17); height: Theme.icon(17)
     }
     Rectangle {

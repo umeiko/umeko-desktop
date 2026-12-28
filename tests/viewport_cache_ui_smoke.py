@@ -1,4 +1,4 @@
-"""Real QML: retained view identity, bounded paging, LRU and bottom on reopen."""
+"""Real QML: retained view identity, bounded paging, LRU and reading position."""
 import json,os,sys,tempfile,time
 from pathlib import Path
 from unittest.mock import patch
@@ -57,6 +57,7 @@ try:
  wait(lambda:any(item.objectName()=='messageBubble_40' for item in items(a)),'target body')
  QTest.qWait(160)
  assert not a.property('atYEnd'),'Jump did not leave the bottom'
+ anchor,offset=c.scrollAnchor,c.scrollPosition
  model=c.messageModel
  b,_=open_session('b');open_session('c')
  with patch.object(c.store,'save',wraps=c.store.save) as save:
@@ -64,8 +65,9 @@ try:
   save.assert_not_called()
  assert warm is a,'Warm switch recreated the ListView'
  assert c.messageModel is model,'Warm switch reset the model'
- assert a.property('atYEnd'),'Warm switch did not show the latest message'
- assert any(item.objectName()=='messageBubble_159' and item.isVisible() for item in items(a))
+ assert not a.property('followTail') and not a.property('atYEnd')
+ assert c.scrollAnchor==anchor and abs(c.scrollPosition-offset)<2
+ assert any(item.objectName()=='messageBubble_40' and item.isVisible() for item in items(a))
  assert len(c._conversation_views.models)==3
  assert bounded(c.messageModel),(len(c.messageModel._prepared),len(c.messageModel._wanted))
  for row in (4,80,152):
