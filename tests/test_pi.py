@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.gateway import Gateway, LocalServer
 from app.integration import Completion
-from app.pi_runtime import node_executable, RELEASE_NAME, verify_runtime
+from app.pi_runtime import CREATE_NO_WINDOW, node_executable, RELEASE_NAME, verify_runtime
 from app.storage import Store
 from app.transcripts import preview
 
@@ -66,6 +66,7 @@ class PiTests(unittest.TestCase):
 
     def start(self):
         self.process = subprocess.Popen([node_executable(), *getattr(self, 'node_args', []), str(ROOT / "runtime/releases" / RELEASE_NAME / "bridge.mjs")],
+            creationflags=CREATE_NO_WINDOW,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.events, self.errors = queue.Queue(), []
         self.reader = threading.Thread(target=lambda: [self.events.put(json.loads(line)) for line in self.process.stdout if line.startswith("{")], daemon=True)
@@ -247,6 +248,42 @@ class PiTests(unittest.TestCase):
         self.assertEqual(requests[0]['arguments'], {'scale': 1.25})
         self.assertTrue(any(e.get('name') == 'umeko_desktop' and e.get('state') == 'done' for e in events))
         self.assertTrue(any(e.get('text') == 'Desktop applied' for e in events))
+
+    def test_reviewed_hook_live_in_existing_session(self):
+        from types import SimpleNamespace
+        from app.controller_runtime import PiControllerMixin
+        from app.umeko_control import UmekoControl
+        from app.user_hooks import UserHooks
+
+        record = SimpleNamespace(workspace=str(self.path), hooks_available=True, task_attempt=0, prepared_task='')
+        backend = SimpleNamespace(store=self.store, root=ROOT)
+        manager = backend.user_hooks = UserHooks(backend)
+        context = lambda: PiControllerMixin._hook_context(backend, record)
+        backend._refresh_user_hooks = lambda: self.send({'type': 'user_hooks', 'userHooks': context()})
+        control = UmekoControl.__new__(UmekoControl)
+        control.b = backend
+        control.operations = json.loads((ROOT / 'runtime/umeko-operations.json').read_text('utf-8'))['operations']
+        self.desktop_control = lambda event: control.execute(
+            {'operation': event['operation'], 'arguments': event['arguments']}, record)
+        hook = {'id':'check', 'event':'Stop', 'type':'command', 'command':'echo approved >> ran.txt'}
+        self.response_fn = lambda _model, messages, *_: Completion('Draft ready') if messages[-1]['role'] == 'tool' else Completion(
+            tool_calls=[{'id':'draft', 'name':'umeko_desktop', 'arguments':{'operation':'hooks.add',
+                        'arguments':{'source':'workspace', 'config':hook}}}])
+        prompt = {'type':'prompt', 'text':'Draft a local check', 'desktopComposer':True}
+        self.command({**self.payload, **prompt, 'userHooks':context()})
+        row, = manager.inspect(self.path)['hooks']
+        self.assertFalse(row['enabled'])
+        self.assertFalse((self.path / 'ran.txt').exists())
+        self.assertEqual(manager.manage('enable', 'workspace', 'check', row['digest'], self.path), '')
+        self.response_fn = lambda *_: Completion('Done')
+        events = self.command(prompt)
+        for event in events:
+            if event['type'] == 'hook_runs':
+                manager.record(self.path, event['rows'])
+        self.assertEqual(manager.inspect(self.path)['hooks'][0]['lastRun']['status'], 'ok')
+        self.assertEqual(manager.manage('disableAll', '', workspace=self.path), '')
+        self.command(prompt)
+        self.assertEqual((self.path / 'ran.txt').read_text().splitlines(), ['approved'])
 
     def test_pet_assistant_has_a_private_speech_tool_with_real_desktop_round_trip(self):
         requests = []

@@ -74,6 +74,17 @@ class WidgetHostTests(unittest.TestCase):
         self.app.processEvents()
         return identifier
 
+    def test_hook_queries_derive_owner_and_allow_no_mutations(self):
+        self.manager.b.user_hooks = SimpleNamespace(widget_view=lambda owner, operation: {"owner": owner})
+        for operation in ("hooks.list", "hooks.lastRuns"):
+            result = self.manager.replies[self.request(operation)]
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["result"], {"owner": "a"})
+            self.assertFalse(self.manager.replies[self.request(operation, {"widget": "b"})]["ok"])
+        self.assertFalse(self.manager.replies[self.request("hooks.add")]["ok"])
+        self.manager.entries["a"]["permissions"] = []
+        self.assertFalse(self.manager.replies[self.request("hooks.list")]["ok"])
+
     def test_mcp_preview_is_redacted_and_confirmation_consumes_it_once(self):
         from app.mcp_import import public_mcp_check
 

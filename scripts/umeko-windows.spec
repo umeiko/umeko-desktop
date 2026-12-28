@@ -71,6 +71,7 @@ runtime_files = (
     'network-retry.mjs',
     'pi-commands.mjs',
     'umeko-control.mjs',
+    'user-hooks.mjs',
     'umeko-documents.mjs',
     'umeko-operations.json',
     'webview-component.mjs',

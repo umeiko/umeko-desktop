@@ -173,6 +173,11 @@ var ITEMS = [
       keywords: "tools 工具 资源 原生 扩展",
       tab: 3, subpage: "tools", fold: "piFold_extensions" },
 
+    // --- 事件钩子 (tab 17) ---
+    { id: "event-hooks", title: "事件钩子", titleEn: "Event hooks", category: "扩展与系统", categoryEn: "Extensions & System",
+      keywords: "hooks hook 事件钩子 PreToolUse PostToolUse Stop SessionStart SessionEnd UserPromptSubmit PreCompact command script 命令脚本",
+      tab: 17, target: "hookSettings" },
+
     // --- 内核与高级 (tab 4) ---
     { id: "pi-version", title: "Pi 内核版本与更新", titleEn: "Pi kernel version & updates", category: "内核与高级", categoryEn: "Kernel & Advanced",
       keywords: "pi kernel 版本 升级 内核",

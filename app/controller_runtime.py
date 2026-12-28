@@ -656,7 +656,18 @@ class PiControllerMixin:
             record.messages[-1].update(text=str(error), error=True)
         self.chatChanged.emit()
 
+    def _hook_context(self, record):
+        workspace = record.workspace or str(self.store.default_workspace)
+        return {'workspace': workspace, 'executable': str(self.user_hooks.executable),
+                'sources': self.user_hooks.sources(workspace)}
+
+    def _refresh_user_hooks(self):
+        for record in self._pool.records.values():
+            if record.process and getattr(record, 'hooks_available', False):
+                self._pool.write(record, {'type': 'user_hooks', 'userHooks': self._hook_context(record)})
+
     def _start_pi(self, record, payload, plugin_policy=None):
+        record.hooks_available = False
         # A quick return may send a command while the previous worker is
         # flushing the same native session. Reuse the cancellable startup queue.
         retiring = getattr(record, 'retiring_process', None)
@@ -843,6 +854,11 @@ class PiControllerMixin:
             payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
+        if (hasattr(self, 'user_hooks') and not (remote_workspace or plugin_policy or record.global_agent
+                or record.terminal_owned or record.task_attempt or record.prepared_task
+                or payload.get('imChannel') or 'sessionGroup' in payload)):
+            record.hooks_available = True
+            payload['userHooks'] = self._hook_context(record)
         self._pool.start(record, node_executable(), bridge, payload,
                          spool_events=bridge.with_name("desktop-output.mjs").is_file())
 
@@ -1760,6 +1776,10 @@ class PiControllerMixin:
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
             self._trim_after_subagent_event(record)
+            return
+        if kind == 'hook_runs':
+            if getattr(record, 'hooks_available', False):
+                self.user_hooks.record(record.workspace or str(self.store.default_workspace), event['rows'])
             return
         if kind == 'umeko_request':
             def respond(result):

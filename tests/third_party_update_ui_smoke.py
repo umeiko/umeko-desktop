@@ -27,7 +27,7 @@ os.environ["UMEKO_GATEWAY_QUIET"] = "1"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 import shiboken6
 from app.update_download import platform_target
@@ -102,14 +102,16 @@ def click(name):
     QTest.qWait(40)
     item = find(name)
     assert item.isVisible() and item.isEnabled(), name
-    flick = find("settingsScroll").property("contentItem")
+    # The navigation list and the settings page scroll independently.
     ancestor = item.parentItem()
-    while ancestor is not None and ancestor != flick:
+    while ancestor is not None:
+        scroll_y = ancestor.property("contentY")
+        if scroll_y is not None:
+            y = item.mapToItem(ancestor, item.boundingRect().center()).y()
+            if not 0 <= y < ancestor.height():
+                limit = ancestor.property("contentHeight") - ancestor.height()
+                ancestor.setProperty("contentY", max(0, min(scroll_y + y - ancestor.height() / 2, limit)))
         ancestor = ancestor.parentItem()
-    if ancestor is not None:
-        y = item.mapToItem(flick, QPointF(0, 0)).y()
-        if y < 0 or y + item.height() > flick.height():
-            flick.setProperty("contentY", max(0, min(flick.property("contentY") + y - flick.height() / 2, flick.property("contentHeight") - flick.height())))
     QTest.qWait(25)
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
     QTest.qWait(25)

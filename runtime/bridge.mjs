@@ -48,6 +48,7 @@ import { BROWSER_USE, browserUseAvailable, registerBrowserUse } from "./browser-
 import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveComputerUseEntry, localControlSession, localComputerUseSession, registerComputerUse } from "./computer-use.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
+import { createUserHooks, eligibleForHooks } from "./user-hooks.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
@@ -418,6 +419,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
+  canManageHooks: () => eligibleForHooks(config, sideWorker) && currentRun?.hooks,
   isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
@@ -687,7 +689,8 @@ globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
   bind(session,refresh,dispatch) {
-    const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh});
+    const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh,
+      beforeCompact:userHooks.beforeCompact});
     const controller=createAsyncCompactionController({session,compactionApi,getPolicy:()=>policy,
       isEnabled:()=>asyncAutoCompactionEnabled && !closing,emit:dispatch,publishContext:refresh});
     return {policy,controller};
@@ -705,6 +708,13 @@ function stopComputerUse() {
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
+const userHooks = createUserHooks({
+  getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
+  getRun: () => currentRun, getPolicy: () => ({...currentToolPolicy(), windowsSandbox}), emit,
+  // A project shell override is not part of the reviewed hook.
+  shellPath: shell => shell === "powershell" ? getPowerShellConfig().shell : getShellConfig().shell,
+  checkAttachment: attachmentBlock,
+});
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
   emit({type:"dangerous_approval_cleared"});
@@ -794,7 +804,8 @@ const ui = {
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
 const childUi = childPermissionUI({...ui, ...dialogActions(true)});
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi };
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi,
+  hooks: () => userHooks.extension(true) };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
@@ -804,6 +815,32 @@ globalThis[Symbol.for("umeko:tool-visibility-host")] = {
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 globalThis[Symbol.for("umeko:vision-routing-enabled")] = () =>
   promptControllers.get(runtime?.session)?.isAppendSourceEnabled?.(VISION_ROUTING_SOURCE_ID) !== false;
+
+function attachmentBlock(name, toolArgs, cwd) {
+  const material = name === "widget_database" ? toolArgs
+    : name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
+      ? toolArgs.arguments.arguments : null;
+  if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
+    const file = normalizeDatabasePath(material.path, cwd);
+    if (activeDatabaseOrdinaryFiles.has(file))
+      return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+    if (activeDatabaseIndexedPaths.has(file))
+      return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
+  }
+  if (name === "mcp__umeko_database__add_data_file") {
+    const file = normalizeDatabasePath(toolArgs?.path, cwd);
+    const ordinary = activeDatabaseOrdinaryFiles.has(file);
+    if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
+      // Older queue entries only contain names. Prefer exact paths when available.
+      const indexed = !ordinary && (activeDatabaseIndexedPaths.size
+        ? activeDatabaseIndexedPaths.has(file)
+        : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
+      return { block: true, reason: indexed
+        ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
+        : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
+    }
+  }
+}
 
 async function bindSession(session) {
   writeEvent.flush?.();
@@ -827,30 +864,8 @@ async function bindSession(session) {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
     const call = args[0]?.toolCall;
     const toolArgs = args[0]?.args || call?.arguments || call?.args;
-    const material = call?.name === "widget_database" ? toolArgs
-      : call?.name === "umeko_desktop" && toolArgs?.operation === "widgets.call" && toolArgs.arguments?.id === "database"
-        ? toolArgs.arguments.arguments : null;
-    if (material?.path && ["add", "replace", "preview"].includes(material.action)) {
-      const file = normalizeDatabasePath(material.path, session.sessionManager.getCwd());
-      if (activeDatabaseOrdinaryFiles.has(file))
-        return { block: true, reason: "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
-      if (activeDatabaseIndexedPaths.has(file))
-        return { block: true, reason: "参考文档已经建立索引，请使用 ask 查询，不要重复导入。" };
-    }
-    if (call?.name === "mcp__umeko_database__add_data_file") {
-      const file = normalizeDatabasePath(toolArgs?.path, session.sessionManager.getCwd());
-      const ordinary = activeDatabaseOrdinaryFiles.has(file);
-      if (ordinary || /\.(?:docx|md|txt|pdf)$/iu.test(file)) {
-        // Older queue entries only contain names. Prefer exact paths when
-        // available so two different files called "report.pdf" stay distinct.
-        const indexed = !ordinary && (activeDatabaseIndexedPaths.size
-          ? activeDatabaseIndexedPaths.has(file)
-          : activeDatabaseIndexedDocuments.has(basename(file).toLowerCase()));
-        return { block: true, reason: indexed
-          ? "参考文档已经建立索引，请使用 ask 查询，不要调用 add_data_file。"
-          : "用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。" };
-      }
-    }
+    const attachment = attachmentBlock(call?.name, toolArgs, session.sessionManager.getCwd());
+    if (attachment) return attachment;
     const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
     if (privateBlock) return privateBlock;
     const result = await originalBeforeToolCall?.apply(session.agent,args);
@@ -980,6 +995,7 @@ async function bindSession(session) {
   });
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    beforeCompact:userHooks.beforeCompact,
     archiveAvailable: () => archiveToolsActive(session),
     resolveArchiveRef: message => getSessionArchive(session.sessionManager)?.resolveArchiveRef(message),
     summaryModel: () => {
@@ -1482,6 +1498,7 @@ async function restoreSubagentSession(child, context, customTools) {
       }] : []),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
+      userHooks.extension(true),
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
@@ -1786,6 +1803,7 @@ async function init(input, testExtensions = []) {
             }),
           }] : []),
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
+          ...(eligibleForHooks(input, sideWorker) ? [userHooks.extension()] : []),
           ...(!isolatedPlugin && input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,
             factory: createRemoteWorkspaceExtension({
@@ -2564,6 +2582,7 @@ function stopRun() {
     run.cancelled = true;
     run.abortController?.abort();
   }
+  userHooks.cancel();
   remoteWaitStop.abort();
   run?.ocr?.abort();
   run?.recovery?.abort();
@@ -2722,6 +2741,13 @@ async function execute(input) {
     activeAsyncCompaction?.cancel("cancelled");
     return;
   }
+  if (input.type === "user_hooks") {
+    if (eligibleForHooks(config, sideWorker)) {
+      userHooks.cancel();
+      config.userHooks = input.userHooks;
+    }
+    return;
+  }
   if (input.type === "desktop_settings") {
     if (config && input.webview && typeof input.webview === "object") {
       const previous = config.webview;
@@ -2774,6 +2800,8 @@ async function execute(input) {
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
       currentRun.desktopPrompt = false;
+      currentRun.hooks = false;
+      userHooks.cancel();
       stopComputerUse();
     }
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
@@ -2821,6 +2849,7 @@ async function execute(input) {
     if (!sideWorker) sideChat.updateSandbox(input);
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
+    if (windowsSandbox?.enabled) userHooks.cancel();
     sandboxPreparation.changed();
     if (windowsSandbox?.enabled) stopComputerUse();
     if (runtime && ((windowsPowerShellEnabled(previous) && !powerShellEnabled()) ||
@@ -2940,6 +2969,7 @@ async function execute(input) {
   }
   executing = true;
   const run = createRun(input);
+  run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
@@ -3125,6 +3155,8 @@ async function shutdown() {
   writeEvent.flush?.();
   if (closing) return;
   closing = true;
+  if (currentRun) currentRun.cancelled = true;
+  userHooks.cancel();
   stopComputerUse();
   activeAsyncCompaction?.dispose();
   activeAsyncCompaction = null;

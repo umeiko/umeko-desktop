@@ -81,6 +81,7 @@ from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin, VisionSetup
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
+from .user_hooks import UserHooks
 
 
 GREETINGS = (
@@ -421,6 +422,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(str, constant=True)
     def userDataDirectory(self):
         return str(self.store.directory)
+
+    def _hooks_workspace(self):
+        view = getattr(self, '_view', None)
+        if getattr(view, 'workspace', None):
+            return view.workspace
+        self.store.default_workspace.mkdir(exist_ok=True)
+        return str(self.store.default_workspace)
+
+    @Slot(result='QVariantMap')
+    def hooksView(self):
+        return self.user_hooks.inspect(self._hooks_workspace())
+
+    @Slot(str, str, str, str, result=str)
+    def manageHook(self, action, source, identifier, digest):
+        workspace = self._hooks_workspace()
+        if action == 'open':
+            try:
+                path = self.user_hooks.file_to_open(source, workspace)
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                    return 'Cannot open hook configuration'
+                return ''
+            except (OSError, ValueError) as error:
+                return str(error)
+        return self.user_hooks.manage(action, source, identifier, digest, workspace)
+
     chatChanged = Signal()
     messageCountChanged = Signal()
     transcriptChanged = Signal()
@@ -571,6 +597,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._startup_scheduler.phase2ReadyChanged.connect(self.startupPhase2ReadyChanged)
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
+        self.user_hooks = UserHooks(self)
         self._imported_fonts = []
         if isinstance(QGuiApplication.instance(), QGuiApplication):
             from .interface_fonts import restore_fonts

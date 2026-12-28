@@ -369,7 +369,7 @@ class UmekoControl(QObject):
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
-                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md',
+                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md','hooks':'hooks.md',
                     'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
             topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
@@ -378,7 +378,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork','hooks'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -415,6 +415,21 @@ class UmekoControl(QObject):
                 if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
             return b.desktopPlugins.bridge.execute(operation,values,caller,self)
+        if operation.startswith('hooks.'):
+            if not getattr(caller, 'hooks_available', False) or caller.task_attempt or caller.prepared_task:
+                raise ValueError('Hooks require a local desktop session')
+            spec = self.operations.get(operation)
+            if not spec or set(args) - {field[0] for field in spec['args']}:
+                raise ValueError('Unknown hook operation or argument')
+            for name, kind, *default in spec['args']:
+                if name not in args and default:
+                    continue
+                if not isinstance(args.get(name), {'string': str, 'boolean': bool, 'json': dict}[kind]):
+                    raise ValueError('Missing or invalid hook argument: ' + name)
+            workspace = caller.workspace or b.store.default_workspace
+            if args.get('workspace') and Path(args['workspace']).resolve() != Path(workspace).resolve():
+                raise ValueError('Hooks can only target the active session workspace')
+            return b.user_hooks.operation(operation, args, workspace)
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
@@ -423,6 +438,8 @@ class UmekoControl(QObject):
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
             if any(item.get('operation') == 'batch' for item in operations if isinstance(item, dict)): raise ValueError('Nested batches are not supported')
+            if any(str(item.get('operation')).startswith('hooks.') for item in operations if isinstance(item, dict)):
+                raise ValueError('Call hook operations individually')
             results = [self.execute(item, caller, queue) for item in operations]
             return {'ok': all(item['ok'] for item in results), 'results': results}
         if operation == 'settings.get':

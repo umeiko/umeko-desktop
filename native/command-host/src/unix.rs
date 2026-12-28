@@ -8,10 +8,50 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct Process(Child);
+// A bridge can kill a one-shot host without giving it a chance to run
+// cleanup. Keep a group leader whose stdin is owned only by that host.
+pub fn guard_hook_group() -> io::Result<()> {
+    use std::io::Read;
+    let pid = std::process::id() as libc::pid_t;
+    if unsafe { libc::getpgrp() } != pid {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let _ = io::stdin().read_exact(&mut [0]);
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    Ok(())
+}
+
+struct GroupLeader(Child);
+
+impl Drop for GroupLeader {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+pub struct Process(Child, Option<GroupLeader>);
 
 impl Process {
     pub fn spawn(request: &Launch) -> io::Result<(Self, Option<ChildInput>)> {
+        Self::spawn_in_group(request, None)
+    }
+
+    pub fn spawn_hook(request: &Launch) -> io::Result<(Self, Option<ChildInput>)> {
+        let leader = Command::new(std::env::current_exe()?)
+            .arg("--hook-guard")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Self::spawn_in_group(request, Some(GroupLeader(leader)))
+    }
+
+    fn spawn_in_group(
+        request: &Launch,
+        leader: Option<GroupLeader>,
+    ) -> io::Result<(Self, Option<ChildInput>)> {
         let (file, args) = request
             .args
             .split_first()
@@ -28,13 +68,13 @@ impl Process {
             })
             .stdout(File::create(&request.stdout_path)?)
             .stderr(File::create(&request.stderr_path)?)
-            .process_group(0)
+            .process_group(leader.as_ref().map_or(0, |group| group.0.id() as i32))
             .spawn()?;
         let input = child
             .stdin
             .take()
             .map(|stdin| Box::new(stdin) as ChildInput);
-        Ok((Self(child), input))
+        Ok((Self(child, leader), input))
     }
 
     pub fn pid(&self) -> u32 {
@@ -56,7 +96,8 @@ impl Process {
     pub fn cleanup(&mut self) -> Cleanup {
         // The shell can leave descendants in its group after a normal exit.
         // Send the signal to the group before waiting on the leader.
-        if unsafe { libc::kill(-(self.pid() as libc::pid_t), libc::SIGKILL) } != 0
+        let group = self.1.as_ref().map_or(self.pid(), |leader| leader.0.id());
+        if unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) } != 0
             && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
         {
             return Cleanup::failed();

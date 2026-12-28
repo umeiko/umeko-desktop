@@ -539,7 +539,14 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
      if(ctx.hasUI&&policy.mode==='ask'&&policy.dataDir&&!policy.pluginApprovalRequired)
        return advertisePrefixSuggestion(payload);
    });
-   pi.on('tool_call',async(event,ctx)=>{
+   pi.on('tool_call',createToolCheck({getPolicy,classify,pi}));
+ };
+}
+
+// Reuse the identical gate for hook handlers and rewritten arguments without
+// emitting another tool_call (which would recursively trigger user hooks).
+export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
+   return async(event,ctx)=>{
      let language='en';
      const notify=message=>{try{ctx.ui?.notify?.(message,'error');}catch{/* model-visible block below remains authoritative */}};
      try{
@@ -674,8 +681,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const reason=language==='zh'?`权限检查失败，工具未执行：${detail}`:`Permission check failed; tool was not executed: ${detail}`;
        notify(reason);return {block:true,reason};
      }
-   });
- };
+   };
 }
 
 // User and workspace prefix rules.
