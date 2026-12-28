@@ -18,7 +18,7 @@ class ConversationLink:
     target: str
 
 
-_MARKDOWN_LINK = re.compile(r"\[[^\]\r\n]*\]\((https?://[^\s<>]+|www\.[^\s<>]+)\)", re.IGNORECASE)
+_MARKDOWN_LINK = re.compile(r"\[[^\[\]\r\n]*\]\((https?://[^\s<>]+|www\.[^\s<>]+)\)", re.IGNORECASE)
 _WEB_TOKEN = re.compile(r"[^\s<>\"'`，。；！？、：【】《》（）,;]+")
 
 
@@ -63,14 +63,17 @@ def web_url(text: str) -> str | None:
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:
     while start < end and (text[start].isspace() or text[start] in "([{（"):
         start += 1
+    excess = {}
     while end > start:
         last = text[end - 1]
         if last.isspace() or last in ".:!?，。；！？、）":
             end -= 1
         elif last in ")]}":
             opening = {")": "(", "]": "[", "}": "{"}[last]
-            value = text[start:end]
-            if value.count(last) > value.count(opening):
+            if last not in excess:
+                excess[last] = text.count(last, start, end) - text.count(opening, start, end)
+            if excess[last] > 0:
+                excess[last] -= 1
                 end -= 1
             else:
                 break

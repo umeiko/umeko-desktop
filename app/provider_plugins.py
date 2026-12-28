@@ -341,7 +341,7 @@ class ProviderPlugins(QObject):
         return self._import_error
 
     def _voice_cloning_uses(self, provider_id, owner=None):
-        cloning = getattr(self.c, 'voiceCloning', None)
+        cloning = (self.c._voice_cloning if hasattr(self.c, '_voice_cloning') else getattr(self.c, 'voiceCloning', None))
         if not cloning:
             return False
         return cloning.occupies(asset_id=provider_id, owner=owner)

@@ -39,6 +39,7 @@ class RequestFailure(ValueError):
 
 class RequestDiagnostics(QObject):
     changed = Signal()
+    REPORT_LIMIT = 30
 
     def __init__(self, directory, parent=None):
         super().__init__(parent)
@@ -65,26 +66,39 @@ class RequestDiagnostics(QObject):
     def latest_compatibility(self, provider_id, language='zh'):
         with self.lock:
             record = self.latest.get(provider_id)
-            if not record:
-                return {'compatibilityNotice': '', 'compatibilityReportId': ''}
-            lines = []
-            for detail in record['details']:
-                name, days = detail['parameter'], detail['ageDays']
-                if language == 'en':
-                    action = f'changed {name} to auto' if detail['action'] == 'auto' else f'omitted {name}'
-                    unit = 'day' if days == 1 else 'days'
-                    age = 'recorded today' if days == 0 else f'recorded {days} {unit} ago'
-                    lines.append(f'Previous rejection: {action} ({age})')
-                else:
-                    action = f'将 {name} 改为 auto' if detail['action'] == 'auto' else f'省略 {name}'
-                    age = '今天记录' if days == 0 else f'{days} 天前记录'
-                    lines.append(f'已按此前的拒绝记录{action}（{age}）')
-            if not lines:
-                lines.append('Request succeeded after retry' if language == 'en' else '请求已重试成功')
-            return {'compatibilityNotice': '；'.join(lines), 'compatibilityReportId': record['id']}
+        if not record:
+            return {'compatibilityNotice': '', 'compatibilityReportId': ''}
+        return self._notice(record, language)
 
-    def _persist(self, record):
+    def compatibility_notices(self, language):
         with self.lock:
+            latest = self.latest.copy()
+        return {key: self._notice(record, language) for key, record in latest.items()}
+
+    @staticmethod
+    def _notice(record, language):
+        lines = []
+        for detail in record['details']:
+            name, days = detail['parameter'], detail['ageDays']
+            if language == 'en':
+                action = f'changed {name} to auto' if detail['action'] == 'auto' else f'omitted {name}'
+                unit = 'day' if days == 1 else 'days'
+                age = 'recorded today' if days == 0 else f'recorded {days} {unit} ago'
+                lines.append(f'Previous rejection: {action} ({age})')
+            else:
+                action = f'将 {name} 改为 auto' if detail['action'] == 'auto' else f'省略 {name}'
+                age = '今天记录' if days == 0 else f'{days} 天前记录'
+                lines.append(f'已按此前的拒绝记录{action}（{age}）')
+        if not lines:
+            lines.append('Request succeeded after retry' if language == 'en' else '请求已重试成功')
+        return {'compatibilityNotice': '；'.join(lines), 'compatibilityReportId': record['id']}
+
+    def _persist(self, record, *, update_notice=True):
+        with self.lock:
+            # When every slot is linked from the account list, a background
+            # failure must not evict a chat report or return an expired link.
+            if not update_notice and len(self.latest) >= self.REPORT_LIMIT:
+                return False
             path = self.directory / (record['id'] + '.json')
             try:
                 self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -93,25 +107,30 @@ class RequestDiagnostics(QObject):
             except OSError:
                 # Local diagnostics must not replace the upstream result.
                 return False
-            details = self._details(record)
-            retried = 'error' not in record and any(call.get('parameterRetry') for call in record.get('http', []))
-            if (details or retried) and record.get('providerId'):
-                self.latest[record['providerId']] = {'id': record['id'], 'details': details}
-            elif record.get('providerId'):
-                self.latest.pop(record['providerId'], None)
+            previous = self.latest.copy()
+            if update_notice and record.get('providerId'):
+                details = self._details(record)
+                retried = 'error' not in record and any(call.get('parameterRetry') for call in record.get('http', []))
+                if details or retried:
+                    self.latest[record['providerId']] = {'id': record['id'], 'details': details}
+                else:
+                    self.latest.pop(record['providerId'], None)
             removed = self._prune_reports(path)
             self.latest = {key: value for key, value in self.latest.items() if value['id'] not in removed}
-        self.changed.emit()
+            changed = self.latest != previous
+        if changed:
+            self.changed.emit()
         return True
 
     def _prune_reports(self, current):
+        linked = {notice['id'] for notice in self.latest.values()}
         try:
-            candidates = [(path.stat().st_mtime, path) for path in self.directory.glob('*.json')
+            candidates = [(path.stem in linked, path.stat().st_mtime, path) for path in self.directory.glob('*.json')
                           if path != current]
         except OSError:
             return set()
         removed = set()
-        for _, old in sorted(candidates, key=lambda item: item[0], reverse=True)[29:]:
+        for _, _, old in sorted(candidates, reverse=True)[self.REPORT_LIMIT - 1:]:
             try:
                 old.unlink(missing_ok=True)
             except OSError:
@@ -136,7 +155,7 @@ class RequestDiagnostics(QObject):
         record = redact(record, self._secrets(provider, record))
         return record['id'] if self._persist(record) else ''
 
-    def failure(self, provider, request, response, error, http=None):
+    def failure(self, provider, request, response, error, http=None, *, update_notice=True):
         http_calls = http or []
         record = {'id': str(uuid.uuid4()), 'at': datetime.now(timezone.utc).isoformat(),
                   'providerId': provider.get('id', ''), 'provider': provider.get('name', ''), 'request': request,
@@ -185,7 +204,7 @@ class RequestDiagnostics(QObject):
         else:
             message = '供应商请求失败：' + safe_text(error_text, [cached_provider_key(provider)])
         record['summary'] = safe_text(message, secrets)
-        saved = self._persist(record)
+        saved = self._persist(record, update_notice=update_notice)
         summary = record['summary']
         if saved:
             summary += f' [Umeko:{record["id"]}]'

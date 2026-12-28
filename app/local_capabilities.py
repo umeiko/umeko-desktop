@@ -575,7 +575,7 @@ class LocalCapabilities(QObject):
         if reason := self._reason(capability, asset, operation):
             return result(reason)
         voice = getattr(self.b, 'voiceInput', None)
-        cloning = getattr(self.b, 'voiceCloning', None) if capability in CLONE_ASSETS else None
+        cloning = (self.b._voice_cloning if hasattr(self.b, '_voice_cloning') else getattr(self.b, 'voiceCloning', None)) if capability in CLONE_ASSETS else None
         if cloning and (reason := cloning.occupancy_reason(capability, asset or None)):
             return result(reason)
         for account in self._affected(capability, asset or None, operation):

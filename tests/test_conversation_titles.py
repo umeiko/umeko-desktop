@@ -134,6 +134,7 @@ class TitleTests(unittest.TestCase):
             if provider != GROUP_PROVIDER:
                 self.assertEqual(options['provider_id'], 'mine')
                 self.assertEqual(args[0], 'model')
+        self.assertEqual(titles.generate(gateway, GROUP_PROVIDER, 'model', sample), '')
         self.assertEqual(len(calls), 2)
 
     def http_fixture(self):

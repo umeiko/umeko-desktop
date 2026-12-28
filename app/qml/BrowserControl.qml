@@ -56,7 +56,7 @@ Item {
         target: control.bridge
         function onRequest(id, params) { control.start(id, params) }
         function onCancelled(id) {
-            if (control.job?.id === id) control.job = null
+            if (control.job?.id === id) { control.restore(control.job); control.job = null }
         }
     }
     Connections {
@@ -72,6 +72,7 @@ Item {
     }
     onActiveChanged: if (!active) {
         releaseCapture()
+        restore(job)
         job = null
         snapshot = null
         target = null
@@ -85,7 +86,12 @@ Item {
         job = null
         send(id, data)
     }
+    function restore(task) {
+        if (task?.origin && task.view && task.view.documentEpoch === task.epoch && !task.view.loading)
+            task.view.runJavaScript("window.scrollTo(" + JSON.stringify(task.origin) + ")")
+    }
     function fail(error) {
+        restore(job)
         if (job?.params.action === "diagnostics") releaseCapture()
         finish({ok:false, error})
     }
@@ -115,10 +121,12 @@ Item {
             const tabs = host.tabs.filter(t => location(t)).map(t => Object.assign(metadata(t), {active:t === host.current}))
             return send(id, {ok:true, tabs, tabId:tabs.find(t => t.active)?.tabId || ""})
         }
+        let reused = false
         if (action === "open") {
             const url = webUrl(params.url)
             if (!url) return reject("Expected an HTTP(S) URL without credentials.")
-            const match = host.tabs.find(tab => location(tab) === url)
+            const match = host.tabs.find(tab => location(tab) === url && !tab.item?.errorMessage)
+            reused = !!match
             const blank = host.current && !host.current.location && !host.current.draft
             if (!match && !blank && host.count >= host.tabLimit)
                 return reject("The tab limit has been reached.")
@@ -139,7 +147,7 @@ Item {
         control.target = target
         if (!controlled(target))
             controlledTabs = host.tabs.filter(t => t === target || controlled(t)).map(t => t.controlId)
-        job = {id, params, target, previous, started:Date.now(), phase:"ready"}
+        job = {id, params, target, previous, reused, started:Date.now(), phase:"ready"}
         poll()
     }
 
@@ -158,13 +166,24 @@ Item {
             return fail("No longer on the requested tab.")
         const tab = task.target
         const view = tab.item
-        if (host.failed) return fail("Page failed to load.")
-        if (!host.live || !view || view.loading || !view.documentReady || !view.visible) return
+        if (host.failed && !view) return fail("Browser component failed to load.")
+        if (!host.live || !view || view.loading) return
+        if (host.failed && task.phase !== "status") return navigation(task, true)
+        if (task.phase === "status") {
+            if (Date.now() > task.statusTimeout) task.fallback()
+            return
+        }
+        if (!view.documentReady || !view.visible) return
         const info = metadata(tab)
         if (!info.url) return fail("Unsupported page URL.")
         const params = task.params
         const action = params.action
         const changed = view.documentEpoch !== task.epoch || info.url !== task.url
+        if (task.phase === "tile") {
+            if (changed) return fail("Page changed during capture.")
+            if (Date.now() >= task.after) capturePage(task)
+            return
+        }
         if (task.phase === "moving") {
             if (changed || view !== task.view || viewport.width !== task.width || viewport.height !== task.height
                     || !pointer.item || !pointer.item.visible || (action !== "scroll" && backend.desktopSettings.browserUseReadOnly))
@@ -182,10 +201,16 @@ Item {
             if (Date.now() < task.after) return
             return finish(Object.assign(info, {ok:true, action, navigated:changed}))
         }
-        if (action === "open" || action === "switch") return finish(Object.assign(info, {ok:true}))
+        if (action === "open" || action === "switch") return navigation(task, false)
         task.epoch = view.documentEpoch
         task.url = info.url
         if (action === "diagnostics") return diagnose(task, view)
+        if (action === "screenshot") {
+            if (Qt.platform.os !== "windows") return fail("Page screenshots currently require Windows WebView2.")
+            task.view = view
+            return capturePage(task)
+        }
+        if (action === "text") { task.view = view; return execute(task, info, false) }
         if (["back", "forward", "reload"].includes(action)) {
             if ((action === "back" && !view.canGoBack) || (action === "forward" && !view.canGoForward))
                 return fail("No history entry in that direction.")
@@ -247,6 +272,72 @@ Item {
         })
     }
 
+    function navigation(task, failed) {
+        const tab = task.target, view = tab.item
+        const info = metadata(tab)
+        task.phase = "status"
+        const epoch = view.documentEpoch
+        function done(status) {
+            if (task !== job) return
+            if (epoch !== view.documentEpoch || view.loading) { task.phase = "ready"; return }
+            const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
+            const similar = host.tabs.filter(t => t !== tab && location(t) && t.item?.documentReady
+                                            && (location(t) === info.url || (info.title && t.label === info.title)))
+                                     .map(t => t.controlId)
+            if (failed) {
+                const note = similar.length ? " Existing tab(s): " + similar.join(", ") : ""
+                const detail = (view.errorMessage || "").slice(0, 90)
+                return fail(("Page failed to load. HTTP " + (code ?? "unknown") + " · httpError=" + (code ? code >= 400 : "unknown") + " · " + info.tabId
+                            + note + " " + detail + " Final URL: " + info.url).slice(0, 510))
+            }
+            finish(Object.assign(info, {ok:true, status:code, httpError:code ? code >= 400 : null,
+                                         reused:task.reused, matchingTabs:similar}))
+        }
+        view.runJavaScript("Number(performance.getEntriesByType('navigation')[0]?.responseStatus || 0)", done)
+        task.statusTimeout = Date.now() + 900
+        task.fallback = () => done(null)
+    }
+
+    function capturePage(task) {
+        const view = task.view
+        task.phase = "script"
+        const script = BrowserDom.capture(task.params, task.crop, task.next)
+        view.runJavaScript(script, raw => {
+            if (job !== task) return
+            if (!host.live || view.loading || task.epoch !== view.documentEpoch || task.url !== location(task.target))
+                return fail("Page changed during capture.")
+            let data
+            try { if (typeof raw === "string" && raw.length < 2048) data = JSON.parse(raw) } catch (_) {}
+            if (!data?.ok) return fail("Invalid screenshot selector or region.")
+            if (!task.crop) {
+                const {x, y, width, height, scrollX, scrollY} = data
+                if (![x,y,width,height,scrollX,scrollY].every(Number.isFinite))
+                    return fail("Invalid capture geometry.")
+                task.crop = {x, y, width, height}
+                task.origin = {left:scrollX, top:scrollY, behavior:"instant"}
+                if (x !== scrollX || y !== scrollY) {
+                    task.next = {left:x, top:y}
+                    return capturePage(task)
+                }
+            }
+            if (task.next) {
+                task.next = null
+                task.phase = "tile"
+                task.after = Date.now() + 120
+                return
+            }
+            const result = bridge.captureTile(task.id, view.window, Object.assign({}, data, task.crop))
+            if (!result.ok) return fail(result.error)
+            if (result.saving) {
+                restore(task)
+                job = null // the native encoder will reply once the PNG has been saved
+                return
+            }
+            task.next = {left:result.left, top:result.top}
+            capturePage(task)
+        })
+    }
+
     function execute(task, info, locateOnly) {
         task.phase = "script"
         const view = task.view, tab = task.target, action = task.params.action
@@ -274,6 +365,13 @@ Item {
                 pointer.item.moveTo(task.point)
                 return
             }
+            if (action === "text") {
+                if (view.documentEpoch !== task.epoch || view.loading || location(tab) !== task.url ||
+                    typeof result.text !== "string" || result.text.length > 24000)
+                    return fail("Page changed or invalid text.")
+                return finish(Object.assign(info, {ok:true, text:result.text, nextOffset:result.nextOffset,
+                                                    contentType:result.contentType, charset:result.charset}))
+            }
             if (action === "snapshot") {
                 if (view.documentEpoch !== task.epoch || view.loading || location(tab) !== task.url)
                     return fail("Page changed during the snapshot. Take a fresh snapshot.")
@@ -283,7 +381,7 @@ Item {
                 const refs = result.elements.map(element => element?.ref).filter(ref => typeof ref === "string")
                 snapshot = {target:tab, url:task.url, epoch:task.epoch, refs}
                 return finish(Object.assign(info, {ok:true, text:result.text, elements:result.elements,
-                              scroll:result.scroll, truncated:!!result.truncated}))
+                              scroll:result.scroll, truncated:!!result.truncated, contentType:result.contentType, charset:result.charset}))
             }
             // A link click or form submission may already be navigating at
             // callback time. Report only the host's final URL and title.

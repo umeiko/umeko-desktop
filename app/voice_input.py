@@ -979,7 +979,7 @@ class VoiceInputController(QObject):
                 completion = self.c.gateway.complete(
                     model, messages, max_tokens=max(2048, min(4096, len(raw_text) * 4 + 1536)),
                     provider_id=provider_id,
-                    parameters={"_umeko_reasoning_effort": "off"},
+                    parameters={"_umeko_reasoning_effort": "off"}, auxiliary=True,
                 )
             finish_reason = getattr(completion, "finish_reason", "stop")
             corrected = (completion.text or "").strip()

@@ -293,7 +293,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
                 backend._side_chat.changed.emit()
                 action(button, occupied if active else '', enabled=not active)
             for active in (True, False):
-                backend._handle_pi_event(record, dict(type='background_jobs', jobs=[{'id': 'job'}] if active else []))
+                job = {'id': 'job', 'command': 'echo fixture', 'cwd': str(Path.cwd()), 'stopping': False}
+                backend._handle_pi_event(record, dict(type='background_jobs', jobs=[job] if active else []))
                 action(button, occupied if active else '', enabled=not active)
             for status in ('running', 'completed'):
                 backend._handle_pi_event(record, dict(type='subagents', agents=[dict(id='child', status=status)]))

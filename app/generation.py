@@ -519,6 +519,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0, selected=Non
     records = []
     request = {'transport': provider['api'], 'model': model, 'kind': kind,
                'parameters': options, 'input': text}
+    # Media calls on a shared chat account say nothing about chat parameter support.
+    update_notice = provider['api'] in GENERATION_APIS or bool(provider.get('generationOnly'))
     try:
         from contextlib import nullcontext
         occupancy = nullcontext() if provider['api'] == 'plugin' else gateway.http_multimodal(provider)
@@ -621,7 +623,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0, selected=Non
                 raise ValueError('生成结果总大小超过限制')
             if cancelled.is_set():
                 raise GenerationCancelled('生成已取消')
-            gateway.diagnostics.compatibility(provider, request, records)
+            if update_notice:
+                gateway.diagnostics.compatibility(provider, request, records)
             return {'items': items, 'provider': provider.get('name', ''), 'model': model,
                     **({'seedOmitted': True} if seed_omitted else {})}
     except GenerationCancelled:
@@ -629,7 +632,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0, selected=Non
     except Exception as exc:
         if cancelled.is_set():
             raise GenerationCancelled('生成已取消') from None
-        failure = gateway.diagnostics.failure(provider, request, records[-1]['response'] if records else {}, exc, records)
+        failure = gateway.diagnostics.failure(provider, request, records[-1]['response'] if records else {}, exc,
+                                              records, update_notice=update_notice)
         if isinstance(exc, VideoJobFailed):
             secrets = [cached_provider_key(provider)] + [value for call in records for value in call.get('request', {}).get('headers', {}).values()]
             failure.args = (safe_text(str(exc), secrets) + ' ' + str(failure),)
