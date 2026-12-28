@@ -260,9 +260,15 @@ Rectangle {
         id:button
         property bool primary:false
         property bool dangerous:false
+        property string glyphName:""
         font.pixelSize:13*root.sdk.scale
         implicitHeight:36;leftPadding:12;rightPadding:12
-        contentItem:Text {text:button.text;color:button.dangerous?root.c.danger:button.primary?"white":root.c.ink;font:button.font;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;opacity:button.enabled?1:0.4}
+        contentItem:Item {
+            implicitWidth:button.glyphName ? 16*root.sdk.scale : btnText.implicitWidth
+            implicitHeight:Math.max(16*root.sdk.scale, btnText.implicitHeight)
+            Umeko.Glyph {visible:button.glyphName!=="";anchors.centerIn:parent;name:button.glyphName;color:button.dangerous?root.c.danger:button.primary?"white":root.c.ink;width:16*root.sdk.scale;height:width;opacity:button.enabled?1:0.4}
+            Text {id:btnText;visible:button.glyphName==="";anchors.fill:parent;text:button.text;color:button.dangerous?root.c.danger:button.primary?"white":root.c.ink;font:button.font;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;opacity:button.enabled?1:0.4}
+        }
         background:Rectangle {radius:10;color:button.primary?root.c.accent:button.down?root.c.hover:root.c.bg;border.color:button.primary?root.c.accent:root.c.line;border.width:1;opacity:button.enabled?1:0.6}
     }
     component Field: TextField {
@@ -281,7 +287,7 @@ Rectangle {
         RowLayout {
             visible: root.section !== "group" || !!root.selected
             Layout.fillWidth:true;spacing:10
-            SmallButton {visible:!!root.selected;text:"‹";onClicked:{root.openAgent("")}}
+            SmallButton {visible:!!root.selected;glyphName:"chevron-left";Accessible.name:Umeko.I18n.t("返回");onClicked:{root.openAgent("")}}
             Image {visible:!!root.selected;source:root.current.portrait || "";Layout.preferredWidth:38;Layout.preferredHeight:38;fillMode:Image.PreserveAspectFit;sourceSize.width:76;sourceSize.height:76}
             ColumnLayout {
                 Layout.fillWidth:true;spacing:3
@@ -344,7 +350,7 @@ Rectangle {
                                 LabelText {text:modelData.name;Layout.fillWidth:true;font.weight:Font.Medium}
                                 LabelText {text:root.activityText(modelData)+(modelData.queued?Umeko.I18n.t(" · 待处理 %1").arg(modelData.queued):"");color:root.c.accent;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
                             }
-                            LabelText {text:"›";color:root.c.muted;font.pixelSize:24}
+                            Umeko.Glyph {name:"chevron-right";color:root.c.muted;Layout.preferredWidth:16*root.sdk.scale;Layout.preferredHeight:16*root.sdk.scale}
                         }
                     }
                 }
@@ -501,8 +507,9 @@ Rectangle {
                 LabelText {text:root.editingPetAssistant?Umeko.I18n.t("悬浮小助手设置"):root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("全局智能体设置"):Umeko.I18n.t("创建全局智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                 ToolButton {
                     id:closeForm;objectName:"cancelGlobalCreation";Layout.preferredWidth:28;Layout.preferredHeight:28
+                    Accessible.name:Umeko.I18n.t("关闭")
                     background:Rectangle {radius:6;color:closeForm.hovered?root.c.hover:"transparent"}
-                    contentItem:Text {text:"×";font.pixelSize:20;color:root.c.muted;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+                    contentItem:Item {Umeko.Glyph {anchors.centerIn:parent;name:"x";color:root.c.muted;width:15*root.sdk.scale;height:width}}
                     onClicked:createDialog.close()
                 }
             }

@@ -141,6 +141,7 @@ jobs:
             tests/model-selection-queue.test.mjs \
             tests/running-input-delivery-queue.test.mjs \
             tests/running-input-delivery-bridge.test.mjs \
+            tests/pre-first-token-stop.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
@@ -165,6 +166,7 @@ jobs:
             runtime/test-plugin-session-permissions.mjs \
             tests/auxiliary-vision.test.mjs \
             tests/auxiliary-vision-bridge.test.mjs \
+            tests/vision-priority-prompt.test.mjs \
             tests/video-generation.test.mjs \
             tests/generation.test.mjs \
             tests/markdown-preview.test.mjs \

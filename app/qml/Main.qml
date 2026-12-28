@@ -1118,7 +1118,7 @@ ApplicationWindow {
                             Glyph {
                                 id: newChatGlyph
                                 name: newChatAction.glyph
-                                color: backend.cowork.active ? "transparent" : Theme.muted
+                                color: newChatAction.interactionHovered ? Theme.accent : Theme.iconMuted
                                 width: Math.min(Theme.icon(18), 22); height: width
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -1216,7 +1216,7 @@ ApplicationWindow {
                     objectName: "workspaceGroupChatButton"
                     visible: !backend.cowork.active
                     glyph: "sidebar-group"
-                    glyphColor: window.groupPageOpen || interactionHovered ? Theme.accent : Theme.muted
+                    glyphColor: window.groupPageOpen ? Theme.accent : interactionHovered ? Theme.ink : Theme.iconMuted
                     hint: window.groupPageOpen ? I18n.t("返回会话")
                                                : backend.language === "en" ? "Group chat" : "群聊"
                     background: Rectangle {
@@ -1235,7 +1235,7 @@ ApplicationWindow {
                 SidebarHeaderButton {
                     objectName: "archivedViewButton"
                     glyph: "sidebar-archive"
-                    glyphColor: backend.showArchived || interactionHovered ? Theme.accent : Theme.muted
+                    glyphColor: backend.showArchived ? Theme.accent : interactionHovered ? Theme.ink : Theme.iconMuted
                     hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话")
                     onClicked: backend.toggleArchived()
                 }
@@ -1473,10 +1473,11 @@ ApplicationWindow {
                             name: modelData.glyph || (modelData.cowork ? "chat" : sidebarItem.project && modelData.isRemote === true ? "server" : "folder")
                             sourceName: !visible ? "" : modelData.cowork ? CoworkTone.artwork(modelData.typeId)
                                         : sidebarItem.project ? (modelData.isRemote === true ? "sidebar-remote-folder" : "sidebar-folder") : ""
-                            color: modelData.cowork ? (sourceName ? "transparent" : sidebarItem.tone.fg) : (sidebarItem.project && modelData.isRemote === true ? Theme.accent : Theme.muted)
+                            color: Theme.iconMuted
+                            softTint: !!modelData.cowork
                             opacity: sidebarItem.coworkType && modelData.empty ? 0.45 : 1
                             x: 15; anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(Theme.icon(sourceName && (modelData.cowork || !Theme.lineIcons) ? 18 : 16), 24); height: width
+                            width: Math.min(Theme.icon(16), 24); height: width
                         }
                         Rectangle {
                             // Custom features share one default icon, so their first
@@ -2052,15 +2053,15 @@ ApplicationWindow {
                     color: backend.cowork.active ? Theme.accentBg : coworkButton.interactionHovered ? Theme.hover : "transparent"
                 }
                 contentItem: Item {
-                    Image {
+                    StyledIcon {
                         id: modeGlyph
                         objectName: "coworkModeIcon"
                         anchors.left: parent.left; anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.icon(22); height: width
-                        source: backend.cowork.active ? "../icons/umeko-mode.svg" : "../icons/cowork-mode.svg"
-                        sourceSize: Qt.size(width, height)
-                        fillMode: Image.PreserveAspectFit
+                        width: Theme.icon(18); height: width
+                        assetName: backend.cowork.active ? "umeko-mode" : "cowork-mode"
+                        selected: backend.cowork.active
+                        tint: backend.cowork.active || coworkButton.interactionHovered ? Theme.accent : Theme.iconMuted
                     }
                     Text {
                         id: modeLabel; objectName: "coworkSidebarModeLabel"
@@ -2082,7 +2083,7 @@ ApplicationWindow {
                         anchors.right: parent.right; anchors.rightMargin: appUpdateBadge.width + 22
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 8
-                        Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; Layout.alignment: Qt.AlignVCenter }
+                        Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.iconMuted; width: Theme.icon(18); height: width; Layout.alignment: Qt.AlignVCenter }
                         Text { objectName: "sidebarSettingsLabel"; font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; elide: Text.ElideRight; Layout.alignment: Qt.AlignVCenter }
                     }
                 }

@@ -423,8 +423,8 @@ Column {
             Rectangle {
                 width: Theme.control(36); height: width; radius: 9; color: Theme.accentBg
                 Glyph {
-                    name: Theme.lineIcons ? "image" : "settings-image"
-                    width: Theme.icon(Theme.lineIcons ? 20 : 22); height: width
+                    name: "image"
+                    width: Theme.icon(20); height: width
                     color: Theme.accent; anchors.centerIn: parent
                 }
             }

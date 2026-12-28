@@ -1,5 +1,6 @@
 import QtQuick
 import "coworkTone.js" as CoworkTone
+import "iconArtwork.js" as Artwork
 
 Rectangle {
     id: root
@@ -9,43 +10,42 @@ Rectangle {
     readonly property string artwork: CoworkTone.artwork(typeId)
     readonly property string iconTone: artwork || !typeName ? tone : CoworkTone.monogramTone(typeName)
     readonly property var colors: CoworkTone.palette(iconTone, Theme.dark)
+    readonly property string softTone: Artwork.categoryTone(artwork)
+    readonly property color softHue: softTone ? Theme.softToneColor(softTone) : colors.fg
     implicitWidth: 40
     implicitHeight: 40
-    radius: width * .29
-    gradient: Gradient {
-        GradientStop { position: 0; color: Qt.tint(root.colors.bg, Qt.alpha("#ffffff", Theme.dark ? .04 : .35)) }
-        GradientStop { position: 1; color: root.colors.bg }
-    }
-    border.color: Qt.alpha(colors.fg, Theme.dark ? .13 : .065)
+    radius: Math.round(width * 0.25)
+    color: Theme.lineIcons
+        ? Theme.hover
+        : artwork
+            ? Qt.alpha(softHue, Theme.dark ? 0.16 : 0.10)
+            : root.colors.bg
+    border.color: Theme.lineIcons
+        ? Theme.line
+        : Qt.alpha(artwork ? softHue : colors.fg, Theme.dark ? 0.22 : 0.14)
 
-    Image {
+    StyledIcon {
         anchors.centerIn: parent
-        width: Math.round(parent.width * .8); height: width
-        source: root.artwork ? "../icons/" + root.artwork + ".svg" : ""
-        sourceSize: Qt.size(width, height)
-        fillMode: Image.PreserveAspectFit
+        visible: !!root.artwork
+        width: Math.round(parent.width * 0.58); height: width
+        assetName: root.artwork
+        softTint: true
+        tint: Theme.ink
     }
     // Derive the monogram from the role, even when an instance has its own title.
     Loader {
         active: !root.artwork && !!root.typeName
         anchors.centerIn: parent
-        width: Math.round(parent.width * .60); height: width
-        sourceComponent: Rectangle {
-            readonly property color ink: CoworkTone.palette(root.iconTone, false).fg
-            radius: width * .28
-            gradient: Gradient {
-                GradientStop { position: 0; color: Qt.lighter(ink, 1.28) }
-                GradientStop { position: 1; color: Qt.darker(ink, 1.05) }
-            }
-            Text {
-                anchors.centerIn: parent
-                text: root.typeName ? String.fromCodePoint(root.typeName.codePointAt(0)) : ""
-                textFormat: Text.PlainText
-                color: "white"
-                font.family: Theme.fontFamily
-                font.weight: Font.DemiBold
-                font.pixelSize: Math.round(parent.width * .60)
-            }
+        width: parent.width; height: parent.height
+        sourceComponent: Text {
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: root.typeName ? String.fromCodePoint(root.typeName.codePointAt(0)) : ""
+            textFormat: Text.PlainText
+            color: Theme.lineIcons ? Theme.ink : root.colors.fg
+            font.family: Theme.fontFamily
+            font.weight: Font.DemiBold
+            font.pixelSize: Math.round(root.width * 0.44)
         }
     }
 }

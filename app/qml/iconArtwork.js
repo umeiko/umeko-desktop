@@ -1,24 +1,247 @@
 .pragma library
 
-// The colour set predates the line-only names. Reuse the original artwork
-// for these aliases without changing the glyph chosen for a line icon.
-const originals = {
-    "search-assistant": "umeko-mode",
-    "settings-video": "study-video",
-    "tool-desktop": "umeko-mode",
-    "tool-resources": "cowork-knowledge",
-    "tool-ocr": "cowork-ocr",
-    "tool-slide-check": "study-html",
-    "file-word": "study-word",
-    "file-spreadsheet": "study-excel",
-    "file-presentation": "study-powerpoint",
-    "file-video": "study-video"
+// Content-category editorial tones for Soft Tint mode.
+// Chrome controls (sidebar actions, project folders, context menus, window buttons,
+// composer buttons, settings navigation, micro badges) remain strictly monochrome
+// in both Outline and Soft Tint modes.
+const tones = {
+    // Mist Blue: documents, code, data, shell, web, browser, search, remote
+    "file": "blue",
+    "file-archive": "blue",
+    "file-config": "blue",
+    "file-css": "blue",
+    "file-database": "blue",
+    "file-font": "blue",
+    "file-html": "blue",
+    "file-javascript": "blue",
+    "file-json": "blue",
+    "file-markdown": "blue",
+    "file-pdf": "blue",
+    "file-python": "blue",
+    "file-shell": "blue",
+    "file-table": "blue",
+    "file-text": "blue",
+    "file-typescript": "blue",
+    "file-vector": "blue",
+    "file-word": "blue",
+    "tool-read": "blue",
+    "tool-write": "blue",
+    "tool-edit": "blue",
+    "tool-patch": "blue",
+    "tool-grep": "blue",
+    "tool-find": "blue",
+    "tool-code": "blue",
+    "tool-powershell": "blue",
+    "tool-remote-files": "blue",
+    "tool-remote-command": "blue",
+    "tool-web-search": "blue",
+    "tool-web-config": "blue",
+    "tool-pdf-download": "blue",
+    "tool-pdf-scan": "blue",
+    "tool-search": "blue",
+    "tool-slide-check": "blue",
+    "settings-network": "blue",
+    "settings-provider": "blue",
+    "settings-local": "blue",
+    "cowork-data": "blue",
+    "cowork-office": "blue",
+    "cowork-briefing": "blue",
+    "study-word": "blue",
+    "study-html": "blue",
+    "study-report": "blue",
+    "study-research": "blue",
+    "widget-browser": "blue",
+    "widget-branch": "blue",
+    "scheduled-clock": "blue",
+    "review": "blue",
+    "codemode": "blue",
+    "background-jobs": "blue",
+
+    // Sage Green: study, knowledge, cowork, spreadsheets, slides, media, messaging
+    "file-spreadsheet": "sage",
+    "file-presentation": "sage",
+    "file-image": "sage",
+    "file-video": "sage",
+    "file-audio": "sage",
+    "tool-gallery": "sage",
+    "tool-ocr": "sage",
+    "tool-resources": "sage",
+    "tool-done": "sage",
+    "tool-bell": "sage",
+    "tool-send": "sage",
+    "tool-reply": "sage",
+    "tool-tell": "sage",
+    "cowork-mode": "sage",
+    "cowork-study": "sage",
+    "cowork-knowledge": "sage",
+    "cowork-workspace": "sage",
+    "cowork-ocr": "sage",
+    "study-excel": "sage",
+    "study-powerpoint": "sage",
+    "study-slides": "sage",
+    "study-map": "sage",
+    "study-quiz": "sage",
+    "study-translate": "sage",
+    "study-video": "sage",
+    "widget-alarm": "sage",
+    "widget-chat": "sage",
+    "bot": "sage",
+    "chatbox": "sage",
+
+    // Muted Violet: agents, models, multimodal, extensions, skills, widgets, Umeko mode
+    "umeko-mode": "violet",
+    "cowork-papers": "violet",
+    "cowork-media": "violet",
+    "tool-agent": "violet",
+    "tool-subagent": "violet",
+    "tool-steer": "violet",
+    "tool-result": "violet",
+    "tool-mcp": "violet",
+    "tool-pi": "violet",
+    "tool-extension": "violet",
+    "tool-desktop": "violet",
+    "tool-computer-use": "violet",
+    "tool-job": "violet",
+    "tool-auto-repair": "violet",
+    "tool-request-details": "violet",
+    "settings-image": "violet",
+    "settings-speech": "violet",
+    "settings-video": "violet",
+    "settings-transcription": "violet",
+    "settings-vision": "violet",
+    "settings-model-group": "violet",
+    "settings-multimodal": "violet",
+    "widget-pet": "violet",
+    "widget-tools": "violet",
+    "widget-market": "violet",
+    "widget-manager": "violet",
+    "skill-package": "violet",
+    "system-prompt": "violet",
+    "mcp": "violet",
+    "package": "violet",
+    "subagents": "violet",
+    "umeko-control": "violet"
 }
 
-function colorPath(name) {
-    if (Object.prototype.hasOwnProperty.call(originals, name))
-        return "../icons/" + originals[name] + ".svg"
-    if (/^(sidebar|search|settings|tool|file|widget)-/.test(name) || name === "scheduled-clock")
-        return "../icons/color/" + name + ".svg"
-    return ""
+// Closed-contour icons that ship an optional hierarchical alpha wash in app/icons/tint/.
+// Open-contour icons intentionally omit a tint SVG and receive dynamic stroke tint only.
+const tintedVariants = {
+    // 12% selected-state washes for primary containers/modes
+    "folder": true,
+    "sidebar-folder": true,
+    "sidebar-remote-folder": true,
+    // 16% Soft Tint washes for closed content icons
+    "file": true,
+    "file-archive": true,
+    "file-audio": true,
+    "file-config": true,
+    "file-css": true,
+    "file-database": true,
+    "file-font": true,
+    "file-html": true,
+    "file-image": true,
+    "file-javascript": true,
+    "file-json": true,
+    "file-markdown": true,
+    "file-pdf": true,
+    "file-presentation": true,
+    "file-python": true,
+    "file-shell": true,
+    "file-spreadsheet": true,
+    "file-table": true,
+    "file-text": true,
+    "file-typescript": true,
+    "file-vector": true,
+    "file-video": true,
+    "file-word": true,
+    "cowork-briefing": true,
+    "cowork-data": true,
+    "cowork-knowledge": true,
+    "cowork-media": true,
+    "cowork-mode": true,
+    "cowork-ocr": true,
+    "cowork-office": true,
+    "cowork-papers": true,
+    "cowork-study": true,
+    "cowork-workspace": true,
+    "umeko-mode": true,
+    "study-excel": true,
+    "study-html": true,
+    "study-map": true,
+    "study-powerpoint": true,
+    "study-quiz": true,
+    "study-report": true,
+    "study-research": true,
+    "study-slides": true,
+    "study-video": true,
+    "study-word": true,
+    "tool-agent": true,
+    "tool-bell": true,
+    "tool-computer-use": true,
+    "tool-desktop": true,
+    "tool-done": true,
+    "tool-edit": true,
+    "tool-extension": true,
+    "tool-gallery": true,
+    "tool-job": true,
+    "tool-ocr": true,
+    "tool-patch": true,
+    "tool-pdf-download": true,
+    "tool-pdf-scan": true,
+    "tool-pi": true,
+    "tool-powershell": true,
+    "tool-read": true,
+    "tool-remote-command": true,
+    "tool-remote-files": true,
+    "tool-resources": true,
+    "tool-result": true,
+    "tool-send": true,
+    "tool-slide-check": true,
+    "tool-subagent": true,
+    "tool-tell": true,
+    "tool-web-config": true,
+    "tool-write": true,
+    "widget-alarm": true,
+    "widget-browser": true,
+    "widget-chat": true,
+    "widget-manager": true,
+    "widget-market": true,
+    "widget-pet": true,
+    "widget-tools": true,
+    "scheduled-clock": true,
+    "settings-image": true,
+    "settings-local": true,
+    "settings-model-group": true,
+    "settings-multimodal": true,
+    "settings-network": true,
+    "settings-provider": true,
+    "settings-speech": true,
+    "settings-transcription": true,
+    "settings-video": true,
+    "settings-vision": true
+}
+
+const selectedTintable = {
+    "folder": true,
+    "sidebar-folder": true,
+    "sidebar-remote-folder": true,
+    "cowork-mode": true,
+    "umeko-mode": true
+}
+
+function categoryTone(name) {
+    if (!name || name.indexOf("tool-badge-") === 0) return ""
+    return Object.prototype.hasOwnProperty.call(tones, name) ? tones[name] : ""
+}
+
+function hasTintVariant(name) {
+    return !!name && Object.prototype.hasOwnProperty.call(tintedVariants, name)
+}
+
+function tintPath(name) {
+    return hasTintVariant(name) ? "../icons/tint/" + name + ".svg" : ""
+}
+
+function isSelectedTintable(name) {
+    return !!name && Object.prototype.hasOwnProperty.call(selectedTintable, name)
 }

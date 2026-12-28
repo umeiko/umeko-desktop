@@ -46,11 +46,12 @@ Popup {
                 implicitWidth: Theme.control(38)
                 implicitHeight: implicitWidth
                 radius: width / 2
-                color: root.dangerous ? (Theme.dark ? "#49361f" : "#fff2dc") : Theme.accentBg
+                color: root.dangerous ? Theme.warningBg : Theme.accentBg
                 Glyph {
                     anchors.centerIn: parent
                     name: root.dangerous ? "alert-triangle" : "lock"
-                    color: root.dangerous ? (Theme.dark ? "#ffc56d" : "#b75a06") : Theme.accent
+                    color: root.dangerous ? Theme.warning : Theme.accent
+                    semanticTint: true
                     width: Theme.icon(21); height: width
                 }
             }

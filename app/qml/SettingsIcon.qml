@@ -12,6 +12,6 @@ Item {
     StyledIcon {
         anchors.fill: parent
         assetName: root.name
-        tint: root.name.startsWith("cowork-") ? "transparent" : Theme.muted
+        tint: Theme.iconMuted
     }
 }

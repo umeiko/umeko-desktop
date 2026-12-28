@@ -39,7 +39,12 @@ Item {
     FileDialog {id:sdkPicker;title:I18n.t("导出插件 SDK 和示例");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["ZIP (*.zip)"];onAccepted:root.manager.exportSdk(String(selectedFile))}
     QtObject {
         id:settingsSdk
-        readonly property var colors: ({bg:Theme.bg,surface:Theme.surface,ink:Theme.ink,muted:Theme.muted,line:Theme.line,hover:Theme.hover,accent:Theme.accent,accentBg:Theme.accentBg,danger:Theme.danger})
+        readonly property var colors: ({
+            bg: Theme.bg, surface: Theme.surface, ink: Theme.ink, muted: Theme.muted, iconMuted: Theme.iconMuted,
+            line: Theme.line, hover: Theme.hover, accent: Theme.accent, accentBg: Theme.accentBg,
+            danger: Theme.danger, tintBlue: Theme.tintBlue, tintSage: Theme.tintSage, tintViolet: Theme.tintViolet,
+            dark: Theme.dark
+        })
         readonly property bool lineIcons: Theme.lineIcons
         readonly property real scale:Theme.fontScale
         readonly property bool active:root.visible && !!root.selected && root.selected.enabled

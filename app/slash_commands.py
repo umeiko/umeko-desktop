@@ -112,7 +112,7 @@ class SlashCommands(QObject):
         for row in self.b.desktopPlugins.sessionPlugins:
             rows.append(dict(id='widget:'+row['id'], widgetId=row['id'], group='Widgets', title=row['name'], icon=row['iconGlyph'],
                              iconSource=row.get('iconSource', ''), description=row.get('summary', ''), scope='Widget',
-                             widgetIcon={k: row[k] for k in ('id', 'builtin', 'iconGlyph', 'iconSource', 'colorIconSource') if k in row}))
+                             widgetIcon={k: row[k] for k in ('id', 'builtin', 'iconGlyph', 'iconSource', 'colorIconSource', 'tintIconSource') if k in row}))
         if self._context == self.key() and self.b.desktopPlugins.skills_enabled(self.b._view):
             labels = {'project': ('项目', 'Project'), 'global': ('全局', 'Global'), 'cowork': ('Cowork', 'Cowork')}
             rows.extend({**row, 'description': row.get('descriptions', {}).get(self.b.language, row['description']),

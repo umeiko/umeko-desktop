@@ -7,8 +7,9 @@ import re
 from pathlib import Path
 
 COLORS = frozenset(
-    'bg sidebar surface userBubble hover line ink muted accent accentBg '
-    'selectionBg selectionText button buttonText danger'.split()
+    'bg sidebar surface userBubble hover line ink muted iconMuted accent accentBg '
+    'selectionBg selectionText button buttonText danger success successBg '
+    'warning warningBg info tintBlue tintSage tintViolet'.split()
 )
 BASES = ('white', 'light', 'dark', 'yanami', 'lemon-yellow')
 LIMIT = 32
