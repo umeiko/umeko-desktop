@@ -9,7 +9,7 @@ import subprocess
 import time
 from release_downloads import release_notes, refresh_readmes
 from release_platforms import ALL_PLATFORMS, asset_count, select_platforms, require_verified_jobs
-from preview_release import checked_git_bash, checked_ora_plugin
+from preview_release import checked_git_bash, checked_ora_plugin, checked_windows_installer
 
 REPO=os.environ['GITHUB_REPOSITORY']
 RUN=os.environ['RELEASE_BUILD_RUN']
@@ -64,6 +64,10 @@ for metadata in incoming.rglob('build.json'):
         shutil.copy2(file, publish/file.name)
     component_asset_count += len(component_files)
     sizes.append((target,archive.stat().st_size))
+    if target=='windows-x64':
+        installer,check = checked_windows_installer(metadata.parent, report)
+        for file in (installer,check):shutil.copy2(file,publish/file.name)
+        sizes.append((target+' (MSI)',installer.stat().st_size))
     if target.startswith('macos-'):
         image = report['diskImage']
         assert image['name'] == archive.name.removesuffix('.zip')+'.dmg'

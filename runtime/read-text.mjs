@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { promisify } from "node:util";
 import { TextDecoder } from "node:util";
 
 const PROBE_BYTES = 128 * 1024;
@@ -277,4 +282,35 @@ function formatPage(value, line, charOffset, encoding, bom) {
   return { text, details: { encoding, lineSlice: {
     line, charOffset, characters: value.count, nextCharOffset, nextLine,
   } } };
+}
+
+// Consume bytes through Pi's existing read operations, after policy checks.
+// Only a bounded private copy goes to the bundled worker, never a caller-supplied path.
+export function documentChunks(path, source, signal) {
+  const worker = globalThis[Symbol.for("umeko:document-reader")];
+  const ext = extname(path).toLowerCase();
+  if (!Array.isArray(worker) || !worker.length || ![".docx", ".xlsx", ".pdf"].includes(ext)) return source;
+  return async function* () {
+    const dir = await mkdtemp(join(tmpdir(), "umeko-read-"));
+    try {
+      const file = join(dir, "document" + ext);
+      async function* bounded() {
+        let size = 0;
+        for await (const chunk of source()) {
+          signal?.throwIfAborted();
+          if ((size += chunk.length) > 80 * 1024 * 1024) throw new Error("Document exceeds 80 MiB.");
+          yield chunk;
+        }
+      }
+      await writeFile(file, bounded(), {flag:"wx", signal});
+      const [exe,...args] = worker;
+      await promisify(execFile)(exe, [...args,"document",file,dir,"1","1"],
+        {cwd:dir, timeout:20000, windowsHide:true, signal, maxBuffer:65536});
+      const result = JSON.parse(await readFile(join(dir,"result.json"),"utf8"));
+      if (result.error) throw new Error(result.error);
+      yield Buffer.from(result.text);
+    } finally {
+      await rm(dir, {force:true,recursive:true,maxRetries:3});
+    }
+  };
 }

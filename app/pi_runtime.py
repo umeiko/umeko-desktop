@@ -540,7 +540,9 @@ def patch_read_tool(release: Path, bridge_source: Path):
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
     streaming = hook in text and 'readTextRange' in text
-    if streaming and 'Zero-based Unicode code point offset' in text:
+    documents = 'documentChunks(' in text
+    described = 'Zero-based Unicode code point offset' in text
+    if streaming and documents and described:
         return
     replacements = {} if hook in text else {
         'const readSchema = Type.Object({':
@@ -590,17 +592,28 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
-    # Upgrade already prepared kernels too. Pi has the first line buffered
-    # through the chunk crossing the cap, so reuse it and close the stream.
+    # Upgrade both earlier text-only kernels and document-aware kernels.
     if not streaming:
-        replacements.update(_streaming_read_replacements())
-    replacements.update({
-        'Zero-based Unicode character offset within the line selected by offset; reads only that line':
-            'Zero-based Unicode code point offset within one line (offset defaults to 1). '
-            'Either character parameter selects only that line and ignores limit.',
-        'Maximum characters to return from one line, also bounded by the byte cap':
-            'Maximum Unicode code points from that line (charOffset defaults to 0), capped at 50 KiB of UTF-8.',
-    })
+        replacements.update(_streaming_read_replacements(documents))
+    if not described:
+        replacements.update({
+            'Zero-based Unicode character offset within the line selected by offset; reads only that line':
+                'Zero-based Unicode code point offset within one line (offset defaults to 1). '
+                'Either character parameter selects only that line and ignores limit.',
+            'Maximum characters to return from one line, also bounded by the byte cap':
+                'Maximum Unicode code points from that line (charOffset defaults to 0), capped at 50 KiB of UTF-8.',
+        })
+    if not documents:
+        replacements.update({
+            'import { readTextRange,': 'import { documentChunks, readTextRange,',
+            'const chunks = ops.createReadStream': 'const sourceChunks = ops.createReadStream',
+            'const slice = line => readLineSlice(chunks,': (
+                'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
+                '                            const slice = line => readLineSlice(chunks,'),
+            'When you need the full file, follow the continuation notice.': (
+                'Desktop read also extracts text from DOCX, XLSX and PDF files. '
+                'When you need the full file, follow the continuation notice.'),
+        })
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
@@ -614,14 +627,18 @@ def patch_read_tool(release: Path, bridge_source: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
-def _streaming_read_replacements():
+def _streaming_read_replacements(documents):
+    prefix = 'documentChunks, ' if documents else ''
+    source = ('sourceChunks = ops.createReadStream' if documents else
+              'chunks = ops.createReadStream && (streamable || characterRange)')
+    target = 'sourceChunks' if documents else 'chunks'
     return {
         'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
-        'import { readDecodedText, readLineSlice, withEncodingNote }':
-            'import { readTextRange, readLineSlice, firstLinePage, withEncodingNote }',
-        '''const streamable = isStreamableRange(offset, limit);
-                            const chunks = ops.createReadStream && (streamable || characterRange)''':
-            'const chunks = ops.createReadStream',
+        f'import {{ {prefix}readDecodedText, readLineSlice, withEncodingNote }}':
+            f'import {{ {prefix}readTextRange, readLineSlice, firstLinePage, withEncodingNote }}',
+        f'''const streamable = isStreamableRange(offset, limit);
+                            const {source}''':
+            f'const {target} = ops.createReadStream',
         '''const { value, encoding } = await readDecodedText(chunks, streamable
                                 ? source => selectLinesFromStream(source, startLine, limit, signal)
                                 : async source => selectLinesFromBuffer(await collectReadBytes(source), startLine, limit));''':
@@ -799,11 +816,12 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     patch_search_sandbox(release)
     patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
-    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
     copy_runtime_file(bridge_source.parent / 'computer-use.mjs', release / 'computer-use.mjs')
+    copy_runtime_file(bridge_source.parent / 'browser-use.mjs', release / 'browser-use.mjs')
     for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
         ext_src = bridge_source.parent / ext_name
         if ext_src.is_file():

@@ -219,10 +219,10 @@ function mathMarkup(text, table, held) {
 // Qt 6.10's Markdown importer loses following table text after an unclosed
 // HTML br fragment. Close real breaks, preserving escaped text and code spans.
 // With a formula `table` (from the math renderer), formulas become images.
-function forQt(text, table, held) {
+function forQt(text, table, held, replyFiles) {
     if (table) text = mathMarkup(text, table, held)
-    if (!/<br\s*>/i.test(text)) return text
-    const tokens = /\\[\\`<]|`+|<br\s*>/gi
+    if (!/<br\s*>/i.test(text) && !(replyFiles && text.includes("]("))) return text
+    const tokens = /\\[\\`<\[]|`+|<br\s*>|\[([^\[\]\r\n]*)\]\(([^()\r\n]+)\)/gi
     const ticks = /`+/g, runs = {}, cursors = {}
     let run
     while ((run = ticks.exec(text)) !== null) {
@@ -240,6 +240,13 @@ function forQt(text, table, held) {
             if (index < closing.length) tokens.lastIndex = closing[index][1]
         } else if (match[0][0] === "<") {
             result += text.slice(copied, match.index) + "<br/>"
+            copied = tokens.lastIndex
+        } else if (replyFiles && match[2] && text[match.index - 1] !== "!") {
+            // Both renderers preserve fragment anchors. The native renderer drops
+            // relative destinations, and Qt rejects unescaped spaces in them.
+            const target = match[2].trim()
+            if (/^(?:www\.|#|https?:)/i.test(target)) continue
+            result += text.slice(copied, match.index) + "[" + match[1] + "](#reply-file-" + encodeURIComponent(target) + ")"
             copied = tokens.lastIndex
         }
     }
