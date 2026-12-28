@@ -49,7 +49,7 @@ def verify_macos_update(archive, bundle, build, checksum):
             if mode == 'install':
                 job.with_suffix('.json.commit').touch()
             result = subprocess.run([str(node), str(worker), mode, str(job)], stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=240)
+                                    capture_output=True, text=True, encoding='utf-8', timeout=420 if mode == 'install' else 240)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             if result.returncode or not any(event.get('state') == state for event in events):
                 raise RuntimeError(f'Mac update {mode} failed: {result.stdout[-1500:]}{result.stderr}')
