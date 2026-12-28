@@ -671,6 +671,47 @@ class PiControllerMixin:
             if record.process and getattr(record, 'hooks_available', False):
                 self._pool.write(record, {'type': 'user_hooks', 'userHooks': self._hook_context(record)})
 
+    def _await_initial_catalog(self, record, payload, plugin_policy):
+        """Pi fixes its available tools at init. Let the first scan publish CUA first."""
+        catalog = self.localCapabilities
+        if (getattr(catalog, 'platform', None) != '' or not catalog.busy
+                or getattr(self, '_catalog_wait_finished', False)
+                or not self.store.data['desktop'].get('computerUseEnabled', True)
+                or (record.terminal_owned and not record.acp_session)
+                or plugin_policy):
+            return False
+        if payload.get('type') == 'warm':
+            # A speculative worker would permanently omit the tool for this chat.
+            record.prewarming = record.speculative = False
+            return True
+
+        record.phase = 'loading'
+        record.tool_status = '正在检查本地能力…'
+        item = (record, payload, plugin_policy)
+        self._pending_pi_starts.append(item)
+        timer = QTimer(catalog)
+        timer.setSingleShot(True)
+
+        def resume():
+            if timer.isActive() and not catalog.platform and catalog.busy:
+                return
+            if not catalog.platform:
+                # A broken scanner must not keep delaying unrelated conversations.
+                self._catalog_wait_finished = True
+            catalog.changed.disconnect(resume)
+            timer.stop()
+            timer.deleteLater()
+            for index, pending in enumerate(self._pending_pi_starts):
+                if pending is item:
+                    self._pending_pi_starts.pop(index)
+                    self._resume_pi_start(*item)
+                    break
+
+        catalog.changed.connect(resume)
+        timer.timeout.connect(resume)
+        timer.start(3000)
+        return True
+
     def _start_pi(self, record, payload, plugin_policy=None):
         record.hooks_available = False
         # A quick return may send a command while the previous worker is
@@ -744,6 +785,8 @@ class PiControllerMixin:
         ensure_lc = getattr(getattr(self, 'localCapabilities', None), 'ensureRefreshed', None)
         if callable(ensure_lc):
             ensure_lc()
+            if self._await_initial_catalog(record, payload, plugin_policy):
+                return
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")

@@ -6,10 +6,11 @@ import zipfile
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts.cua_bundle import bundle_name, catalog_entry
 from app.terminal_host import TerminalHost
+from app.controller_runtime import PiControllerMixin
 from app.umeko_control import UmekoControl
 from tests.test_database_attachments import _SendHarness
 
@@ -153,3 +154,54 @@ class ComputerUseTests(TestCase):
                     pack()
                     with self.assertRaisesRegex(ValueError, 'checksum'):
                         catalog_entry(bundle, bundle, target)
+
+
+class InitialCatalogTests(TestCase):
+    def setUp(self):
+        self.scan = SimpleNamespace(platform="", busy=True, changed=Mock())
+        self.host = SimpleNamespace(localCapabilities=self.scan, store=SimpleNamespace(data={"desktop": {}}),
+                                    _pending_pi_starts=[], _resume_pi_start=Mock())
+        self.record = SimpleNamespace(terminal_owned=True, acp_session=True)
+        self.wait = lambda action="prompt": PiControllerMixin._await_initial_catalog(
+            self.host, self.record, {"type": action}, None)
+
+    @patch("app.controller_runtime.QTimer")
+    def test_first_acp_waits_for_installed_tools_without_blocking_the_event_loop(self, timer):
+        self.assertTrue(self.wait())
+        self.assertEqual(self.record.phase, "loading")
+        ready = self.scan.changed.connect.call_args.args[0]
+        ready()
+        self.host._resume_pi_start.assert_not_called()
+        self.scan.platform = "windows-x64"
+        ready()
+        self.host._resume_pi_start.assert_called_once_with(self.record, {"type":"prompt"}, None)
+        self.assertFalse(self.host._pending_pi_starts)
+        self.assertFalse(self.wait())
+
+    @patch("app.controller_runtime.QTimer")
+    def test_timeout_or_failed_scan_does_not_loop_or_restart_stopped_turns(self, timer):
+        self.assertTrue(self.wait())
+        self.host._pending_pi_starts.clear()  # stop while waiting
+        timer.return_value.isActive.return_value = False
+        timer.return_value.timeout.connect.call_args.args[0]()
+        self.host._resume_pi_start.assert_not_called()
+        self.assertFalse(self.wait())
+
+    @patch("app.controller_runtime.QTimer")
+    def test_failed_scan_releases_prompt_once(self, timer):
+        self.assertTrue(self.wait())
+        self.scan.busy = False
+        self.scan.changed.connect.call_args.args[0]()
+        self.host._resume_pi_start.assert_called_once()
+        self.scan.busy = True
+        self.assertFalse(self.wait())
+
+    def test_skip_early_warmup_and_do_not_delay_ordinary_cli(self):
+        self.assertTrue(self.wait("warm"))
+        self.assertFalse(self.record.prewarming)
+        self.assertFalse(self.host._pending_pi_starts)
+        self.record.acp_session = False
+        self.assertFalse(self.wait())
+        self.record.acp_session = True
+        self.host.store.data["desktop"]["computerUseEnabled"] = False
+        self.assertFalse(self.wait())

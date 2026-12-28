@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -308,4 +308,28 @@ test('prepared Pi routes desktop consent, screenshots and session changes throug
   assert.match(JSON.stringify(requests[9].messages), /data:image\/png;base64/);
   const afterDisable = await command(prompt, false);
   assert.equal(afterDisable.filter(event => event.type === 'ui_request').length, 1);
+});
+
+test('desktop guidance advertises only available Windows controls', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'umeko-capabilities-'));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  await mkdir(join(root,'dist'));
+  for (const version of ['legacy','taskbar','openApp','numbered']) {
+    const enabled = version !== 'legacy';
+    const numbered = version === 'numbered';
+    const openApp = version === 'openApp' || numbered;
+    const umekoFeatures = {captureAfterClick:true,windowsTaskbar:enabled,windowsForms:enabled,openApp,windowsReadScreen:numbered};
+    await writeFile(join(root,'package.json'), JSON.stringify({name:'umeko-cua',umekoFeatures}));
+    let tool;
+    registerComputerUse({registerTool(v){ tool = v; }, on(){}}, {entry:join(root,'dist','cli.js')});
+    for (const term of ['s.taskbar()', 'win.fill(', 'win.choose(', 'win.setChecked('])
+      assert.equal(tool.description.includes(term),enabled && process.platform==='win32');
+    assert.equal(tool.description.includes('cua.openApp('),openApp && process.platform==='win32');
+    for (const term of ['win.readScreen()', 'win.click(3)', 'win.click(id)', 'win.zoom('])
+      assert.equal(tool.description.includes(term), numbered && process.platform==='win32');
+    if (enabled && process.platform === 'win32') {
+      assert.ok(tool.description.length < 1600);
+      assert.doesNotMatch(tool.description,/SearchHost|SearchApp|queryVerified|inspect\(buttons\)/);
+    }
+  }
 });

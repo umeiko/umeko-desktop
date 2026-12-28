@@ -67,12 +67,36 @@ function screenSelection(messages, limit, cache) {
   return selected;
 }
 
+// Pi can re-encode an oversized window as JPEG before the context hook.
+// Bound pixel count before asking Photon to decode either format.
+function framePixels(bytes) {
+  if (bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 &&
+      bytes.readUInt32BE(4) === 0x0d0a1a0a && bytes.toString("latin1",12,16) === "IHDR")
+    return bytes.readUInt32BE(16) * bytes.readUInt32BE(20);
+  if (bytes.length >= 4 && bytes.readUInt16BE(0) === 0xffd8) {
+    let at = 2;
+    for (let n = 0; n < 128 && at + 4 <= bytes.length; n++) {
+      if (bytes[at++] !== 0xff) break;
+      const marker = bytes[at++];
+      const length = bytes.readUInt16BE(at);
+      if (length < 2 || at + length > bytes.length) break;
+      if (marker >= 0xc0 && marker <= 0xc2 && length >= 8)
+        return bytes.readUInt16BE(at+3) * bytes.readUInt16BE(at+5);
+      if (marker === 0xda || marker === 0xd9) break;
+      at += length;
+    }
+  }
+  return 0;
+}
+
 function thumbnail(block, cache) {
-  if (block.mimeType !== "image/png" || block.data.length > MAX_RESIZE_INPUT_BYTES) throw new Error("Unsupported frame");
+  if (!["image/png","image/jpeg"].includes(block.mimeType) || block.data.length > MAX_RESIZE_INPUT_BYTES)
+    throw new Error("Unsupported frame");
   const key = createHash("sha256").update(block.data).digest("base64url");
   if (!cache.has(key)) {
     const bytes = Buffer.from(block.data, "base64");
-    if (bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 4_000_000) throw new Error("Oversized frame");
+    const pixels = framePixels(bytes);
+    if (!pixels || pixels > 4_000_000) throw new Error("Invalid frame size");
     const photon = createRequire(import.meta.url)("@silvia-odwyer/photon-node");
     const image = photon.PhotonImage.new_from_byteslice(bytes);
     let small;
