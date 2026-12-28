@@ -21,7 +21,8 @@ BANNED_TAGS = {
 }
 
 # Explicit asset classifications (zero unclassified built-in SVGs allowed).
-BRAND_PRESERVED = {"logo", "mark", "pi", "providers-stack"}
+# The browser pointer doubles as a branded tab mark and keeps its original 52px artwork.
+BRAND_PRESERVED = {"logo", "mark", "pi", "providers-stack", "YanamiCursor"}
 SOLID_ALLOWLIST = {"audio-play", "audio-pause", "stop", "stop-bold", "pin-solid", "more"}
 OPTICAL_BOLD = {"check-bold", "x-bold"}
 MICRO_16 = {
