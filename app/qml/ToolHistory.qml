@@ -236,11 +236,13 @@ Column {
         Accessible.description: root.actualTools.length ? (root.expanded ? I18n.t("已展开") : I18n.t("已折叠")) : ""
     }
     Repeater {
-        model: root.expanded || root.flat ? root.actualTools.length : 0
+        model: HistorySlots {
+            keys: root.expanded || root.flat ? root.actualTools.map(tool => String(tool.id)) : []
+        }
         Column {
             id: toolRow
-            required property int index
-            property var tool: root.actualTools[index] || ({})
+            required property int slot
+            property var tool: root.actualTools[slot] || ({})
             property bool details: !!root.expansionState.details[tool.id]
             readonly property bool opensPreview: root.opensPreview(tool)
             function activate() {
@@ -327,7 +329,7 @@ Column {
                 SelectableText {
                     id: detailText; objectName: "toolDetail_" + toolRow.tool.id
                     x: 23; y: 6; width: parent.width - x; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
-                    selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + toolRow.index + 1
+                    selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + toolRow.slot + 1
                     conditionalSelection: true
                     conversationLinks: true
                     text: root.detail(toolRow.tool)
