@@ -22,6 +22,7 @@ Rectangle {
                                                || !!databaseSurface.item && databaseSurface.item.activeFocus
                                                || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
+    property bool replyFile: false
     // A remote preview is a local copy of a server file: show where it came from.
     // Read again on every (re)load: a newer copy of the same server file replaces the
     // copy in place (#477) and may be cut differently.
@@ -58,9 +59,9 @@ Rectangle {
         return null
     }
     function openBrowser() {
+        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePage()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "web"; opened = true
@@ -69,7 +70,6 @@ Rectangle {
         const clean = backend.normalizeWebUrl(url)
         if (!backend.webviewAvailable || !clean) return
         const origin = previewOrigin(conversation)
-        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
         openBrowser()
         browser.submit(clean, title || "", origin)
     }
@@ -80,9 +80,11 @@ Rectangle {
         if (!source) backend.desktopPlugins.closePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
+        replyFile = !!item.replyFile
         documentPath = item.path; pageTitle = item.title || item.name || item.path.split(/[\\/]/).pop()
         mode = "document"; opened = true
-        backend.documentPreview.load(documentPath, item.kind || "file")
+        if (replyFile) backend.documentPreview.load(documentPath, item.kind, item.replyWorkspace)
+        else backend.documentPreview.load(documentPath, item.kind || "file")
     }
     function returnFromDocument() {
         const source = previewWidget
@@ -171,6 +173,7 @@ Rectangle {
         headerHeight: heading.height
         leftInset: previewBack.visible ? previewBack.x + previewBack.width + 4 : 9
         onCloseRequested: pane.dismiss()
+        onControlOpenRequested: pane.openBrowser()
     }
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32
@@ -207,7 +210,14 @@ Rectangle {
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
             ActionButton { objectName: "copyDocumentPreviewButton"; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
-            ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.desktopPlugins.openPreviewFile(pane.documentPath) }
+            ActionButton {
+                objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true
+                width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件")
+                // A reply may point to an executable script. Keep it in the source viewer.
+                visible: !pane.replyFile
+                enabled: !pane.replyFile
+                onClicked: if (!pane.replyFile) backend.desktopPlugins.openPreviewFile(pane.documentPath)
+            }
         }
     }
     Rectangle { x: 1; y: heading.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible && pane.mode !== "web" }

@@ -963,6 +963,22 @@ export async function waitForInstallRetry(error, {guard, language} = {}) {
   }
 }
 
+export function verifyMacAppSignature(payload, language, run = spawnSync) {
+  // A cold, deep verification of the unpacked app can take longer on Intel.
+  const signature = run('/usr/bin/codesign', ['--verify', '--deep', '--strict', payload],
+    {timeout:180000, encoding:'utf8'});
+  if (!signature.error && signature.status === 0) return;
+  const reason = signature.error?.code || signature.signal || signature.status;
+  const detail = (signature.stderr || '').replaceAll(payload, 'Umeko.app').slice(0, 1500).trim();
+  console.error('codesign verification failed:', reason, detail);
+  if (signature.error?.code === 'ETIMEDOUT') {
+    throw Error(language === 'en' ? 'Signature verification timed out. The installed version was kept.'
+      : 'macOS 应用签名校验超时，已保留当前版本。');
+  }
+  throw Error(language === 'en' ? 'Signature verification failed. The installed version was kept.'
+    : '解包后的 macOS 应用签名校验失败，已保留当前版本。');
+}
+
 export async function install(job, jobFile, options = {}) {
   const guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
   try {await installWithGuard(job,jobFile,guard,options.onBlocked,options.lockWait ?? 25000);}
@@ -1016,8 +1032,8 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
       if (!insideDirectory(payload,file) || !(await fsp.stat(file)).isFile() || !insideDirectory(realPayload,await fsp.realpath(file))) throw Error('更新包缺少必要运行文件');
     }
     if (process.platform === 'darwin' && payload.endsWith('.app')) {
-      const signature = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', payload], {timeout:45000});
-      if (signature.status !== 0) throw Error('解包后的 macOS 应用签名校验失败，已保留当前版本。');
+      status('verifying',job.language === 'en' ? 'Verifying app signature…' : '正在校验应用签名…',0.8);
+      verifyMacAppSignature(payload, job.language);
     }
     backup = installDir + '.previous-' + randomUUID();
     status('installing','正在安装新版本…',0.9);
