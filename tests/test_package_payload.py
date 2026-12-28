@@ -270,7 +270,7 @@ assert obj.property('fallbackSource') == '../icons/portraits/01.webp'
             frameworks.mkdir(parents=True)
             runtime.mkdir(parents=True)
             try:
-                (frameworks/'runtime').symlink_to('../Resources/runtime',target_is_directory=True)
+                (frameworks/'runtime').symlink_to(Path('../Resources/runtime'),target_is_directory=True)
             except OSError:
                 self.skipTest('Creating a directory link is unavailable on this host')
             (runtime/'code.js.map').write_text('{"version":3,"mappings":""}')
