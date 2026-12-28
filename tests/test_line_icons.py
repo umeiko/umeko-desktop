@@ -17,7 +17,7 @@ sidebar-add sidebar-archive sidebar-folder sidebar-group sidebar-remote-folder s
 search-conversation search-user search-assistant
 settings-image settings-local settings-model-group settings-multimodal settings-network settings-provider
 settings-speech settings-transcription settings-video settings-vision
-tool-agent tool-auto-repair tool-bell tool-code tool-desktop tool-done tool-edit tool-extension tool-find tool-gallery tool-grep
+tool-agent tool-auto-repair tool-bell tool-code tool-computer-use tool-desktop tool-done tool-edit tool-extension tool-find tool-gallery tool-grep
 tool-job tool-mcp tool-ocr tool-patch tool-pdf-download tool-pdf-scan tool-pi tool-powershell tool-read
 tool-remote-command tool-remote-files tool-reply tool-request-details tool-resources tool-result tool-search tool-send tool-slide-check
 tool-steer tool-subagent tool-tell tool-web-config tool-web-search tool-write

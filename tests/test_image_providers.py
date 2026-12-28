@@ -16,6 +16,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QCoreApplication
 from PIL import Image
 from app.controller import Controller
+from app.credentials import provider_key
 from app.gateway import Gateway
 from app.generation import generation_config
 from app.image_providers import PRESETS, CUSTOM_PRESET, profile
@@ -56,7 +57,7 @@ class ImageProviderAccountTests(unittest.TestCase):
             public = json.dumps([self.b.config, self.b.imageProviders, self.b.imageProviderPresets, generation_config(self.b.store.data)])
             self.assertNotIn('fixture-image-secret', public)
             self.assertNotIn('fixture-image-secret', self.b.store.path.read_text())
-            self.assertEqual(Store(Path(self.temp.name)).data['providers'][-1]['key'], 'fixture-image-secret')
+            self.assertEqual(provider_key(Store(Path(self.temp.name)).data['providers'][-1]), 'fixture-image-secret')
             self.assertTrue(preset['keyUrl'].startswith('https://'))
         self.assertEqual(len(self.b.imageProviders), len(PRESETS))
 
@@ -111,7 +112,7 @@ class ImageProviderAccountTests(unittest.TestCase):
         self.assertEqual(self.b.gateway.provider(second)['key'], 'custom-secret')
         self.assertNotIn('custom-secret', self.b.store.path.read_text())
         self.assertNotIn('custom-secret', json.dumps([self.b.config, self.b.imageProviders]))
-        self.assertEqual(Store(Path(self.temp.name)).data['providers'][1]['key'], 'custom-secret')
+        self.assertEqual(provider_key(Store(Path(self.temp.name)).data['providers'][1]), 'custom-secret')
         self.assertEqual(self.b.gateway.models(), [])
         before = copy.deepcopy(self.b.store.data)
         for invalid in ({'baseUrl': 'file:///tmp/images'}, {'name': ''}, {'model': 'bad\nmodel'}, {'id': 'missing'}, {'key': 'bad\nkey'}):
@@ -130,7 +131,7 @@ class ImageProviderAccountTests(unittest.TestCase):
             self.assertFalse(self.b.saveImageProvider('qwen-image', 'new-image-key'))
         self.assertEqual(self.b.gateway.provider(identifier)['key'], 'original-image-key')
         disk = Store(Path(self.temp.name))
-        self.assertEqual(disk.data['providers'][0]['key'], 'original-image-key')
+        self.assertEqual(provider_key(disk.data['providers'][0]), 'original-image-key')
         self.assertEqual(disk.data['multimodal']['image']['providerId'], identifier)
 
     def test_validation_and_failed_save_preserve_accounts_selections_and_drafts(self):

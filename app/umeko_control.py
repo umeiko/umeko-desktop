@@ -95,7 +95,7 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
-        if spec.get('method') == 'renameSession' and args.get('id'):
+        if spec.get('method') in ('renameSession', 'forkSessionById') and args.get('id'):
             return args['id'] in self.b._management_jobs or args['id'] in self.b._session_files.pending
         return False
 
@@ -332,8 +332,12 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
-        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
-            raise ValueError('Quick OCR cannot change global vision settings')
+        if operation == 'vision.configure' and caller:
+            if caller.cowork and b.cowork.image_paths_only(caller):
+                raise ValueError('Quick OCR cannot change global vision settings')
+            if (b.store.data['ui'].get('visionSetupDeclined') or b._vision_setup.waiting) and (
+                    {'model', 'providerId', 'toolEnabled'}.intersection(args.get('config', {}))):
+                raise ValueError('Only the user can enable auxiliary vision in Settings after a setup request.')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
@@ -366,7 +370,7 @@ class UmekoControl(QObject):
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
                     'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md',
-                    'local-capabilities':'local-capabilities.md', 'database':'database.md', 'cowork':'cowork.md'}
+                    'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
             topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -374,7 +378,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -565,6 +569,20 @@ class UmekoControl(QObject):
             return {'status': 'accepted', 'jobId': identifier}
         if spec.get('target') == 'wallpaper':
             return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
+        if spec.get('target') == 'theme-marketplace':
+            marketplace = b.themeMarketplace
+            if operation == 'themes.catalog':
+                return {
+                    'selected': b.config['theme'],
+                    'items': marketplace.catalog.list_catalog_items(b.customThemes, b.config['theme'], values[0]),
+                }
+            if operation == 'themes.repos':
+                return {'repositories': marketplace.catalog.repositories()}
+            if operation == 'themes.installFromCatalog':
+                theme_id, repo_id = values[0], values[1] or 'official'
+                return self._appearance_job(
+                    operation, job_id, lambda completed: marketplace.start_install(repo_id, theme_id, completed),
+                )
         if operation == 'desktop.importCompletionSound':
             path = Path(values[0]).expanduser()
             if not path.is_absolute():
@@ -631,8 +649,31 @@ class UmekoControl(QObject):
         if operation == 'desktop.configure':
             from .desktop_preferences import validate_patch
             validate_patch(values[0])
+            if values[0].get("computerUseAutoApprove") is True:
+                raise ValueError("Enable automatic computer control in Desktop settings.")
+            if values[0].get("browserUseEnabled") is True or values[0].get("browserUseReadOnly") is False:
+                raise ValueError("Enable browser control or turn off read-only mode in Desktop settings.")
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
+        if operation == 'themes.export':
+            from .theme_packages import _check_export_destination
+            valid_ids = {*BASES, *[t['id'] for t in b.customThemes], *[t['id'][len('custom:'):] for t in b.customThemes if t['id'].startswith('custom:')]}
+            if args['id'] not in valid_ids:
+                raise ValueError('Theme ID does not exist')
+            export_path = Path(args['path']).expanduser()
+            if not export_path.is_absolute():
+                raise ValueError('请提供 Umeko 所在设备上的本地绝对路径')
+            _check_export_destination(export_path)
+            messages = []
+            capture = lambda message: messages.append(message)
+            b.toast.connect(capture)
+            try:
+                ok = b.exportTheme(args['id'], str(export_path))
+            finally:
+                b.toast.disconnect(capture)
+            if not ok:
+                raise ValueError(messages[-1] if messages else '主题导出失败')
+            return {'status': 'applied', 'path': str(export_path), 'messages': messages}
         if operation == 'items.pin':
             items = b.store.data['projects'] if args['kind'] == 'project' else self._sessions() if args['kind'] == 'session' else []
             if not any(item['id'] == args['id'] for item in items): raise ValueError('Pin target does not exist')

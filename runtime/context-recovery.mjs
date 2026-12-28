@@ -110,7 +110,7 @@ export async function recoverContext({session, request, route, signal, messagesA
     const stream=await session.agent.streamFunction(auth.model,context,{...options,maxTokens,
       onPayload:async payload=>{
         const body=probe ? await configurePayload?.(payload,model) ?? payload : payload;
-        return {...body,max_tokens:maxTokens};
+        return {...body,_umeko_auxiliary:true,max_tokens:maxTokens};
       }});
     const result=await stream.result();
     signal.throwIfAborted();

@@ -30,12 +30,17 @@ def run_ui(directory):
 
     class Backend(QObject):
         changed = Signal()
+        providerCompatibilityChanged = Signal()
         detailsRequested = Signal(str)
 
         def __init__(self):
             super().__init__()
             self.opened = []
             self.language_value = 'zh'
+            self.notices = {}
+
+        @Property('QVariantMap', notify=providerCompatibilityChanged)
+        def providerCompatibility(self): return self.notices
 
         @Property(str, notify=changed)
         def language(self): return self.language_value
@@ -56,8 +61,7 @@ def run_ui(directory):
         def config(self):
             return {'fontFamily': '', 'theme': 'light', 'providers': [{
                 'id': 'sample', 'name': '兼容接口', 'api': 'openai', 'baseUrl': '',
-                'models': [], 'compatibilityNotice': '已按此前的拒绝记录省略 thinking（3 天前记录）',
-                'compatibilityReportId': 'sample-report',
+                'models': [],
             }]}
 
         @Slot(str, result=str)
@@ -104,12 +108,23 @@ ApplicationWindow {
     try:
         app.processEvents()
         link = find('providerCompatibility_sample')
+        assert not link.isVisible() and not link.isEnabled()
+        backend.notices = {'sample': {
+            'compatibilityNotice': '已按此前的拒绝记录省略 thinking（3 天前记录）',
+            'compatibilityReportId': 'previous-report',
+        }}
+        backend.providerCompatibilityChanged.emit()
         assert link.isVisible() and link.isEnabled()
         assert 'thinking' in link.property('text')
         assert '3 天前记录' in link.property('text')
+        backend.notices['sample']['compatibilityReportId'] = 'sample-report'
+        backend.providerCompatibilityChanged.emit()
         assert QMetaObject.invokeMethod(link, 'clicked')
         app.processEvents()
         assert backend.opened == ['sample-report']
+        backend.notices = {}
+        backend.providerCompatibilityChanged.emit()
+        assert not link.isVisible() and not link.isEnabled()
         dialog = window.findChild(QObject, 'requestDetailsDialog')
         assert dialog.property('opened')
         notice = find('requestCompatibilityNotice')

@@ -365,6 +365,28 @@ class PetTests(unittest.TestCase):
             immediate=self.rpc(control,'importAppearance',{'path':str(self.image('completed.png'))})
         self.assertTrue(immediate['ok'],immediate)
         self.assertTrue(self.rpc(control,'removeAppearance',{'id':immediate['result']['appearance']})['ok'])
+    def test_image_revision_survives_state_changes_but_not_pack_replacement(self):
+        self.assertEqual(self.pet.state['imageRevision'], '')
+        folder = self.path / 'sprite'
+        folder.mkdir()
+        self.image('sprite/one.png')
+        manifest = dict(format='umeko-pet', version=1, id='sprite', name='Sprite',
+                        states={'idle': 'one.png', 'working': 'one.png'})
+        (folder / 'pet.json').write_text(json.dumps(manifest), encoding='utf-8')
+        import_pack(folder, self.pet.pack_directory)
+        self.pet.load_packs()
+        self.pet.configure({'appearance': 'sprite'})
+        first = self.pet.state
+        self.assertTrue(first['imageRevision'])
+        self.pet.motion.state = 'working'
+        self.pet.configure({'appearance': 'yanami'})
+        self.pet.configure({'appearance': 'sprite'})
+        self.assertEqual(self.pet.state['imageRevision'], first['imageRevision'])
+        import_pack(folder, self.pet.pack_directory, overwrite=True)
+        self.pet.load_packs()
+        self.assertEqual(self.pet.state['source'], first['source'])
+        self.assertNotEqual(self.pet.state['imageRevision'], first['imageRevision'])
+
     def test_import_pack_fallback_and_zip_path_rejection_leave_existing_art_intact(self):
         image=self.image();folder=self.path/'pack';folder.mkdir()
         value={'format':'umeko-pet','version':1,'id':'fixture','name':'Fixture','states':{'idle':'one.png'},'dialogue':{'tap':['Hello']}}

@@ -23,6 +23,8 @@ const artwork = {
     background_job: "tool-job",
     background_job_end: "tool-done",
     scheduled_task: "widget-alarm",
+    computer_use: "tool-computer-use",
+    browser_use: "widget-browser",
     umeko_desktop: "tool-desktop",
     super_agent: "tool-agent",
     subagent: "tool-subagent",

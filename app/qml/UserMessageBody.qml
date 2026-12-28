@@ -79,9 +79,37 @@ Item {
                     enabled: !attachment.terminal
                     id: attachmentHit; objectName: "openUserAttachment_" + root.messageIndex + "_" + attachment.index
                     anchors.fill: parent; selectionController: root.selectionController; acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onClicked: mouse => { if (mouse.button === Qt.RightButton) fileMenu.popup(mouse.x, mouse.y); else if (root.Window.window) root.Window.window.previewChatImage(attachment.modelData) }
+                    activeFocusOnTab: enabled
+                    function openMenu(x, y) {
+                        fileMenu.active = true
+                        fileMenu.item.popup(x, y)
+                    }
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) openMenu(mouse.x, mouse.y)
+                        else if (root.Window.window) root.Window.window.previewChatImage(attachment.modelData)
+                    }
+                    Keys.onMenuPressed: openMenu(12, height)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier) {
+                            openMenu(12, height)
+                            event.accepted = true
+                        }
+                    }
                 }
-                MediaContextMenu { id: fileMenu; item: attachment.modelData; itemKey: "user_" + root.messageIndex + "_" + attachment.index; chatWindow: root.Window.window }
+                Loader {
+                    id: fileMenu
+                    active: false
+                    sourceComponent: MediaContextMenu {
+                        parent: attachment
+                        // Cached panes are disabled before they disappear. The popup
+                        // lives in the window overlay and can outlive that switch.
+                        readonly property bool targetActive: attachment.enabled && attachment.visible
+                        onTargetActiveChanged: if (!targetActive) close()
+                        item: attachment.modelData
+                        itemKey: "user_" + root.messageIndex + "_" + attachment.index
+                        chatWindow: root.Window.window
+                    }
+                }
             }
         }
     }

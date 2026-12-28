@@ -235,6 +235,8 @@ class TerminalHost(QObject):
                 random = uuid.uuid4().int
                 record.id = str(uuid.UUID(int=(time.time_ns() // 1_000_000 << 80) | (7 << 76) | (random & ((1 << 76) - 1))))
             c._ensure_project(str(path), reopen=True)
+        self.protocol_peers.discard(socket)
+        self.tui_peers.discard(socket)
         if protocol == "acp":
             self.protocol_peers.add(socket)
         elif protocol == "tui":
@@ -279,7 +281,7 @@ class TerminalHost(QObject):
                         "status": row.get("status"), "task": str(row.get("task") or row.get("description") or row.get("prompt") or "")[:300],
                         "started": row.get("startedAt")}
                        for row in list(record.subagents.values())[-24:]],
-            "approval": {key: record.approval[key] for key in ("id", "method", "title", "detail", "options") if key in record.approval},
+            "approval": {key: record.approval[key] for key in ("id", "method", "title", "detail", "options", "acpComputerUse") if key in record.approval},
         }
 
         if include_messages:
@@ -417,7 +419,7 @@ class TerminalHost(QObject):
                 self._notice(record, "Could not start queued /compact.")
             accepted = True
         else:
-            accepted = self.controller._send(first["text"], terminal_record=record, hold=bool(first.get("hold")))
+            accepted = self.controller._send(first["text"], terminal_record=record, hold=bool(first.get("hold")), acp=bool(first.get("acp")))
         if accepted:
             queue.pop(0)
             if queue:
@@ -544,6 +546,11 @@ class TerminalHost(QObject):
         if operation == "answer":
             if not record.approval or record.approval["id"] != request.get("approval"):
                 raise ValueError("This request has already been answered")
+            acp_control = (record.approval.get("acpComputerUse") is True
+                           and record.approval.get("method") == "confirm"
+                           and socket in self.protocol_peers and record.acp_session)
+            if record.approval.get("desktopOnly") and not acp_control:
+                raise ValueError("Review this request in the Umeko desktop application.")
             c._write_pi({"type": "ui_response", "id": record.approval["id"], "value": request.get("value")}, record)
             record.approval = {}
             if c._view is record:
@@ -571,13 +578,13 @@ class TerminalHost(QObject):
             if record is c._view:
                 c.reasoningChanged.emit()
         elif operation in ("send", "steer", "compact"):
-            self._input(record, operation, request.get("text", ""), bool(request.get("hold")))
+            self._input(record, operation, request.get("text", ""), bool(request.get("hold")), acp=socket in self.protocol_peers)
         else:
             raise ValueError("Unknown terminal operation")
         self._dirty(record)
         return True
 
-    def _input(self, record, operation, text, hold):
+    def _input(self, record, operation, text, hold, *, acp=False):
         text = text.strip()
         if len(text) > 32_000:
             raise ValueError("Input is too large")
@@ -619,7 +626,7 @@ class TerminalHost(QObject):
                 if record.file and self.controller._request_compaction(record, text):
                     return
                 raise ValueError("No session context to compact")
-            if operation != "compact" and self.controller._send(text, terminal_record=record, hold=hold):
+            if operation != "compact" and self.controller._send(text, terminal_record=record, hold=hold, acp=acp):
                 return
             if not record.busy:
                 raise ValueError(self.controller._last_send_error or "Umeko could not start this turn")
@@ -627,7 +634,7 @@ class TerminalHost(QObject):
         if len(queue) >= 20:
             raise ValueError("The pending queue is full")
         queue.append({"id": str(time.monotonic_ns()), "text": text, "mode": operation if operation == "compact" else "followUp",
-                      "hold": hold, "autoSerial": record.auto_compaction_serial})
+                      "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
 
     def close(self):
         self.flush.stop()

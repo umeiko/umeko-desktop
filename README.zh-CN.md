@@ -21,9 +21,9 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.17/Umeko-0.9.17-windows-x64-3eb09d4.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.17/Umeko-0.9.17-macos-arm64-3eb09d4.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.17/Umeko-0.9.17-linux-x64-3eb09d4.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.0/Umeko-0.10.0-windows-x64-0d57e4c.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.18/Umeko-0.9.18-macos-arm64-810378c.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.0/Umeko-0.10.0-linux-x64-0d57e4c.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -77,16 +77,16 @@ Umeko 是基于 [Pi Coding Agent](https://github.com/earendil-works/pi) 的原�
 
 ## 开始使用
 
-点击[上方下载按钮](#downloads)获取对应平台的安装包，解压后运行。请保留完整应用目录。
+点击[上方下载按钮](#downloads)获取对应平台的安装包。需要 Windows 便携版时，请从 [Releases](https://github.com/umeiko/umeko-desktop/releases/latest) 下载 ZIP，完整解压后运行 `Umeko.exe`。
 
 | 平台 | 下载包 | 入口 |
 | --- | --- | --- |
-| Windows x64 | `windows-x64.zip` | `Umeko/Umeko.exe` |
+| Windows x64 | `windows-x64-*.msi` | 运行安装包，然后从开始菜单打开 Umeko |
 | macOS Apple Silicon | `macos-arm64-*.dmg` 或 `.zip` | 把 `Umeko.app` 拖入「应用程序」 |
 | macOS Intel | `macos-x64-*.dmg` 或 `.zip` | 把 `Umeko.app` 拖入「应用程序」 |
 | Linux x64 | `linux-x64.tar.gz` | `Umeko/Umeko` |
 
-文件名包含版本与源码提交号。**Node.js、npm、Python、Qt、Pi 和文件搜索程序已随包提供**，解压即可运行。Linux 需要图形桌面及 Qt 运行库。macOS 包使用临时签名，未经公证；可用[拖入安装的 DMG](docs/macos-dmg.md) 安装，自动更新使用 ZIP 包。详见[平台说明](docs/user-guide.md#requirements)。
+文件名包含版本与源码提交号。**Node.js、npm、Python、Qt、Pi 和文件搜索程序已随包提供**。Linux 需要图形桌面及 Qt 运行库。macOS 包使用临时签名，未经公证；可用[拖入安装的 DMG](docs/macos-dmg.md) 安装，自动更新使用 ZIP 包。详见[平台说明](docs/user-guide.md#requirements)。
 
 1. 在 **设置 → 账号与供应商** 添加模型 API，或点击 **+** 导入可信的供应商 ZIP。
 2. 从边栏打开项目目录，也可以直接拖入文件夹。
@@ -100,7 +100,7 @@ Umeko 连接你自己配置的模型服务，使用你自己的账号和 API Key
 
 Pi 的网络类扩展需要联网。在 **设置 → Agent → Pi** 中可设置 npm 镜像、可选的 `.npmrc` 和 CA 文件；见[npm 与扩展网络](docs/npm-and-network.md)。
 
-更新下载并校验通过后，独立的八奈见安装器会停止所有 Agent、安装新版本并重新启动 Umeko。见[更新与恢复](docs/updating.md)。
+Windows MSI 版更新时，请退出 Umeko 并运行新版 MSI 安装包。使用应用内更新时，独立的八奈见安装器会停止所有 Agent、安装已校验的新版本并重新启动 Umeko。见[更新与恢复](docs/updating.md)。
 
 ## 多模态模型设置
 

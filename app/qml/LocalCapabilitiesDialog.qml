@@ -29,6 +29,7 @@ PidPopup {
         "data-qa": I18n.t("数据库"),
         "quotemem": I18n.t("QuoteMem 长期记忆服务"),
         "quotemem-embedding": I18n.t("Haidass 本地向量"),
+        "computer-use": "Umeko CUA · " + I18n.t("桌面控制"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -66,7 +67,8 @@ PidPopup {
     readonly property bool canUpdate: Object.keys(currentUpdates).length > 0
     readonly property bool updateEnabled: canUpdate && (!providerActivity || providerActivity === "loaded")
         && !downloadPending(packageId) && !components.some(asset => downloadPending(asset.id))
-    readonly property bool checking: ["checkUpdates", "checkQuoteMem"].includes(manager.activeOperation)
+    readonly property bool checking: ["checkUpdates", "checkQuoteMem", "checkCuaUpdate"].includes(manager.activeOperation)
+    readonly property bool checkedUpdates: packageId === "computer-use" ? !!manager.cuaLatest : manager.updatesChecked
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
     readonly property var activity: visible ? manager.activity : ({ providers: {} })
@@ -610,7 +612,8 @@ PidPopup {
                 objectName: "checkLocalCapabilityUpdates"
                 text: I18n.t(root.checking ? "正在检查…" : "检查更新")
                 enabled: !root.manager.busy && !root.moving
-                onClicked: root.manager.checkUpdates()
+                    && (root.packageId !== "computer-use" || root.components.some(root.ready))
+                onClicked: root.packageId === "computer-use" ? root.manager.checkCuaUpdate() : root.manager.checkUpdates()
             }
             ActionButton {
                 glyph: "refresh"
@@ -671,7 +674,8 @@ PidPopup {
             }
             ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
-                text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
+                text: I18n.t(root.packageId === "computer-use" ? "安装"
+                    : root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
                     : root.packageId === "remote-engine" ? "下载全部组件" : "下载必需组件")
                 visible: !!root.currentPackage && !root.canUpdate
                     && root.currentPackage.required.some(asset => !!asset.source && !root.ready(asset))
@@ -708,6 +712,19 @@ PidPopup {
         RemovalHint { button: uninstallProvider; objectName: "uninstallProviderReason" }
         Text {
             Layout.fillWidth: true
+            visible: root.packageId === "computer-use"
+            color: Theme.muted
+            font.pixelSize: Theme.font(12)
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: root.components.some(root.ready)
+                ? I18n.t("CUA 可独立更新。更新后请新建本机对话，已有对话继续使用原版本。")
+                : I18n.t("安装后新建本机对话，默认在首次操作时确认授权。") + (Qt.platform.os === "osx"
+                    ? "\n" + I18n.t("在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。")
+                    : Qt.platform.os === "linux" ? "\n" + I18n.t("需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。") : "")
+        }
+        Text {
+            Layout.fillWidth: true
             visible: root.packageId === "data-qa" || root.packageId === "presentation-video"
             color: Theme.muted
             font.pixelSize: Theme.font(12)
@@ -731,14 +748,16 @@ PidPopup {
         }
         Text {
             Layout.fillWidth: true
-            visible: root.manager.error.length > 0 || (root.manager.updatesChecked && !root.manager.busy
+            visible: root.manager.error.length > 0 || (root.checkedUpdates && !root.manager.busy
                 && (!root.packageId || !root.canUpdate))
                 || (root.manager.busy && (!root.moving || root.move.state === "waiting")
                 && !(root.packageId && root.removalReason && (uninstallProvider.visible || root.components.some(item => item.removable))))
             text: {
                 if (root.manager.error) return I18n.t(root.manager.error)
                 if (root.checking) return I18n.t("正在检查…")
-                if (!root.manager.busy && root.manager.updatesChecked) {
+                if (!root.manager.busy && root.checkedUpdates) {
+                    if (root.packageId === "computer-use")
+                        return I18n.t("官方稳定版 v%1 · 暂无可用更新").arg(root.manager.cuaLatest)
                     if (root.packageId) return I18n.t("此能力包暂无可用更新")
                     const count = Object.keys(root.upgrades).length
                     return count ? I18n.t("%1 个能力包可更新").arg(count) : I18n.t("已安装的本地能力均为最新版本")
@@ -962,7 +981,7 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "openAssetDownload_" + row.asset.id
-                            visible: !!row.asset.source?.url
+                            visible: !!(row.updateInfo?.url || row.asset.source?.url)?.startsWith("https:")
                             glyph: "external-link"
                             hint: I18n.t("打开下载链接")
                             Accessible.name: hint
@@ -1012,7 +1031,8 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "downloadAsset_" + row.asset.id
-                            text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
+                            text: I18n.t(row.asset.source?.url?.startsWith("bundle:") ? "安装"
+                                : row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
                             visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine"
                                 || row.asset.capability === "presentation-video" || !!row.asset.legacyPaths)
@@ -1055,6 +1075,13 @@ PidPopup {
                             hint: row.updateInfo ? "v" + row.updateInfo.version
                                 + (row.updateInfo.bytes ? "  ·  " + root.sizeLabel(row.updateInfo.bytes) : "") : ""
                             onClicked: root.manager.perform("update", row.asset.id, "")
+                        }
+                        ActionButton {
+                            objectName: "restoreBundledCua"
+                            text: I18n.t("恢复随附版本")
+                            visible: row.asset.id === "umeko-cua" && !!row.asset.source?.url?.startsWith("https:")
+                            enabled: !root.manager.busy
+                            onClicked: root.manager.restoreBundledCua()
                         }
                         ActionButton {
                             objectName: "openAssetDirectory_" + row.asset.id

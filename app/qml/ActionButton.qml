@@ -23,7 +23,7 @@ Button {
     scale: down ? 0.97 : 1
     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
     background: Rectangle {
-        radius: 8
+        radius: Theme.controlRadius
         color: control.primary ? (control.interactionHovered ? Qt.lighter(Theme.button, 1.12) : Theme.button) : control.down ? Theme.accentBg : control.interactionHovered ? Theme.hover : control.quiet ? "transparent" : Theme.surface
         border.color: control.primary || control.quiet ? "transparent" : Theme.line
         Behavior on color { ColorAnimation { duration: 140 } }

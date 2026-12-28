@@ -328,6 +328,29 @@ def verify_chat_renderers(node, resources, environment):
         raise RuntimeError('Packaged Mermaid rendering failed')
 
 
+def verify_computer_use(binary, resources, node, runtime):
+    """Install only from the packaged archive, independent of the user's profile."""
+    with TemporaryDirectory(prefix="umeko-cua-") as root:
+        def asset(operation):
+            request = dict(operation=operation, root=root, resources=str(resources.resolve()), id="umeko-cua")
+            result = subprocess.run([str(binary)], input=json.dumps(request), encoding="utf-8",
+                                    capture_output=True, check=True, timeout=90)
+            response = json.loads(result.stdout)
+            if not response["ok"]:
+                raise RuntimeError(response["error"])
+            return response["result"]
+
+        asset("download")
+        row = asset("verify")
+        paths = row["paths"]
+        if row["state"] != "installed" or not os.access(paths["helper"], os.X_OK if sys.platform == "darwin" else os.R_OK):
+            raise RuntimeError("CUA native helper is unavailable")
+        subprocess.run([str(node), str(ROOT / "scripts/computer-use-smoke.mjs"),
+                        str(runtime / "computer-use.mjs"), paths["entry"]], check=True, timeout=45)
+        if asset("remove")["state"] != "missing":
+            raise RuntimeError("CUA uninstall failed")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dist", default="dist")
@@ -432,7 +455,7 @@ def main():
     if not (resources / "runtime/pet-catalog.mjs").is_file():
         raise RuntimeError("Missing pet catalog helper")
     for name in ("context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs",
-                 "tool-spill.mjs", "session-archive.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+                 "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         if hashlib.sha256((runtime / name).read_bytes()).digest() != hashlib.sha256((ROOT / "runtime" / name).read_bytes()).digest():
             raise RuntimeError("Packaged Pi bridge differs from the source: " + name)
     for name in ("subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "rpc-ui.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs"):
@@ -476,6 +499,7 @@ def main():
     asset_rows = {row["id"]: row for row in json.loads(check.stdout)["result"]["assets"]}
     if asset_rows["frontend-slides"]["state"] != "bundled" or asset_rows["quick-ocr-engine"]["state"] != "missing":
         raise RuntimeError("Packaged capability catalog did not resolve application resources")
+    verify_computer_use(assets_binary, resources, node, runtime)
     pet_speech = ("umeko_pet_speech.dll" if sys.platform == "win32" else
                   "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
     if not (resources / "pet-speech" / pet_speech).is_file():

@@ -306,8 +306,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     };
     const configurePayload = async (payload, model) => {
       const original = await originalPayload?.(payload, model) ?? payload;
-      if (!appliedSelection && !recovery?.inFlight) return original;
-      const result = { ...original };
+      const result = { ...original, _umeko_auxiliary: true };
       if (appliedSelection) {
         result._umeko_reasoning_effort = appliedSelection.effort;
         if (appliedSelection.effort === "off") delete result.reasoning_effort;
@@ -317,7 +316,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       return result;
     };
     if (resolveModel) session.agent.prepareRequest = prepareRequest;
-    if (resolveModel || recovery) session.agent.onPayload = configurePayload;
+    if (session.agent) session.agent.onPayload = configurePayload;
     const {policy,controller} = globalThis[Symbol.for("umeko:compaction")]?.bind(session,
       ()=>publishUsage(identify()),event=>project(event)) ?? {};
     const detachPolicy = controller ? session.subscribe(event=>controller.observeEvent(event)) : undefined;
@@ -937,10 +936,6 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       }));
     }
   }
-  function automaticTool(sessionId,event) {
-    const owner = [...sessions].find(([_id,value]) => value.session.sessionManager.getSessionId() === sessionId);
-    if (owner && watching === owner[0]) emit({type:'subagent_event',id:owner[0],event});
-  }
   function loadedSessionCounts() {
     const counts = { running: 0, queued: 0, completed: 0, error: 0, stopped: 0 };
     for (const id of sessions.keys()) {
@@ -955,5 +950,5 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   }
   const runningIds = () => [...rows.values()].map(row=>row.tool.subagent)
     .filter(row=>active.has(row.status)).map(row=>row.id);
-  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts, allowedMcpTools, runningIds };
+  return { extension, dispose, command, hydrate, loadedSessionCounts, allowedMcpTools, runningIds };
 }

@@ -10,6 +10,24 @@ from app.terminal_client import main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_acp_forwards_computer_control_approval_and_cancellation(self):
+        for outcome, expected in (({'outcome':'selected', 'optionId':'allow'}, True),
+                                  ({'outcome':'selected', 'optionId':'reject'}, False),
+                                  ({'outcome':'cancelled'}, None)):
+            adapter = ACP()
+            adapter.sessions['qa'] = client = Mock()
+            adapter.turns['qa'] = {}
+            output = io.StringIO()
+            with redirect_stdout(output):
+                adapter._permission('qa', {'method':'confirm', 'id':'ask', 'acpComputerUse':True,
+                                           'title':'Computer control', 'detail':'Screen contents'})
+            message = json.loads(output.getvalue())
+            self.assertEqual(message['method'], 'session/request_permission')
+            self.assertEqual(message['params']['options'][0]['name'], 'Allow for this session')
+            self.assertEqual(message['params']['toolCall']['rawInput'], 'Screen contents')
+            adapter.handle({'id':message['id'], 'result':{'outcome':outcome}})
+            client.send.assert_called_once_with('answer', approval='ask', value=expected)
+
     def test_connect_only_is_opt_in(self):
         self.assertFalse(parser().parse_args(["acp"]).connect_only)
         self.assertTrue(parser().parse_args(["acp", "--connect-only"]).connect_only)

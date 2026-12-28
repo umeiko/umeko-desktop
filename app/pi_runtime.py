@@ -539,7 +539,7 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if hook in text:
+    if 'documentChunks(' in text:
         return
     replacements = {
         'const readSchema = Type.Object({':
@@ -589,6 +589,18 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
+    if hook in text:
+        replacements.clear()  # Previous prepared bridge already has the text adapter.
+    replacements.update({
+        'import { readDecodedText,': 'import { documentChunks, readDecodedText,',
+        'const chunks = ops.createReadStream && (streamable || characterRange)': 'const sourceChunks = ops.createReadStream',
+        'const slice = line => readLineSlice(chunks,': (
+            'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
+            '                            const slice = line => readLineSlice(chunks,'),
+        'When you need the full file, follow the continuation notice.': (
+            'Desktop read also extracts text from DOCX, XLSX and PDF files. '
+            'When you need the full file, follow the continuation notice.'),
+    })
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
@@ -757,10 +769,12 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     patch_search_sandbox(release)
     patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
-    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    copy_runtime_file(bridge_source.parent / 'computer-use.mjs', release / 'computer-use.mjs')
+    copy_runtime_file(bridge_source.parent / 'browser-use.mjs', release / 'browser-use.mjs')
     for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
         ext_src = bridge_source.parent / ext_name
         if ext_src.is_file():

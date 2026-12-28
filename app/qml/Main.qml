@@ -67,22 +67,6 @@ ApplicationWindow {
     readonly property var settingsPage: settingsLoader.item
     property bool settingsVisited: false
     property bool settingsPreload: false
-    function deferSettingsPreload() {
-        if (backend.startupPhase2Ready && !settingsPreload && !sidebarWidthMotion.moving && !webPane.moving)
-            settingsPreloadIdleTimer.restart()
-    }
-    Timer {
-        id: settingsPreloadIdleTimer
-        interval: 1200
-        running: backend.startupPhase2Ready && !window.settingsPreload && !sidebarWidthMotion.moving && !webPane.moving
-        onTriggered: window.settingsPreload = true
-    }
-    Connections {
-        target: backend
-        enabled: !window.settingsPreload
-        function onAppearanceChanged() { window.deferSettingsPreload() }
-        function onLayoutChanged() { window.deferSettingsPreload() }
-    }
     property bool firstFrameNotified: false
     onFrameSwapped: {
         if (!firstFrameNotified) {
@@ -196,6 +180,7 @@ ApplicationWindow {
     }
     readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
     property int settingsTab: 0
+    onSettingsTabChanged: settingsLoader.pendingAction = null
     property string notification: ""
     property string avatarChatKey: String(Math.random())
     signal cancelSessionDrag()
@@ -402,15 +387,13 @@ ApplicationWindow {
         sidebarCollapsed = !sidebarCollapsed; saveSidebarLayout()
     }
     function settings(tab) {
+        settingsLoader.pendingAction = null
         settingsTab = tab === 2 ? 1 : tab
         page = "settings"
     }
     function runSettingsAction(action) {
-        if (settingsPage) {
-            Qt.callLater(() => { if (settingsPage) action(settingsPage) })
-        } else {
-            settingsLoader.pendingAction = action
-        }
+        settingsLoader.pendingAction = action
+        if (settingsPage) Qt.callLater(settingsLoader.applyPendingAction)
     }
     function openVoiceInputSettings() { settings(13); runSettingsAction(page => page.openTranscriptionSettings()) }
     function openSpeechSettings() { settings(13); runSettingsAction(page => page.openSpeechSettings()) }
@@ -580,7 +563,7 @@ ApplicationWindow {
         else backend.openWebPreview(url, title)
     }
     function previewChatDocument(item, sourceWidget, conversation) {
-        if (backend.openExternalHtml(item.path)) return
+        if (!item.replyFile && backend.openExternalHtml(item.path)) return
         if (!groupPageOpen) window.page = "chat"
         webPane.showDocument(item, sourceWidget || "", conversation)
     }
@@ -610,7 +593,22 @@ ApplicationWindow {
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
+    Connections {
+        target: backend
+        function onOpenVisionSettingsRequested() {
+            window.settings(13)
+            window.runSettingsAction(page => page.openMultimodalCategory("vision"))
+        }
+        function onApprovalChanged() {
+            if (!backend.pendingApproval.visionSetup) return
+            if (!window.visible || window.visibility === Window.Minimized) window.showNormal()
+            window.raise()
+            window.requestActivate()
+        }
+    }
     onPageChanged: {
+        settingsLoader.pendingAction = null
+        if (page !== "settings") backend.cancelVisionSetup()
         if (videoViewer.visible) videoViewer.close()
         if (page === "settings") {
             settingsVisited = true
@@ -861,7 +859,7 @@ ApplicationWindow {
         Rectangle { anchors.fill: parent; color: Theme.bg }
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: sidebar.width; visible: width > 0.5; color: Theme.sidebar
+            width: sidebar.width; visible: width > 0.5; color: Theme.sidebarFill
             Rectangle { width: 1; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; color: Theme.line }
         }
         Rectangle {
@@ -984,7 +982,8 @@ ApplicationWindow {
                             I18n.t("快捷键设置"),
                             I18n.t("多模态能力"),
                             I18n.t("长期记忆（QuoteMem）"),
-                            I18n.t("数据库")
+                            I18n.t("数据库"),
+                            I18n.t("电脑操作")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
@@ -1089,7 +1088,7 @@ ApplicationWindow {
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
         visible: width > 0.5; clip: true
         anchors.top: header.bottom; anchors.bottom: parent.bottom
-        color: Theme.sidebar
+        color: Theme.sidebarFill
         // Only reveal the list scroll bar while the pointer is in the panel.
         HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
         Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: Theme.line }
@@ -2286,6 +2285,7 @@ ApplicationWindow {
                     currentPane.deactivate()
                 }
                 function releaseBodies(pane) {
+                    pane.selection.releaseControls()
                     pane.renderReady = false
                     pane.view.releaseGroups()
                 }
@@ -2666,13 +2666,20 @@ ApplicationWindow {
             }
         }
 
-        // Settings are compiled and built only after the first frame settles
-        // (Phase 2), avoiding synchronous compilation of SettingsPage and its
-        // tabs on cold post-update launch. Opening Settings earlier loads at once.
+        // Prewarm on explicit request, hover or keyboard focus, never on idle.
+        // Opening finishes any pending load synchronously and retains the page.
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
             property var pendingAction: null
+            // Read the latest request at dispatch time. A newer navigation
+            // can replace or cancel it before the event loop resumes.
+            function applyPendingAction() {
+                if (!item || !pendingAction || window.page !== "settings") return
+                const action = pendingAction
+                pendingAction = null
+                action(item)
+            }
             anchors.top: parent.top; anchors.bottom: parent.bottom
             visible: window.page === "settings"
             Component.onCompleted: width = mainArea.width
@@ -2682,17 +2689,14 @@ ApplicationWindow {
                 restoreMode: Binding.RestoreNone
             }
             active: window.settingsPreload || window.settingsVisited || window.page === "settings"
+                    || settingsButton.hovered || settingsButton.visualFocus
             asynchronous: window.page !== "settings"
             source: active ? Qt.resolvedUrl("SettingsPage.qml") : ""
             onLoaded: {
                 item.objectName = "settingsPage"
                 item.visible = Qt.binding(() => window.page === "settings")
                 item.tab = Qt.binding(() => window.settingsTab)
-                if (pendingAction) {
-                    const action = pendingAction
-                    pendingAction = null
-                    Qt.callLater(() => { if (settingsLoader.item) action(settingsLoader.item) })
-                }
+                if (pendingAction) Qt.callLater(applyPendingAction)
             }
         }
         Connections {

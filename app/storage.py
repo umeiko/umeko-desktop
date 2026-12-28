@@ -12,11 +12,17 @@ import math
 import os
 import shutil
 import hashlib
+import tempfile
+import threading
+import time
 import uuid
+import sys
 from pathlib import Path
 from ctypes import wintypes
 from .platform_support import data_directory, legacy_data_directory, migrate_profile, normalize_projects
 from .data_location import DataLocation, resolve_data_location
+from . import mac_credentials
+from .credentials import StoredSecret
 from .api_keys import make_key
 from PySide6.QtCore import QLocale
 from .desktop_preferences import DEFAULTS as DESKTOP_DEFAULTS, normalize as desktop_settings
@@ -51,7 +57,7 @@ def protect(value: str, decrypt: bool = False, account: str = "") -> str:
         ctypes.windll.kernel32.LocalFree(dest.pbData)
 
 
-def keyring_protect(value, decrypt=False, account=""):
+def _secure_keyring():
     import keyring
     backend = keyring.get_keyring()
     candidates = getattr(backend, "backends", [backend])
@@ -59,6 +65,13 @@ def keyring_protect(value, decrypt=False, account=""):
         "keyring.backends.macOS", "keyring.backends.SecretService", "keyring.backends.kwallet") and item.priority > 0), None)
     if secure is None:
         raise RuntimeError("需要可用且已解锁的系统密钥环（macOS Keychain、Secret Service 或 KWallet）")
+    return secure
+
+
+def keyring_protect(value, decrypt=False, account=""):
+    secure = _secure_keyring()
+    if sys.platform == "darwin" and type(secure).__module__ == "keyring.backends.macOS":
+        return mac_credentials.protect(secure, value, decrypt, account)
     if decrypt:
         if not value.startswith("keyring:"):
             raise RuntimeError("凭据不属于此平台，请在设置中重新输入")
@@ -71,8 +84,57 @@ def keyring_protect(value, decrypt=False, account=""):
     return "keyring:" + account
 
 
+def _load_secret(name, token):
+    if not isinstance(token, str) or not token:
+        return ""
+    if token.startswith("macvault:"):
+        return StoredSecret(name, token)
+    if sys.platform == "darwin" and token.startswith("keyring:"):
+        try:
+            backend = _secure_keyring()
+        except (ImportError, RuntimeError):
+            return StoredSecret(name, token)
+        if type(backend).__module__ == "keyring.backends.macOS":
+            return StoredSecret(name, token)
+    return protect(token, True)
+
+
 LOG = logging.getLogger("umeko.settings")
 _MISSING = object()
+# Store instances may share a profile. Windows readers can block replacement
+# while their file handle is open, even when writers use distinct temp files.
+_SETTINGS_LOCK = threading.RLock()
+_SESSIONS_LOCK = threading.Lock()
+
+
+def _retry_windows_lock(operation, *args, **kwargs):
+    # Match the short AV/indexer retry window used by pet_packs.
+    for attempt in range(5):
+        try:
+            return operation(*args, **kwargs)
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+def _write_atomic(path: Path, text: str):
+    payload = text.encode("utf-8")
+    stream = tempfile.NamedTemporaryFile(
+        mode="wb", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _retry_windows_lock(temporary.replace, path)
+    except BaseException:
+        try:
+            _retry_windows_lock(temporary.unlink, missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove temporary file %s", temporary)
+        raise
 
 
 def merge_external(base, ours, theirs):
@@ -118,7 +180,7 @@ DEFAULTS = {
     "trustedDirectImWidgets": [],
     "projects": [], "activeProject": "", "removedProjects": [], "sessionMeta": {},
     "fontFamily": "",
-    "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "character": "yanami", "previousCharacter": "yanami",
+    "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "themeVariant": "", "themeRepositories": [], "character": "yanami", "previousCharacter": "yanami",
     "selectedProvider": "", "selectedModel": "", "selectedModelGroup": False,
     "modelGroup": {"enabled": False, "members": [], "routing": "failover"},
     "providers": [],
@@ -156,6 +218,7 @@ class Store:
         self.path = self.directory / "settings.json"
         self.data = copy.deepcopy(DEFAULTS)
         self._protected = {}
+        self._pending_server_token = None
         self._serialized = None
         # Text last read from or written to disk; save() compares against it to
         # notice edits made by other programs while the app is running.
@@ -165,7 +228,8 @@ class Store:
         settings_recovered = False
         if self.path.exists():
             try:
-                self._disk_text = self.path.read_text(encoding="utf-8")
+                with _SETTINGS_LOCK:
+                    self._disk_text = self.path.read_text(encoding="utf-8")
                 loaded = json.loads(self._disk_text)
                 if not isinstance(loaded, dict):
                     raise ValueError("settings.json root must be a JSON object")
@@ -215,7 +279,7 @@ class Store:
                 value for value in collapsed if isinstance(value, str) and value)) if isinstance(collapsed, list) else []
             raw_password = self.data.get("password", "")
             try:
-                self.data["password"] = protect(raw_password, True) if isinstance(raw_password, str) else ""
+                self.data["password"] = _load_secret("password", raw_password)
             except (OSError, RuntimeError, ValueError, TypeError) as error:
                 LOG.warning("Failed to decrypt saved password; clearing unreadable credential: %s", error)
                 self.data["password"] = ""
@@ -241,6 +305,8 @@ class Store:
                 except (OSError, RuntimeError, ValueError, TypeError) as error:
                     LOG.warning("Failed to decrypt legacy server token: %s", error)
                     legacy = ""
+                    if sys.platform == "darwin" and isinstance(raw_token, str) and raw_token.startswith("keyring:"):
+                        self._pending_server_token = raw_token
                 try:
                     self.data["server"]["keys"] = [make_key(value=legacy)] if legacy else []
                 except ValueError:
@@ -254,7 +320,7 @@ class Store:
                         continue
                     raw_key = p.get("key", "")
                     try:
-                        p["key"] = protect(raw_key, True) if isinstance(raw_key, str) else ""
+                        p["key"] = _load_secret("provider:" + p["id"], raw_key)
                     except (OSError, RuntimeError, ValueError, TypeError) as error:
                         LOG.warning("Failed to decrypt provider %s key; clearing unreadable credential: %s", p["id"], error)
                         p["key"] = ""
@@ -276,6 +342,10 @@ class Store:
             self.data["providers"] = []
         if not isinstance(self.data.get("modelGroup"), dict):
             self.data["modelGroup"] = copy.deepcopy(DEFAULTS["modelGroup"])
+        if self.data.get("themeVariant") not in ("", "light", "dark"):
+            self.data["themeVariant"] = ""
+        if not isinstance(self.data.get("themeRepositories"), list):
+            self.data["themeRepositories"] = []
         # Retain the encrypted references read from disk. Ordinary UI saves
         # must not rewrite unchanged secrets through Secret Service/Keychain.
         self._namespace = hashlib.sha256(str(self.directory.resolve()).encode()).hexdigest()[:24]
@@ -337,24 +407,44 @@ class Store:
             self.save()
 
     def _remember_secret(self, name, value, protected):
+        if isinstance(value, StoredSecret):
+            self._protected.pop(name, None)
+            return
         if protected or not value:
             self._protected[name] = (hashlib.sha256(value.encode('utf-8')).digest(), protected)
 
     def _protect_secret(self, name, value):
+        if isinstance(value, StoredSecret):
+            if name != value.account:
+                raise ValueError("供应商凭据与账号不匹配")
+            return value.token
         fingerprint = hashlib.sha256(value.encode('utf-8')).digest()
         cached = self._protected.get(name)
         if cached is not None and cached[0] == fingerprint:
             return cached[1]
-        protected = protect(value, account=self._namespace + ':' + name)
+        account = name if sys.platform == 'darwin' else self._namespace + ':' + name
+        protected = protect(value, account=account)
         self._protected[name] = fingerprint, protected
         return protected
 
     def _serialize(self):
-        saved = copy.deepcopy(self.data)
+        """Return a detached snapshot, including nested session metadata."""
+        with _SETTINGS_LOCK:
+            saved = copy.deepcopy(self.data)
+            self._protect_fields(saved)
+            return saved
+
+    def _protect_fields(self, saved):
+        if self._pending_server_token and not saved['server'].get('keys'):
+            saved['server'].pop('keys', None)
+            saved['server']['token'] = self._pending_server_token
         saved['password'] = self._protect_secret('password', saved.get('password', ''))
+        protected_rows = set()
         for provider in saved['providers']:
+            if id(provider) in protected_rows:
+                continue
             provider['key'] = self._protect_secret('provider:' + provider['id'], provider.get('key', ''))
-        return saved
+            protected_rows.add(id(provider))
 
     def _absorb_external(self, saved):
         """Merge edits another program wrote to settings.json since our last
@@ -398,12 +488,12 @@ class Store:
             value = copy.deepcopy(merged[key])
             try:
                 if key == 'password':
-                    value = protect(value, True) if isinstance(value, str) else ''
+                    value = _load_secret('password', value)
                 elif key == 'providers':
                     if not isinstance(value, list) or not all(isinstance(row, dict) and isinstance(row.get('id'), str) for row in value):
                         raise ValueError('providers must be a list of objects with an id')
                     for row in value:
-                        row['key'] = protect(row.get('key', ''), True)
+                        row['key'] = _load_secret('provider:' + row['id'], row.get('key', ''))
             except (OSError, RuntimeError, ValueError, TypeError) as error:
                 LOG.warning('Ignored the external change to %s in settings.json: %s', key, error)
                 merged[key] = saved[key]
@@ -422,15 +512,26 @@ class Store:
         return merged, changed, False
 
     def save(self):
-        saved, changed, invalid = self._absorb_external(self._serialize())
-        text = json.dumps(saved, ensure_ascii=False, indent=2)
-        if not changed and not invalid and text == self._serialized and self.path.exists():
-            return
-        temp = self.path.with_suffix('.tmp')
-        temp.write_text(text, encoding='utf-8')
-        temp.replace(self.path)
-        self._serialized = text
-        self._disk_text = text
+        with _SETTINGS_LOCK:
+            # A provider row can also be referenced by a nested extension.
+            # Deepcopy preserves those aliases so protection covers every path.
+            if self.data['providers'] or self._pending_server_token:
+                saved = self._serialize()
+            else:
+                # Only the top-level password changes in this synchronous view.
+                saved = self.data.copy()
+                saved['providers'] = []
+                self._protect_fields(saved)
+            saved, changed, invalid = self._absorb_external(saved)
+            # Users edit pluginSessionProfiles directly in settings.json.
+            text = json.dumps(saved, ensure_ascii=False, indent=2)
+            if not changed and not invalid and text == self._serialized and self.path.exists():
+                return
+            _write_atomic(self.path, text)
+            self._serialized = text
+            if self._pending_server_token and saved["server"].get("keys"):
+                self._pending_server_token = None
+            self._disk_text = text
         if (changed or invalid) and callable(getattr(self, 'external_change', None)):
             self.external_change(changed, invalid)
 
@@ -439,7 +540,9 @@ class Store:
         if not path.exists():
             return []
         try:
-            raw_sessions = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            with _SESSIONS_LOCK:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            raw_sessions = json.loads(text)
             if not isinstance(raw_sessions, list):
                 raise ValueError("sessions.json root must be a JSON array")
         except (OSError, ValueError) as error:
@@ -490,6 +593,6 @@ class Store:
 
     def save_sessions(self, sessions):
         path = self.directory / "sessions.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(sessions, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(path)
+        text = json.dumps(sessions, ensure_ascii=False, separators=(',', ':'))
+        with _SESSIONS_LOCK:
+            _write_atomic(path, text)

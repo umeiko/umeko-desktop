@@ -1486,8 +1486,8 @@ class Cowork(QObject):
             'label': self._local(TOOL_LABELS[AUXILIARY_VISION_TOOL]),
             'description': self._local(('仅当这张原图经本地 OCR 识别失败后，才可请求你确认使用辅助视觉。',
                                         'Only after local OCR fails on this image, ask before using auxiliary vision.') if type_id == 'ocr' else
-                                       ('跟随 Umeko 辅助视觉设置，仅在会话模型不支持图片时提供。',
-                                        'Follows Umeko auxiliary vision settings and is offered to text-only chat models.')),
+                                       ('选择辅助视觉模型即可使用。非视觉模型首次调用时可引导配置。',
+                                        'Select a vision model to use this tool. Text-only models can request setup on first use.')),
         }
         values[DESKTOP_TOOL] = {**values.get(DESKTOP_TOOL, {}), 'name': DESKTOP_TOOL, 'owner': 'builtin:umeko-control',
                                'label': self._local(('管理 Umeko', 'Manage Umeko')),
@@ -2456,7 +2456,9 @@ class Cowork(QObject):
             self.resourcesChanged.emit()
         elif kind == 'resources' and record in (self._standard_view, self.b._view):
             self.resourcesChanged.emit()
-        if self.active and record.cowork and kind in ('state', 'done', 'exit', 'ui_request', 'ui_request_cleared', 'stop_state'):
+        # The controller already publishes state/done/exit through chatChanged,
+        # including for background conversations.
+        if self.active and record.cowork and kind in ('ui_request', 'ui_request_cleared', 'stop_state'):
             self.refresh_rows()
 
     def close(self):

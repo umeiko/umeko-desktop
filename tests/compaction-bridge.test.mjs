@@ -185,6 +185,9 @@ test("desktop public hook replays the exact healed OpenAI prefix and output limi
   const output=await f.command({type:"compact",customInstructions:"KEEP_HANDOFF"});
   lifecycle(output,"manual","success");
   const summary=f.calls.at(-1);
+  assert.ok(prior._umeko_image_session);
+  assert.equal(prior._umeko_auxiliary,undefined);
+  assert.equal(summary._umeko_auxiliary,true);
   assert.ok(summary.tools?.length, "expected cached summary with tools");
   assert.deepEqual(summary.messages.slice(0,-1),prior.messages);
   assert.deepEqual(summary.tools,prior.tools);
@@ -204,6 +207,7 @@ test("live compaction selection bypasses the main wire cache and resetting resto
     f.send({type:"compaction_model",selection});
     lifecycle(await f.command({type:"compact"}),"manual","success");
     assert.equal(f.calls.at(-1).model,selection ? "small" : "wide");
+    assert.equal(f.calls.at(-1)._umeko_auxiliary,true);
     assert.equal(!!f.calls.at(-1).tools?.length,!selection);
   }
 });
@@ -264,6 +268,7 @@ for (const single of [true,false]) test("emergency recovery verifies and resumes
   assert.ok(summaries.length>2);
   assert.ok(summaries.every(c=>!c.tools?.length && c.messages[0].role==="system" && c.messages[0].content.includes("checkpoint")));
   const probe=f.calls.at(-1);
+  assert.equal(probe._umeko_auxiliary,true);
   assert.ok(probe.tools?.length && probe.messages[0].role==="system");
   assert.match(JSON.stringify(probe.messages),/Connectivity check only/);
   assert.doesNotMatch(JSON.stringify(probe.messages),/original-intent-/);

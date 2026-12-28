@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Popup {
     id: picker
     objectName: "desktopPetExpressionPicker"
-    required property string directory
+    required property string sheetSource
     required property string chosen
     signal picked(string name)
     property string preview: ""
@@ -119,7 +119,7 @@ Popup {
                         clip: true
                         Image {
                             readonly property int sheetIndex: tile.modelData.length > 3 ? tile.modelData[3] : tile.index
-                            source: picker.directory + "faces.png"
+                            source: picker.sheetSource
                             asynchronous: true; mipmap: true; smooth: true
                             width: parent.width * picker.sheetCols
                             height: parent.height * picker.sheetRows

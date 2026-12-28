@@ -27,7 +27,7 @@ class GitViewer(Plugin):
         remote=self.context.remote_workspace
         if remote:return remote.get('platform')=='windows'
         return os.name=='nt'
-    def _exec_git(self,args,*,limit=512*1024):
+    def _exec_git(self,args,*,limit=512*1024,stdout_only=False):
         if self.context.is_remote:
             res=self.context.workspace_exec(
                 ['git',*args],
@@ -36,9 +36,10 @@ class GitViewer(Plugin):
                 timeout_ms=30000,
                 max_output_bytes=limit,
             )
-            text=(res.get('stdout') or '')+(res.get('stderr') or '')
+            text=res.get('stdout') or ''
+            if not stdout_only:text+=res.get('stderr') or ''
             return {'code':res.get('exitCode',1),'text':text,'truncated':bool(res.get('truncated'))}
-        return self.context.run_executable('git',args,limit=limit)
+        return self.context.run_executable('git',args,limit=limit,stdout_only=stdout_only)
     def reference(self,value):
         if value=='HEAD' or re.fullmatch('[a-fA-F0-9]{7,40}',value):
             result=self.git('rev-parse','--verify',value+'^{commit}')['text'].strip()
@@ -46,8 +47,8 @@ class GitViewer(Plugin):
         if not value.startswith(('refs/heads/','refs/remotes/','refs/tags/')):raise PluginError('请选择有效的分支、标签或提交')
         self.git('show-ref','--verify',value)
         return value
-    def git(self,*args,limit=512*1024):
-        result=self._exec_git(['--no-pager','-c','core.quotepath=false',*args],limit=limit)
+    def git(self,*args,limit=512*1024,stdout_only=False):
+        result=self._exec_git(['--no-pager','-c','core.quotepath=false',*args],limit=limit,stdout_only=stdout_only)
         if result['code'] and not result['truncated']:raise PluginError(result['text'].strip()[:800] or 'Git 操作失败')
         return result
     def remote_full_path(self,rel):
@@ -57,7 +58,12 @@ class GitViewer(Plugin):
         return posixpath.normpath(posixpath.join(root,rel))
     def relative(self,value):
         if self.context.is_remote:
-            raw=str(value or '').replace('\\','/').strip()
+            raw=str(value or '')
+            # The remote workspace API trims names and treats both slashes as
+            # separators. Never let a porcelain path target a different file.
+            if re.search(r'^[\s\ufeff]|[\s\ufeff]\Z',raw) or ('\\' in raw and not self._is_windows_target()):
+                raise PluginError('远程工作区无法原样传递此文件名，请在远程仓库中操作')
+            raw=raw.replace('\\','/')
             norm=posixpath.normpath(raw)
             if not raw or norm in ('.','..') or norm.startswith('../') or norm.startswith('/'):
                 raise PluginError('请选择单个仓库文件')
@@ -65,6 +71,38 @@ class GitViewer(Plugin):
         path=self.context.resolve_workspace(value)
         if path==self.context.workspace.resolve():raise PluginError('请选择单个仓库文件')
         return path.relative_to(self.context.workspace.resolve()).as_posix()
+    def _status_location(self):
+        # Diagnostics can contain newlines and config values, even on success.
+        def query(*args):
+            return self._exec_git(list(args),stdout_only=True)
+        root=prefix=branch=''
+        if not self.context.is_remote:
+            # --abbrev-ref uses Git's disambiguation for same-named tags and branches.
+            probe=query('rev-parse','--show-toplevel','--abbrev-ref','--verify','--quiet','HEAD')
+            lines=probe['text'].replace('\r\n','\n').rstrip('\n').split('\n')
+            if not probe['truncated']:
+                if probe['code']==0 and len(lines)==2 and all(lines):
+                    root,branch=lines
+                elif probe['code']==1 and len(lines)==1:
+                    # --verify can still emit the root before failing on an unborn HEAD.
+                    root=lines[0]
+                elif probe['code']==128 and len(lines)==1:
+                    # Repository discovery failed before Git printed a root.
+                    return None
+        if not root:
+            probe=query('rev-parse','--show-toplevel')
+            if probe['code']:return None
+            root=probe['text'].removesuffix('\n').removesuffix('\r')
+        if self.context.is_remote:
+            prefix_res=query('rev-parse','--show-prefix')
+            if prefix_res['code']==0:prefix=prefix_res['text'].removesuffix('\n').removesuffix('\r')
+        if not branch:
+            result=query('symbolic-ref','--short','-q','HEAD')
+            branch=result['text'].strip() if result['code']==0 else 'HEAD'
+        if branch=='HEAD':
+            head=query('rev-parse','--short','HEAD')
+            branch=head['text'].strip() if head['code']==0 else 'HEAD'
+        return root,prefix,branch
     def handle(self,method,args):
         self.context.require('git.read')
         hooks_null='core.hooksPath=NUL' if self._is_windows_target() else 'core.hooksPath=/dev/null'
@@ -73,31 +111,25 @@ class GitViewer(Plugin):
             self.context.publish('git.diff',{'path':args['path'],'group':args.get('group','changes'),**result})
             return {'published':True,'path':args['path'],'truncated':result.get('truncated',False)}
         if method=='status':
-            probe=self._exec_git(['rev-parse','--show-toplevel'])
-            if probe['code']:
+            location=self._status_location()
+            if location is None:
                 return {'repository':False,'branch':'','entries':[],'truncated':False}
-            root=probe['text'].strip()
-            prefix_res=self._exec_git(['rev-parse','--show-prefix'])
-            prefix=prefix_res['text'].strip() if prefix_res['code']==0 else ''
-            # Keep operations in the selected session directory, including subdirectories of a repository.
-            branch_result=self._exec_git(['symbolic-ref','--short','-q','HEAD'])
-            if branch_result['code']==0:
-                branch=branch_result['text'].strip()
-            else:
-                head_res=self._exec_git(['rev-parse','--short','HEAD'])
-                branch=head_res['text'].strip() if head_res['code']==0 else 'HEAD'
-            data=self.git('status','--porcelain=v1','-z','--untracked-files=all',limit=512*1024)
-            parts=data['text'].split('\0');rows=[];index=0
+            root,prefix,branch=location
+            data=self.git('status','--porcelain=v1','-z','--untracked-files=all',stdout_only=True)
+            # Only NUL-terminated fields are complete at the SDK byte limit.
+            parts=data['text'].split('\0');parts.pop()
+            rows=[];index=0
             while index<len(parts) and len(rows)<2000:
                 line=parts[index];index+=1
                 if len(line)<4:continue
                 x,y,path=line[0],line[1],line[3:]
                 old=''
                 if x in ('R','C') or y in ('R','C'):
-                    old=parts[index] if index<len(parts) else '';index+=1
+                    if index>=len(parts):break
+                    old=parts[index];index+=1
                 # git status paths are relative to repository root, not the current subdirectory.
                 if self.context.is_remote:
-                    norm_path=path.replace('\\','/')
+                    norm_path=path.replace('\\','/') if self._is_windows_target() else path
                     if prefix:
                         if not norm_path.startswith(prefix):continue
                         local=norm_path[len(prefix):]
@@ -110,6 +142,10 @@ class GitViewer(Plugin):
                 if x=='?' and not self.context.config.get('showUntracked',True):continue
                 p_obj=PurePosixPath(local)
                 common={'path':local,'name':p_obj.name,'directory':str(p_obj.parent),'oldPath':old}
+                # Unmerged XY describes the two sides, not index/worktree changes.
+                if x+y in ('DD','AU','UD','UA','DU','AA','UU'):
+                    rows.append({**common,'group':'changes','status':x+y})
+                    continue
                 if x not in (' ','?'):rows.append({**common,'group':'staged','status':x})
                 if y!=' ' or x=='?':rows.append({**common,'group':'untracked' if x=='?' else 'changes','status':'U' if x=='?' else y})
             return {'repository':True,'branch':branch,'root':root,'entries':rows,'truncated':data['truncated'] or len(rows)>=2000}

@@ -502,3 +502,16 @@ test("ask mode leaves forget confirmation to the bundled QuoteMem extension only
   source = "third-party";
   assert.equal((await call(names[1])).block, true);
 });
+
+test("ask mode delegates computer-use consent only to the built-in session adapter", async () => {
+  let handler, source = "builtin:umeko-control";
+  const tool = { name: "computer_use", exposure: "model-only", annotations: { readOnlyHint: false } };
+  createToolPermissionExtension({ getPolicy: () => ({ mode: "ask" }) })({
+    on(_name, fn) { handler = fn; },
+    getAllTools: () => [{ ...tool, sourceInfo: { path: source } }],
+  });
+  const call = () => handler({ toolName: tool.name, input: {} }, { hasUI: false });
+  assert.equal(await call(), undefined);
+  source = "third-party";
+  assert.equal((await call()).block, true);
+});
