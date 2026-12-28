@@ -172,7 +172,7 @@ export function project(messages, {restore, window, tokens, clearOldResults, eme
 
 export function replayBody(payload, instruction) {
   validateWire(payload);
-  return {...payload,messages:[...payload.messages,{role:"user",content:instruction}]};
+  return {...payload,_umeko_auxiliary:true,messages:[...payload.messages,{role:"user",content:instruction}]};
 }
 
 async function editedFile(cwd, path) {
@@ -447,8 +447,12 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
     const fallback=async()=>{
       // Pi's serializer also handles split turns and prior-checkpoint updates.
       // Validate each part before Pi appends file lists to its text.
-      const stream=async (...args)=>{
-        const result=await agent.streamFunction(...args);
+      const stream=async (model,context,options)=>{
+        const onPayload=async (payload,target)=>{
+          const body=await options?.onPayload?.(payload,target) ?? payload;
+          return {...body,_umeko_auxiliary:true};
+        };
+        const result=await agent.streamFunction(model,context,{...options,onPayload});
         return {result:async()=>{
           const value=await result.result();
           // Pi classifies assistant errors for retry before inspecting the

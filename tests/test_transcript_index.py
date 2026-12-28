@@ -390,6 +390,36 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertTrue(self.file.exists())
         self.assertEqual(self.repo.open(self.file).row(0)['text'], 'private fixture')
 
+    def test_indexed_reply_replaces_live_rows_without_reset_or_synchronous_reads(self):
+        self.write([self.message(str(i), str(i - 1) if i else None, 'user', f'Question {i}') for i in range(80)])
+        before = self.repo.open(self.file)
+        with self.file.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(self.message('q', '79', 'user', 'Last question')) + '\n')
+            stream.write(json.dumps(self.message('a', 'q', 'assistant', 'Answer')) + '\n')
+        after = self.repo.open(self.file)
+        self.assertGreater(after.prefix_rows, 0)
+        for live_count in (1, 2, 3):
+            with self.subTest(live_count=live_count):
+                model = ChatModel()
+                self.addCleanup(model.close)
+                model.suspend(True)
+                model.set_snapshot(before)
+                model.recordHeight(0, 321)
+                model.update([{'role': 'user', 'text': str(i)} for i in range(live_count)])
+                events = []
+                model.modelReset.connect(lambda: events.append('reset'))
+                model.rowsInserted.connect(lambda _, start, end: events.append(('insert', start, end)))
+                model.rowsRemoved.connect(lambda _, start, end: events.append(('remove', start, end)))
+                with patch('app.transcript_index._open_connection', side_effect=AssertionError('GUI index read')):
+                    self.assertTrue(model.reconcile_snapshot(after, after.prefix_rows, consume_live=True))
+                    self.assertEqual(model.estimatedHeight(0), 321)
+                self.assertEqual(events, {1: [('insert', 81, 81)], 2: [], 3: [('remove', 82, 82)]}[live_count])
+                self.assertEqual(model.rowCount(), after.count)
+                self.assertEqual(model.questionCount, 81)
+                self.assertEqual(model.message(81, synchronous=True)['text'], 'Answer')
+                model.update([{'role': 'user', 'text': 'Next'}], dirty_from=0)
+                self.assertEqual(model.question(81), {'row': 82, 'title': 'Next'})
+
     def test_streaming_reprojects_only_tail_and_keeps_native_messages_unchanged(self):
         messages = [{'role':'user' if i%2==0 else 'assistant','text':'message '+str(i)} for i in range(4000)]
         model = ChatModel()

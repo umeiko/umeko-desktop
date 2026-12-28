@@ -210,6 +210,8 @@ def generate(gateway, provider, model, text, *, member=None, language='zh'):
         {'role': 'user', 'content': json.dumps({'text': text}, ensure_ascii=False)},
     ]
     if provider == GROUP_PROVIDER:
+        if not member:
+            return ''
         events = gateway.group_events(messages, max_tokens=768, title=member)
     else:
         events = gateway.events(model, messages, provider_id=provider, max_tokens=768, title=True)

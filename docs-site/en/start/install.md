@@ -8,7 +8,8 @@ Choose the asset that matches your operating system and CPU from [Umeko Desktop 
 
 | Platform | Steps |
 | --- | --- |
-| Windows x64 | Extract the complete ZIP into a writable directory and run `Umeko.exe` from it. The program needs the other files in that directory. |
+| Windows x64 installer | Run the MSI with administrator privileges and open Umeko from the Start menu. To update, quit Umeko and run the new MSI. Uninstall via Installed apps in Windows Settings. |
+| Windows x64 portable | Extract the complete ZIP into a writable directory and run `Umeko.exe` from it. Keep the accompanying files in place. In-app updates are supported. |
 | macOS Apple Silicon / Intel | Open the matching DMG and drag the app into Applications, or use a complete ZIP. Packages are not notarized; first launch may need confirmation in system Privacy & Security settings. |
 | Linux x64 | Extract the complete `tar.gz` and run `Umeko` in a graphical desktop. Keep its libraries, plugins and runtimes together. |
 
@@ -19,6 +20,8 @@ Linux needs desktop Qt platform dependencies and a working keyring. See [Trouble
 Open **Settings → Agent → Umeko Desktop** and click **Add CLI to PATH** in the **CLI and ACP** card. Then reopen your terminal. The Windows launcher is `Umeko-cli.exe`. On macOS and Linux, run `umeko`. See [the setup screenshot and platform commands](../guide/cli-acp#add-cli-to-path).
 
 ## Update inside the app {#update-inside-the-app}
+
+The Windows MSI edition notifies you when an update is available. Download the new MSI from the release page, quit Umeko, and run the installer. Your settings and sessions stay outside the installation folder. The steps below apply to Windows portable, macOS and Linux.
 
 1. Open **Settings → About**, check for a stable release and download it. The downloader follows the system proxy and checks the size and SHA-256.
 2. After verification, click **Install new version** and confirm **Stop and install**. All agents stop, the main window closes, and the separate installer takes over.

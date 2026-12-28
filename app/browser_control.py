@@ -1,11 +1,12 @@
 """Route approved Pi actions to the one visible, in-process Qt browser."""
 import json
 import re
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 _WRITES = {'click', 'fill', 'press', 'select'}
-_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll'}
+_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'diagnostics', 'screenshot', 'text'}
 
 
 def _error(message):
@@ -45,18 +46,93 @@ def _validate_snapshot(result):
             and all(type(v) in (int, float) and abs(v) < 1e12 for v in scroll.values()))
 
 
+_DIAGNOSTIC_TYPES = {
+    'console': {'debug', 'info', 'log', 'warn', 'error', 'assert'},
+    'errors': {'exception', 'unhandledrejection', 'resourceerror'},
+    'network': {'fetch', 'xhr', 'resource'},
+}
+_DIAGNOSTIC_TIMINGS = {'domContentLoadedMs', 'loadMs', 'firstPaintMs', 'firstContentfulPaintMs', 'resourceCount'}
+_DIAGNOSTIC_FIELDS = {'seq', 'time', 'kind', 'type', 'message', 'url', 'method', 'status', 'durationMs',
+                      'initiator', 'line', 'column'}
+
+
+def _valid_diagnostic_request(params):
+    mode = params.get('mode')
+    if mode not in ('start', 'read', 'clear', 'stop'):
+        return False
+    if not isinstance(params.get('tabId'), str) or not re.fullmatch(r't[1-9][0-9]{0,18}', params['tabId']):
+        return False
+    keys = {'action', 'tabId', 'mode'}
+    if mode == 'start':
+        url = params.get('url')
+        return params.keys() == keys | {'url'} and isinstance(url, str) and 0 < len(url) <= 8192
+    if mode != 'read':
+        return params.keys() == keys
+    limit = params.get('limit', 20)
+    return (params.keys() <= keys | {'kind', 'limit'} and type(limit) is int and 1 <= limit <= 50
+            and params.get('kind', 'all') in ('all', *_DIAGNOSTIC_TYPES))
+
+
+def _validate_diagnostics(result, params):
+    """Only bounded, plain diagnostic records may cross the WebView boundary."""
+    def integer(number):
+        return type(number) is int and 0 <= number < 2 ** 53
+
+    if (result.keys() - {'ok', 'tabId', 'active', 'entries', 'truncated', 'performance'}
+            or result.get('tabId') != params['tabId'] or type(result.get('active')) is not bool
+            or type(result.get('truncated')) is not bool):
+        return False
+    entries = result.get('entries')
+    if not isinstance(entries, list) or len(entries) > params.get('limit', 20):
+        return False
+    if entries and (params['mode'] != 'read' or not result['active']):
+        return False
+    timing = result.get('performance', {})
+    if not isinstance(timing, dict) or timing.keys() - _DIAGNOSTIC_TIMINGS or not all(map(integer, timing.values())):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() - _DIAGNOSTIC_FIELDS:
+            return False
+        kind = entry.get('kind')
+        if (not isinstance(kind, str) or not isinstance(entry.get('type'), str)
+                or entry['type'] not in _DIAGNOSTIC_TYPES.get(kind, ())
+                or params.get('kind', 'all') not in (kind, 'all')):
+            return False
+        if not integer(entry.get('time')) or not integer(entry.get('seq')):
+            return False
+        for key in ('status', 'durationMs', 'line', 'column'):
+            if key in entry and not integer(entry[key]):
+                return False
+        if entry.get('status', 0) > 599:
+            return False
+        for key, limit in (('message', 500), ('url', 512), ('initiator', 32), ('method', 16)):
+            text = entry.get(key, '')
+            if not isinstance(text, str) or len(text) > limit:
+                return False
+        if 'method' in entry and not re.fullmatch('[A-Z]+', entry['method']):
+            return False
+        if 'url' in entry:
+            url = urlsplit(entry['url'])
+            if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None or url.query or url.fragment:
+                return False
+    return True
+
+
 class BrowserControl(QObject):
     request = Signal(str, 'QVariantMap')
     cancelled = Signal(str)
     activeChanged = Signal()
+    _saved = Signal(str, object)
 
     def __init__(self, backend):
         super().__init__(backend)
         self._backend = backend
+        self._capture = None
+        self._saved.connect(self._capture_done)
         self._owner = None
         self._turn = ''
         self._pending = ''
-        self._action = ''
+        self._params = {}
         self._timer = QTimer(self, singleShot=True, interval=16000)
         self._timer.timeout.connect(self._timeout)
         backend.viewAboutToChange.connect(self.stop)
@@ -70,14 +146,16 @@ class BrowserControl(QObject):
         b = self._backend
         return (b.webviewAvailable and b.desktopSettings.get('browserUseEnabled', True)
                 and not b.windowsSandbox.state['enabled'] and not b.store.data['agent'].get('safeMode')
-                and not (record.terminal_owned or record.global_agent or record.im_channel or record.cowork
+                and (not record.terminal_owned or (getattr(record, 'acp_session', False) and record is b._view))
+                and not (record.global_agent or record.im_channel or record.cowork
                          or record.cowork_builder or record.external_pi or getattr(record, '_plugin_policy', None))
                 and not b._remote_project_for_workspace(record.workspace))
 
-    def _allowed(self, record, action):
+    def _allowed(self, record, params):
+        write = params.get('action') in _WRITES or (params.get('action') == 'diagnostics' and params.get('mode') == 'start')
         return (record is self._backend._view and record.phase == 'running' and not record.cancelled
                 and self.available(record)
-                and not (action in _WRITES and self._backend.desktopSettings.get('browserUseReadOnly')))
+                and not (write and self._backend.desktopSettings.get('browserUseReadOnly')))
 
     def _respond(self, record, key, result):
         self._backend._write_pi({'type': 'browser_response', 'id': key, 'result': result}, record)
@@ -89,39 +167,89 @@ class BrowserControl(QObject):
         action = params.get('action') if isinstance(params, dict) else None
         if (not isinstance(turn, str) or not turn or len(turn) > 64
                 or turn == getattr(record, '_stopped_browser_turn', None)
-                or not isinstance(action, str) or action not in _ACTIONS or not self._allowed(record, action)
+                or not isinstance(action, str) or action not in _ACTIONS or not self._allowed(record, params)
+                or (action == 'diagnostics' and not _valid_diagnostic_request(params))
                 or self._pending or (self.active and (self._owner is not record or self._turn != turn))):
             self._respond(record, key, _error('Browser unavailable, busy or access revoked.'))
             return
         new = not self.active
-        self._owner, self._pending, self._action, self._turn = record, key, action, turn
+        self._owner, self._pending, self._turn = record, key, turn
+        # Do not retain typed text, form values or page URLs.
+        self._params = {k: params[k] for k in ('action', 'mode', 'kind', 'limit', 'tabId') if k in params}
         self._timer.start()
         if new:
             self.activeChanged.emit()
         if self._pending == key:
             self.request.emit(key, params)
 
+    @Slot(str, QObject, 'QVariantMap', result='QVariantMap')
+    def captureTile(self, key, window, spec):
+        if (not self.active or not key or key != self._pending or self._params.get('action') != 'screenshot'
+                or not self._allowed(self._owner, self._params)):
+            return _error('Browser capture cancelled.')
+        try:
+            from .browser_capture import PageCapture, client_pixels
+            if self._capture is None:
+                self._capture = PageCapture()
+            more = self._capture.append(client_pixels(window), spec)
+            if more:
+                return dict(ok=True, **more)
+            self._capture.save(self._backend.store.directory, lambda result: self._saved.emit(key, result))
+            return dict(ok=True, saving=True)
+        except (ValueError, OSError, RuntimeError, TypeError) as exc:
+            return _error(str(exc)[:200])
+
+    @Slot(str, object)
+    def _capture_done(self, key, result):
+        if key == self._pending and self.active and self._allowed(self._owner, self._params):
+            self._timer.stop()
+            self._pending = ''
+            self._capture = None
+            result['tabId'] = self._params['tabId']
+            self._params = {}
+            self._respond(self._owner, key, result)
+        elif result.get('ok'):
+            from pathlib import Path
+            Path(result['path']).unlink(missing_ok=True)
+
     @Slot(str, str)
     def reply(self, key, raw):
         if not self.active or not key or self._pending != key:
             return
-        if not self._allowed(self._owner, self._action):
+        if not self._allowed(self._owner, self._params):
             self.stop()
             return
         self._timer.stop()
+        self._capture = None
         self._pending = ''
         try:
             result = json.loads(raw) if len(raw) <= 262144 else None
             if not isinstance(result, dict) or type(result.get('ok')) is not bool:
                 raise ValueError()
-            if result['ok'] and self._action == 'snapshot' and not _validate_snapshot(result):
+            if result['ok'] and self._params.get('action') in ('text', 'snapshot'):
+                # WebView2 sometimes assumes GBK for an unlabelled JSON document. Only
+                # undo a lossless misdecode; never guess or repair damaged characters.
+                if (isinstance(result.get('contentType'), str) and isinstance(result.get('charset'), str)
+                        and result['contentType'].split(';')[0].endswith(('json', 'text/plain'))
+                        and result.get('charset', '').lower() in ('gbk', 'gb2312', 'gb18030', 'windows-1252')
+                        and isinstance(result.get('text'), str)):
+                    try:
+                        result['text'] = result['text'].encode(result['charset']).decode('utf-8', 'strict')
+                    except UnicodeError:
+                        pass
+            if result['ok'] and self._params.get('action') == 'screenshot':
+                raise ValueError()  # Only native capture can supply a saved path.
+            if result['ok'] and self._params.get('action') == 'snapshot' and not _validate_snapshot(result):
+                raise ValueError()
+            if result['ok'] and self._params.get('action') == 'diagnostics' and not _validate_diagnostics(result, self._params):
                 raise ValueError()
         except (ValueError, RecursionError):
             result = _error('Invalid browser response.')
+        self._params = {}
         self._respond(self._owner, key, result)
 
     def check_policy(self):
-        if self.active and not self._allowed(self._owner, self._action):
+        if self.active and not self._allowed(self._owner, self._params):
             self.stop()
 
     def _timeout(self):
@@ -140,9 +268,10 @@ class BrowserControl(QObject):
     def finish(self, record=None):
         if not self.active or (record is not None and record is not self._owner):
             return
+        self._capture = None
         pending = self._pending
         self._timer.stop()
-        self._owner, self._pending, self._action, self._turn = None, '', '', ''
+        self._owner, self._pending, self._params, self._turn = None, '', {}, ''
         if pending:
             self.cancelled.emit(pending)
         self.activeChanged.emit()

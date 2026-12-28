@@ -19,7 +19,7 @@ from . import native_diagnostics
 from .project_info import VERSION, PROJECT_URL, AUTHOR_URL, RELEASES_URL, RELEASE_API, project_info
 from .update_channel import normalize_custom_channel_url, resolve_custom_download_url, url_origin
 from .update_download import platform_target, select_asset, download_asset
-from .update import AppUpdater
+from .update import AppUpdater, is_msi_install
 from .update_proxy import system_proxy
 
 
@@ -212,6 +212,7 @@ class AppAbout(QObject):
         self.controller = controller
         self._preview = None
         self._info = None
+        self._msi_managed = is_msi_install()
         self._busy, self._release, self._checked_at = False, {}, ""
         self._download = {}
         self._download_running = False
@@ -270,6 +271,10 @@ class AppAbout(QObject):
         QGuiApplication.clipboard().setText(self.nativeDebugReport)
         self.controller.toast.emit("已复制原生模块调试信息")
 
+    @Property(str, constant=True)
+    def version(self):
+        return VERSION
+
     @Property("QVariantMap", constant=True)
     def info(self):
         if self._info is None:
@@ -285,6 +290,9 @@ class AppAbout(QObject):
 
     @Property(bool, notify=changed)
     def busy(self): return self._busy
+
+    @Property(bool, constant=True)
+    def msiManaged(self): return self._msi_managed
 
     @Property("QVariantMap", notify=changed)
     def release(self): return self._release
@@ -678,6 +686,9 @@ class AppAbout(QObject):
         if name != "app-update-check" or self.controller._closing: return
         self._busy = False
         incoming = result["value"] if result["ok"] else {"state": "error", "message": "检查失败，请稍后重试。"}
+        if self.msiManaged:
+            # Keep release notifications without passing a portable ZIP to the updater.
+            incoming = {key: value for key, value in incoming.items() if key != 'asset'}
         if incoming.get('state') != 'error' and self._release_key(incoming) != self._release_key(self._release):
             self._download = {}
         if incoming.get('state') != 'error' or self._release.get('state') != 'available': self._release = incoming
@@ -726,6 +737,9 @@ class AppAbout(QObject):
 
     @Slot()
     def downloadUpdate(self):
+        if self.msiManaged:
+            self.openReleases()
+            return
         self._start_download(auto=False)
 
     @Slot()

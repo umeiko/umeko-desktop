@@ -53,7 +53,7 @@ export function isTrustedArchiveTool(pi, name) {
   const tools = typeof pi?.getAllTools === 'function' ? pi.getAllTools() : [];
   const tool = tools.find(row => row?.name === name);
   return tool?.sourceInfo?.path === '<inline:umeko-session-archive>' &&
-    tool.annotations?.readOnlyHint === true && tool.exposure === 'model-only';
+    tool.annotations?.readOnlyHint === true && tool.exposure === 'direct';
 }
 
 // Upstream command-position guard, retained as the common rule entry guard.

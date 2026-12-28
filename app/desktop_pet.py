@@ -142,6 +142,7 @@ class DesktopPet(QObject):
         self.import_result = {}
         self.last_error = ''
         self._packs = {}
+        self._movie_links = set()
         self._config = dict(DEFAULTS)
         self._voice = PetVoice(self)
         self._sync_voice_volume()
@@ -572,6 +573,15 @@ class DesktopPet(QObject):
 
     def _clean_removed(self, retries=0):
         pending = False
+        # QMovie can keep a released stream open until deferred deletion.
+        # Also collect links left behind by an interrupted shutdown.
+        for path in self.directory.glob('.movie-*'):
+            if path in self._movie_links or not re.fullmatch(r'\.movie-[0-9a-f]{32}\.(gif|webp|png)', path.name, re.I):
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pending = True
         for path in self.pack_directory.glob('.removing-*'):
             if not re.fullmatch(r'\.removing-.+-[0-9a-f]{32}', path.name):
                 continue
@@ -601,9 +611,10 @@ class DesktopPet(QObject):
                 QTimer.singleShot(25, loop.quit)
                 loop.exec(QEventLoop.ExcludeUserInputEvents)
 
-    def load_packs(self):
+    def load_packs(self, changed_id=None):
         self._clean_removed(8)
         self._input_mask.clear()
+        previous = self._packs
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
         # Shaders are ALWAYS loaded from the host's trusted built-in bundle, never from imported ZIPs.
         shaders_dir = assets / 'yanami' / 'live' / 'shaders'
@@ -624,7 +635,15 @@ class DesktopPet(QObject):
                         self.register_pet_voice_pack(pack['id'], path, pack['voice'])
                     except (OSError, ValueError, TypeError):
                         self.unregister_pet_voice_pack(pack['id'])
-                self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag, '_live': live_bundle}
+                # A targeted install must not restart another pack's movie.
+                # An explicit rescan invalidates even same-path replacements.
+                old = previous.get(pack['id'])
+                if old and changed_id is not None and changed_id != pack['id']:
+                    revision = old['_image_revision']
+                else:
+                    revision = '' if builtin_flag and not old else uuid.uuid4().hex
+                self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag,
+                                           '_live': live_bundle, '_image_revision': revision}
             except (OSError, ValueError, TypeError):
                 continue
 
@@ -639,6 +658,38 @@ class DesktopPet(QObject):
     @Slot(result=str)
     def petSkeleton(self):
         return self._current_live().get('rig_text', '')
+
+    @Slot(result=str)
+    def acquireMovieSource(self):
+        state = self.state
+        url = state['source']
+        if not url or not state['animated']:
+            return url
+        # Qt Quick keys movie frames by local filename, size and frame number,
+        # dropping the URL revision even with cache disabled. A unique filename
+        # also lets Windows replace a pack while QMovie holds its input open.
+        path = Path(QUrl(url).toLocalFile())
+        link = self.directory / ('.movie-' + uuid.uuid4().hex + path.suffix)
+        try:
+            os.link(path, link)
+        except OSError:
+            try:
+                shutil.copyfile(path, link)
+            except OSError:
+                with suppress(OSError):
+                    link.unlink(missing_ok=True)
+                return url
+        self._movie_links.add(link)
+        return QUrl.fromLocalFile(str(link)).toString()
+
+    @Slot(str)
+    def releaseMovieSource(self, source):
+        link = Path(QUrl(source).toLocalFile())
+        if link in self._movie_links:
+            self._movie_links.remove(link)
+            self._cleanup_retries = 8
+            if not self._cleanup.isActive():
+                self._cleanup.start()
 
     @Property(bool, notify=changed)
     def visible(self):
@@ -1073,6 +1124,7 @@ class DesktopPet(QObject):
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
         return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not rare_active),
                 'rareIdle': rare_active,
+                'imageRevision': pack.get('_image_revision', ''),
                 'liveVersion': 2 if use_live else 1,
                 'spineDirectory': live['dir_url'] if use_live else '',
                 'shaderDirectory': self._shader_directory if use_live else '',
@@ -1713,7 +1765,7 @@ class DesktopPet(QObject):
                 if patch:
                     self.configure(patch)
                 self._detach_pack(folder)
-                self.load_packs()
+                self.load_packs(identifier)
             finally:
                 self._removing = False
             self.changed.emit()
@@ -2224,7 +2276,7 @@ class DesktopPet(QObject):
         self._catalog_progress_cancel = None
         if not self.closed:
             if success and kind == 'pet':
-                self.load_packs()
+                self.load_packs(installed_id)
                 if installed_id in self._voice_packs:
                     try:
                         self.configure({'appearance': installed_id})
@@ -2276,7 +2328,8 @@ class DesktopPet(QObject):
             self.last_import_id = token
             self.last_imported_id = result['appearance']['id'] if result['ok'] else ''
             self.last_error = '' if result['ok'] else result['error']
-            self.load_packs()
+            if result['ok']:
+                self.load_packs(self.last_imported_id)
             self.changed.emit()
 
     @Slot(QWindow, QWindow)

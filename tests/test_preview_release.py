@@ -52,6 +52,18 @@ class PreviewReleaseTests(unittest.TestCase):
         self.assertEqual(len(list(self.output.iterdir())), 4)
         self.assertEqual(len((self.output / 'SHA256SUMS.txt').read_text().splitlines()), 3)
 
+    def test_windows_preview_keeps_zip_and_adds_matching_msi(self):
+        metadata, report = self.fixture()
+        msi = metadata.with_name(report['archive']).with_suffix('.msi')
+        msi.write_bytes(b'fixture installer')
+        msi.with_suffix('.msi.sha256').write_text(f'{digest(msi)}  {msi.name}\n')
+        report['windowsInstaller'] = dict(name=msi.name, sha256=digest(msi), bytes=msi.stat().st_size)
+        metadata.write_text(json.dumps(report))
+        collect_assets(self.incoming, self.output, ['windows-x64'], COMMIT)
+        self.assertTrue((self.output / report['archive']).is_file())
+        self.assertTrue((self.output / (msi.name + '.sha256')).is_file())
+        self.assertIn(f'{digest(msi)}  {msi.name}', (self.output / 'SHA256SUMS.txt').read_text())
+
     def test_windows_release_publishes_only_the_verified_ora_plugin(self):
         metadata, report = self.fixture()
         name = 'umeiko.umeko-0.6.9-x86_64-pc-windows-msvc.orax'

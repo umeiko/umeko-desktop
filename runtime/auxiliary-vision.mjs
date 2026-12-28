@@ -141,7 +141,7 @@ export function createAuxiliaryVision({getConfig, quickOcr, requestSetup, fetchI
     const response = await fetchImpl(new URL('v1/chat/completions', config.gateway), {
       method:'POST', headers:{Authorization:'Bearer '+config.token,'Content-Type':'application/json'},
       signal:AbortSignal.any([...(signal ? [signal] : []),AbortSignal.timeout(timeoutMs)]),
-      body:JSON.stringify({model:target.model,_umeko_provider:target.providerId,stream:true,max_tokens:4096,
+      body:JSON.stringify({model:target.model,_umeko_provider:target.providerId,_umeko_auxiliary:true,stream:true,max_tokens:4096,
         messages:[{role:'system',content:system},{role:'user',content:[{type:'text',text:question},
           ...images.flatMap((image,index) => [{type:'text',text:`Image ${index+1}`},
             {type:'image_url',image_url:{url:`data:${image.mimeType};base64,${image.data}`}}])]}]})});

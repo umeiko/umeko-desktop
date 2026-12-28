@@ -186,7 +186,7 @@ Python 的 `context.notify_agent(message, data={}, request_id=None, wake=True, s
 {"executables":{"helper":{"windows-x64":"bin/windows-x64/helper.exe","linux-x64":"bin/linux-x64/helper","linux-arm64":"bin/linux-arm64/helper","macos-arm64":"bin/macos-arm64/helper","macos-x64":"bin/macos-x64/helper"},"git":{"system":"git"}}}
 ```
 
-使用 `context.run_executable("helper", ["--version"])`；返回 `{code, text, truncated}`。系统程序使用清单中的简单程序名，通过 PATH 查找。原生依赖由插件作者按目标平台随包提供。
+使用 `context.run_executable("helper", ["--version"])`，返回 `{code, text, truncated}`。默认合并标准输出和标准错误。解析机器可读输出时可传 `stdout_only=True` 丢弃标准错误，此时仍需检查退出码。系统程序使用清单中的简单程序名，通过 PATH 查找。原生依赖由插件作者按目标平台随包提供。
 
 应用服务在方法调用以外执行程序时，默认工作目录为固定的 `state_dir`。若命令属于某段聊天，传入 `session=target` 使用已捕获的工作区；会话插件及方法调用内仍以调用聊天的工作区为目录。
 
