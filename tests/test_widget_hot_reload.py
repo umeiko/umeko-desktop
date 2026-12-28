@@ -144,6 +144,26 @@ class HotReloadClassificationAndExportTests(unittest.TestCase):
         self.assertEqual(classify_widget_changes(['AGENT.md'], entry), 'full')
         self.assertEqual(classify_widget_changes(['vendor/mod.py'], entry), 'full')
 
+    def test_widget_bytecode_never_follows_editable_sources(self):
+        from umeko_plugin_sdk.packages import install, install_directory
+        src = _make_custom_widget_dir(self.base / 'src')
+        names = ('qml/Main.qmlc', 'qml/style.JSC', 'qml/script.mjsc')
+        for name in names:
+            (src / name).write_bytes(b'stale')
+        archive = self.base / 'widget.zip'
+        export_package(src, archive)
+        with zipfile.ZipFile(archive, 'a') as stream:
+            self.assertFalse(set(names).intersection(stream.namelist()))
+            for name in names:
+                stream.write(src / name, name)
+        for result in (install(archive, self.base / 'zip-install'),
+                       install_directory(src, self.base / 'dir-install')):
+            root = Path(result['path'])
+            self.assertTrue((root / 'qml/Main.qml').is_file())
+            for name in names:
+                self.assertFalse((root / name).exists())
+        self.assertTrue(all((src / name).exists() for name in names))
+
     def test_export_package_excludes_junk_blocks_symlinks_and_roundtrips(self):
         src = _make_custom_widget_dir(self.base / 'src-widget', 'export-demo', '1.2.0')
         (src / '__pycache__').mkdir()

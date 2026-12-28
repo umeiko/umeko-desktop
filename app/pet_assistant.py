@@ -499,9 +499,10 @@ class PetAssistant(QObject):
         ]
         try:
             if provider_id == GROUP_PROVIDER:
-                events = gateway.group_events(messages, max_tokens=2048)
+                events = gateway.group_events(messages, max_tokens=2048, auxiliary=True)
             else:
-                events = gateway.events(model_id, messages, max_tokens=2048, provider_id=provider_id, first_packet_timeout=45)
+                events = gateway.events(model_id, messages, max_tokens=2048, provider_id=provider_id,
+                                        first_packet_timeout=45, auxiliary=True)
             raw = gateway._completion(events).text.strip()
             self.sleepCompleted.emit({'ok': True, 'raw': raw, 'hookId': hook_id, 'manual': manual, 'personaId': persona_id})
         except Exception as exc:

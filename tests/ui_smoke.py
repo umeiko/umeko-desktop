@@ -42,6 +42,9 @@ def find_item(name):
     stack = [window.contentItem()]
     while stack:
         item = stack.pop()
+        # The cached kernel page also contains a hidden copy of the tool controls.
+        if item.objectName() == "kernelAgentTabLoader" and not item.isVisible():
+            continue
         if item.objectName() == name:
             return item
         stack.extend(item.childItems())
@@ -99,6 +102,13 @@ def wait_for(predicate, message):
         time.sleep(0.005)
         if predicate(): return
     assert False, message
+
+def new_session():
+    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+    wait_for(lambda: (button := find_item("localChooseButton")) and button.isVisible(), "Workspace picker did not open")
+    click("localChooseButton")
+    wait_for(lambda: not backend.busy and not backend.messages and window.property("page") == "chat",
+             "New chat did not open")
 
 def drop_urls(name, paths):
     QTest.qWait(100)
@@ -337,7 +347,7 @@ try:
     class WriterFixture:
         def complete(self, model, messages, tools, max_tokens):
             system = messages[0]["content"]
-            assert "You are Umeko" in system
+            assert "You are a coding assistant running inside pi" in system
             assert "Pi embedded in Umeko Desktop" in system and "pi.run" in system
             assert "You have no shell or file write tool" not in system
             if messages[-1]["role"] != "tool":
@@ -355,7 +365,9 @@ try:
     assert (workspace / "hello.txt").read_text() == "hello world"
     capture("15-file-created")
     click("toggleTools_1_0")
-    click("toolPath_write-test")
+    path_label = find_item("toolPath_write-test")
+    QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, path_label.mapToScene(QPointF(10, 8)).toPoint())
+    click("copyChatbox_tool_write-test")
     assert app.clipboard().text() == str((workspace / "hello.txt").resolve())
     first_session = backend.activeSession
     project_id = backend.config["activeProject"]
@@ -431,11 +443,7 @@ try:
     assert backend.activeSession == first_session
     assert len([r for r in backend.projectRows if r["kind"] == "project"]) >= 2
     capture("19-project-history")
-    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
-    for _ in range(100):
-        QTest.qWait(50)
-        if not backend.busy: break
-    assert not backend.messages
+    new_session()
     class ConcurrentFixture:
         def __init__(self):
             self.gates = {name: threading.Event() for name in ("async A", "async B")}
@@ -452,15 +460,18 @@ try:
     try:
         assert backend.send("async A")
         a = backend._view
-        assert backend.loading and not backend.running
+        # Prompt time starts on submission, even while a cold kernel loads.
+        assert backend.busy and backend.loading and backend.running
         assert find_item("sendButton").property("disabled")
-        assert find_item("sendGlyph").property("name") != "stop"
+        assert find_item("sendGlyph").property("name") == "stop"
         wait_for(lambda: concurrent.started["async A"].is_set(), "first asynchronous task did not start")
+        assert backend.running and not backend.loading and not find_item("sendButton").property("disabled")
         a_id, a_pid = a.id, a.process.processId()
-        assert find_item("sessionSpinner_" + a_id).isVisible()
+        status = find_item("sessionStatus_" + a_id)
+        assert status.isVisible() and status.property("state") == "running"
+        assert status.findChild(QQuickItem, "taskStatusSpinner").isVisible()
         capture("26-task-running")
-        QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
-        assert not backend.busy and not backend.messages
+        new_session()
         assert backend.send("async B")
         b = backend._view
         wait_for(lambda: concurrent.started["async B"].is_set(), "second asynchronous task did not start")
@@ -469,7 +480,9 @@ try:
         assert not backend.busy and not backend.messages
         concurrent.gates["async B"].set()
         wait_for(lambda: not b.busy, "background task did not complete")
-        assert find_item("sessionUnread_" + b_id).isVisible()
+        status = find_item("sessionStatus_" + b_id)
+        assert status.isVisible() and status.property("unread")
+        assert status.findChild(QQuickItem, "taskStatusDot").isVisible()
         capture("27-background-complete")
         click("sidebarRow_" + a_id)
         assert a.process.processId() == a_pid and backend.running
@@ -508,7 +521,7 @@ try:
     click("theme_yanami")
     assert backend.config["theme"] == "yanami" and not backend.config["dark"]
     capture("29-yanami-theme-settings")
-    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+    new_session()
     greeting, portrait = backend.greeting, backend.portrait
     assert find_item("welcomeGreeting").property("text") == greeting
     assert find_item("welcomeMascot").property("loaded")
@@ -538,6 +551,7 @@ try:
     backend.gateway.adapter = stream
     try:
         assert backend.send("验证流式浏览")
+        conversation = find_item("conversation")
         wait_for(lambda: conversation.property("contentHeight") > conversation.height() * 2, "stream history did not render")
         QTest.qWait(200)
         QMetaObject.invokeMethod(conversation, "positionViewAtEnd")
@@ -545,35 +559,44 @@ try:
         before_wheel = conversation.property("contentY")
         point = conversation.mapToScene(QPointF(conversation.width()/2, conversation.height()/2))
         global_point = window.mapToGlobal(point.toPoint())
-        event = QWheelEvent(point, QPointF(global_point), QPoint(0, 0), QPoint(0, 720), Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
-        app.sendEvent(window, event)
+        def wheel(delta):
+            event = QWheelEvent(point, QPointF(global_point), QPoint(0, 0), QPoint(0, delta),
+                                Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+            app.sendEvent(window, event)
+
+        wheel(720)
         QTest.qWait(350)
         assert not conversation.property("followTail"), "wheel browsing did not pause follow"
         position = conversation.property("contentY")
         assert position < before_wheel - 20, ("wheel changed follow mode but did not scroll", before_wheel, position)
-        offset = position - conversation.property("originY")
         assert position < conversation.property("contentHeight") - conversation.height() - 30
         stream_id = backend.activeSession
         stream.advance.set()
         wait_idle()
         assert abs(conversation.property("contentY") - position) < 2, (position, conversation.property("contentY"))
-        anchor, inner_offset = backend.scrollAnchor, backend.scrollPosition
+        assert not conversation.property("followTail"), "stream completion resumed follow while browsing"
         capture("31-stream-reading-stable")
-        QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+        # Scrolling back down resumes follow independently of reopening.
+        def scroll_to_end():
+            wheel(-720)
+            return conversation.property("followTail") and conversation.property("atYEnd")
+
+        wait_for(scroll_to_end, "reaching bottom did not resume follow")
+        wheel(720)
+        wait_for(lambda: not conversation.property("followTail") and not conversation.property("atYEnd"),
+                 "must be browsing away from the tail before switching")
+        new_session()
         backend.openSession(stream_id)
-        QTest.qWait(200)
-        assert backend.scrollAnchor == anchor and abs(backend.scrollPosition - inner_offset) < 2, ("switching lost visible message anchor", anchor, inner_offset, backend.scrollAnchor, backend.scrollPosition)
-        assert not conversation.property("followTail")
-        QMetaObject.invokeMethod(conversation, "positionViewAtEnd")
-        QTest.qWait(100)
-        assert conversation.property("followTail"), "reaching bottom did not resume follow"
+        wait_for(lambda: backend.activeSession == stream_id and find_item("conversation") is conversation
+                 and not conversation.property("restoring"), "stream view did not return")
+        assert conversation.property("followTail") and conversation.property("atYEnd"), "reopen must show the latest message"
     finally:
         stream.advance.set()
-    QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+    new_session()
     window.resize(1060, 700)
     capture("11-compact")
     assert not warnings, "\n".join(warnings)
-    print("UI passed: parallel task switching, loading/send states, activity and unread indicators, native follow-up/steering, stable stream browsing and restored message anchor, tool-path clipboard, 12 transparent portraits, Yanami theme, context menus, providers, MCP JSON and native Pi tools.")
+    print("UI passed: parallel task switching, loading/send states, activity and unread indicators, native follow-up/steering, stable stream browsing and reopening at the tail, tool-path clipboard, 12 transparent portraits, Yanami theme, context menus, providers, MCP JSON and native Pi tools.")
 finally:
     backend.close()
     import shiboken6
