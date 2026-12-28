@@ -132,8 +132,8 @@ class HistoryPresentation:
                         if missing_formula and ('$' in block['text'] or '\\' in block['text']):
                             block.pop('html', None)
                             continue
-                        if spans or '<br' in block['text'].lower():
-                            normalized = call('forQt', block['text'], table if spans else None).toString()
+                        if spans or '<br' in block['text'].lower() or '](' in block['text']:
+                            normalized = call('forQt', block['text'], table if spans else None, None, True).toString()
                         else:
                             normalized = block['text']
                         html = native_core.render_markdown_html(normalized, False, 13)

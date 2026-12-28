@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -22,6 +23,8 @@ from .windows_job import run_managed
 CACHE = '.study-images'
 INBOX = '.study-image-inbox'
 IMAGE_EXTENSIONS = {'.avif', '.bmp', '.gif', '.jpeg', '.jpg', '.png', '.tif', '.tiff', '.webp'}
+DOCUMENT_EXTENSIONS = {'.html', '.htm', '.md'}
+SOURCE_EXTENSIONS = IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | {'.pdf'}
 IMAGE_FORMATS = {b'avif', b'bmp', b'gif', b'jpeg', b'png', b'tiff', b'webp'}
 MAX_ASSETS = 180
 MAX_INDEX_BYTES = 2 * 1024 * 1024
@@ -219,19 +222,34 @@ def _track(rows, cached, origin, caption, label='', tags=None):
         row['tags'] = tags
 
 
+def _scan_directory(directory):
+    try:
+        # os.walk(followlinks=False) can still descend into Windows junctions.
+        return not directory.is_symlink() and directory.resolve(strict=True) == directory
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _files(workspace):
+    """Yield validated sources and one None per ordinary non-source file for the scan limit."""
     for name in ('reference', 'output'):
         root = workspace / name
-        if not root.exists() or root.resolve(strict=True) != root:
+        if not _scan_directory(root):
             continue
         for current, directories, names in os.walk(root, followlinks=False):
             current = Path(current)
             directories[:] = [name for name in sorted(directories)
-                              if not name.startswith('.') and not (current / name).is_symlink()]
+                              if not name.startswith('.') and _scan_directory(current / name)]
             for name in sorted(names):
                 if not name.startswith('.'):
                     path = current / name
                     try:
+                        if path.suffix.lower() not in SOURCE_EXTENSIONS:
+                            info = path.lstat()
+                            if (stat.S_ISREG(info.st_mode)
+                                    and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                                yield None
+                                continue
                         if _local_file(path, workspace):
                             yield path
                     except (OSError, ValueError, RuntimeError):
@@ -314,12 +332,14 @@ def _scan(workspace, known, removed, incoming, pdf_command):
     for index, path in enumerate(_files(workspace)):
         if index >= MAX_SOURCE_FILES or remaining <= 0:
             break
+        if path is None:
+            continue
         try:
             extension = path.suffix.lower()
             source = path.relative_to(workspace).as_posix()[:380]
             if extension in IMAGE_EXTENSIONS:
                 register(path, source)
-            elif extension in ('.html', '.htm', '.md') and path.stat().st_size <= MAX_DOCUMENT_BYTES:
+            elif extension in DOCUMENT_EXTENSIONS and path.stat().st_size <= MAX_DOCUMENT_BYTES:
                 for image, caption in _embedded_images(path, workspace):
                     register(image, source, caption)
             elif extension == '.pdf' and pdf_command and len(input_snapshot) < MAX_ASSETS:
