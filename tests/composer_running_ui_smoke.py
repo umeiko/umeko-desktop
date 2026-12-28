@@ -120,29 +120,32 @@ def main_chat():
         edit.setProperty("text", "继续")
         backend._view.action = "prompt"
         backend._view.prompt_started = 1
-        # During loading/working, a non-empty draft can still be submitted (queued),
-        # while Stop stays disabled and an empty draft keeps Stop disabled.
-        backend._view.phase = "working"
-        backend._kernel_busy = False
-        backend.chatChanged.emit()
-        backend.changed.emit()
-        assert backend.running and backend.loading
-        assert not primary.property("disabled"), "non-empty draft must remain sendable during loading"
-        primary.parentItem().forceLayout()
-        assert secondary.isVisible() and not secondary.isEnabled()
-        click(secondary)
-        stop.assert_not_called()
-        invoke(primary)
-        send.assert_called_once_with("继续")
-        send.reset_mock()
-        edit.setProperty("text", "")
-        primary.parentItem().forceLayout()
-        app.processEvents()
-        assert primary.property("disabled") and glyph.property("name") == "stop"
-        invoke(primary)
-        send.assert_not_called()
-        stop.assert_not_called()
-
+        # During startup a draft can be queued and Stop remains available.
+        for phase in ("loading", "working"):
+            backend._view.phase = phase
+            backend._kernel_busy = False
+            backend.chatChanged.emit()
+            backend.changed.emit()
+            assert backend.running and backend.loading and not primary.property("disabled")
+            primary.parentItem().forceLayout()
+            assert secondary.isVisible() and secondary.isEnabled()
+            send.reset_mock()
+            stop.reset_mock()
+            invoke(primary)
+            send.assert_called_once_with("继续")
+            stop.assert_not_called()
+            edit.setProperty("text", "继续")
+            primary.parentItem().forceLayout()
+            send.reset_mock()
+            click(secondary)
+            stop.assert_called_once()
+            send.assert_not_called()
+            edit.setProperty("text", "")
+            assert not primary.property("disabled") and glyph.property("name") == "stop"
+            stop.reset_mock()
+            click(primary)
+            stop.assert_called_once()
+            edit.setProperty("text", "继续")
         # Slash commands remain disabled while loading so sendButton matches sendMessage().
         edit.setProperty("text", "/compact")
         primary.parentItem().forceLayout()
@@ -160,6 +163,8 @@ def main_chat():
         assert backend.running and primary.property("disabled")
         primary.parentItem().forceLayout()
         assert secondary.isVisible() and not secondary.isEnabled()
+        send.reset_mock()
+        stop.reset_mock()
         click(secondary)
         invoke(primary)
         send.assert_not_called()

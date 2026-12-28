@@ -115,7 +115,8 @@ Popup {
                     contentItem: Item {
                         Glyph { x: 11; anchors.verticalCenter: parent.verticalCenter; name: cell.modelData.icon
                             sourceName: CoworkTone.artwork(cell.modelData.ability ? cell.modelData.key : cell.modelData.row?.typeId)
-                            color: sourceName ? "transparent" : cell.modelData.tone ? CoworkTone.palette(cell.modelData.tone, Theme.dark).fg : Theme.muted
+                            color: Theme.iconMuted
+                            softTint: true
                             width: Theme.icon(17); height: width }
                         Text {
                             id: resultTitle

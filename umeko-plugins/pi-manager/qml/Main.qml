@@ -111,8 +111,8 @@ Rectangle {
         padding: 9
         implicitHeight: 36
         background: Rectangle {radius:8;color:button.down ? root.sdk.colors.accentBg : button.hovered ? root.sdk.colors.hover : "transparent";border.color:root.sdk.colors.line}
-        contentItem:Item {implicitWidth:buttonLabel.implicitWidth+(button.iconName ? 20*root.sdk.scale : 0);implicitHeight:Math.max(buttonLabel.implicitHeight,18*root.sdk.scale)
-            IconImage {visible:button.iconName!=="";source:button.iconName ? "assets/ui/"+button.iconName+".svg" : "";color:root.sdk.colors.muted;width:18*root.sdk.scale;height:width;x:button.text ? 0 : (parent.width-width)/2;anchors.verticalCenter:parent.verticalCenter}
+        contentItem:Item {implicitWidth:buttonLabel.implicitWidth+(button.iconName ? (button.text ? 22 : 18)*root.sdk.scale : 0);implicitHeight:Math.max(buttonLabel.implicitHeight,18*root.sdk.scale)
+            IconImage {visible:button.iconName!=="";source:button.iconName ? "assets/ui/"+button.iconName+".svg" : "";color:root.sdk.colors.muted;width:15*root.sdk.scale;height:width;sourceSize:Qt.size(width,height);x:button.text ? 0 : (parent.width-width)/2;anchors.verticalCenter:parent.verticalCenter}
             Text {id:buttonLabel;visible:!!button.text;anchors.fill:parent;anchors.leftMargin:button.iconName ? 20*root.sdk.scale : 0;text:button.text;textFormat:Text.PlainText;color:button.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
         }
         ToolTip.visible: hovered && ToolTip.text!==""
@@ -144,7 +144,7 @@ Rectangle {
         palette.highlightedText: root.sdk.colors.ink
         background: Rectangle {radius:8;color:picker.enabled ? root.sdk.colors.bg : root.sdk.colors.hover;border.color:picker.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
         contentItem: Text {text:picker.displayText;textFormat:Text.PlainText;elide:Text.ElideRight;color:picker.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;verticalAlignment:Text.AlignVCenter}
-        indicator:Text {x:picker.width-width-12;y:(picker.height-height)/2;text:"⌄";color:root.sdk.colors.muted;font.pixelSize:16}
+        indicator:IconImage {x:picker.width-width-10;y:(picker.height-height)/2;width:14*root.sdk.scale;height:width;source:"assets/ui/chevron-down.svg";color:root.sdk.colors.muted;sourceSize:Qt.size(width,height)}
         popup: Popup {
             y: picker.height + 4; width: picker.width; padding: 5
             implicitHeight: entries.implicitHeight + 10
@@ -215,7 +215,7 @@ Rectangle {
         anchors.fill: parent;anchors.margins:12;spacing:10
         RowLayout {
             Layout.fillWidth:true
-            SmallButton {objectName:"piManagerBack";visible:!!root.selected;text:root.t("‹ 返回","‹ Back");onClicked:root.back()}
+            SmallButton {objectName:"piManagerBack";visible:!!root.selected;iconName:"chevron-left";text:root.t("返回","Back");onClicked:root.back()}
             Item {Layout.fillWidth:true}
             SmallButton {objectName:"piManagerCancelInstall";visible:root.jobOperation==="pi.install" && !!root.job;enabled:root.canCancel;text:root.t("取消安装","Cancel install");onClicked:{root.canCancel=false;root.request("pi.cancel",{id:root.job})}}
             SmallButton {objectName:"piManagerAddMcp";visible:!root.selected && !root.readOnly;enabled:!root.working;text:root.t("添加 MCP", "Add MCP");onClicked:mcpDialog.open()}
@@ -325,8 +325,8 @@ Rectangle {
                 ToolGroup {width:parent.width;pluginId:root.selected ? root.selected.id : "";pluginEnabled:!!(root.selected && root.selected.sessionEnabled)}
                 Flow {
                     width:parent.width;spacing:8
-                    SmallButton {objectName:"piManagerHomepage";visible:!!(root.selected && root.selected.info.homepage);text:root.t("↗ 主页","↗ Homepage");onClicked:root.openLink(root.selected.info.homepage)}
-                    SmallButton {objectName:"piManagerRepository";visible:!!(root.selected && root.selected.info.repository);text:"↗ GitHub";onClicked:root.openLink(root.selected.info.repository)}
+                    SmallButton {objectName:"piManagerHomepage";visible:!!(root.selected && root.selected.info.homepage);iconName:"external-link";text:root.t("主页","Homepage");onClicked:root.openLink(root.selected.info.homepage)}
+                    SmallButton {objectName:"piManagerRepository";visible:!!(root.selected && root.selected.info.repository);iconName:"external-link";text:"GitHub";onClicked:root.openLink(root.selected.info.repository)}
                     SmallButton {objectName:"piManagerCheckUpdate";visible:!!(root.selected && ["npm","git"].indexOf(root.selected.info.updateKind)>=0);enabled:!root.working;text:root.t("检查更新","Check for updates");onClicked:root.request("pi.checkUpdate",{id:root.selected.id})}
                 }
                 Text {objectName:"piManagerUpdate";width:parent.width;visible:text!=="";text:root.update.message ? root.update.message+(root.update.latest ? " · "+root.update.latest : "") : (root.selected && root.selected.info.updateKind==="desktop" ? root.t("随 Umeko 更新","Updated with Umeko") : "");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
@@ -425,7 +425,7 @@ Rectangle {
             }
             ScopePicker {id:scope;objectName:"piManagerInstallScope";Layout.fillWidth:true;model:root.scopeChoices;property bool forced:false;enabled:!forced}
             Text {id:installError;Layout.fillWidth:true;visible:text!=="";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
-            SmallButton {objectName:"piManagerCatalog";text:root.t("↗ Pi 官方插件目录","↗ Official Pi packages");onClicked:root.openLink("https://pi.dev/packages")}
+            SmallButton {objectName:"piManagerCatalog";iconName:"external-link";text:root.t("Pi 官方插件目录","Official Pi packages");onClicked:root.openLink("https://pi.dev/packages")}
             RowLayout {
                 Layout.fillWidth:true
                 Item {Layout.fillWidth:true}

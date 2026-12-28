@@ -4,7 +4,7 @@ import "iconArtwork.js" as Artwork
 Item {
     id: root
     property var plugin: ({})
-    property color color: Theme.muted
+    property color color: Theme.iconMuted
     implicitWidth: Theme.icon(20)
     implicitHeight: Theme.icon(20)
 
@@ -27,6 +27,13 @@ Item {
         default: return ""
         }
     }
+    readonly property string sourceStem: {
+        const src = String(plugin.iconSource || "")
+        const slash = src.lastIndexOf("/")
+        const file = slash >= 0 ? src.slice(slash + 1) : src
+        return file.toLowerCase().endsWith(".svg") ? file.slice(0, -4) : ""
+    }
+    readonly property string resolvedTone: plugin.builtin ? Artwork.categoryTone(assetName || sourceStem) : ""
     Glyph {
         objectName: "widgetBuiltinGlyph"
         anchors.fill: parent
@@ -39,7 +46,11 @@ Item {
         objectName: "widgetCustomImage"
         anchors.fill: parent
         lineSource: root.customSource
-        colorSource: root.plugin.colorIconSource || Artwork.colorPath(root.assetName)
+        colorSource: root.plugin.builtin ? "" : (root.plugin.colorIconSource || "")
+        tintSource: root.plugin.builtin ? (root.plugin.tintIconSource || Artwork.tintPath(root.assetName)) : ""
+        tone: root.resolvedTone
+        softTint: !!root.plugin.builtin && root.resolvedTone !== ""
+        preserveOriginal: !root.plugin.builtin
         asynchronous: !root.plugin.builtin
         sourceSize: root.plugin.builtin && root.width > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
         tint: root.plugin.builtin ? root.color : "transparent"

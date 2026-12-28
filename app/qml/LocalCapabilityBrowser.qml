@@ -140,7 +140,7 @@ RowLayout {
                         objectName: "localCapabilityIcon_" + link.menu.id
                         assetName: link.menu.icon
                         lineStyle: true
-                        tint: link.highlighted ? Theme.accent : Theme.muted
+                        tint: link.highlighted ? Theme.accent : Theme.iconMuted
                         Layout.preferredWidth: Theme.icon(18)
                         Layout.preferredHeight: width
                     }

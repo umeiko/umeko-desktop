@@ -1,7 +1,7 @@
 """Real composer / native Skill catalog; no provider or paid requests."""
 import json, os, sys, tempfile, time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, Mock, patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
@@ -86,9 +86,14 @@ def main():
                 description=row['description'], descriptions=row.get('descriptions',{}), scope=row['scopeKey']) for row in commands._skills]
             prompt.setProperty('text','');QTest.qWait(20)
             commands._loaded_at=0
-            with patch.object(b,'_job') as jobs:
+            # Delay only the catalog read. Startup jobs can arrive during either wait.
+            dispatch = b._job
+            jobs = Mock()
+            def dispatch_job(name, work):
+                return (jobs if name == 'slash-skills' else dispatch)(name, work)
+            with patch.object(b, '_job', dispatch_job):
                 query('/')
-                assert jobs.call_count==1
+                jobs.assert_called_once_with('slash-skills', ANY)
                 listing=find('compactCommandList')
                 js(menu,'selectedIndex=matches.length-4; revealSelection()');QTest.qWait(20)
                 before=listing.property('contentY')
@@ -105,7 +110,8 @@ def main():
                 assert abs(js(listing,'itemAtIndex(indexAt(1,contentY+1)).y-contentY')-offset)<1
                 after=listing.property('contentY')
                 commands.refresh();b.desktopPlugins.changed.emit();QTest.qWait(20)
-                assert jobs.call_count==1 and abs(listing.property('contentY')-after)<1
+                jobs.assert_called_once_with('slash-skills', ANY)
+                assert abs(listing.property('contentY')-after)<1
             query('/guide-03');assert listing.property('contentY')<1
             for prefix in ('w','wd','wendang','文档'):
                 assert '文档整理' in query('/'+prefix),prefix

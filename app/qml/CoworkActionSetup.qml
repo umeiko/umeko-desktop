@@ -57,7 +57,7 @@ Popup {
             id: header
             Layout.fillWidth: true; spacing: 10
             Glyph {
-                name: card.action.icon || ""; color: "transparent"
+                name: card.action.icon || ""; color: Theme.iconMuted; softTint: true
                 Layout.preferredWidth: Theme.icon(24); Layout.preferredHeight: width
             }
             Text {

@@ -905,7 +905,7 @@ Popup {
             FormDialogHeader {
                 Layout.fillWidth: true
                 artwork: root.activeTab === "remote" ? "sidebar-remote-folder" : "sidebar-folder"
-                tint: Theme.lineIcons ? Theme.accent : (root.activeTab === "remote" ? "#2563eb" : "#f39a12")
+                tint: Theme.accent
                 title: root.activeTab === "remote" && root.addHostOpen ? I18n.t("添加远程机器") : I18n.t("选择工作目录")
                 subtitle: root.activeTab === "remote"
                     ? (root.addHostOpen

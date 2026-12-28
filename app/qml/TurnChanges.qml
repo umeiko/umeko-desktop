@@ -92,9 +92,12 @@ Rectangle {
                     objectName: "reviewIcon_" + root.loop
                     anchors.verticalCenter: parent.verticalCenter
                     lineSource: "../../umeko-plugins/change-review/assets/review.svg"
-                    colorSource: "../../umeko-plugins/change-review/assets/color/review.svg"
+                    tintSource: "../../umeko-plugins/change-review/assets/tint/review.svg"
+                    tone: "blue"
+                    softTint: true
+                    semanticTint: reviewHit.interactionHovered
                     width: Theme.icon(17); height: width
-                    tint: reviewHit.interactionHovered ? Theme.accent : Theme.muted
+                    tint: reviewHit.interactionHovered ? Theme.accent : Theme.iconMuted
                 }
                 Text {
                     id: reviewLabelText

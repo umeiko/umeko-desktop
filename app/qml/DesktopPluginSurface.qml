@@ -42,10 +42,12 @@ FocusScope {
         readonly property var config: root.page.config || ({})
         readonly property var colors: ({
             bg: Theme.bg, surface: Theme.surface, sidebar: Theme.sidebar, userBubble: Theme.userBubble,
-            ink: Theme.ink, muted: Theme.muted, line: Theme.line, hover: Theme.hover,
+            ink: Theme.ink, muted: Theme.muted, iconMuted: Theme.iconMuted, line: Theme.line, hover: Theme.hover,
             accent: Theme.accent, accentBg: Theme.accentBg, selectionBg: Theme.selectionBg,
             selectionText: Theme.selectionText, button: Theme.button, buttonText: Theme.buttonText,
-            danger: Theme.danger, dark: Theme.dark
+            danger: Theme.danger, success: Theme.success, warning: Theme.warning, info: Theme.info,
+            tintBlue: Theme.tintBlue, tintSage: Theme.tintSage, tintViolet: Theme.tintViolet,
+            dark: Theme.dark
         })
         readonly property var theme: themeTokens
         readonly property bool lineIcons: Theme.lineIcons

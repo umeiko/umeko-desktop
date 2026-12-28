@@ -310,6 +310,7 @@ Item {
                     readonly property real availableWidth: footer.trailingBudget - footer.actionWidth - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
                     text: voiceButton.activeHere ? I18n.t(voiceButton.voice.statusText)
+                        : taskStatus.state === "stopping" ? ""
                         : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
@@ -326,7 +327,7 @@ Item {
                 ActionButton {
                     id: secondaryStopButton; objectName: "secondaryStopButton"
                     visible: backend.running && sendButton.hasDraft
-                    enabled: !backend.loading && !backend.kernelBusy
+                    enabled: backend.running && !backend.kernelBusy
                     width: sendButton.width; height: sendButton.height
                     quiet: true; glyph: "stop"
                     hint: sendButton.stopHint
@@ -337,7 +338,7 @@ Item {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool hasDraft: prompt.text.trim().length > 0 || backend.attachments.length > 0
                     readonly property bool stopAction: backend.running && !hasDraft
-                    readonly property bool disabled: backend.kernelBusy || (stopAction && backend.loading) || (!stopAction && root.launchMode && backend.loading) || (!stopAction && root.slashInput && backend.loading) || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
+                    readonly property bool disabled: backend.kernelBusy || (!stopAction && root.launchMode && backend.loading) || (!stopAction && root.slashInput && backend.loading) || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
                     readonly property string stopHint: backend.subagents.activeCount
                         ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     function activate() {
@@ -354,7 +355,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 150 } }
                     scale: sendArea.pressed ? 0.92 : 1
                     Behavior on scale { NumberAnimation { duration: 100 } }
-                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: sendButton.stopAction ? "stop" : (sendButton.hasDraft || root.suggestedQuestion) && !(root.launchMode && backend.loading) ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
+                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.iconMuted : Theme.buttonText; semanticTint: true; anchors.centerIn: parent; name: sendButton.stopAction ? "stop" : "send"; width: Theme.icon(17); height: Theme.icon(17) }
                     MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: sendButton.activate() }
                     HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }

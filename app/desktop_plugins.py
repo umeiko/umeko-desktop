@@ -934,9 +934,9 @@ class DesktopPlugins(QObject):
             if path.is_relative_to(root) and path.is_file():
                 result = {'iconGlyph': 'puzzle', 'iconSource': QUrl.fromLocalFile(str(path)).toString()}
                 if self.entries[identifier].get('builtin'):
-                    color = (path.parent / 'color' / path.name).resolve()
-                    if color.is_relative_to(root) and color.is_file():
-                        result['colorIconSource'] = QUrl.fromLocalFile(str(color)).toString()
+                    tint = (path.parent / 'tint' / path.name).resolve()
+                    if tint.is_relative_to(root) and tint.is_file():
+                        result['tintIconSource'] = QUrl.fromLocalFile(str(tint)).toString()
                 return result
         return {'iconGlyph':'puzzle','iconSource':''}
     @Property('QVariantList',notify=changed)
