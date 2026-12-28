@@ -21,6 +21,7 @@ os.environ.setdefault("UMEKO_PET_TEST_MUTE", "1")
 
 from PySide6.QtCore import QCoreApplication, QObject
 
+from app.auxiliary_vision import VisionSetup
 from app.chat_model import ChatModel, fork_entry_id
 from app.controller import Controller
 from app.gateway import Gateway, LocalServer
@@ -482,6 +483,7 @@ class LiveForkControllerAndDefenseTests(unittest.TestCase):
         backend._streaming_timer = SimpleNamespace(isActive=lambda: False, start=Mock(), stop=Mock())
         backend._subagents = SimpleNamespace(process_ready=Mock(), sync=Mock(), handle=Mock())
         backend._side_chat = SimpleNamespace(process_ready=Mock(), process_exit=Mock(), handle=Mock())
+        backend._vision_setup = VisionSetup(backend)
         backend._titles = SimpleNamespace(discard_unstarted=Mock(), cancel=Mock(), accept=Mock(), bind=Mock())
         backend._task_recovery = TaskRecoveryStore(self.base)
         backend._chat_model = ChatModel()
