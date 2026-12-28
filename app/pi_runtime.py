@@ -539,9 +539,12 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if 'documentChunks(' in text:
+    streaming = hook in text and 'readTextRange' in text
+    documents = 'documentChunks(' in text
+    described = 'Zero-based Unicode code point offset' in text
+    if streaming and documents and described:
         return
-    replacements = {
+    replacements = {} if hook in text else {
         'const readSchema = Type.Object({':
             'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
             f'import {{ readDecodedText, readLineSlice, withEncodingNote }} {hook}\n'
@@ -589,29 +592,73 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
-    if hook in text:
-        replacements.clear()  # Previous prepared bridge already has the text adapter.
-    replacements.update({
-        'import { readDecodedText,': 'import { documentChunks, readDecodedText,',
-        'const chunks = ops.createReadStream && (streamable || characterRange)': 'const sourceChunks = ops.createReadStream',
-        'const slice = line => readLineSlice(chunks,': (
-            'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
-            '                            const slice = line => readLineSlice(chunks,'),
-        'When you need the full file, follow the continuation notice.': (
-            'Desktop read also extracts text from DOCX, XLSX and PDF files. '
-            'When you need the full file, follow the continuation notice.'),
-    })
+    # Upgrade both earlier text-only kernels and document-aware kernels.
+    if not streaming:
+        replacements.update(_streaming_read_replacements(documents))
+    if not described:
+        replacements.update({
+            'Zero-based Unicode character offset within the line selected by offset; reads only that line':
+                'Zero-based Unicode code point offset within one line (offset defaults to 1). '
+                'Either character parameter selects only that line and ignores limit.',
+            'Maximum characters to return from one line, also bounded by the byte cap':
+                'Maximum Unicode code points from that line (charOffset defaults to 0), capped at 50 KiB of UTF-8.',
+        })
+    if not documents:
+        replacements.update({
+            'import { readTextRange,': 'import { documentChunks, readTextRange,',
+            'const chunks = ops.createReadStream': 'const sourceChunks = ops.createReadStream',
+            'const slice = line => readLineSlice(chunks,': (
+                'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
+                '                            const slice = line => readLineSlice(chunks,'),
+            'When you need the full file, follow the continuation notice.': (
+                'Desktop read also extracts text from DOCX, XLSX and PDF files. '
+                'When you need the full file, follow the continuation notice.'),
+        })
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
         text = text.replace(original, replacement, 1)
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as output:
             output.write(text)
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def _streaming_read_replacements(documents):
+    prefix = 'documentChunks, ' if documents else ''
+    source = ('sourceChunks = ops.createReadStream' if documents else
+              'chunks = ops.createReadStream && (streamable || characterRange)')
+    target = 'sourceChunks' if documents else 'chunks'
+    return {
+        'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
+        f'import {{ {prefix}readDecodedText, readLineSlice, withEncodingNote }}':
+            f'import {{ {prefix}readTextRange, readLineSlice, firstLinePage, withEncodingNote }}',
+        f'''const streamable = isStreamableRange(offset, limit);
+                            const {source}''':
+            f'const {target} = ops.createReadStream',
+        '''const { value, encoding } = await readDecodedText(chunks, streamable
+                                ? source => selectLinesFromStream(source, startLine, limit, signal)
+                                : async source => selectLinesFromBuffer(await collectReadBytes(source), startLine, limit));''':
+            '''const { value, encoding, bom } = await readTextRange(chunks, selectLinesFromStream, startLine, limit, signal);''',
+        'withEncodingNote(outputText, encoding)': 'withEncodingNote(outputText, encoding, bom)',
+        '        select(decoder.decode(chunk, { stream: true }));':
+            '''        select(decoder.decode(chunk, { stream: true }));
+        if (firstLineBytes > DEFAULT_MAX_BYTES || (selectedLines === 0 && lineBytes > DEFAULT_MAX_BYTES)) {
+            return { firstLinePrefix: storedLines[0] ?? pieces.join("") };
+        }''',
+        'const { totalFileLines, truncation } = value;':
+            '''if (value.firstLinePrefix !== undefined) {
+                                const page = firstLinePage(value.firstLinePrefix, Math.floor(startLineDisplay), DEFAULT_MAX_BYTES, encoding, bom);
+                                if (aborted) return;
+                                signal?.removeEventListener("abort", onAbort);
+                                resolve({ content: [{ type: "text", text: page.text }], details: page.details });
+                                return;
+                            }
+                            const { totalFileLines, truncation } = value;''',
+    }
 
 
 def _stat_signature(path: Path):

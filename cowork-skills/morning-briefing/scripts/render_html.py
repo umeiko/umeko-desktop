@@ -2078,6 +2078,10 @@ def render_html(data: dict[str, Any], lang_override: str = "auto", base_dir: Pat
       var STR = {ui_payload};
       var storyIndexById = Object.create(null);
       STORIES.forEach(function (s, idx) {{ storyIndexById[s.id] = idx; }});
+      // The desktop reader requests text only after an explicit play action.
+      window.umekoDailySummary = function () {{
+        return STORIES.flatMap(function (story) {{ return [story.title, story.summary]; }});
+      }};
 
       var root = document.documentElement;
       var themeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-set-theme]"));

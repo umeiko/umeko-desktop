@@ -186,10 +186,18 @@ Item {
         visible: root.showBrowserNavigation && root.browserMode
         browser: browserLoader.item
     }
+    BriefingBar {
+        id: briefing
+        x: 10; y: browserNavigation.visible ? browserNavigation.y + browserNavigation.height + 4 : 4
+        width: Math.max(0, parent.width - 20)
+        browser: root.pdf ? null : browserLoader.item
+        previewUrl: root.previewUrl
+    }
     Loader {
         id: browserLoader; objectName: root.pdf ? "pdfPreviewBrowser" : "htmlPreviewBrowser"
         anchors.fill: parent; anchors.margins: 8
-        anchors.topMargin: browserNavigation.visible ? browserNavigation.y + browserNavigation.height + 4 : 8
+        anchors.topMargin: briefing.visible ? briefing.y + briefing.height + 4
+                          : browserNavigation.visible ? browserNavigation.y + browserNavigation.height + 4 : 8
         // Keep the native web surface clear of the macOS window resize grips.
         anchors.rightMargin: Qt.platform.os === "osx" ? 10 : 8
         anchors.bottomMargin: Qt.platform.os === "osx" ? 10 : 8

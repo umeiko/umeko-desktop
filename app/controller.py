@@ -228,6 +228,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._voice_cloning
 
     @Property(QObject, constant=True)
+    def irodoriTts(self):
+        return self._irodori_tts
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
@@ -626,6 +630,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._provider_compatibility = {}
         self.gateway.diagnostics.changed.connect(self._refresh_provider_compatibility)
         self.appearanceChanged.connect(self._refresh_provider_compatibility)
+        from .irodori_tts import IrodoriTtsService
+        self._irodori_tts = IrodoriTtsService(self)
+        self.gateway.irodori_tts = self._irodori_tts
         from .quotemem import QuoteMem
         self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
@@ -714,6 +721,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .browser_control import BrowserControl
         self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
+        from .briefing_playback import BriefingPlayback
+        self._briefing_playback = BriefingPlayback(self)
         self._subagents = Subagents(self)
         self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
@@ -1050,6 +1059,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
+
+    @Property(QObject, constant=True)
+    def briefingPlayback(self):
+        return self._briefing_playback
 
     @Property(QObject, constant=True)
     def subagents(self):
@@ -5102,7 +5115,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'irodori-tts:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -5693,6 +5706,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         self._closing = True
         self._sidebar_inputs = None
+        self._briefing_playback.close()
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()
@@ -5710,6 +5724,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._titles.close()
         if self._voice_cloning is not None:
             self._voice_cloning.close()
+        if getattr(self, '_irodori_tts', None) is not None:
+            self._irodori_tts.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
