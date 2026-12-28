@@ -40,6 +40,19 @@ try:
     backend.chatChanged.emit();backend.transcriptChanged.emit();QTest.qWait(350)
     view=find('conversation');QMetaObject.invokeMethod(view,'beginBrowsing');QMetaObject.invokeMethod(view,'positionViewAtBeginning');QTest.qWait(100)
     selection=find('chatSelection');editor=find('selectText_0_0');point=at(editor,8)
+    # A held pane stays visible while its replacement is being positioned.
+    # Cursor hit testing must stop before the first editor becomes invisible.
+    pane = view.parentItem()
+    area = find('chatPointerArea')
+    selection.setProperty('pointer', selection.mapFromScene(QPointF(point)))
+    assert area.property('cursorShape') == Qt.IBeamCursor
+    pane.setProperty('holding', True)
+    pane.setProperty('current', False)
+    assert editor.isVisible() and area.property('cursorShape') == Qt.ArrowCursor
+    pane.setProperty('holding', False)
+    assert not editor.isVisible()
+    pane.setProperty('current', True)
+    assert editor.isVisible() and area.property('cursorShape') == Qt.IBeamCursor
     QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,point)
     QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,point)
     QTest.qWait(30)

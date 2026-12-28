@@ -293,7 +293,10 @@ class PreviewLauncherTests(unittest.TestCase):
     def test_packaged_environment_is_cleaned_and_profile_is_preserved(self):
         polluted = {name: "bundled-path" for name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH", "PYTHONHOME", "PYTHONPATH")}
         polluted.update(LD_LIBRARY_PATH="packaged", LD_LIBRARY_PATH_ORIG="system-libraries")
-        with patch.dict(os.environ, polluted), patch.object(sys, "frozen", True, create=True), patch("app.preview_launch.subprocess.Popen") as popen:
+        # Probing a system Node via subprocess.run would also hit the mocked Popen.
+        with patch.dict(os.environ, polluted), patch.object(sys, "frozen", True, create=True), \
+                patch.object(preview_launch, "node_version", return_value=(24, 19, 0)), \
+                patch("app.preview_launch.subprocess.Popen") as popen:
             preview_launch.start_channel(self.directory, self.state, ["--open", "conversation"])
         args, kwargs = popen.call_args
         self.assertEqual(args[0], [str(self.python), str(self.source / "main.py"), "--open", "conversation"])

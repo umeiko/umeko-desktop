@@ -47,6 +47,7 @@ Column {
             ActivityHistory {
                 width: parent.width
                 activity: root.user ? [] : root.message.activity || []
+                messageId: root.message.entryId || ""
                 messageIndex: root.messageIndex
                 liveReply: root.last && root.busy && root.message.role === "assistant"
             }

@@ -82,6 +82,7 @@ class Snapshot:
             names = [name for name in names if name in allowed]
         limited = incomplete_listing = len(names) > MAX_FILES
         names = names[:MAX_FILES]
+        baseline = self.base['files'] if self.transient and self.base is not None else None
         files = {}; total = 0
         for encoded in names:
             if time.monotonic() >= self.deadline or self.cancelled.is_set(): raise SnapshotError('采集超时或已取消；本轮审查不可用')
@@ -112,6 +113,12 @@ class Snapshot:
                     record['omitted']=True; limited=True; continue
                 if total+len(content)>MAX_TOTAL:record['omitted']=True;limited=True;continue
                 total += len(content)
+                # Share only immutable bytes. Mode, timestamps and the byte budget
+                # belong to this capture even when the file contents are identical.
+                if baseline is not None:
+                    previous = baseline.get(relative)
+                    if previous is not None and previous.get('content') == content:
+                        content = previous['content']
                 record['content'] = content
                 record['binary'] = b'\0' in content
             except FileNotFoundError:

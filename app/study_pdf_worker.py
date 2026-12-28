@@ -110,8 +110,12 @@ def main(argv):
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     app = QGuiApplication(['umeko-study-pdf'])
     try:
-        result = _figures(source, directory, int(count)) if mode == 'figures' else _process(
-            mode, source, directory, int(start), int(count))
+        if mode == 'document':
+            from .document_text import read_text
+            result = read_text(source)
+        else:
+            result = _figures(source, directory, int(count)) if mode == 'figures' else _process(
+                mode, source, directory, int(start), int(count))
     except (ImportError, OSError, ValueError, RuntimeError):
         result = {'error': 'Local PDF processing failed.'}
     with (directory / 'result.json').open('x', encoding='utf-8') as stream:

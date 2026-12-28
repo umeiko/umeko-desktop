@@ -20,9 +20,9 @@ def select_platforms(mode, version):
 def asset_count(platforms):
     if not platforms or not set(platforms) <= ALL_PLATFORMS:
         raise ValueError('Invalid release platforms')
-    # Archive, checksum and manifest per platform; DMG/checksum per Mac;
+    # Archive, checksum and manifest per platform; DMG/MSI and checksum per Mac/Windows;
     # two SDK resources and the combined checksum file.
-    return 3 * len(platforms) + 2 * sum(p.startswith('macos-') for p in platforms) + 3
+    return 3 * len(platforms) + 2 * sum(p.startswith(('macos-', 'windows-')) for p in platforms) + 3
 
 
 def require_verified_jobs(jobs, platforms):

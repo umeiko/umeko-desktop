@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "PetImages.js" as PetImages
 
 Window {
     id: root
@@ -40,6 +41,8 @@ Window {
     property bool rigFailed: false
     property string chosenExpression: ""
     readonly property string activeAppearance: state.appearance || ""
+    readonly property string imageRevision: state.imageRevision || ""
+    onImageRevisionChanged: rigFailed = false
     onActiveAppearanceChanged: {
         rigFailed = false
         chosenExpression = ""
@@ -534,10 +537,11 @@ Window {
                 Component {
                     id: puppet
                     YanamiPuppet {
+                        id: livePet
                         skeleton: (root.state.appearance && root.state.spineDirectory) ? root.pet.petSkeleton() : ""
                         directory: root.state.spineDirectory
                         shaderDirectory: root.state.shaderDirectory || ""
-                        atlasSource: root.state.liveAtlas || ""
+                        atlasSource: PetImages.source(root.state, root.state.liveAtlas)
                         appearanceId: root.state.appearance || ""
                         action: root.state.action
                         paused: root.config.paused || !root.visible || root.hostResizing
@@ -555,7 +559,13 @@ Window {
                         spokenText: root.assistantCaption ? root.revealedCaption : ""
                         hasLiveAudio: root.liveAudioCaption
                         failedReply: root.modelFailureCaption
-                        onFailed: Qt.callLater(() => { root.rigFailed = true })
+                        onFailed: {
+                            const failedAtlas = atlasSource
+                            Qt.callLater(() => {
+                                if (picture.item === livePet && atlasSource === failedAtlas)
+                                    root.rigFailed = true
+                            })
+                        }
                     }
                 }
                 Component {
@@ -569,11 +579,31 @@ Window {
                             previousFrame = currentFrame
                         }
                         readonly property bool ready:status===Image.Ready
-                        source: !root.usePuppet && root.state.animated ? root.state.source : ""
-                        Component.onDestruction: { playing = false; source = "" }
+                        // AnimatedImage.cache would retain every frame of a movie.
+                        readonly property string movieKey: !root.usePuppet && root.state.animated
+                                                           ? PetImages.source(root.state, root.state.source) : ""
+                        property string movieFile: ""
+                        function changeMovie(next) {
+                            const old = movieFile
+                            movieFile = next
+                            source = PetImages.source(root.state, next)
+                            if (old && root.pet) root.pet.releaseMovieSource(old)
+                        }
+                        onMovieKeyChanged: changeMovie(movieKey ? root.pet.acquireMovieSource() : "")
+                        Component.onDestruction: { playing = false; changeMovie("") }
                         fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:!root.usePuppet && root.state.animated && root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
-                Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
+                Component {
+                    id: still
+                    Image {
+                        source: PetImages.source(root.state, root.state.source)
+                        fillMode: Image.PreserveAspectFit
+                        verticalAlignment: Image.AlignBottom
+                        asynchronous: true
+                        retainWhileLoading: true
+                        mipmap: true
+                    }
+                }
             }
         }
     }
@@ -1115,7 +1145,8 @@ Window {
     }
     PetExpressionPicker {
         id: expressions
-        directory: root.state.spineDirectory || ""
+        sheetSource: PetImages.source(root.state, root.state.liveFaces ||
+                                      (root.state.spineDirectory ? root.state.spineDirectory + "faces.png" : ""))
         chosen: root.chosenExpression
         onPicked: name => root.chosenExpression = name
     }

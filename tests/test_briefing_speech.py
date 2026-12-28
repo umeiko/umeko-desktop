@@ -10,21 +10,23 @@ from unittest.mock import Mock, patch
 import wave
 
 from app import briefing_speech as speech
-from app.briefing_video import BroadcastCheck, SAMPLE_RATE, _narration_block, read_script
+from app.briefing_tasks import VideoTask
+from app.briefing_video import BroadcastCheck, SAMPLE_RATE, _narration_block, read_script, render_video
 from app.cowork_briefing import briefing_task_prompt
 from app.cowork_study import CoworkStudy
 from app.multimodal_settings import QWEN_BASE, QWEN_CUSTOM
 
 
 class BriefingCopyTests(unittest.TestCase):
-    def test_chinese_prompt_requests_two_scripts_and_same_edition_repair(self):
+    def test_chinese_prompt_keeps_stories_when_speech_review_is_uncertain(self):
         options = dict(kind='video_briefing', sources_path=Path('sources.json'), enabled_sources=[],
                        output_path=Path('output/example.mp4'), references=[], skill_path='skill/SKILL.md',
                        video_script=Path('edition/video-script.json'))
         chinese = briefing_task_prompt(**options, settings={'language': 'zh', 'length': 'brief'})
         self.assertIn('"spoken"', chinese)
-        self.assertIn('same request again', chinese)
-        self.assertIn('speechCheck.mode', chinese)
+        self.assertIn('ASR and pace warnings are advisory only', chinese)
+        self.assertIn('Never rewrite, shorten, merge or drop stories', chinese)
+        self.assertIn('speechCheck.warnings', chinese)
         self.assertIn('no Arabic digits', chinese)
         english = briefing_task_prompt(**options, settings={'language': 'en', 'length': 'brief'})
         self.assertNotIn('no Arabic digits', english)
@@ -146,7 +148,7 @@ class NarrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Segment 1: spoken'):
                     read_script(path)
 
-    def test_asr_retries_bad_segment_and_reuses_only_checked_copy(self):
+    def test_asr_is_advisory_and_cache_is_independent_of_asr_availability(self):
         called = []
         def run(command, *args):
             if command[0] == 'ffmpeg':
@@ -157,49 +159,125 @@ class NarrationTests(unittest.TestCase):
                 clip.setpos(len(self.pcm) // 2)
                 self.assertEqual(clip.readframes(SAMPLE_RATE), bytes(2 * SAMPLE_RATE * 240 // 1000))
             called.append(command)
-            return json.dumps({'text': self.text if len(called) > 1 else '重新调度后'}).encode()
+            return json.dumps({'text': '重新调度后'}).encode()
 
         with patch('app.briefing_video._run', side_effect=run):
             pcm = self.block()
-            self.assertEqual([call.kwargs['seed'] for call in self.synth.call_args_list], [42, 43])
-            self.assertEqual(self.review.retries, 1)
+            self.synth.assert_called_once()
+            self.assertEqual(self.synth.call_args.kwargs['seed'], 42)
+            self.assertEqual(self.review.retries, 0)
+            report = self.review.report()
+            self.assertTrue(report['advisory'])
+            self.assertEqual(report['asrSegments'], [2])
+            self.assertEqual(report['warnings'][0]['kind'], 'asr')
+            self.assertEqual(report['warnings'][0]['segment'], 2)
+            self.review = BroadcastCheck('asr', 'weights')
             self.assertEqual(self.block(), pcm)
+            self.assertEqual(self.review.report(), report)
             self.assertEqual(len(called), 2)
             self.review = BroadcastCheck()
-            self.block()
-            self.assertEqual(self.synth.call_count, 3)
+            self.assertEqual(self.block(), pcm)
+            self.assertEqual(self.review.warnings, [])
+            self.assertEqual(self.synth.call_count, 1)
             self.block('调整调度后，平均响应时间降至两毫秒。')
-            self.assertEqual(self.synth.call_count, 4)
+            self.assertEqual(self.synth.call_count, 2)
             self.assertIn('tiáo整', self.synth.call_args.args[0])
             self.assertEqual(len(called), 2)
             self.review = BroadcastCheck('asr', 'weights')
             self.block()
             self.assertEqual(len(called), 3)
 
-    def test_persistent_failure_requires_rewriting_only_failed_segment(self):
-        with patch('app.briefing_video._run', side_effect=[self.pcm, b'{"text":"bad"}'] * 3):
-            with self.assertRaisesRegex(ValueError, 'Segment 2: speech review failed.*spoken'):
-                self.block()
-        self.assertEqual(self.synth.call_count, 3)
-        self.assertFalse((self.stage/'2.pcm').exists())
+    def test_uncertain_words_and_numbers_never_trigger_retakes(self):
+        for text, heard in [('零跑汽车发布新车。', '领跑汽车发布新车。'),
+                            ('数论', '数学'), ('三省堂公布日本年度词汇。', '三省'),
+                            ('数据提高了百分之十二点五。', '数据提高了百分之十二点。'),
+                            ('下一条消息。', '')]:
+            with self.subTest(text=text):
+                self.review = BroadcastCheck('asr', 'weights')
+                self.synth.reset_mock()
+                with patch('app.briefing_video._run', side_effect=[self.pcm, json.dumps({'text': heard}).encode()]):
+                    self.assertTrue(self.block(text))
+                self.synth.assert_called_once_with(text, seed=42)
+                self.assertEqual(self.review.retries, 0)
+                if text == '数论' or not heard or '百分之' in text:
+                    self.assertIn('asr', [w['kind'] for w in self.review.warnings])
 
-    def test_no_asr_still_rejects_truncation_and_implausible_speed(self):
+    def test_only_unusable_audio_is_retried_and_pace_is_advisory(self):
         self.review = BroadcastCheck()
         self.assertEqual(self.review.mode, 'rate-only')
-        with patch('app.briefing_video._run', side_effect=[self.pcm[:1000], self.pcm * 2, self.pcm]):
+        with patch('app.briefing_video._run', side_effect=[self.pcm[:1000], self.pcm * 2]):
             self.assertTrue(self.block())
-        self.assertEqual(self.review.retries, 2)
+        self.assertEqual(self.review.retries, 1)
+        self.assertEqual(self.review.warnings[0]['kind'], 'pace')
+        self.assertEqual(self.review.asr_segments, [])
 
-    def test_cancellation_and_broken_asr_do_not_retry_synthesis(self):
-        with patch('app.briefing_video._run', side_effect=[self.pcm, b'invalid']):
-            with self.assertRaisesRegex(ValueError, 'Local speech review failed'):
+    def test_silent_audio_still_blocks_delivery(self):
+        with patch('app.briefing_video._run', return_value=bytes(len(self.pcm))):
+            with self.assertRaisesRegex(ValueError, 'silent or truncated'):
                 self.block()
-        self.assertEqual(self.synth.call_count, 1)
+        self.assertEqual(self.synth.call_count, len(speech.SEEDS))
+        self.assertFalse((self.stage/'2.pcm').exists())
+
+    def test_broken_asr_is_skipped_for_the_rest_of_the_video(self):
+        for failure in (b'invalid', b'{}', TimeoutError('private path'), OSError('private path'),
+                        ValueError('private path')):
+            with self.subTest(failure=failure):
+                self.review = BroadcastCheck('asr', 'weights')
+                self.synth.reset_mock()
+                with patch('app.briefing_video._run', side_effect=[self.pcm, failure, self.pcm]) as run:
+                    for index in (1, 2):
+                        self.assertTrue(_narration_block(self.stage, {'ffmpeg': 'ffmpeg'}, self.synth, self.caption,
+                                                         index, self.cancel, self.stage, None, broadcast=self.review))
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual(self.synth.call_count, 2)
+                self.assertEqual(self.review.retries, 0)
+                self.assertEqual(self.review.asr_segments, [])
+                self.assertEqual([w['kind'] for w in self.review.warnings], ['asr-unavailable'])
+                self.assertNotIn('private path', str(self.review.report()))
+
+    def test_cancellation_during_asr_still_stops_the_render(self):
         with patch('app.briefing_video._run', side_effect=[self.pcm, InterruptedError()]):
             with self.assertRaises(InterruptedError):
                 self.block()
-        self.assertEqual(self.synth.call_count, 2)
+        self.assertEqual(self.synth.call_count, 1)
         self.assertFalse((self.stage/'2.pcm').exists())
+
+    def test_completed_edition_preserves_stories_and_reports_only_checked_segments(self):
+        task = VideoTask.create(self.stage, 'briefing', 'voice', 'zh', 'brief')
+        task.destination.parent.mkdir()
+        rows = [dict(headline=word, caption=word + '的新闻标题', spoken=word + '的新闻内容需要完整保留。')
+                for word in ('零跑', '数论', '三省堂')]
+        task.script.write_text(json.dumps({'segments': rows}), encoding='utf-8')
+        package = {'cacheDir': str(self.stage / 'cache'), 'launcher': str(self.stage / 'scripts/video.mjs')}
+        (self.stage / 'vendor').mkdir()
+        (self.stage / 'vendor/gsap.min.js').write_bytes(b'gsap')
+
+        def export(stage, package, tools, duration, cancelled):
+            page = (stage / 'index.html').read_text(encoding='utf-8')
+            for row in rows:
+                self.assertIn(row['caption'], page)
+            (stage / 'briefing.mp4').write_bytes(b'video')
+
+        replies = [self.pcm, b'{"text":"unrelated"}', self.pcm, TimeoutError(), self.pcm]
+        with patch('app.briefing_video._run', side_effect=replies), \
+                patch('app.briefing_video._render_project', side_effect=export):
+            result = render_video(task.script, task.destination, self.stage, self.synth, self.cancel,
+                                  language='zh', max_seconds=60, voice_key='voice', broadcast=self.review,
+                                  prepare=lambda: (package, {'ffmpeg': 'ffmpeg'}), progress=Mock(),
+                                  template=Path(__file__).resolve().parents[1] / 'cowork-skills/morning-briefing/assets/video.html')
+        task.result = {'status': 'completed', **result}
+        task.save()
+        saved = VideoTask.load(self.stage, 'briefing', task.id).describe()
+        self.assertEqual(saved['status'], 'completed')
+        self.assertEqual(saved['segments'], len(rows))
+        self.assertEqual([c.args[0] for c in self.synth.call_args_list], [row['spoken'] for row in rows])
+        self.assertEqual(json.loads(task.script.read_text(encoding='utf-8'))['segments'], rows)
+        check = saved['speechCheck']
+        self.assertEqual(check['asrSegments'], [1])
+        self.assertEqual(check['retries'], 0)
+        self.assertEqual([(w['segment'], w['kind']) for w in check['warnings']],
+                         [(1, 'asr'), (2, 'asr-unavailable')])
+        self.assertNotIn('unrelated', str(check))
 
     def test_only_chinese_qwen_gets_sampling_and_local_asr(self):
         for model, language, enabled in [(QWEN_CUSTOM, 'zh', True), (QWEN_BASE, 'zh', True),

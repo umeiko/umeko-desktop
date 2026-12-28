@@ -13,6 +13,20 @@ spec.loader.exec_module(builder)
 
 
 class DesktopResourceTests(unittest.TestCase):
+    def test_editable_examples_and_widgets_exclude_compiled_qml(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            for folder in (base/'umeko-plugins/demo', base/'plugin-runtime/starter'):
+                folder.mkdir(parents=True)
+                (folder/'Main.qml').write_text('import QtQml\nQtObject {}')
+                for name in ('Main.qmlc', 'script.JSC', 'module.mjsc'):
+                    (folder/name).write_bytes(b'stale')
+            staged = base/'builtin-widgets'
+            archive = builder.build_resources(base, base/'sdk', staged)
+            self.assertEqual(list((staged/'demo').iterdir()), [staged/'demo/Main.qml'])
+            with zipfile.ZipFile(archive) as stream:
+                self.assertCountEqual(stream.namelist(), ['starter/Main.qml', 'examples/demo/Main.qml'])
+
     def test_actual_resources_exclude_task_records_and_remove_previous_staging(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

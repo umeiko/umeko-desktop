@@ -63,6 +63,28 @@ class RequestDiagnosticsIoTests(unittest.TestCase):
         self.assertEqual(self.diagnostics.compatibility(self.provider, {}, http), '')
         self.assertEqual(self.diagnostics.latest_compatibility('fixture')['compatibilityReportId'], '')
 
+    def test_auxiliary_failures_do_not_prune_the_active_chat_report(self):
+        report = self.diagnostics.compatibility(self.provider, {}, [{'parameterRetry': True}])
+        os.utime(self.diagnostics.directory / f'{report}.json', (1000, 1000))
+        for _ in range(30):
+            failure = self.diagnostics.failure(self.provider, {}, {}, ValueError('background'), update_notice=False)
+        self.assertIn('[Umeko:', str(failure))
+        self.assertEqual(self.diagnostics.latest_compatibility('fixture')['compatibilityReportId'], report)
+        self.assertTrue(self.diagnostics.read(report))
+        self.assertEqual(len(list(self.diagnostics.directory.glob('*.json'))), 30)
+
+    def test_no_expired_link_when_all_report_slots_are_in_use(self):
+        self.diagnostics.REPORT_LIMIT = 1
+        report = self.diagnostics.compatibility(self.provider, {}, [{'parameterRetry': True}])
+        failure = self.diagnostics.failure(self.provider, {}, {}, TimeoutError('timeout'), update_notice=False)
+        self.assertTrue(failure.retryable)
+        self.assertNotIn('[Umeko:', str(failure))
+        self.assertTrue(self.diagnostics.read(report))
+        self.diagnostics.compatibility(self.provider, {}, [])
+        failure = self.diagnostics.failure(self.provider, {}, {}, TimeoutError('timeout'), update_notice=False)
+        self.assertIn('[Umeko:', str(failure))
+        self.assertFalse(self.diagnostics.read(report))
+
     def test_prune_failure_leaves_new_report_readable(self):
         self.diagnostics.directory.mkdir()
         for index in range(30):
