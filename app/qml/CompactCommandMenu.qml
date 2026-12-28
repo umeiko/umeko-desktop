@@ -26,7 +26,8 @@ Rectangle {
     function matchedPinyin(entry) {
         if (!needle || !/^[a-z]+$/.test(needle)) return ""
         // Only the displayed title's pronunciation, never descriptions or aliases.
-        const syllables = entry.titlePinyin || []
+        if (/^[\x00-\x7f]*$/.test(entry.title)) return ""
+        const syllables = backend.slashCommands.titlePinyin(entry.title)
         const full = syllables.join("").toLowerCase()
         const initials = syllables.map(part => part.charAt(0)).join("").toLowerCase()
         return full.startsWith(needle) || initials.startsWith(needle) ? syllables.join(" ") : ""

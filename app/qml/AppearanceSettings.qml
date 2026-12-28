@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Window
+import "PetImages.js" as PetImages
 
 Column {
     id: root; objectName: "appearanceSettings"; spacing: 18
@@ -67,7 +68,7 @@ Column {
                 const p = pet.skinCatalogState.previews["pet:" + petId] || pet.skinCatalogState.previews[petId]
                 if (p) return p
             }
-            if (pet && pet.state && pet.state.source) return pet.state.source
+            if (pet && pet.state && pet.state.source) return PetImages.source(pet.state, pet.state.source)
             return ""
         }
 

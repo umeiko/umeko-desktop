@@ -190,7 +190,11 @@ class CharactersMixin:
     def _refresh_characters(self):
         # Every catalog change passes through here; bindings read the cached rows.
         self._character_catalog_rows = {}
-        self._character_record = next((row for row in self._character_packs() if row['id'] == self.store.data.get('character','yanami')), DEFAULT)
+        selected = self.store.data.get('character', 'yanami')
+        # The default is embedded. Defer pack validation to the first catalog
+        # request instead of scanning every manifest twice during startup.
+        self._character_record = (dict(DEFAULT, builtin=True) if selected == DEFAULT['id'] else
+                                  next((row for row in self._character_packs() if row['id'] == selected), DEFAULT))
         configuration = merge_configuration(CONFIG_DEFAULTS, self._character_record.get('_configuration',{}))
         legacy = self._character_record.get('lines',{})
         for key in ('welcome','reply'):

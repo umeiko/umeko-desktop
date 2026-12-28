@@ -535,7 +535,7 @@ class MemoryGatewayTests(unittest.TestCase):
         data['multimodal']['embedding'] = dict(providerId='other', model='v', dimensions='2048')
         view.events(CHAT_ID, [])
         gateway.events.assert_called_once_with('reader', [], None, None, provider_id='a',
-                                               parameters=None, prefer_no_thinking=True)
+                                               parameters=None, prefer_no_thinking=True, auxiliary=True)
         gateway.group_events.assert_not_called()
         gateway.embeddings.return_value = dict(data=[dict(embedding=[0.0] * 1024)])
         view.embeddings(dict(model=EMBED_ID, input=['sample']))
@@ -562,6 +562,7 @@ class MemoryGatewayTests(unittest.TestCase):
             self.assertEqual(result['model'], CHAT_ID)
             self.assertEqual(gateway.events.call_args.args[0], 'extractor')
             self.assertEqual(gateway.events.call_args.kwargs['provider_id'], 'memory-account')
+            self.assertIs(gateway.events.call_args.kwargs['auxiliary'], True)
         with self.assertRaisesRegex(ValueError, '400'):
             request(base+'/chat/completions', 'fixture', dict(body, model='some-other-model'))
         with self.assertRaisesRegex(ValueError, '400'):

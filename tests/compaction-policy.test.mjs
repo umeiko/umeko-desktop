@@ -78,6 +78,8 @@ test('focus and replay preserve the complete request prefix',()=>{
  assert.equal(focusSection('# Guide\n## Compact Instructions\nKeep blockers.\n## Other\nx'),'Keep blockers.');
  const p={model:'a',messages:[user],tools:[{type:'function'}],max_tokens:4915};
  const s=replayBody(p,'handoff');
+ assert.equal(s._umeko_auxiliary,true);
+ assert.equal(p._umeko_auxiliary,undefined);
  assert.deepEqual(s.messages.slice(0,-1),p.messages);
  assert.equal(s.max_tokens,4915);
  assert.deepEqual(s.tools,p.tools);

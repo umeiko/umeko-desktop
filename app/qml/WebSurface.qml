@@ -19,6 +19,10 @@ WebView {
     property int iconVersion: 0
     property int backgroundChecks: 0
     property int pageEpoch: 0
+    // Visibility changes also increment pageEpoch. Showing a permission
+    // dialog must not invalidate an otherwise unchanged document.
+    property int documentEpoch: 0
+    property bool documentReady: false
     property bool eventsReady: false
     property bool readingEvents: false
 
@@ -54,13 +58,17 @@ WebView {
         pageEpoch++
         readingEvents = false
     }
+    // Fragment and History API changes need not trigger a load event.
+    onUrlChanged: documentEpoch++
     settings.javaScriptEnabled: true
     settings.localStorageEnabled: true
     settings.allowFileAccess: false
     settings.localContentCanAccessFileUrls: false
     onLoadingChanged: request => {
+        documentReady = request.status === WebView.LoadSucceededStatus
         if (request.status === WebView.LoadFailedStatus) errorMessage = request.errorString
         else if (request.status === WebView.LoadStartedStatus) {
+            documentEpoch++
             errorMessage = ""
             siteIcon = ""
             iconVersion = 0
@@ -68,7 +76,7 @@ WebView {
             eventsReady = false
             pageEpoch++
             readingEvents = false
-        } else if (request.status === WebView.LoadSucceededStatus && (openLinksInTabs || followLinksInPlace)) {
+        } else if (documentReady && (openLinksInTabs || followLinksInPlace)) {
             const loadedUrl = String(view.url)
             runJavaScript(WebPage.install(followLinksInPlace, openLinksInTabs), value => {
                 if (loadedUrl === String(view.url) && !loading) eventsReady = openLinksInTabs && value === "ready"

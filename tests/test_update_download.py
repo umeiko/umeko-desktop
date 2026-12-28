@@ -22,6 +22,13 @@ class UpdateDownloadTests(unittest.TestCase):
         release = {'tag_name':'v99.0.0', 'assets':[asset]}
         return payload, release, asset
 
+    def test_windows_portable_update_ignores_the_installer_asset(self):
+        _, release, archive = self.fixture()
+        installer = dict(archive, name=archive['name'].replace('.zip', '.msi'),
+                         browser_download_url=archive['browser_download_url'].replace('.zip', '.msi'))
+        release['assets'].insert(0, installer)
+        self.assertEqual(select_asset(release, PROJECT_URL, 'windows-x64')['name'], archive['name'])
+
     def test_platform_and_asset_selection(self):
         for system,cpu,expected in [('Windows','AMD64','windows-x64'),('Darwin','arm64','macos-arm64'),('Darwin','x86_64','macos-x64'),('Linux','x86_64','linux-x64'),('Linux','mips','')]:
             self.assertEqual(platform_target(system,cpu),expected)
