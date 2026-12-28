@@ -47,8 +47,18 @@ let thinkingLevel = "off";
 let sessionInfo = { id: "", file: "", workspace: "", title: "" };
 let pendingRename = null;
 let activeTools = new Map();
-let lastAssistantText = "";
-let lastAssistantThinking = "";
+// Some external CLIs omit final content. Keep their fallback text separate
+// across interleaved messages, including thinking deltas.
+const assistantStreams = new Map();
+function assistantKey(evt) {
+  const sub = evt.assistantMessageEvent || evt.event;
+  const msg = evt.message, partial = sub?.partial;
+  const session = evt.sessionId ?? sub?.sessionId ?? msg?.sessionId ?? partial?.sessionId;
+  const turn = evt.turnId ?? sub?.turnId ?? msg?.turnId ?? partial?.turnId;
+  const id = evt.messageId ?? sub?.messageId ?? msg?.messageId ?? partial?.messageId ??
+    msg?.id ?? partial?.id ?? msg?.responseId ?? partial?.responseId ?? msg?.timestamp ?? partial?.timestamp;
+  return session == null && turn == null && id == null ? undefined : JSON.stringify([session, turn, id]);
+}
 
 const rpcPending = new Map();
 const controlPending = new Map();
@@ -244,6 +254,7 @@ function sendRpc(command, timeoutMs = 30000) {
         }, timeoutMs)
       : null;
     rpcPending.set(id, {
+      proc: child,
       resolve(response) {
         if (timer) clearTimeout(timer);
         if (response.success === false) {
@@ -340,6 +351,7 @@ async function syncStateAfterTurn() {
         title: state.sessionName || sessionInfo.title,
       };
       if (nextInfo.id || nextInfo.file) {
+        emit.flush?.();
         sessionInfo = nextInfo;
         emit({ type: "session", session: sessionInfo });
       }
@@ -350,6 +362,7 @@ async function syncStateAfterTurn() {
 
 function handleRpcEvent(evt) {
   if (!evt || typeof evt !== "object") return;
+  if (evt.type !== "message_update" || (evt.assistantMessageEvent || evt.event)?.type !== "text_delta") emit.flush?.();
   if (evt.type === "response" && evt.id && rpcPending.has(evt.id)) {
     const waiter = rpcPending.get(evt.id);
     rpcPending.delete(evt.id);
@@ -374,8 +387,7 @@ function handleRpcEvent(evt) {
       } else {
         activeRun.agentStarted = true;
       }
-      lastAssistantText = "";
-      lastAssistantThinking = "";
+      assistantStreams.clear();
       emit({ type: "agent_run" });
       break;
     }
@@ -384,19 +396,26 @@ function handleRpcEvent(evt) {
       if (msg.role === "user") {
         emit({ type: "user_start", text: extractText(msg.content), timestamp: msg.timestamp || Date.now() });
       } else if (msg.role === "assistant") {
-        lastAssistantText = "";
-        lastAssistantThinking = "";
+        assistantStreams.delete(undefined);
+        assistantStreams.delete(assistantKey(evt));
         emit({ type: "assistant_start", timestamp: msg.timestamp || Date.now() });
       }
       break;
     }
     case "message_update": {
       const sub = evt.assistantMessageEvent || evt.event || {};
-      if (sub.type === "text_delta" && typeof sub.delta === "string" && sub.delta) {
-        lastAssistantText += sub.delta;
-        emit({ type: "delta", text: sub.delta });
-      } else if (sub.type === "thinking_delta" && typeof sub.delta === "string" && sub.delta) {
-        lastAssistantThinking += sub.delta;
+      if (!["text_delta", "thinking_delta"].includes(sub.type) || typeof sub.delta !== "string" || !sub.delta) {
+        emit.flush?.();
+        break;
+      }
+      const key = assistantKey(evt);
+      const stream = assistantStreams.get(key) || { text: "", thinking: "" };
+      assistantStreams.set(key, stream);
+      if (sub.type === "text_delta") {
+        stream.text += sub.delta;
+        emit({ type: "delta", text: sub.delta }, undefined, evt);
+      } else {
+        stream.thinking += sub.delta;
         emit({ type: "thinking_delta", text: sub.delta });
       }
       break;
@@ -404,8 +423,12 @@ function handleRpcEvent(evt) {
     case "message_end": {
       const msg = evt.message || {};
       if (msg.role === "assistant") {
-        const text = extractText(msg.content) || lastAssistantText;
-        const thinking = extractThinking(msg.content) || lastAssistantThinking;
+        // Legacy RPC updates can be anonymous even when message_end has a timestamp.
+        const key = assistantStreams.size === 1 && assistantStreams.has(undefined) ? undefined : assistantKey(evt);
+        const stream = assistantStreams.get(key);
+        assistantStreams.delete(key);
+        const text = extractText(msg.content) || stream?.text || "";
+        const thinking = extractThinking(msg.content) || stream?.thinking || "";
         emit({
           type: "message",
           role: "assistant",
@@ -500,6 +523,7 @@ function handleRpcEvent(evt) {
       break;
     }
     case "agent_end": {
+      assistantStreams.clear();
       activeTools.clear();
       activeUiRequestId = "";
       const run = activeRun;
@@ -556,22 +580,20 @@ async function spawnExternalPi(input, withExtension) {
     args.push("--append-system-prompt", UMEKO_EXTERNAL_PROMPT);
   }
 
-  let stderrTail = "";
   const proc = spawn(executable, args, {
     cwd,
     env: buildChildEnv(input),
-    stdio: ["pipe", "pipe", "pipe"],
+    // The CLI owns its credentials. Never relay its raw diagnostics to the spool.
+    stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
     shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
   });
   child = proc;
 
-  proc.stderr.on("data", chunk => {
-    stderrTail = (stderrTail + chunk.toString("utf-8")).slice(-2000);
-  });
-
   childRl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
+  childRl.once("close", () => emit.flush?.());
   childRl.on("line", line => {
+    if (child !== proc) return;
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
@@ -580,20 +602,26 @@ async function spawnExternalPi(input, withExtension) {
   });
 
   const earlyExit = new Promise((_, rejectPromise) => {
-    proc.once("error", err => rejectPromise(err));
-    proc.once("exit", (code, signal) => {
-      for (const waiter of rpcPending.values()) {
-        waiter.reject(new Error(`外部 Pi 已退出 (code=${code}, signal=${signal}) ${stderrTail.trim()}`));
+    proc.once("error", err => { emit.flush?.(); rejectPromise(err); });
+    // 'exit' can precede the last stdout data and readline's final partial line.
+    proc.once("close", (code, signal) => {
+      const message = `外部 Pi 进程已退出 (code=${code}, signal=${signal})`;
+      // A cancelled startup detaches its child before close. Release only
+      // that child's pending calls, even if another run has already started.
+      for (const [id, waiter] of rpcPending) {
+        if (waiter.proc !== proc) continue;
+        rpcPending.delete(id);
+        waiter.reject(new Error(message));
       }
-      rpcPending.clear();
+      if (child !== proc) return;
+      emit.flush?.();
+      if (shuttingDown) process.exit(0);
       clearPendingControls("外部 Pi 进程已退出");
       clearPendingUiRequest();
-      if (child !== proc) return;
       if (!initialized) {
-        rejectPromise(new Error(`外部 Pi 启动失败 (code=${code}) ${stderrTail.trim()}`));
-      } else if (!shuttingDown) {
-        emit({ type: "exit", message: stderrTail.trim() || `外部 Pi 进程已退出 (code=${code})` });
-        process.exit(0);
+        rejectPromise(new Error(message));
+      } else {
+        emit({ type: "exit", message }, () => process.exit(0));
       }
     });
   });
@@ -858,6 +886,7 @@ async function stopExternalRun() {
 }
 
 async function handleCommand(cmd) {
+  emit.flush?.();
   if (!cmd || typeof cmd !== "object") return;
   const type = cmd.type;
 
@@ -889,16 +918,7 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "shutdown") {
-    shuttingDown = true;
-    clearPendingControls("外部 Pi 已关闭");
-    clearPendingUiRequest();
-    const targetChild = child;
-    child = null;
-    await killChildTree(targetChild, 3000);
-    if (controlServer) {
-      try { controlServer.close(); } catch {}
-    }
-    process.exit(0);
+    return shutdown();
   }
   if (type === "stop" || type === "abort") {
     await stopExternalRun();
@@ -1095,16 +1115,20 @@ stdinRl.on("line", line => {
     emit({ type: "error", message: String(err?.message || err) });
   });
 });
-stdinRl.on("close", () => {
+stdinRl.on("close", shutdown);
+
+function shutdown() {
+  emit.flush?.();
+  if (shuttingDown) return;
   shuttingDown = true;
   clearPendingControls("外部 Pi 已关闭");
   clearPendingUiRequest();
+  controlServer?.close();
+  if (!child) process.exit(0);
+  // Give Pi a chance to finish its pipe before the desktop's 2500 ms retire deadline.
+  child.stdin.end();
   const targetChild = child;
-  child = null;
-  killChildTree(targetChild, 3000).finally(() => {
-    if (controlServer) {
-      try { controlServer.close(); } catch {}
-    }
-    process.exit(0);
-  });
-});
+  setTimeout(() => {
+    killChildTree(targetChild, 400).finally(() => process.exit(0));
+  }, 2000).unref();
+}

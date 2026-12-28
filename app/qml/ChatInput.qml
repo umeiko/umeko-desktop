@@ -7,6 +7,14 @@ TextArea {
     property var pasteFiles: pasteClipboardAttachments ? () => backend.pasteAttachments() : null
     signal submitted()
 
+    // A native WebView2 child can keep keyboard focus even after the editor
+    // gets QML focus. Return it on press, before selection or typing begins.
+    function focusFromPress() {
+        forceActiveFocus(Qt.MouseFocusReason)
+        if (Qt.platform.os === "windows" && !activeFocus)
+            Window.window?.requestActivate()
+    }
+
     // A repeat click need not change focus. Repair an idle, hidden caret without
     // moving the insertion point or resetting a live IME composition.
     function refreshCaret() {
@@ -19,6 +27,8 @@ TextArea {
     TapHandler {
         acceptedButtons: Qt.LeftButton
         gesturePolicy: TapHandler.DragThreshold
+        onPressedChanged: if (pressed && Qt.platform.os === "windows" && !input.Window.window?.activeFocusItem)
+            input.focusFromPress()
         onTapped: Qt.callLater(input.refreshCaret)
     }
 

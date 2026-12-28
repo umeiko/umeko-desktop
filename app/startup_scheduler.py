@@ -102,7 +102,7 @@ class StartupScheduler(QObject):
     Phase 0 runs synchronously before first paint (minimal UI + cached state).
     Phase 1 runs shortly after first interactive frame (bridge/index/workers).
     Phase 2 runs after UI settles (warmups: sandbox status, local capabilities,
-    transcript worker, SettingsPage async preload).
+    transcript worker).
     Phase 3 runs during background idle (low-priority post-update cleanup,
     automatic update checks).
 

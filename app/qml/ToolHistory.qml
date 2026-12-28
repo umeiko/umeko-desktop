@@ -144,6 +144,15 @@ Column {
     function preview(tool) {
         const args = tool.arguments || {}
         if (tool.name === "browser_use") {
+            if (args.action === "diagnostics") {
+                if (args.mode === "start") return I18n.t("开始网页诊断")
+                if (args.mode === "clear") return I18n.t("清空诊断日志")
+                if (args.mode === "stop") return I18n.t("结束网页诊断")
+                if (args.kind === "network") return I18n.t("查看网络请求")
+                if (args.kind === "errors") return I18n.t("查看网页错误")
+                if (args.kind === "console") return I18n.t("查看控制台日志")
+                return I18n.t("读取网页诊断")
+            }
             const labels = {tabs: I18n.t("查看标签页"), open: I18n.t("打开网页"), switch: I18n.t("切换标签页"),
                 back: I18n.t("后退"), forward: I18n.t("前进"), reload: I18n.t("刷新网页"), snapshot: I18n.t("读取网页"),
                 click: I18n.t("点击控件"), fill: I18n.t("填写表单"), select: I18n.t("选择选项"),
@@ -227,11 +236,13 @@ Column {
         Accessible.description: root.actualTools.length ? (root.expanded ? I18n.t("已展开") : I18n.t("已折叠")) : ""
     }
     Repeater {
-        model: root.expanded || root.flat ? root.actualTools.length : 0
+        model: HistorySlots {
+            keys: root.expanded || root.flat ? root.actualTools.map(tool => String(tool.id)) : []
+        }
         Column {
             id: toolRow
-            required property int index
-            property var tool: root.actualTools[index] || ({})
+            required property int slot
+            property var tool: root.actualTools[slot] || ({})
             property bool details: !!root.expansionState.details[tool.id]
             readonly property bool opensPreview: root.opensPreview(tool)
             function activate() {
@@ -318,7 +329,7 @@ Column {
                 SelectableText {
                     id: detailText; objectName: "toolDetail_" + toolRow.tool.id
                     x: 23; y: 6; width: parent.width - x; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
-                    selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + toolRow.index + 1
+                    selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + toolRow.slot + 1
                     conditionalSelection: true
                     conversationLinks: true
                     text: root.detail(toolRow.tool)

@@ -15,6 +15,11 @@ Item {
     required property var window
     required property var messageModel
     required property string viewKey
+    // ListView may rebuild visible delegates when a large prefix arrives.
+    // Keep only the visible folds from this prepend, scoped to this pane.
+    property var prependedFolds: ({})
+    onViewKeyChanged: prependedFolds = ({})
+    onMessageModelChanged: prependedFolds = ({})
     required property var requestInspector
     property bool current: false
     property bool blocked: false
@@ -110,13 +115,16 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        if (openAtBottom) {
+        // A warm switch always shows the latest message. Only a rebuilt
+        // pane needs the saved reading position after idle eviction.
+        if (openAtBottom && (initialized || pane.controller.followTail)) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();
         } else if (!initialized || layoutDirty || conversation.restoring) {
             initialized = true;
             layoutDirty = false;
+            conversation.firstScreenPositioned = false;
             conversation.restoreViewport();
         } else {
             conversation.requestVisibleRange();
@@ -149,6 +157,8 @@ Item {
     }
     function release() {
         deactivate();
+        // released also disables the body loaders synchronously.
+        chatSelection.releaseControls();
         released = true;
         conversation.model = null;
     }
@@ -1034,6 +1044,7 @@ Item {
         Connections {
             target: pane.messageModel
             function onModelAboutToBeReset() {
+                pane.prependedFolds = ({});
                 if (!pane.current) return;
                 if (!conversation.followTail)
                     conversation.saveViewport();
@@ -1070,7 +1081,14 @@ Item {
                 chatSelection.clear();
                 // Keep the first row on screen in place, accounting for only
                 // the visible part of the loading header when it disappears.
-                const rows = conversation.visibleRows(conversation.slotMap().slots);
+                const slots = conversation.slotMap().slots;
+                const rows = conversation.visibleRows(slots);
+                pane.prependedFolds = ({});
+                for (let i = rows.first; i >= 0 && i <= rows.last; ++i) {
+                    const history = slots[i]?.history;
+                    if (history && history.messageId && history.layoutExpanded)
+                        pane.prependedFolds[i + count] = {id: history.messageId, states: history.expansionStates};
+                }
                 const item = rows.first >= 0 ? conversation.itemAtIndex(rows.first) : null;
                 const header = conversation.headerItem, top = conversation.contentY;
                 const loading = header ? Math.max(0, Math.min(header.y + header.height, top + conversation.height)
@@ -1215,6 +1233,7 @@ Item {
             readonly property bool wanted: conversation.activeLast < 0 || index >= conversation.activeFirst
                 && (index <= conversation.activeLast || conversation.activeLast >= conversation.activeEnd)
             readonly property var replyMascot: bodyLoader.item ? bodyLoader.item.replyMascot : null
+            readonly property var history: bodyLoader.item ? bodyLoader.item.history : null
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
@@ -1237,6 +1256,12 @@ Item {
                     rowShell.layoutWork = [];
                 }
                 onLoaded: {
+                    const saved = pane.prependedFolds[rowShell.index];
+                    if (saved && saved.id === item.history.messageId) {
+                        item.history.expansionStates = saved.states;
+                        item.history.updateLayoutState();
+                        delete pane.prependedFolds[rowShell.index];
+                    }
                     if (pane.openAtBottom && !conversation.followTail && !conversation.restoring && !conversation.forcing) {
                         rowShell.layoutWork = [{item: item, childrenDone: false}];
                         conversation.layoutPending = true;
@@ -1253,6 +1278,7 @@ Item {
                 }
                 sourceComponent: Column {
                     id: messageRow
+                    property alias history: activityHistory
                     objectName: pane.messagePrefix === "widget" ? "widgetChatMessage_" + index : "chatMessage_" + index
                     readonly property var replyMascot: closingMascot.item
                     property var modelData: rowShell.modelData
@@ -1341,7 +1367,9 @@ Item {
                                 id: activityHistory
                                 width: parent.width
                                 activityModel: pane.messageModel
+                                viewKey: pane.viewKey
                                 activity: modelData.activity || []
+                                messageId: modelData?.entryId || ""
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
                                 liveReply: pane.current && pane.running && modelData.role === "assistant"
@@ -1727,13 +1755,13 @@ Item {
                             ActionButton {
                                 objectName: "forkMessage_" + messageRow.index
                                 visible: pane.controller === backend && !pane.messagePrefix && !!modelData.forkEntryId
-                                    && !pane.window.studyBuddyActive && !backend.historyOnly
+                                    && !pane.window.studyBuddyActive && !backend.historyOnly && !backend.activeExternalPi
                                 selectionController: chatSelection
                                 glyph: "chat-fork"
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: parent.parent.opacity > 0 && !backend.busy
+                                enabled: parent.parent.opacity > 0
                                 hint: I18n.t("从这条消息分叉")
                                 Accessible.name: hint
                                 onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.forkEntryId)
@@ -1848,6 +1876,10 @@ Item {
         sessionActive: pane.current
         renderGeneration: pane.renderGeneration
         onDecodedImageBytesChanged: if (pane.openAtBottom && !pane.released) imageBudget.restart()
+        Connections {
+            target: pane.messageModel
+            function onModelAboutToBeReset() { chatSelection.releaseControls() }
+        }
     }
     HoverScrollBar {
         id: internalScrollBar

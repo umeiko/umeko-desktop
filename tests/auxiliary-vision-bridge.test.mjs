@@ -43,6 +43,7 @@ test('real Pi sends native images and uses auxiliary vision only through model t
     let delta={role:'assistant',content:'complete'},reason='stop';
     if(body.model==='eyes') {
       assert.equal(body._umeko_provider,'vision-provider');assert.equal(body.tools,undefined);
+      assert.equal(body._umeko_auxiliary,true);
       if(JSON.stringify(body.messages).includes('cancel helper')) {
         res.on('close',closedCancel);res.writeHead(200,{'Content-Type':'text/event-stream'});
         res.write('data: '+JSON.stringify({choices:[{delta:{role:'assistant'}}]})+'\n\n');enteredCancel();return;
