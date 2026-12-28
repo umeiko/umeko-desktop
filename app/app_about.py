@@ -271,6 +271,10 @@ class AppAbout(QObject):
         QGuiApplication.clipboard().setText(self.nativeDebugReport)
         self.controller.toast.emit("已复制原生模块调试信息")
 
+    @Property(str, constant=True)
+    def version(self):
+        return VERSION
+
     @Property("QVariantMap", constant=True)
     def info(self):
         if self._info is None:

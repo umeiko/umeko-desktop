@@ -41,7 +41,6 @@ from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_qui
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
 from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
-from .voice_cloning import QWEN_LANGUAGES
 from .webview import configuration
 
 
@@ -1709,6 +1708,7 @@ class CoworkStudy(QObject):
         voice = run['voice']
         parameters = {'voice': voice['id'], 'format': 'wav'}
         if voice['capability'] == 'speech-qwen3':
+            from .voice_cloning import QWEN_LANGUAGES
             parameters['language'] = QWEN_LANGUAGES[task.language]
 
         def synthesize(text, *, seed=None):

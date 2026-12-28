@@ -181,6 +181,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def voiceCloning(self):
+        if self._voice_cloning is None:
+            from .voice_cloning import VoiceCloning
+            self._voice_cloning = VoiceCloning(self)
         return self._voice_cloning
 
     @Property(QObject, constant=True)
@@ -601,8 +604,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
-        from .voice_cloning import VoiceCloning
-        self._voice_cloning = VoiceCloning(self)
+        self._voice_cloning = None
         self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
@@ -619,6 +621,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
         self._conversation_views.evicted.connect(self.conversationEvicted)
+        self._pool.idleViewExpired.connect(self._discard_idle_view)
         self._view_open_generation = 0
         self._stage_first_frame = False
         self._chat_model = self._conversation_views.select(self._view.key)
@@ -669,6 +672,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
         self._view.id = ""
@@ -914,24 +918,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if pending_list is not None:
             pending_list.clear()
         self.changed.emit()
-        session_files = getattr(self, "_session_files", None)
-        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
-        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
-        for record, payload, plugin_policy in pending:
-            if (self._closing or record.cancelled or record.process is not None
-                    or record.phase != "loading"
-                    or record.id in pending_ids or record.id in deleted_ids):
-                continue
-            record.tool_status = "正在加载 Pi"
-            try:
-                self._start_pi(record, payload, plugin_policy)
-            except (RuntimeError, OSError) as error:
-                self._pi_start_failed(record, error, plugin_policy)
+        for item in pending:
+            self._resume_pi_start(*item)
         warmup = getattr(self, "_pi_warmup", None)
         view = getattr(self, "_view", None)
         if (warmup is not None and view is not None and not self._closing
                 and view.file and not view.process and not view.busy and not pending):
             warmup.start()
+
+    def _resume_pi_start(self, record, payload, plugin_policy):
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
+        if (self._closing or record.cancelled or record.process is not None
+                or record.phase != "loading"
+                or record.id in pending_ids or record.id in deleted_ids):
+            return
+        record.tool_status = "正在加载 Pi"
+        try:
+            self._start_pi(record, payload, plugin_policy)
+        except (RuntimeError, OSError) as error:
+            self._pi_start_failed(record, error, plugin_policy)
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -1036,6 +1043,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
 
+    def _discard_idle_view(self, record):
+        # Keep the snapshot, draft and live tail. Only the decoded pages and
+        # presentation model are disposable; reopening can page the same index.
+        views = self._conversation_views
+        if record is self._view or record.key == views.current:
+            return
+
+        def databases(snapshot):
+            if snapshot is not None:
+                yield snapshot.database
+                if snapshot.extends is not None:
+                    yield snapshot.extends.database
+
+        # A complete index can extend a separate, recently displayed tail.
+        # Keep both page sets warm if another session shares the same index.
+        unused = set(databases(record.transcript))
+        for other in self._pool.records.values():
+            if other is not record:
+                unused.difference_update(databases(other.transcript))
+        views.discard(record.key)
+        for database in unused:
+            self.transcripts.cache.discard(database)
+
     def _activate(self, record, *, existing_project=False):
         trace = getattr(self, '_active_open_trace', None)
         self._active_open_trace = None
@@ -1044,8 +1074,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
-        if previous is not None and previous is not record:
-            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -1060,9 +1088,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
-        record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
-        model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
+        model = self._conversation_views.select(record.key, self._view_open_generation,
+                                                staged=self._stage_first_frame and record.follow_tail)
         if model is not self._chat_model:
             self._chat_model = model
             self.messageModelChanged.emit()
@@ -1204,8 +1232,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def saveViewport(self, index, position, follow):
         if index < 0:
             return
-        # Only the active view needs this anchor for geometry changes and
-        # access to earlier history. Opening a session always starts at the end.
+        # Keep a reading anchor for this live record across view eviction.
+        # Freshly loaded records still start at the latest message.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
 
     @Slot(str, float)
@@ -5324,7 +5352,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .update import stop_update_cleanup
         stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
-        self._voice_cloning.close()
+        if self._voice_cloning is not None:
+            self._voice_cloning.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()

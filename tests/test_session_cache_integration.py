@@ -18,7 +18,7 @@ from PySide6.QtTest import QSignalSpy
 from app.controller import Controller
 from app.pi_sessions import SessionState
 from app.storage import Store
-from tests.test_session_files import wait
+from tests.test_session_files import history, wait
 
 
 class ControllerCacheTests(unittest.TestCase):
@@ -58,6 +58,128 @@ class ControllerCacheTests(unittest.TestCase):
         self.assertEqual(c.store.data['ui']['sessionCacheSize'], 1)
         for value in (-1, True, '3', 2147483648):
             self.assertFalse(c.setSessionCacheSize(value))
+
+    def test_idle_view_rebuilds_all_indexed_rows_and_keeps_the_live_tail_and_draft(self):
+        c = self.controller
+        c._pi_warmup.timeout.disconnect(c._warm_active_pi)
+        path = self.root / 'large.jsonl'
+        path.write_text(history('large', self.root, messages=400), encoding='utf-8')
+        snapshot = c.transcripts.open(path)
+        record = self.session('large', file=str(path), transcript=snapshot, draft='unsent',
+                              attachments=[{'path': 'draft.txt'}], reasoning_effort='high')
+        c.openSession(record.id)
+        expected = [c.messageModel.message(i, synchronous=True)['text'] for i in range(401)]
+        self.assertEqual(expected[-1], 'Completed reply')
+        wait(lambda: c.messageModel._job is None)
+        old_model = c.messageModel
+        record.staged_starter = ('unsent', 'sales', 'project')
+        c.saveViewport(27, 4.5, False)
+        c.openSession(self.session('other').id)
+        c.store.data['sessionMeta'].setdefault('large', {})['unread'] = True
+        c._pool._expire_idle(record.key)
+        self.assertTrue(c.store.data['sessionMeta']['large']['unread'])
+        self.assertEqual(record.staged_starter, ('unsent', 'sales', 'project'))
+        self.assertEqual((record.scroll_index, record.scroll_y, record.follow_tail), (27, 4.5, False))
+        self.assertFalse(c.cachedConversationToken(record.id))
+        self.assertIsNone(snapshot.cached(399))
+        self.assertIs(record.transcript, snapshot)
+        self.assertEqual(record.draft, 'unsent')
+        self.assertEqual(record.attachments, [{'path': 'draft.txt'}])
+        c.openSession('large')
+        self.assertIs(c._view, record)
+        self.assertIsNot(c.messageModel, old_model)
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (27, 4.5, False))
+        self.assertEqual(c._database_starter_target(record, record.draft)[0]['sourceId'], 'sales')
+        self.assertEqual(record.reasoning_effort, 'high')
+        self.assertEqual(c.messageModel.rowCount(), len(expected))
+        c.messageModel.requestRange(398, 399)
+        wait(lambda: c.messageModel.isReady(399))
+        self.assertEqual(c.messageModel.message(399)['text'], expected[399])
+        self.assertEqual([c.messageModel.message(i, synchronous=True)['text'] for i in range(401)], expected)
+
+    def _return_during_idle_shutdown(self):
+        from app.pi_runtime import node_executable
+        c = self.controller
+        c._release = self.root
+        bridge = self.root / 'bridge.mjs'
+        bridge.write_text("""import {createInterface} from 'node:readline';
+createInterface({input:process.stdin}).on('line', line => {
+    if (JSON.parse(line).type === 'shutdown') setTimeout(() => process.exit(0), 150);
+    else {
+        console.log(JSON.stringify({type:'ready'}));
+        console.log(JSON.stringify({type:'done'}));
+    }
+});
+""", encoding='utf-8')
+        record = self.session('old', file=str(self.root / 'old.jsonl'))
+        c.openSession(record.id)
+        c._pool.start(record, node_executable(), bridge, {'type': 'inspect'})
+        wait(lambda: record.ready and not record.busy)
+        old = record.process
+        c.openSession(self.session('other').id)
+        c._pool._expire_idle(record.key)
+        self.assertIn(old, c._pool.retiring)
+        c.openSession(record.id)
+        self.assertTrue(c._command_pi('inspect'))
+        self.assertIsNone(record.process)
+        return record, old
+
+    def test_return_and_send_during_idle_shutdown_waits_for_previous_worker(self):
+        c = self.controller
+        record, old = self._return_during_idle_shutdown()
+        wait(lambda: record.ready and not record.busy)
+        self.assertNotIn(old, c._pool.retiring)
+        self.assertIsNot(record.process, old)
+        self.assertFalse(record.crashed)
+
+    def test_cancel_during_shutdown_does_not_replay_on_exit(self):
+        c = self.controller
+        record, old = self._return_during_idle_shutdown()
+        c._stop(record)
+        wait(lambda: old not in c._pool.retiring)
+        self.assertIsNone(record.process)
+        self.assertFalse(record.busy)
+        self.assertFalse(c._pending_pi_starts)
+
+    def test_unacknowledged_child_input_pins_only_its_owner(self):
+        c = self.controller
+        old = self.session('pending', file='saved.jsonl', process=CachedKernel(c._pool), ready=True)
+        other = self.session('other', file='other.jsonl', process=CachedKernel(c._pool), ready=True)
+        c._subagents._pending['input'] = {'key': (old.key, 'child')}
+        c._pool._expire_idle(other.key)
+        self.assertIsNone(other.process)
+        c._pool._expire_idle(old.key)
+        self.assertIsNotNone(old.process)
+        c._subagents._pending.clear()
+        c._pool._expire_idle(old.key)
+        self.assertIsNone(old.process)
+
+    def test_startup_defers_optional_services_and_badge_skips_build_metadata(self):
+        c = self.controller
+        self.assertIsNone(c._voice_cloning)
+        self.assertIs(c.voiceCloning, c.voiceCloning)
+        with patch('app.app_about.project_info', return_value={'commit': 'fixture'}) as read:
+            from app.project_info import VERSION
+            self.assertEqual(c.appAbout.version, VERSION)
+            read.assert_not_called()
+            self.assertEqual(c.appAbout.info['commit'], 'fixture')
+            read.assert_called_once_with(ROOT)
+
+    def test_idle_view_releases_partial_pages_without_discarding_a_shared_index(self):
+        from dataclasses import replace
+        c = self.controller
+        path = self.root / 'partial.jsonl'
+        path.write_text(history('partial', self.root, messages=400), encoding='utf-8')
+        tail = c.transcripts.open_recent(path)
+        full = c.transcripts.open(path)
+        record = self.session('partial', file=str(path), transcript=replace(full, extends=tail))
+        self.session('shared', transcript=full, phase='running')
+        tail.row(0)
+        full.row(0)
+        self.assertIsNotNone(tail.cached(0))
+        c._pool._expire_idle(record.key)
+        self.assertIsNone(tail.cached(0))
+        self.assertIsNotNone(full.cached(0))
 
     def test_store_invalid_capacity_uses_default(self):
         settings = self.root / 'separate'

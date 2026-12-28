@@ -115,13 +115,16 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        if (openAtBottom) {
+        // A warm switch always shows the latest message. Only a rebuilt
+        // pane needs the saved reading position after idle eviction.
+        if (openAtBottom && (initialized || pane.controller.followTail)) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();
         } else if (!initialized || layoutDirty || conversation.restoring) {
             initialized = true;
             layoutDirty = false;
+            conversation.firstScreenPositioned = false;
             conversation.restoreViewport();
         } else {
             conversation.requestVisibleRange();
