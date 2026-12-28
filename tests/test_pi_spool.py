@@ -228,7 +228,10 @@ throw new Error('worker fixture failed');
                 with (output.path/'0').open('ab') as f:
                     f.write(json.dumps({'_umekoChunkSizes': [1, 1], 'type': 'delta', 'text': word},
                                        separators=(',', ':')).encode() + b'\n')
-            self.pool._pump_spools()
+            # A tick can exhaust its time budget after just one worker.
+            # Give each live spool a turn before changing the current view.
+            for _ in outputs:
+                self.pool._pump_spools()
         for owner, expected in [(self.record, 'abab'), (other, 'xyxy')]:
             self.assertEqual(''.join(text for key, text in seen if key == owner.key), expected)
             self.pool._spools.pop(owner.process).close()
