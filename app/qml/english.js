@@ -1,5 +1,9 @@
 .pragma library
 var strings = {
+  "批量切片": "Batch slices",
+  "批量切片 · 在当前会话规划并行任务": "Batch slices · plan parallel tasks in this session",
+  "确认批量切片": "Confirm batch",
+  "本批次并发上限": "Batch concurrency limit",
   "macOS 权限": "macOS permissions",
   "辅助功能": "Accessibility",
   "屏幕录制": "Screen Recording",

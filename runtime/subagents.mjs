@@ -296,6 +296,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     try { return await work; } finally { if(loadingChildren.get(id)===work)loadingChildren.delete(id); }
   }
   function observe(session, options = {}, explicitId) {
+    const invocation = calls.getStore();
+    if (invocation?.batch && invocation.args.subagent_type === "Explore") {
+      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls"].includes(name)));
+    }
     let id = explicitId || calls.getStore()?.agentId;
     if(id && sessions.get(id)?.session === session)return;
     const identify = () => id ||= getService?.()?.listAgents?.().find(row => row.outputFile === session.sessionManager.getSessionFile())?.id
@@ -781,7 +785,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
   }
 
-  async function extension(pi, { worktrees = false } = {}) {
+  async function extension(pi, { worktrees = false, batch } = {}) {
     dispose(); api = pi;
     hook = (session,options) => observe(session,options);
     globalThis[sessionHook] = hook;
@@ -798,6 +802,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued") update("progress", {id, activity:waiting.label}, record, scope);
         }}, async () => {
+          if (scope?.batch) scope.admitted = true;
           clearWaiting();
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued" && rows.has(id)) update("progress", {id, activity:""}, record, scope);
@@ -853,6 +858,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     pi.on("session_before_switch", dispose);
     pi.on("session_shutdown", dispose);
     pi.on("session_start", (_event,ctx) => hydrate(ctx.sessionManager?.getBranch()));
+    let nativeTool;
     await loaded.factory(new Proxy(pi, {
       get(target, property) {
         // The desktop exposes delegation through natural language, not new commands.
@@ -883,6 +889,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             } });
           }
           if (tool.name !== "subagent") return target.registerTool(tool);
+          nativeTool = tool;
           target.registerTool({ ...tool, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
             const cowork = getCowork?.();
             const profile = cowork?.subagents?.find(row => row.id === args.subagent_type);
@@ -970,6 +977,32 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }));
     const service = getService?.();
     getService = () => service;
+    // The package has a single provider slot. Decorate the optional automatic
+    // provider at registration so ordinary delegations keep their own policy.
+    const register = service?.registerWorkspaceProvider;
+    const route = fallback => register.call(service, {
+      async prepare(context) {
+        const scope = calls.getStore();
+        if (!scope?.batch) return fallback?.prepare(context);
+        if (!scope.admitted) throw new Error("Desktop admission required");
+        scope.child = context.agentId;
+        return {cwd:await scope.prepare(), dispose() {}};
+      },
+    });
+    if (batch && admission && nativeTool && register) {
+      batch.install(pi, async (toolCallId, slice, signal, ctx, prepare) => {
+        const args = {subagent_type:slice.readOnly ? "Explore" : "general-purpose",
+          description:slice.name, inherit_context:false, run_in_background:false,
+          prompt:[slice.goal, "Repository-relative scope: " + JSON.stringify(slice.paths),
+            slice.readOnly ? "Inspect only. Report findings." :
+              "Edit only these paths in this checkout. Do not switch branches or merge. The host saves and checks your work."].join("\n")};
+        const scope = {toolCallId, args, batch:true, prepare, parentRun:getParentRun?.()};
+        const result = await calls.run(scope, () => nativeTool.execute(toolCallId, args, signal, undefined, ctx));
+        return (scope.child && service.getRecord(scope.child)) || (scope.agentId && service.getRecord(scope.agentId)) ||
+          {status:"error", error:textOf(result.content)};
+      });
+      if (!loaded.worktreeFactory) unbind.push(route());
+    }
     if (loaded.worktreeFactory) {
       const path = join(process.env.PI_CODING_AGENT_DIR, "subagents-worktrees.json");
       try {
@@ -977,9 +1010,15 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
       }
-      loaded.worktreeFactory(new Proxy(pi, {
-        get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
-      }));
+      const decorate = batch && admission && nativeTool && register;
+      if (decorate) service.registerWorkspaceProvider = route;
+      try {
+        loaded.worktreeFactory(new Proxy(pi, {
+          get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
+        }));
+      } finally {
+        if (decorate) service.registerWorkspaceProvider = register;
+      }
     }
   }
   function loadedSessionCounts() {

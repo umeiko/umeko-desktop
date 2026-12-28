@@ -96,6 +96,16 @@ Popup {
                     : root.confirming && root.request.detail ? [{text: root.request.detail, mono: false}] : []
             }
         }
+        RowLayout {
+            visible: !!root.request.batchLimit
+            Text { text: I18n.t("本批次并发上限"); color: Theme.ink }
+            SpinBox {
+                id: batchLimit
+                objectName: "batchLimit"
+                from: 1; to: root.request.batchTotal || 1
+                value: root.request.batchLimit || 1
+            }
+        }
         Picker { id: choice; Layout.fillWidth: true; visible: root.request.method === "select"; model: root.request.options || [] }
         ScrollView {
             visible: root.request.method === "input" || root.request.method === "editor"
@@ -162,7 +172,8 @@ Popup {
                 text: root.request.visionSetup ? I18n.t("是") : root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
                 primary: true
                 onClicked: {
-                    if (root.confirming) root.approvalBackend.respondApproval(true)
+                    if (root.request.batchLimit) root.approvalBackend.respondPiDialog(String(batchLimit.value))
+                    else if (root.confirming) root.approvalBackend.respondApproval(true)
                     else root.approvalBackend.respondPiDialog(root.request.method === "select" ? choice.currentText : dialogInput.text)
                 }
             }

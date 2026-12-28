@@ -145,6 +145,7 @@ smokes=(
   tests/global_group_chat_ui_smoke.py
   tests/cowork_widgets_ui_smoke.py
   tests/local_subagent_admission_ui_smoke.py
+  tests/batch_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
   tests/image_providers_ui_smoke.py
   tests/subagent_collection_ui_smoke.py

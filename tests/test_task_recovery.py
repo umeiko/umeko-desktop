@@ -76,6 +76,16 @@ class TaskRecoveryStoreUnitTests(unittest.TestCase):
         self.profile = self.base / "profile"
         self.profile.mkdir()
 
+    def test_batch_never_auto_resumes_after_crash_or_shutdown(self):
+        store = TaskRecoveryStore(self.profile)
+        for sid, prompt in (("batch", "/batch change files"), ("ordinary", "/batching")):
+            path = _write_minimal_jsonl(self.profile / f"pi/sessions/{sid}.jsonl", sid, str(self.base), prompt)
+            store.record_turn_started(sid, session_file=str(path), user_prompt=prompt, tool_running=True)
+        self.assertEqual([row["sessionId"] for row in store.load_actionable(prune=False)], ["ordinary"])
+        store.mark_shutdown([{"sessionId": "batch", "userPrompt": "queued follow-up"}], reason="update_restart")
+        self.assertEqual([row["sessionId"] for row in store.load_actionable()], ["ordinary"])
+        self.assertTrue((self.profile / "pi/sessions/batch.jsonl").is_file())
+
     def test_atomic_lf_persistence_allowlists_safe_fields_only(self):
         now = 1_750_000_000.0
         store = TaskRecoveryStore(self.profile, clock=lambda: now)

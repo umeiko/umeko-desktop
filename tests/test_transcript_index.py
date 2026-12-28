@@ -30,6 +30,17 @@ class TranscriptIndexTests(unittest.TestCase):
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
 
+    def test_batch_snapshots_join_their_own_tool_call_on_reopen(self):
+        entries = [self.message("launch", None, "assistant", [
+            dict(type="toolCall", id="plan", name="batch_plan", arguments={})])]
+        for i, text in enumerate(("initial snapshot", "merged | interrupted | saved branch")):
+            entries.append(dict(type="custom", id=str(i), parentId=entries[-1]["id"], customType="umeko-batch",
+                                data=dict(id="batch", toolCallId="plan", text=text)))
+        self.write(entries)
+        rows = self.rows(self.repo.open(self.file))
+        self.assertIn("merged | interrupted | saved branch", str(rows))
+        self.assertNotIn("initial snapshot", str(rows))
+
     def append_metadata(self, snapshot):
         entry = dict(type='thinking_level_change', id=f'meta{snapshot.revision}',
                      parentId=snapshot.leaf, thinkingLevel='off')

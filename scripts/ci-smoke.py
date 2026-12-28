@@ -447,6 +447,8 @@ def main():
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
     for folder in (runtime, resources / 'runtime'):
+        if not (folder / 'skills/batch/SKILL.md').is_file():
+            raise RuntimeError('Bundled batch skill is missing')
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
     for name in ("fd", "rg"):
@@ -458,7 +460,7 @@ def main():
                  "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "update-cleanup.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         if hashlib.sha256((runtime / name).read_bytes()).digest() != hashlib.sha256((ROOT / "runtime" / name).read_bytes()).digest():
             raise RuntimeError("Packaged Pi bridge differs from the source: " + name)
-    for name in ("subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "rpc-ui.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs"):
+    for name in ("subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "rpc-ui.mjs", "widget-messages.mjs", "background-jobs.mjs", "process-guard.mjs", "tool-permissions.mjs"):
         if not (runtime / name).is_file() or not (resources / "runtime" / name).is_file():
             raise RuntimeError("Bundled subagent runtime module is missing: " + name)
     npm = resources / "runtime/node" / ("node_modules/npm/bin/npm-cli.js" if os.name == "nt" else "lib/node_modules/npm/bin/npm-cli.js")

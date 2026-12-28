@@ -773,7 +773,7 @@ fn do_scan_entries(
                 .to_string()
         } else if matches!(
             custom_type,
-            "umeko-chatbox" | "umeko-subagent" | "umeko-subagent-link"
+            "umeko-chatbox" | "umeko-subagent" | "umeko-subagent-link" | "umeko-batch"
         ) {
             data.and_then(|d| d.get("toolCallId"))
                 .and_then(Value::as_str)

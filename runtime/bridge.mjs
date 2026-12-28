@@ -26,6 +26,7 @@ import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, SOUL_NOTE, REMINDER, REPLY_TO_GR
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
+import { createBatch } from "./batch.mjs";
 import { configureCoworkSubagents, coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 import { createInputQueue } from "./input-queue.mjs";
 import { createQuoteMemory } from "./quotemem.mjs";
@@ -483,6 +484,9 @@ const auxiliaryVision = createAuxiliaryVision({
   },
 });
 const subagentAdmission = createSubagentAdmission(emit);
+const batch = createBatch({emit, english:() => permissionPolicy.language !== "zh",
+  ask:(title, detail, signal, limit, total) => ask(false, "confirm", title, detail, [], undefined, undefined,
+    {signal, desktopOnly:true, batchLimit:limit, batchTotal:total})});
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
   resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
@@ -724,12 +728,13 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, computerUse} = {}) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, batchLimit, batchTotal, computerUse} = {}) {
   if (signal?.aborted) return Promise.resolve(undefined);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
     if (desktopOnly) event.desktopOnly = true;
+    if (batchLimit) Object.assign(event, {batchLimit, batchTotal});
     if (visionSetup) event.visionSetup = true;
     if (computerUse && currentRun?.acpPrompt && !subagent) event.acpComputerUse = true;
     if (subagent) event.subagent = true;
@@ -1323,6 +1328,7 @@ function exposeNativeTools(session) {
   if (windowsSandbox?.enabled) blocked.add(COMPUTER_USE);
   if (browserBlocked()) blocked.add(BROWSER_USE);
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
+    .filter(name => name !== "batch_plan")
     .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model))
     .filter(name => name !== APPLY_PATCH || applyPatchEnabled(session.model)));
@@ -1826,7 +1832,8 @@ async function init(input, testExtensions = []) {
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             // A worktree would be a local folder; remote sub-agents work in the server project instead.
-            subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork &&
+            subagents.extension(pi, { batch: input.desktopBatch ? batch : undefined,
+              worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork &&
               !(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
@@ -2109,7 +2116,10 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   const results = new Map(branch.filter(e => e.type === "message" && e.message.role === "toolResult").map(e => [e.message.toolCallId, e.message]));
   const deliveries = branch.filter(e => e.type === "custom" && e.customType === "umeko-chatbox" && e.data?.version === 1 && typeof e.data.toolCallId === "string" && Array.isArray(e.data.items)).map(e => e.data);
   const compactions = new Map();
+  const batches = new Map(branch.filter(e => e.type === "custom" && e.customType === "umeko-batch" && e.data?.id)
+    .map(e => [e.data.id, e]));
   const candidates = branch.flatMap(e => {
+    if (e.customType === "umeko-batch" && batches.get(e.data?.id) === e) return [e];
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
     if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && widgetMessageView(e))) return [e];
     if (e.type === "custom" && e.customType === "umeko-write-interrupted" && e.data?.version === 1 && typeof e.data.name === "string") return [e];
@@ -2127,6 +2137,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   const paged = candidates.length > 256 || characters > 1024 * 1024;
   const selected = config.globalCoordinator ? candidates.slice(-64) : paged ? candidates.slice(-128) : candidates;
   const messages = projectSubagents(branch, selected.map(e => {
+    if (e.customType === "umeko-batch") return {role:"assistant", text:e.data.text, entryId:e.id};
     if (e.customType === AUTO_VISION_ENTRY) return automaticVisionView(e);
     if (e.customType === backgroundResultType) return backgroundResultView(e);
     if (e.type === "custom_message")
@@ -2458,7 +2469,9 @@ async function promptWithInterrupts(first) {
       }
       if (cancelled()) return;
       currentRun.fromPet = Boolean(config.globalCoordinator && config.petAssistantBinding && next.fromPet === true);
-      await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash && !currentRun.fromPet });
+      const options = { images, expandPromptTemplates: !next.literalSlash && !currentRun.fromPet };
+      if (currentRun.desktopPrompt) await batch.prompt(runtime.session, next.text, options);
+      else await runtime.session.prompt(next.text, options);
       for (let continuation = 0; continuation < 4 && !cancelled() && !inputQueue.hasInterrupts; continuation++) {
         const reports = await piCommands.flush();
         if (reports.some(report => /^\/(mcp|reload)(?:\s|$)/.test(String(report.command || "").trim())) && currentRun) {
@@ -2696,6 +2709,7 @@ async function execute(input) {
     return;
   }
   if (input.type === "subagent-admission-reply") { subagentAdmission.reply(input); return; }
+  if (input.type === "batch-reply") { batch.reply(input); return; }
   if (input.type === "compaction_model") {
     if (config) config.compactionModel = input.selection;
     // Let visible work finish, but don't reuse a speculative checkpoint from the old model.
