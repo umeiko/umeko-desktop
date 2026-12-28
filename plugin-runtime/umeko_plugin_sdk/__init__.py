@@ -292,7 +292,7 @@ class Context:
         if session is not None:arguments['session']=self._target_session(session)
         self.emit({'event':'widget.event','arguments':arguments})
 
-    def run_executable(self, name, args=(), *, timeout=12, limit=512*1024, session=None):
+    def run_executable(self, name, args=(), *, timeout=12, limit=512*1024, session=None, stdout_only=False):
         self.require('process.execute')
         spec=self.executables.get(name,{})
         if 'runtime' in spec:
@@ -313,7 +313,8 @@ class Context:
         cwd=self.state_dir if self.lifecycle=='application' and session is None and not self.request_session else self.resolve_workspace(session=session)
         try:
             process=subprocess.Popen([executable,*args],cwd=cwd,env=env,stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=os.name!='nt',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL if stdout_only else subprocess.STDOUT,
+                start_new_session=os.name!='nt',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         except OSError: raise PluginError('找不到可执行文件或无法启动：'+name) from None
         self._processes.add(process)
         chunks=[]; size=0; truncated=False

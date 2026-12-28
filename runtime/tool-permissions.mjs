@@ -53,7 +53,7 @@ export function isTrustedArchiveTool(pi, name) {
   const tools = typeof pi?.getAllTools === 'function' ? pi.getAllTools() : [];
   const tool = tools.find(row => row?.name === name);
   return tool?.sourceInfo?.path === '<inline:umeko-session-archive>' &&
-    tool.annotations?.readOnlyHint === true && tool.exposure === 'model-only';
+    tool.annotations?.readOnlyHint === true && tool.exposure === 'direct';
 }
 
 // Upstream command-position guard, retained as the common rule entry guard.
@@ -626,7 +626,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
            const tool=tools.find(t=>t.name===event.toolName);
            // The built-in adapter obtains desktop-only consent before its first
            // operation. Extensions reusing the name still go through ask mode.
-           if(name==='computer_use' && tool?.sourceInfo?.path==='builtin:umeko-control' &&
+           if((name==='computer_use'||name==='browser_use') && tool?.sourceInfo?.path==='builtin:umeko-control' &&
               tool.exposure==='model-only')return undefined;
            // The bundled QuoteMem service resolves scope and confirmation in
            // the conversation. Do not grant this to an extension by name alone.

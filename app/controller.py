@@ -61,8 +61,9 @@ from .database import TABLE_SUFFIXES, check_tables
 
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
-from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
-from .theme_packages import prepare_theme_package
+from .themes import BASES, BASE_PALETTES, LIMIT as THEME_LIMIT, theme_library, read_theme
+from .theme_packages import export_theme_package, unpack_theme_package
+from .theme_catalog import ThemeMarketplace
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
@@ -100,6 +101,7 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    providerCompatibilityChanged = Signal()
     availableFontsChanged = Signal()
     workspaceChanged = Signal()
     agentResourcesChanged = Signal()
@@ -180,6 +182,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def voiceCloning(self):
+        if self._voice_cloning is None:
+            from .voice_cloning import VoiceCloning
+            self._voice_cloning = VoiceCloning(self)
         return self._voice_cloning
 
     @Property(QObject, constant=True)
@@ -502,6 +507,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._refresh_direct_im()
         if 'desktop' in keys and (pool := getattr(self, '_pool', None)):
             pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+            self._publish_web_policy()
         self.changed.emit()
         if 'chatWallpaper' in keys:
             self._chat_wallpaper.changed.emit()
@@ -527,6 +533,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._imported_fonts = restore_fonts(self.store.directory)
         self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
+        self._theme_marketplace = ThemeMarketplace(self)
         self.store.external_change = self._settings_changed_externally
         self._remote_environments = RemoteEnvironments(self.store, self.remoteEnvironmentsChanged.emit)
         self._remote_service = RemoteServiceClient(self)
@@ -576,7 +583,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
-        self.gateway.diagnostics.changed.connect(self.changed.emit)
+        self._provider_compatibility = {}
+        self.gateway.diagnostics.changed.connect(self._refresh_provider_compatibility)
+        self.appearanceChanged.connect(self._refresh_provider_compatibility)
         from .quotemem import QuoteMem
         self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
@@ -597,8 +606,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
-        from .voice_cloning import VoiceCloning
-        self._voice_cloning = VoiceCloning(self)
+        self._voice_cloning = None
         self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
@@ -615,6 +623,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .conversation_views import ConversationViews
         self._conversation_views = ConversationViews(self, capacity=24)
         self._conversation_views.evicted.connect(self.conversationEvicted)
+        self._pool.idleViewExpired.connect(self._discard_idle_view)
         self._view_open_generation = 0
         self._stage_first_frame = False
         self._chat_model = self._conversation_views.select(self._view.key)
@@ -627,6 +636,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pi_warmup.setInterval(350)
         self._pi_warmup.timeout.connect(self._warm_active_pi)
         self._last_sidebar_rows = None
+        self._sidebar_inputs = None
         self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
         self._session_run_times = {}
@@ -661,8 +671,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
+        from .browser_control import BrowserControl
+        self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
         self._view.id = ""
@@ -699,6 +712,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
+        self._windows_sandbox.changed.connect(self._browser_control.check_policy)
         self._kernel_verify_lock = threading.Lock()
         self._kernel_verify_started = False
         self._kernel_verify_thread = None
@@ -907,24 +921,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if pending_list is not None:
             pending_list.clear()
         self.changed.emit()
-        session_files = getattr(self, "_session_files", None)
-        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
-        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
-        for record, payload, plugin_policy in pending:
-            if (self._closing or record.cancelled or record.process is not None
-                    or record.phase != "loading"
-                    or record.id in pending_ids or record.id in deleted_ids):
-                continue
-            record.tool_status = "正在加载 Pi"
-            try:
-                self._start_pi(record, payload, plugin_policy)
-            except (RuntimeError, OSError) as error:
-                self._pi_start_failed(record, error, plugin_policy)
+        for item in pending:
+            self._resume_pi_start(*item)
         warmup = getattr(self, "_pi_warmup", None)
         view = getattr(self, "_view", None)
         if (warmup is not None and view is not None and not self._closing
                 and view.file and not view.process and not view.busy and not pending):
             warmup.start()
+
+    def _resume_pi_start(self, record, payload, plugin_policy):
+        session_files = getattr(self, "_session_files", None)
+        pending_ids = getattr(session_files, "pending", ()) if session_files is not None else ()
+        deleted_ids = getattr(session_files, "deleted", ()) if session_files is not None else ()
+        if (self._closing or record.cancelled or record.process is not None
+                or record.phase != "loading"
+                or record.id in pending_ids or record.id in deleted_ids):
+            return
+        record.tool_status = "正在加载 Pi"
+        try:
+            self._start_pi(record, payload, plugin_policy)
+        except (RuntimeError, OSError) as error:
+            self._pi_start_failed(record, error, plugin_policy)
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -987,6 +1004,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._chat_search
 
     @Property(QObject, constant=True)
+    def browserControl(self):
+        return self._browser_control
+
+    @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
 
@@ -1025,6 +1046,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
 
+    def _discard_idle_view(self, record):
+        # Keep the snapshot, draft and live tail. Only the decoded pages and
+        # presentation model are disposable; reopening can page the same index.
+        views = self._conversation_views
+        if record is self._view or record.key == views.current:
+            return
+
+        def databases(snapshot):
+            if snapshot is not None:
+                yield snapshot.database
+                if snapshot.extends is not None:
+                    yield snapshot.extends.database
+
+        # A complete index can extend a separate, recently displayed tail.
+        # Keep both page sets warm if another session shares the same index.
+        unused = set(databases(record.transcript))
+        for other in self._pool.records.values():
+            if other is not record:
+                unused.difference_update(databases(other.transcript))
+        views.discard(record.key)
+        for database in unused:
+            self.transcripts.cache.discard(database)
+
     def _activate(self, record, *, existing_project=False):
         trace = getattr(self, '_active_open_trace', None)
         self._active_open_trace = None
@@ -1033,8 +1077,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
-        if previous is not None and previous is not record:
-            previous.staged_starter = None
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -1049,9 +1091,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
-        record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
-        model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
+        model = self._conversation_views.select(record.key, self._view_open_generation,
+                                                staged=self._stage_first_frame and record.follow_tail)
         if model is not self._chat_model:
             self._chat_model = model
             self.messageModelChanged.emit()
@@ -1137,11 +1179,73 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif record.file and not record.process:
             self._pi_warmup.start()
 
+    def _sidebar_records(self):
+        # Match PiSessionPool.find's first match, including during ID promotion.
+        records = {}
+        for record in self._pool.records.values():
+            if record.id:
+                records.setdefault(record.id, record)
+        return records
+
+    def _sidebar_stream_inputs(self, rows, *, snapshot):
+        """Compare live inputs directly with the last full projection's snapshot."""
+        # Prime the comparison on the running notification, not during idle
+        # navigation. An unexpected stream without a snapshot rebuilds once.
+        if self._closing or (not self._stream_projection and self._view.phase != "running"):
+            return None
+        data = self.store.data
+        metadata = data.get("sessionMeta")
+        if not isinstance(metadata, dict):
+            return None
+        projects = data["projects"]
+        sessions = self._sessions
+        # Visibility changes invalidate the structural snapshot below. Reading
+        # hidden flags can otherwise enqueue transcript scans for collapsed rows.
+        visible = {row["id"] for row in rows if row["kind"] == "session"}
+        records = self._sidebar_records()
+        flags = {}
+        for session in sessions:
+            if not isinstance(session, dict) or not isinstance(session.get("id"), str):
+                return None
+            sid = session["id"]
+            # Background records can finish while the current view streams.
+            # Legacy inline histories also supply mutable activity timestamps.
+            if sid in visible and (sid in records or session.get("messages") or session.get("history")):
+                flags[sid] = self._session_row_flags(sid, session, records.get(sid))
+        # Lists and their entries are edited in place. Copy only on a full
+        # refresh, never per text delta. lastTurn is itself a mutable mapping.
+        if snapshot:
+            if not all(isinstance(p, dict) for p in projects):
+                return None
+            projects = [p.copy() for p in projects]
+            sessions = [s.copy() for s in sessions]
+            saved = {}
+            for sid, meta in metadata.items():
+                if not isinstance(meta, dict):
+                    return None
+                saved[sid] = meta.copy()
+                if isinstance(meta.get("lastTurn"), dict):
+                    saved[sid]["lastTurn"] = meta["lastTurn"].copy()
+            metadata = saved
+        state = (self._collapsed_projects, data["removedProjects"], self._management_jobs,
+                 self._session_files.pending, self._session_run_times)
+        return (
+            self._view.key, self._view.id, self._show_archived, data["activeProject"],
+            projects, sessions, metadata, flags,
+            tuple(value.copy() for value in state) if snapshot else state,
+        )
+
     def _refresh_sidebar(self):
         if self._cowork.active:
+            self._sidebar_inputs = None
             self._cowork.refresh_rows()
             return
+        if (self._stream_projection and self._last_sidebar_rows is not None
+                and self._sidebar_inputs is not None
+                and self._sidebar_stream_inputs(self._last_sidebar_rows, snapshot=False) == self._sidebar_inputs):
+            return
         rows = self._project_rows()
+        self._sidebar_inputs = self._sidebar_stream_inputs(rows, snapshot=True)
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
             self._project_model.update(rows)
@@ -1162,7 +1266,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 and snapshot.prefix_revision == old_snapshot.revision
                 and snapshot.active_compactions == old_snapshot.active_compactions
                 and snapshot.prefix_rows
-                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
+                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows,
+                                                        consume_live=not self._view.messages)):
             self._chat_model.set_snapshot(snapshot)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
@@ -1192,8 +1297,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def saveViewport(self, index, position, follow):
         if index < 0:
             return
-        # Only the active view needs this anchor for geometry changes and
-        # access to earlier history. Opening a session always starts at the end.
+        # Keep a reading anchor for this live record across view eviction.
+        # Freshly loaded records still start at the latest message.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
 
     @Slot(str, float)
@@ -1374,10 +1479,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _session_flags(self, session_id):
         pool = getattr(self, "_pool", None)
         record = pool.find(session_id) if pool is not None else None
+        lookup = getattr(self, "_session_lookup", None)
+        sessions_list = getattr(self, "_sessions", ())
+        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
+                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
+        return self._session_row_flags(session_id, session_row, record)
+
+    def _session_row_flags(self, session_id, session_row, record):
         store = getattr(self, "store", None)
         store_data = getattr(store, "data", {}) if store is not None else {}
         meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
-        status = self._turn_status(record) if record else meta.get('lastTurn', {})
+        status = self._turn_status(record) if record else meta.get('lastTurn')
+        if not isinstance(status, dict):
+            status = {}
         running = bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping')))
         waiting = bool(record and record.approval)
         waiting_subagent = bool(running and status.get('waitingSubagent'))
@@ -1388,14 +1502,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
                 started_at = int(round(status['startedAt']))
                 record.prompt_started_at = started_at
-        lookup = getattr(self, "_session_lookup", None)
-        sessions_list = getattr(self, "_sessions", ())
-        session_row = (lookup.get(session_id) if isinstance(lookup, dict)
-                       else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
         last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
         mgmt_jobs = getattr(self, "_management_jobs", ())
         session_files = getattr(self, "_session_files", None)
         pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
+        session_file = (
+            (session_row.get("file") if isinstance(session_row, dict) else "")
+            or (record.file if record is not None else "")
+        )
+        is_history = bool(
+            (isinstance(session_row, dict) and is_history_only(session_row))
+            or (record is not None and getattr(record, "history_only", False))
+        )
+        is_external = bool(
+            (isinstance(session_row, dict) and session_row.get("runtime") == "external-pi")
+            or meta.get("runtime") == "external-pi"
+            or (record is not None and getattr(record, "external_pi", False))
+        )
+        is_pending = isinstance(session_id, str) and session_id.startswith("pending-")
+        has_legacy_history = bool(isinstance(session_row, dict) and session_row.get("history"))
+        record_busy = bool(record and record.busy)
+        can_fork = (
+            session_id not in mgmt_jobs
+            and session_id not in pending_files
+            and not is_history
+            and not is_external
+            and (bool(session_file) or (not record_busy and not is_pending and has_legacy_history))
+        )
         flags = {
             "running": running,
             "loading": bool(record and record.phase in ("loading", "working")),
@@ -1403,7 +1536,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "waitingSubagent": waiting_subagent,
             "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in mgmt_jobs or session_id in pending_files,
+            "busy": record_busy or session_id in mgmt_jobs or session_id in pending_files,
+            "canFork": can_fork,
             "lastRunAt": last_run_at,
         }
         if started_at > 0:
@@ -1468,12 +1602,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _public_provider_settings(self, provider):
         provider["hasKey"] = bool(provider.pop("key", ""))
         provider["embeddingOnly"] = is_embedding_plugin(provider)
-        provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
         for model in provider["models"]:
             model.update(normalize_model(model))
             model.update(normalize_audio_input(model))
             model.update(normalize_video_input(model))
         return provider
+
+    @Slot()
+    def _refresh_provider_compatibility(self):
+        if self._closing:
+            return
+        notices = self.gateway.diagnostics.compatibility_notices(self.language)
+        if notices != self._provider_compatibility:
+            self._provider_compatibility = notices
+            self.providerCompatibilityChanged.emit()
+
+    @Property("QVariantMap", notify=providerCompatibilityChanged)
+    def providerCompatibility(self):
+        return self._provider_compatibility
 
     @Property("QVariantList", notify=changed)
     def apiProviderSettings(self):
@@ -1765,7 +1911,38 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .conversation_links import web_url
         url = web_url(raw)
         if url:
-            QDesktopServices.openUrl(QUrl(url))
+            self.openWebPreview(url, "")
+
+    @Property(str, notify=chatChanged)
+    def replyFileWorkspace(self):
+        return "" if self.activeRemoteWorkspace else str(self._view.workspace or "")
+
+    @Slot(str, result="QVariantMap")
+    def openConversationFile(self, raw):
+        """Return only in-app preview items. Never launch a reply's file."""
+        from .document_preview import document_kind
+        from .plugin_file_actions import reveal_file
+        from .remote_previews import is_image_name
+        from .reply_files import workspace_file
+        try:
+            path = None if self.activeRemoteWorkspace else workspace_file(self._view.workspace, raw)
+            if path is None:
+                self.toast.emit("只能预览当前工作目录中的本地文件")
+                return {}
+            suffix = path.suffix.lower()
+            kind = document_kind(path, {".pdf": "pdf", ".xlsx": "xlsx", ".vbs": "code"}.get(suffix, "file"))
+            if kind:
+                return {"path": str(path), "kind": kind, "name": path.name, "replyFile": True,
+                        "replyWorkspace": str(self._view.workspace)}
+            if is_image_name(path):
+                items = media_view([{"path": str(path), "kind": "image"}])
+                if items and items[0]["preview"]:
+                    return items[0]
+            if not reveal_file(path):
+                self.toast.emit("无法打开文件或文件夹")
+        except (OSError, ValueError):
+            self.toast.emit("文件已移动或不存在")
+        return {}
 
     @Slot(str, bool, int, result=str)
     def renderMarkdownHtml(self, text, dark, base_px):
@@ -1933,6 +2110,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _ensure_project_rows(self):
         if self._last_sidebar_rows is None:
             self._last_sidebar_rows = self._project_rows()
+            self._sidebar_inputs = self._sidebar_stream_inputs(self._last_sidebar_rows, snapshot=True)
             self._project_model.update(self._last_sidebar_rows)
 
     @Property(QObject, constant=True)
@@ -2010,6 +2188,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             parts = [part for part in re.split(r"[\\/]+", trimmed) if part]
             return parts[-1] if parts else raw_path
 
+        records = self._sidebar_records()
+
+        def session_row(session, project_id):
+            sid = session["id"]
+            return {
+                "id": sid, "title": session["title"], "historyOnly": is_history_only(session),
+                "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")),
+                "kind": "session", "projectId": project_id, "pinned": session["pinned"],
+                "archived": session["archived"], "selected": self._view.id == sid,
+                "externalPi": session.get("runtime") == "external-pi" or metadata.get(sid, {}).get("runtime") == "external-pi",
+                **self._session_row_flags(sid, session, records.get(sid)),
+            }
+
         def _append_project_group(group_projects):
             for project in sorted(group_projects, key=lambda p: not p.get("pinned", False)):
                 if project.get('archived') and not self._show_archived:
@@ -2032,28 +2223,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 for session in children:
                     grouped.add(session["id"])
                     if not collapsed:
-                        is_ext = session.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(session["id"], {}).get("runtime") == "external-pi"
-                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], "externalPi": is_ext, **self._session_flags(session["id"])})
-
+                        rows.append(session_row(session, project["id"]))
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
-        previous_lookup = getattr(self, "_session_lookup", None)
-        self._session_lookup = {s["id"]: s for s in self._sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]}
-        try:
-            _append_project_group(local_projects)
-            remote_rows_start = len(rows)
-            if remote_projects:
-                rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
-                _append_project_group(remote_projects)
-                if len(rows) == remote_rows_start + 1:
-                    rows.pop()
-            ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
-            if ungrouped:
-                rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-                rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
-            return rows
-        finally:
-            self._session_lookup = previous_lookup
+        _append_project_group(local_projects)
+        remote_rows_start = len(rows)
+        if remote_projects:
+            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+            _append_project_group(remote_projects)
+            if len(rows) == remote_rows_start + 1:
+                rows.pop()
+        ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
+        if ungrouped:
+            rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
+            rows.extend(session_row(s, s["projectId"]) for s in ungrouped)
+        return rows
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):
@@ -2243,9 +2427,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if QUrl(url).isLocalFile():
             self._session_action("export", session_id, outputFile=QUrl(url).toLocalFile())
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def forkSessionById(self, session_id):
-        self._fork_session(session_id)
+        return self._fork_session(session_id)
 
     @Slot(str, int, str)
     def forkAtMessage(self, view_key, row, entry_id):
@@ -2260,21 +2444,43 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._fork_session(view.id, entry_id)
 
     def _fork_session(self, session_id, entry_id=None):
+        if session_id in self._session_files.pending:
+            self.toast.emit("会话数据正在处理中，暂时无法创建分支，请稍后再试")
+            return False
+        if session_id in self._management_jobs:
+            self.toast.emit("当前会话正在执行管理操作，请等待完成后再创建分支")
+            return False
         source = self._pool.find(session_id)
-        if source and source.busy:
-            return self.toast.emit("此会话结束后可创建分支")
         session = next((s for s in self._sessions if s["id"] == session_id), None)
-        if session and not is_history_only(session):
-            record = self._new_view(session.get("workspace") or self.store.data["workspace"])
-            record.cowork = session.get("cowork", "")
-            record.history = copy.deepcopy(session.get("history", []))
-            record.model = session.get("model") or record.model
-            record.provider = session.get("provider") or record.provider
-            self._activate(record)
-            target = {"targetFile": session.get("file", "")}
-            if entry_id is not None:
-                target["entryId"] = entry_id
-            self._command_pi("fork", **target)
+        if not session or is_history_only(session) or (source and getattr(source, "history_only", False)):
+            return False
+        meta = self.store.data.get("sessionMeta", {}).get(session_id, {})
+        is_external = (
+            session.get("runtime") == "external-pi"
+            or meta.get("runtime") == "external-pi"
+            or bool(source and getattr(source, "external_pi", False))
+        )
+        if is_external:
+            self.toast.emit("外部 Pi 会话暂不支持创建分支")
+            return False
+        target_file = session.get("file") or (source.file if source else "")
+        if not target_file and (bool(source and source.busy) or session_id.startswith("pending-") or not session.get("history")):
+            self.toast.emit("首条消息尚未落盘，请等待落盘后再创建分支")
+            return False
+        record = self._new_view(session.get("workspace") or self.store.data["workspace"])
+        record.cowork = session.get("cowork", "")
+        record.history = [] if target_file else copy.deepcopy(session.get("history", []))
+        record.model = session.get("model") or record.model
+        record.provider = session.get("provider") or record.provider
+        record.fork_source_id = session_id
+        self._activate(record)
+        target = {"targetFile": target_file}
+        if entry_id is not None:
+            target["entryId"] = entry_id
+        started = bool(self._command_pi("fork", **target))
+        if not started:
+            record.fork_source_id = ""
+        return started
 
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
@@ -3089,18 +3295,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if service and service.desktop_answer(self._view, self._view.approval.get('id'), value):
             return
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
-        self._view.approval = {}
-        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
-            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
-        self.approvalChanged.emit()
+        self._clear_pi_approval(self._view)
 
     @Slot(str)
     def respondPiDialog(self, value):
         self._write_pi({"type": "ui_response", "id": self._view.approval.get("id"), "value": value})
-        self._view.approval = {}
-        if getattr(self, '_task_recovery', None) is not None and self._is_recoverable_record(self._view):
-            self._task_recovery.update_state(self._view.id, session_key=self._view.key, awaiting_approval=False)
-        self.approvalChanged.emit()
+        self._clear_pi_approval(self._view)
 
     @Slot(str)
     def setToolPermissionMode(self, mode):
@@ -3785,14 +3985,61 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def setDark(self, value):
         self.setTheme("dark" if value else "white")
 
+    def _effective_dark(self, theme_id, custom=None, *, variant=None):
+        if custom is None:
+            custom = next((row for row in self.customThemes if row["id"] == theme_id), None)
+        if custom:
+            variants = custom.get("variants") if isinstance(custom.get("variants"), dict) else {}
+            active_variant = self.store.data.get("themeVariant", "") if variant is None else variant
+            if active_variant in ("light", "dark") and active_variant in variants:
+                return active_variant == "dark"
+            return custom["base"] == "dark"
+        return theme_id == "dark"
+
+    def _has_paired_variants(self, row):
+        variants = row.get("variants") if (row and isinstance(row.get("variants"), dict)) else {}
+        return bool(variants.get("light") and variants.get("dark"))
+
     @Slot(str)
     def setTheme(self, value):
         custom = next((row for row in self.customThemes if row["id"] == value), None)
         if value not in BASES and not custom:
             return
-        self.store.data.update(theme=value, dark=(custom["base"] if custom else value) == "dark")
+        previous_theme = self.store.data.get("theme", "white")
+        # Reset variant when switching to a different theme so one skin's light/dark choice never leaks to another.
+        if value == previous_theme and self._has_paired_variants(custom):
+            variant = self.store.data.get("themeVariant", "")
+            if variant not in ("light", "dark"):
+                variant = ""
+        else:
+            variant = ""
+        self.store.data.update(
+            theme=value,
+            themeVariant=variant,
+            dark=self._effective_dark(value, custom, variant=variant),
+        )
         self.store.save()
         self.changed.emit()
+        self._theme_marketplace.sync_state()
+
+    @Slot(str)
+    def setThemeVariant(self, variant):
+        if variant not in ("", "light", "dark"):
+            return
+        custom = next((row for row in self.customThemes if row["id"] == self.store.data.get("theme")), None)
+        if variant and not self._has_paired_variants(custom):
+            return
+        self.store.data.update(
+            themeVariant=variant,
+            dark=self._effective_dark(self.store.data.get("theme", "white"), custom, variant=variant),
+        )
+        self.store.save()
+        self.changed.emit()
+        self._theme_marketplace.sync_state()
+
+    @Property(QObject, constant=True)
+    def themeMarketplace(self):
+        return self._theme_marketplace
 
     @Slot(str)
     def setFontFamily(self, name):
@@ -3837,30 +4084,93 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantList', notify=changed)
     def customThemes(self):
-        return [dict(row, id='custom:' + row['id']) for row in theme_library(self.store.data.get('themes'))]
+        rows = []
+        catalog = getattr(self, '_theme_marketplace', None)
+        for row in theme_library(self.store.data.get('themes')):
+            item = dict(row, id='custom:' + row['id'])
+            variants = row.get('variants') if isinstance(row.get('variants'), dict) else {}
+            item['hasVariants'] = bool(variants.get('light') and variants.get('dark'))
+            if catalog is not None:
+                assets = catalog.catalog.theme_asset_info(row['id'])
+                if assets['previewUrl']:
+                    item['previewUrl'] = assets['previewUrl']
+            rows.append(item)
+        return rows
 
     @Property('QVariantMap', notify=changed)
     def themeStyle(self):
-        return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
+        selected = self.store.data.get('theme', 'white')
+        if not isinstance(selected, str) or not selected.startswith('custom:'):
+            return {}
+        raw_id = selected[len('custom:'):]
+        current = next((row for row in theme_library(self.store.data.get('themes')) if row['id'] == raw_id), None)
+        if not current:
+            return {}
+        style = dict(current, id=selected)
+        has_pair = self._has_paired_variants(style)
+        style['hasVariants'] = has_pair
+        preferred = self.store.data.get('themeVariant', '')
+        if has_pair and preferred in ('light', 'dark'):
+            style['activeVariant'] = preferred
+        return style
 
     def _theme_config(self, item):
         rows = theme_library(self.store.data.get('themes'))
         if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
             raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
+        target_id = 'custom:' + item['id']
+        # Only preserve themeVariant when updating the currently active theme and it still provides paired variants.
+        if self.store.data.get('theme') == target_id and self._has_paired_variants(item):
+            variant = self.store.data.get('themeVariant', '')
+            if variant not in ('light', 'dark'):
+                variant = ''
+        else:
+            variant = ''
+        dark = (variant == 'dark') if variant else (item['base'] == 'dark')
         return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
-                'theme': 'custom:' + item['id'], 'dark': item['base'] == 'dark'}
+                'theme': target_id, 'themeVariant': variant, 'dark': dark}
 
     def import_theme_package(self, path, completed):
+        staged = {'preview': None, 'theme_id': '', 'has_wallpaper': False, 'wallpaper_config': None}
+
         def finish(error):
-            if error:
-                self.toast.emit('主题导入失败：' + error)
-            else:
-                self.changed.emit()
-                self.toast.emit('主题和聊天背景已导入')
-            completed(error)
+            preview = staged.pop('preview', None)
+            try:
+                if error:
+                    self.toast.emit('主题导入失败：' + error)
+                else:
+                    tid = staged.get('theme_id', '')
+                    if tid:
+                        wp_source = None
+                        if staged.get('has_wallpaper'):
+                            stored_wp = self.chatWallpaper._stored()
+                            if stored_wp.get('asset'):
+                                cand = self.chatWallpaper._directory / stored_wp['asset']
+                                if cand.is_file():
+                                    wp_source = cand
+                        self._theme_marketplace.catalog.save_theme_assets(
+                            tid,
+                            preview_source=preview[1] if preview is not None else None,
+                            wallpaper_source=wp_source,
+                            wallpaper_config=staged.get('wallpaper_config') if wp_source is not None else None,
+                            replace=True,
+                        )
+                        self._theme_marketplace.catalog.forget_installed(tid)
+                    self.changed.emit()
+                    self._theme_marketplace.sync_state()
+                    self.toast.emit('主题和聊天背景已导入' if staged.get('has_wallpaper') else '主题包已导入并应用')
+                completed(error)
+            finally:
+                if preview is not None:
+                    preview[0].cleanup()
 
         def prepare(directory):
-            return prepare_theme_package(path, directory)
+            unpacked = unpack_theme_package(path, directory)
+            staged['preview'] = unpacked['preview']
+            staged['theme_id'] = unpacked['theme']['id']
+            staged['has_wallpaper'] = unpacked['wallpaper'] is not None
+            staged['wallpaper_config'] = unpacked['wallpaper_config']
+            return unpacked['wallpaper'], unpacked['wallpaper_config'], unpacked['theme']
 
         self.chatWallpaper.prepare_replacement(prepare, finish, self._theme_config)
 
@@ -3872,14 +4182,49 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if path.suffix.lower() == '.zip':
                 self.import_theme_package(path, lambda error: None)
                 return True
-            self.store.data.update(self._theme_config(read_theme(path)))
+            item = read_theme(path)
+            self.store.data.update(self._theme_config(item))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous
             self.toast.emit('主题导入失败：' + str(error))
             return False
+        self._theme_marketplace.catalog.remove_theme_assets(item['id'])
+        self._theme_marketplace.catalog.forget_installed(item['id'])
         self.changed.emit()
+        self._theme_marketplace.sync_state()
         self.toast.emit('主题已导入并应用')
+        return True
+
+    @Slot(str, str, result=bool)
+    def exportTheme(self, theme_id, destination_url):
+        try:
+            dest_text = QUrl(destination_url).toLocalFile() or str(destination_url or '').strip()
+            if not dest_text:
+                raise ValueError('请指定导出文件路径')
+            dest = Path(dest_text).expanduser()
+            raw_id = theme_id[len('custom:'):] if isinstance(theme_id, str) and theme_id.startswith('custom:') else str(theme_id or '')
+            theme = next((row for row in theme_library(self.store.data.get('themes')) if row['id'] == raw_id), None)
+            if theme is None:
+                if raw_id in BASES:
+                    theme = {
+                        'format': 'umeko-theme', 'version': 1, 'id': raw_id + '-copy',
+                        'name': raw_id, 'base': raw_id, 'colors': dict(BASE_PALETTES[raw_id]),
+                    }
+                else:
+                    raise ValueError('未找到要导出的自定义主题')
+            assets = self._theme_marketplace.catalog.theme_asset_info(theme['id'])
+            export_theme_package(
+                theme,
+                dest,
+                preview_path=assets['previewPath'],
+                wallpaper_path=assets['wallpaperPath'],
+                wallpaper_config=assets['wallpaperConfig'],
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            self.toast.emit('主题导出失败：' + str(error))
+            return False
+        self.toast.emit('主题已导出：' + dest.name)
         return True
 
     @Slot(str)
@@ -3888,15 +4233,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not item:
             return
         previous = dict(self.store.data)
+        raw_id = theme_id[len('custom:'):] if theme_id.startswith('custom:') else theme_id
         self.store.data['themes'] = [row for row in theme_library(self.store.data.get('themes')) if 'custom:' + row['id'] != theme_id]
         if self.store.data['theme'] == theme_id:
-            self.store.data.update(theme=item['base'], dark=item['base'] == 'dark')
+            self.store.data.update(theme=item['base'], themeVariant='', dark=item['base'] == 'dark')
         try:
             self.store.save()
         except (OSError, RuntimeError):
             self.store.data = previous
             return self.toast.emit('无法保存主题设置')
+        self._theme_marketplace.catalog.remove_theme_assets(raw_id)
+        self._theme_marketplace.catalog.forget_installed(raw_id)
         self.changed.emit()
+        self._theme_marketplace.sync_state()
 
     @Slot()
     def copyThemePrompt(self):
@@ -4526,7 +4875,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot()
     def forkSession(self):
-        if self._view.id and not self._view.busy:
+        if self._view.id:
             self.forkSessionById(self._view.id)
 
     @Slot()
@@ -5291,6 +5640,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except OSError:
                 pass
         self._closing = True
+        self._sidebar_inputs = None
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()
@@ -5306,10 +5656,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .update import stop_update_cleanup
         stop_update_cleanup(scheduler=scheduler)
         self._titles.close()
-        self._voice_cloning.close()
+        if self._voice_cloning is not None:
+            self._voice_cloning.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
+        self._theme_marketplace.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
@@ -5324,6 +5676,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._recent_history.close()
         self.conversationViewsClosing.emit()
         self._conversation_views.close()
+        self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
         self._side_chat.close()
