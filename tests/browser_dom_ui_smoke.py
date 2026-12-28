@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QUrl
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 from PySide6.QtTest import QTest
+from PySide6.QtWebView import QtWebView
 from PySide6.QtWidgets import QApplication
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,8 +52,8 @@ HTML = """<!doctype html><meta charset="utf-8"><title>浏览器测试</title>
 <script>window.hits = 0</script>"""
 
 
-def wait(done):
-    deadline = monotonic() + 10
+def wait(done, timeout=10):
+    deadline = monotonic() + timeout
     while not done():
         if monotonic() > deadline:
             raise TimeoutError("Browser fixture timed out")
@@ -79,14 +80,14 @@ def smoke(url):
     qml = QQmlEngine()
     configure_engine(qml)
     component = QQmlComponent(qml)
-    component.setData(b'''import QtQuick
+    component.setData('''import QtQuick
 import QtWebView
 import "BrowserDom.js" as BrowserDom
 Window {
     visible: true
     width: 780; height: 580
     property alias location: view.url
-    readonly property bool ready: !view.loading && !!view.title
+    readonly property bool ready: !view.loading && view.title === "浏览器测试"
     property string result: ""
     function execute(code, action) {
         result = ""
@@ -94,11 +95,11 @@ Window {
         view.runJavaScript(script, data => result = JSON.stringify({data}))
     }
     WebView { id: view; anchors.fill: parent; settings.javaScriptEnabled: true }
-}''', QUrl.fromLocalFile(str(ROOT / 'app/qml/BrowserDomTest.qml')))
+}'''.encode(), QUrl.fromLocalFile(str(ROOT / 'app/qml/BrowserDomTest.qml')))
     assert component.isReady(), component.errorString()
     source = component.create()
     source.setProperty("location", QUrl(url))
-    wait(lambda: source.property("ready"))
+    wait(lambda: source.property("ready"), timeout=30)
 
     def js(command, action=False):
         source.execute(command, action)
@@ -120,6 +121,7 @@ Window {
         assert 0 <= point["y"] < point["height"] == js("innerHeight")
         return point
 
+    print("WebView backend:", js("navigator.userAgent"), flush=True)
     first = invoke("snapshot")
     assert first['title'] == "浏览器测试" and "Local fixture" in first["text"], first
     controls = {row["name"]: row for row in first["elements"]}
@@ -209,10 +211,11 @@ Window {
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="umeko-dom-") as base:
+    with TemporaryDirectory(prefix="umeko-dom-", ignore_cleanup_errors=sys.platform == "win32") as base:
         os.environ["UMEKO_DATA_DIR"] = base
         os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(Path(base) / "profile")
         configure(ROOT)
+        QtWebView.initialize()
         app = QApplication([])
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()

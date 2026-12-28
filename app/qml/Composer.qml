@@ -129,7 +129,7 @@ Item {
             width: parent.width - 2; height: footer.y - y
             cursorShape: Qt.IBeamCursor
             onPressed: {
-                prompt.forceActiveFocus(Qt.MouseFocusReason)
+                prompt.focusFromPress()
                 Qt.callLater(prompt.refreshCaret)
             }
         }

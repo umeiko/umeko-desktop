@@ -1,6 +1,6 @@
 import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
-import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
+import { registerSessionResourceCleanup, uuidv7 } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
 // Tools, loop, skill expansion, extension hooks and session trees belong to Pi.
@@ -70,7 +70,8 @@ import { relative, join, resolve, dirname, basename, delimiter, isAbsolute } fro
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
 import http from "node:http";
-import { copySessionArchive, spillPath } from "./session-archive-files.mjs";
+import { copySessionArchive, removeOwnedSpills, spillPath } from "./session-archive-files.mjs";
+import { createReadOnlySnapshotFork } from "./session-fork.mjs";
 import { ARCHIVE_GREP, ARCHIVE_EXPAND, createArchiveExtension, createSessionArchive,
   getSessionArchive, isArchiveEnabled } from "./session-archive.mjs";
 
@@ -540,9 +541,9 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (status === "running") activeBackgroundJobs.set(id, { ...summary, stopping });
     else {
       activeBackgroundJobs.delete(id);
-      if (reason !== "session closed") {
+      if (reason !== "session closed" && !job.toolStop) {
         backgroundResultSession = sessionId;
-        const result = { ...summary, exitCode, signal, reason, error, sandboxFailure };
+        const result = { ...summary, exitCode, signal, reason, error, sandboxFailure, ...(job.artifact && {artifact:job.artifact}) };
         backgroundOutputReads.add(result);
         emit({ type: "background_job_result", command: summary.command, status });
         void (async () => {
@@ -627,7 +628,7 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   // that empty row so the next message's image cannot be assigned to it.
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(databaseQueueText),
     imagesByMessage:items.map(item=>item.images || [])}),
-  beforeInterrupt:()=>{if (currentRun) currentRun.interrupted = true; currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  beforeInterrupt:()=>{writeEvent.flush?.(); if (currentRun) currentRun.interrupted = true; currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
@@ -748,6 +749,7 @@ globalThis[Symbol.for("umeko:tool-visibility-host")] = {
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
 async function bindSession(session) {
+  writeEvent.flush?.();
   unsubscribe?.();
   const originalSendCustomMessage = session.sendCustomMessage;
   session.sendCustomMessage = (message, options) => {
@@ -874,6 +876,7 @@ async function bindSession(session) {
       .filter(([name, value]) => JSON.stringify(result[name]) === value).map(([name]) => name);
     configured._umeko_reasoning_effort = reasoningEffort;
     configured._umeko_image_session = session.sessionManager.getSessionId();
+    if (sideWorker) configured._umeko_auxiliary = true;
     if (continuation.inFlight) configured._umeko_gateway_continuation = true;
     delete configured.reasoning_effort;
     if (reasoningEffort !== "off") configured.reasoning_effort = reasoningEffort;
@@ -968,6 +971,8 @@ async function bindSession(session) {
     emit({type: "tool_args_preparing", tools: [...preparingToolCalls.values()]});
   }
   const unbind = session.subscribe(event => {
+    // Some native boundaries (including retries) produce no desktop event.
+    if (event.type !== "message_update" || event.assistantMessageEvent?.type !== "text_delta") writeEvent.flush?.();
     // Stream call identity changes only. Arguments stay inside Pi.
     updateToolArgsProgress(event);
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
@@ -1043,7 +1048,9 @@ async function bindSession(session) {
       emit({ type: "assistant_start", retry: retryAssistant, timestamp: event.message.timestamp });
       retryAssistant = false;
     }
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") emit({ type: "delta", text: event.assistantMessageEvent.delta });
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      writeEvent({ type: "delta", text: event.assistantMessageEvent.delta }, undefined, event);
+    }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") {
       const {partial, contentIndex, delta} = event.assistantMessageEvent;
       emit({type:"thinking_delta", text:delta, ...(isThinkingSummary(partial?.content?.[contentIndex]) && {thinkingSummary:true})});
@@ -1108,14 +1115,14 @@ async function bindSession(session) {
     unbind();
     if (session.agent.onPayload === configurePayload) session.agent.onPayload = originalPayload;
   };
-  await session.bindExtensions({ uiContext: ui, mode: "rpc", abortHandler: () => session.abort(),
+  await session.bindExtensions({ uiContext: ui, mode: "rpc", abortHandler: () => { writeEvent.flush?.(); return session.abort(); },
     shutdownHandler: () => shutdown(), onError: error => emit({ type: "notice", message: error.message }),
     commandContextActions: {
       waitForIdle: () => session.waitForIdle(),
-      newSession: options => runtime.newSession(options),
-      switchSession: (path, options) => runtime.switchSession(path, options),
+      newSession: options => { writeEvent.flush?.(); return runtime.newSession(options); },
+      switchSession: (path, options) => { writeEvent.flush?.(); return runtime.switchSession(path, options); },
       fork: (id, options) => forkSession(id, options),
-      navigateTree: (id, options) => { clearDangerousApproval(); return session.navigateTree(id, options); },
+      navigateTree: (id, options) => { writeEvent.flush?.(); clearDangerousApproval(); return session.navigateTree(id, options); },
       reload: () => reloadSession(session),
     },
   });
@@ -1313,6 +1320,7 @@ function outputContinuationExtension(pi) {
 }
 
 async function reloadSession(session, signal) {
+  writeEvent.flush?.();
   await remoteProject?.refresh(signal);
   if (signal?.aborted) return;
   await session.reload();
@@ -1460,6 +1468,9 @@ async function init(input, testExtensions = []) {
   mcpTools.clear();
   globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => childMcpFactory(input, tools);
   windowsSandbox = input.windowsSandbox;
+  globalThis[Symbol.for("umeko:document-reader")] = !windowsSandbox?.enabled && !input.remoteWorkspace &&
+    !input.pluginSessionPolicy && !input.agent?.safeMode && !input.imChannel && !sideWorker
+    ? input.documentReader : undefined;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
     studyScope:input.cowork?.studyScope,
@@ -1699,10 +1710,11 @@ async function init(input, testExtensions = []) {
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
-            if (!input.terminalOwned && !input.acpSession && localControlSession(input, sideWorker)) {
+            const visibleACP = input.terminalOwned && input.acpSession === true && input.acpBrowserVisible === true;
+            if (((!input.terminalOwned && !input.acpSession) || visibleACP) && localControlSession(input, sideWorker)) {
               browserSessions.set(sessionManager, registerBrowserUse(pi, {
                 emit, language: () => permissionPolicy.language, policy: () => config?.webview,
-                currentTurn: () => !closing && executing && currentRun?.desktopPrompt && !currentRun.acpPrompt &&
+                currentTurn: () => !closing && executing && currentRun?.desktopPrompt && (!currentRun.acpPrompt || visibleACP) &&
                   !currentRun.cancelled && !isExternalImTurn() && !windowsSandbox?.enabled &&
                   runtime?.session === boundSession ? currentRun.id : undefined,
               }));
@@ -1778,7 +1790,11 @@ async function init(input, testExtensions = []) {
     auxiliaryVision.guardSession(result.session);
     return { ...result, services, diagnostics: services.diagnostics };
   };
-  let manager;
+  let manager, sessionStartEvent, snapshotForked = false, forkedFile;
+  const isRetryableSnapshotError = message =>
+    message?.stopReason === "error" &&
+    !isContextOverflow(message, selectedModel?.contextWindow || 0) &&
+    (isRetryableAssistantError(message) || String(message.errorMessage || "").includes(GATEWAY_TIMEOUT_MARKER));
   if (sideWorker) {
     manager = Pi.SessionManager.inMemory(cwd);
     for (const row of (workerData.history || []).slice(-20)) {
@@ -1789,6 +1805,29 @@ async function init(input, testExtensions = []) {
         api: selectedModel?.api, usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
           cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}}});
     }
+  } else if (input.type === "fork" && input.targetFile) {
+    if (config.pluginSessionPolicy) throw new Error("Acquire a separate external key to change a plugin session identity");
+    const forked = await createReadOnlySnapshotFork({
+      targetFile: input.targetFile,
+      sessionDir: input.sessionDir,
+      cwdOverride: input.cowork ? cwd : undefined,
+      defaultCwd: cwd,
+      entryId: input.entryId || undefined,
+      createSessionId: uuidv7,
+      resolvePath: resolvePiPath,
+      listSessions: () => Pi.SessionManager.listAll(input.sessionDir),
+      isRetryableError: isRetryableSnapshotError,
+    });
+    forkedFile = forked.file;
+    try {
+      manager = Pi.SessionManager.open(forked.file, input.sessionDir, input.cowork ? cwd : undefined);
+    } catch (error) {
+      await removeOwnedSpills(forked.file).catch(() => {});
+      try { rmSync(forked.file, { force: true }); } catch {}
+      throw error;
+    }
+    sessionStartEvent = { type: "session_start", reason: "fork", previousSessionFile: forked.sourceFile };
+    snapshotForked = true;
   } else if (input.targetFile || input.sessionFile) {
     const file = input.targetFile || input.sessionFile;
     if (!existsSync(file)) throw new Error("Pi 会话文件不存在，未创建替代会话");
@@ -1799,7 +1838,20 @@ async function init(input, testExtensions = []) {
     // One-time import into the native append-only transcript; old files remain intact.
     for (const message of input.legacyHistory || []) if (["user", "assistant", "toolResult"].includes(message.role)) manager.appendMessage(message);
   }
-  runtime = await Pi.createAgentSessionRuntime(factory, { cwd: manager.getCwd(), agentDir: input.agentDir, sessionManager: manager });
+  try {
+    runtime = await Pi.createAgentSessionRuntime(factory, {
+      cwd: manager.getCwd(),
+      agentDir: input.agentDir,
+      sessionManager: manager,
+      ...(sessionStartEvent ? { sessionStartEvent } : {}),
+    });
+  } catch (error) {
+    if (snapshotForked && forkedFile) {
+      await removeOwnedSpills(forkedFile).catch(() => {});
+      try { rmSync(forkedFile, { force: true }); } catch {}
+    }
+    throw error;
+  }
   // A new conversation identity never reuses this process's previous grants.
   // Wrap the native lifecycle so extension commands and desktop commands agree.
   for (const method of ["newSession", "switchSession", "fork", "importFromJsonl"]) {
@@ -1842,6 +1894,67 @@ async function init(input, testExtensions = []) {
   runtime.setRebindSession(bindSession);
   await bindSession(runtime.session);
   if (input.type !== "warm") emit({ type: "ready", version, session: sessionInfo() });
+  return snapshotForked;
+}
+
+async function snapshotForkInRuntime(input) {
+  if (config.pluginSessionPolicy) throw new Error("Acquire a separate external key to change a plugin session identity");
+  const cwd = resolve(config.workspace || config.defaultCwd);
+  const isRetryableSnapshotError = message =>
+    message?.stopReason === "error" &&
+    !isContextOverflow(message, runtime?.session?.model?.contextWindow || selectedModel?.contextWindow || 0) &&
+    (isRetryableAssistantError(message) || String(message.errorMessage || "").includes(GATEWAY_TIMEOUT_MARKER));
+  const forked = await createReadOnlySnapshotFork({
+    targetFile: input.targetFile,
+    sessionDir: config.sessionDir,
+    cwdOverride: config.cowork ? cwd : undefined,
+    defaultCwd: cwd,
+    entryId: input.entryId || undefined,
+    createSessionId: uuidv7,
+    resolvePath: resolvePiPath,
+    listSessions: () => Pi.SessionManager.listAll(config.sessionDir),
+    isRetryableError: isRetryableSnapshotError,
+  });
+  let newManager;
+  try {
+    newManager = Pi.SessionManager.open(forked.file, config.sessionDir, config.cowork ? cwd : undefined);
+    if (!existsSync(newManager.getCwd())) throw new Error("工作目录不存在");
+  } catch (error) {
+    await removeOwnedSpills(forked.file).catch(() => {});
+    try { rmSync(forked.file, { force: true }); } catch {}
+    throw error;
+  }
+  const oldManager = runtime.session.sessionManager;
+  const oldId = oldManager.getSessionId();
+  const oldFile = oldManager.getSessionFile();
+  activeAsyncCompaction?.cancel("cancelled");
+  clearDangerousApproval();
+  if (oldFile && relative(canonicalPath(oldFile), canonicalPath(forked.sourceFile)) === "") {
+    getSessionArchive(oldManager)?.skipPruneOnClose?.();
+  }
+  try {
+    await runtime.teardownCurrent("fork", newManager.getSessionFile());
+    runtime.apply(await runtime.createRuntime({
+      cwd: newManager.getCwd(),
+      agentDir: config.agentDir,
+      sessionManager: newManager,
+      sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile: forked.sourceFile },
+    }));
+    await runtime.finishSessionReplacement();
+  } catch (error) {
+    await removeOwnedSpills(forked.file).catch(() => {});
+    try { rmSync(forked.file, { force: true }); } catch {}
+    throw error;
+  }
+  const newId = runtime.session.sessionManager.getSessionId();
+  if (oldId !== newId) {
+    activeBackgroundJobs.clear();
+    backgroundOutputReads.clear();
+    steeredBackgroundResults.clear();
+    backgroundResults = [];
+    backgroundResultSession = undefined;
+    publishBackgroundJobs(newId);
+  }
 }
 
 function sessionInfo() {
@@ -1852,6 +1965,7 @@ function sessionInfo() {
 }
 
 async function forkSession(entryId, options) {
+  writeEvent.flush?.();
   const manager = runtime.session.sessionManager;
   const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
@@ -2355,6 +2469,7 @@ function failPendingRename(error) {
 }
 
 async function execute(input) {
+  writeEvent.flush?.();
   if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
     const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
     const transport = databaseTransports.get(sessionId);
@@ -2648,12 +2763,17 @@ async function execute(input) {
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
   if (adoptedRun) emit({ type: "agent_run" });
   trackingTask = input.type === "prompt" && input.trackTask === true;
+  let snapshotForked = false;
   try {
     if (validEffort(input.reasoningEffort)) reasoningEffort = input.reasoningEffort;
     if (!runtime) {
       if (!input.gateway || !input.token || !Array.isArray(input.models)) throw new Error("Pi 尚未完成初始化，请重新加载会话后重试");
-      await init(input);
+      snapshotForked = await init(input) === true;
       applyPendingRename();
+    }
+    else if (input.type === "fork" && input.targetFile) {
+      await snapshotForkInRuntime(input);
+      snapshotForked = true;
     }
     else if (input.targetFile && resolve(input.targetFile) !== resolve(runtime.session.sessionManager.getSessionFile() || ".")) await runtime.switchSession(input.targetFile);
     if (run.cancelled) return;
@@ -2732,7 +2852,9 @@ async function execute(input) {
       if (input.command.action === "send") await subagents.command({action:"watch",id:input.command.id,skipRestore:true});
       await subagents.command(input.command);
     }
-    else if (input.type === "fork") await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
+    else if (input.type === "fork") {
+      if (!snapshotForked) await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
+    }
     else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
     else if (input.type === "compact") {
       activeAsyncCompaction?.cancel("cancelled");
@@ -2807,6 +2929,7 @@ async function execute(input) {
 
 let rl;
 async function shutdown() {
+  writeEvent.flush?.();
   if (closing) return;
   closing = true;
   stopComputerUse();
@@ -2825,6 +2948,7 @@ async function shutdown() {
   await closeCommandHost();
   await runtime?.dispose();
   await gatewayDispatcher?.close?.();
+  writeEvent.flush?.();
   unsubscribe?.();
   if (sideWorker) parentPort.close();
   else {

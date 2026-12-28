@@ -192,7 +192,7 @@ test('expand rejects spill handles from sibling branches', async t => {
   await service.close();
 });
 
-test('ask mode accepts only the native model-only tools and invalid queries spend quota', async t => {
+test('ask mode accepts only the native archive tools and invalid queries spend quota', async t => {
   const f = await archiveFixture(t);
   const service = makeService(f, {maxCalls: 1});
   const tools = [], hooks = new Map();
@@ -213,7 +213,7 @@ test('ask mode accepts only the native model-only tools and invalid queries spen
   const pendingFile = join(f.sessionFile + '.spills', pending.spillId + '.txt');
   assert.equal(await fs.readFile(pendingFile, 'utf8'), 'pending');
   for (const tool of tools) {
-    assert.equal(tool.exposure, 'model-only');
+    assert.equal(tool.exposure, 'direct');
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
     const call = () => handler({toolName:tool.name,input:{}},{cwd:f.root,hasUI:true,ui:{confirm:assert.fail}});

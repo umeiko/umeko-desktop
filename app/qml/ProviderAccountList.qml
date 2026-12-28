@@ -5,6 +5,7 @@ import QtQuick.Layouts
 ColumnLayout {
     id: root
     property var accounts: []
+    readonly property var notices: accounts.length ? backend.providerCompatibility : ({})
     property bool editing: false
     property string editingId: ""
     signal editProvider(var provider)
@@ -44,12 +45,13 @@ ColumnLayout {
             }
             Button {
                 objectName: "providerCompatibility_" + modelData.id
-                visible: !!modelData.compatibilityNotice
-                enabled: !!modelData.compatibilityReportId
+                readonly property var notice: root.notices[modelData.id] || ({})
+                visible: !!notice.compatibilityNotice
+                enabled: !!notice.compatibilityReportId
                 Layout.fillWidth: true
                 implicitHeight: compatibilityLabel.implicitHeight + 4
                 padding: 0; hoverEnabled: true
-                text: I18n.t(modelData.compatibilityNotice || "")
+                text: notice.compatibilityNotice || ""
                 background: null
                 contentItem: Text {
                     id: compatibilityLabel
@@ -60,7 +62,7 @@ ColumnLayout {
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 HoverTip { active: parent.hovered; text: parent.text }
-                onClicked: backend.showRequestDetails(modelData.compatibilityReportId)
+                onClicked: backend.showRequestDetails(notice.compatibilityReportId)
             }
         }
     }

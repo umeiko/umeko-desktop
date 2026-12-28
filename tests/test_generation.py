@@ -142,6 +142,20 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(headers['Authorization'], 'Bearer fixture-secret')
         self.assertEqual(body, {'model': 'manual-image', 'prompt': 'a dot', 'n': 1, 'size': '1024x1024', 'quality': 'test-quality', 'output_format': 'png'})
 
+    def test_image_requests_on_a_shared_account_preserve_the_chat_report(self):
+        provider = self.store.data['providers'][0]
+        provider.update(api='openai', presetId='codex', models=[{'alias': 'chat', 'upstream': 'chat'}])
+        diagnostics = self.gateway.diagnostics
+        report = diagnostics.compatibility(provider, {}, [{'parameterRetry': True}])
+        self.assertTrue(report)
+        request = {'kind': 'image', 'prompt': 'a dot'}
+        self.gateway.generate(request)
+        self.assertEqual(diagnostics.latest_compatibility('fixture')['compatibilityReportId'], report)
+        self.mode = 'bad'
+        with self.assertRaisesRegex(RequestFailure, r'\[Umeko:'):
+            self.gateway.generate(request)
+        self.assertEqual(diagnostics.latest_compatibility('fixture')['compatibilityReportId'], report)
+
     def test_image_seed_range_and_automatic_fallback(self):
         request = {'kind': 'image', 'prompt': 'plum'}
         for seed in (True, None, '', '10', -1, 1.5, 2**31):

@@ -13,7 +13,34 @@ preview_pip() {
         .venv/bin/python -m pip "$@"
     fi
 }
-preview_pip install -r requirements.txt
+if [[ "$(uname -s)" == Darwin && "$(uname -m)" == x86_64 ]]; then
+    # Intel builds cryptography from source. Its Homebrew OpenSSL can differ
+    # from Python's same-named dylibs, which PyInstaller puts in Frameworks.
+    (
+        export OPENSSL_STATIC=1
+        if [[ -z "${OPENSSL_DIR:-}" ]] && command -v brew >/dev/null; then
+            OPENSSL_DIR="$(brew --prefix openssl@3)"
+            export OPENSSL_DIR
+        fi
+        preview_pip install -r requirements.txt
+        crypto_links() {
+            otool -L .venv/lib/python*/site-packages/cryptography/hazmat/bindings/_rust*.so
+        }
+        links="$(crypto_links)"
+        if [[ "$links" =~ lib(ssl|crypto)[.].*dylib ]]; then
+            # A cached wheel or an existing venv can predate static linking.
+            version="$(.venv/bin/python -c 'from importlib.metadata import version; print(version("cryptography"))')"
+            preview_pip install --no-cache-dir --force-reinstall --no-deps --no-binary=cryptography "cryptography==$version"
+            links="$(crypto_links)"
+            if [[ "$links" =~ lib(ssl|crypto)[.].*dylib ]]; then
+                echo "Intel macOS requires cryptography with statically linked OpenSSL" >&2
+                exit 1
+            fi
+        fi
+    )
+else
+    preview_pip install -r requirements.txt
+fi
 .venv/bin/python scripts/build-provider-resources.py
 .venv/bin/python scripts/build-desktop-plugin-resources.py
 npm ci --prefix runtime --ignore-scripts --no-audit --no-fund

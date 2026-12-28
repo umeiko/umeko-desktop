@@ -45,8 +45,18 @@ let thinkingLevel = "off";
 let sessionInfo = { id: "", file: "", workspace: "", title: "" };
 let pendingRename = null;
 let activeTools = new Map();
-let lastAssistantText = "";
-let lastAssistantThinking = "";
+// Some external CLIs omit final content. Keep their fallback text separate
+// across interleaved messages, including thinking deltas.
+const assistantStreams = new Map();
+function assistantKey(evt) {
+  const sub = evt.assistantMessageEvent || evt.event;
+  const msg = evt.message, partial = sub?.partial;
+  const session = evt.sessionId ?? sub?.sessionId ?? msg?.sessionId ?? partial?.sessionId;
+  const turn = evt.turnId ?? sub?.turnId ?? msg?.turnId ?? partial?.turnId;
+  const id = evt.messageId ?? sub?.messageId ?? msg?.messageId ?? partial?.messageId ??
+    msg?.id ?? partial?.id ?? msg?.responseId ?? partial?.responseId ?? msg?.timestamp ?? partial?.timestamp;
+  return session == null && turn == null && id == null ? undefined : JSON.stringify([session, turn, id]);
+}
 
 const rpcPending = new Map();
 const controlPending = new Map();
@@ -334,6 +344,7 @@ async function syncStateAfterTurn(expectedTurnId) {
         title: state.sessionName || sessionInfo.title,
       };
       if (nextInfo.id || nextInfo.file) {
+        emit.flush?.();
         sessionInfo = nextInfo;
         emit({ type: "session", session: sessionInfo });
       }
@@ -344,6 +355,7 @@ async function syncStateAfterTurn(expectedTurnId) {
 
 function handleRpcEvent(evt) {
   if (!evt || typeof evt !== "object") return;
+  if (evt.type !== "message_update" || (evt.assistantMessageEvent || evt.event)?.type !== "text_delta") emit.flush?.();
   if (evt.type === "response" && evt.id && rpcPending.has(evt.id)) {
     const waiter = rpcPending.get(evt.id);
     rpcPending.delete(evt.id);
@@ -355,8 +367,7 @@ function handleRpcEvent(evt) {
     case "agent_start": {
       agentRunning = true;
       suppressAbortAgentEnd = false;
-      lastAssistantText = "";
-      lastAssistantThinking = "";
+      assistantStreams.clear();
       emit({ type: "agent_run" });
       break;
     }
@@ -379,19 +390,26 @@ function handleRpcEvent(evt) {
         }
         emit({ type: "user_start", text, timestamp: msg.timestamp || Date.now() });
       } else if (msg.role === "assistant") {
-        lastAssistantText = "";
-        lastAssistantThinking = "";
+        assistantStreams.delete(undefined);
+        assistantStreams.delete(assistantKey(evt));
         emit({ type: "assistant_start", timestamp: msg.timestamp || Date.now() });
       }
       break;
     }
     case "message_update": {
       const sub = evt.assistantMessageEvent || evt.event || {};
-      if (sub.type === "text_delta" && typeof sub.delta === "string" && sub.delta) {
-        lastAssistantText += sub.delta;
-        emit({ type: "delta", text: sub.delta });
-      } else if (sub.type === "thinking_delta" && typeof sub.delta === "string" && sub.delta) {
-        lastAssistantThinking += sub.delta;
+      if (!["text_delta", "thinking_delta"].includes(sub.type) || typeof sub.delta !== "string" || !sub.delta) {
+        emit.flush?.();
+        break;
+      }
+      const key = assistantKey(evt);
+      const stream = assistantStreams.get(key) || { text: "", thinking: "" };
+      assistantStreams.set(key, stream);
+      if (sub.type === "text_delta") {
+        stream.text += sub.delta;
+        emit({ type: "delta", text: sub.delta }, undefined, evt);
+      } else {
+        stream.thinking += sub.delta;
         emit({ type: "thinking_delta", text: sub.delta });
       }
       break;
@@ -399,8 +417,12 @@ function handleRpcEvent(evt) {
     case "message_end": {
       const msg = evt.message || {};
       if (msg.role === "assistant") {
-        const text = extractText(msg.content) || lastAssistantText;
-        const thinking = extractThinking(msg.content) || lastAssistantThinking;
+        // Legacy RPC updates can be anonymous even when message_end has a timestamp.
+        const key = assistantStreams.size === 1 && assistantStreams.has(undefined) ? undefined : assistantKey(evt);
+        const stream = assistantStreams.get(key);
+        assistantStreams.delete(key);
+        const text = extractText(msg.content) || stream?.text || "";
+        const thinking = extractThinking(msg.content) || stream?.thinking || "";
         emit({
           type: "message",
           role: "assistant",
@@ -490,6 +512,7 @@ function handleRpcEvent(evt) {
     }
     case "agent_end": {
       agentRunning = false;
+      assistantStreams.clear();
       activeTools.clear();
       if (suppressAbortAgentEnd) {
         suppressAbortAgentEnd = false;
@@ -549,21 +572,20 @@ async function spawnExternalPi(input, withExtension) {
     args.push("--append-system-prompt", UMEKO_EXTERNAL_PROMPT);
   }
 
-  let stderrTail = "";
   const proc = spawn(executable, args, {
     cwd,
     env: buildChildEnv(input),
-    stdio: ["pipe", "pipe", "pipe"],
+    // The CLI owns its credentials. Never relay its raw diagnostics to the spool.
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
     shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(executable),
   });
   child = proc;
 
-  proc.stderr.on("data", chunk => {
-    stderrTail = (stderrTail + chunk.toString("utf-8")).slice(-2000);
-  });
-
   childRl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
+  childRl.once("close", () => emit.flush?.());
   childRl.on("line", line => {
+    if (child !== proc) return;
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
@@ -572,17 +594,21 @@ async function spawnExternalPi(input, withExtension) {
   });
 
   const earlyExit = new Promise((_, rejectPromise) => {
-    proc.once("error", err => rejectPromise(err));
-    proc.once("exit", (code, signal) => {
+    proc.once("error", err => { emit.flush?.(); rejectPromise(err); });
+    // 'exit' can precede the last stdout data and readline's final partial line.
+    proc.once("close", (code, signal) => {
+      if (child !== proc) return;
+      emit.flush?.();
+      if (shuttingDown) process.exit(0);
+      const message = `外部 Pi 进程已退出 (code=${code}, signal=${signal})`;
       for (const waiter of rpcPending.values()) {
-        waiter.reject(new Error(`外部 Pi 已退出 (code=${code}, signal=${signal}) ${stderrTail.trim()}`));
+        waiter.reject(new Error(message));
       }
       rpcPending.clear();
       if (!initialized) {
-        rejectPromise(new Error(`外部 Pi 启动失败 (code=${code}) ${stderrTail.trim()}`));
-      } else if (!shuttingDown) {
-        emit({ type: "exit", message: stderrTail.trim() || `外部 Pi 进程已退出 (code=${code})` });
-        process.exit(0);
+        rejectPromise(new Error(message));
+      } else {
+        emit({ type: "exit", message }, () => process.exit(0));
       }
     });
   });
@@ -689,6 +715,7 @@ async function ensureStarted(input) {
 }
 
 async function handleCommand(cmd) {
+  emit.flush?.();
   if (!cmd || typeof cmd !== "object") return;
   const type = cmd.type;
 
@@ -718,14 +745,7 @@ async function handleCommand(cmd) {
     return;
   }
   if (type === "shutdown") {
-    shuttingDown = true;
-    if (child && !child.killed) {
-      try { child.kill(); } catch {}
-    }
-    if (controlServer) {
-      try { controlServer.close(); } catch {}
-    }
-    process.exit(0);
+    return shutdown();
   }
   if (type === "stop" || type === "abort") {
     const returned = queuedItems.splice(0);
@@ -1019,13 +1039,18 @@ stdinRl.on("line", line => {
     emit({ type: "error", message: String(err?.message || err) });
   });
 });
-stdinRl.on("close", () => {
+stdinRl.on("close", shutdown);
+
+function shutdown() {
+  emit.flush?.();
+  if (shuttingDown) return;
   shuttingDown = true;
-  if (child && !child.killed) {
-    try { child.kill(); } catch {}
-  }
-  if (controlServer) {
-    try { controlServer.close(); } catch {}
-  }
-  process.exit(0);
-});
+  controlServer?.close();
+  if (!child) process.exit(0);
+  // Give Pi a chance to finish its pipe before the desktop's 2500 ms retire deadline.
+  child.stdin.end();
+  setTimeout(() => {
+    if (!child.killed) child.kill();
+    process.exit(0);
+  }, 2000).unref();
+}

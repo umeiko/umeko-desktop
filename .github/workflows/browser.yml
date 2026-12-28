@@ -1,0 +1,73 @@
+name: Embedded browser
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
+  pull_request:
+    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  webview:
+    name: Qt WebView (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      QT_QUICK_BACKEND: software
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install the matching Qt WebView and WebEngine plugins
+        run: python -m pip install -c requirements.txt PySide6-Addons
+      - name: Linux display and Chromium libraries
+        if: runner.os == 'Linux'
+        run: >
+          bash scripts/ci-linux-libraries.bash xvfb xauth libegl1 libopengl0 libgl1 libgl1-mesa-dri
+          libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
+          libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 libxcb-render-util0
+          libxcb-randr0 libxcb-xfixes0 libnss3 libasound2 libpulse0 libgbm1 libxcomposite1
+          libxdamage1 libxrandr2 libxtst6 libxshmfence1 libatk-bridge2.0-0 libcups2
+      - name: WebEngine actions and diagnostics on X11
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: xcb
+          QT_WEBVIEW_PLUGIN: webengine
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
+        run: |
+          xvfb-run -a python tests/browser_diagnostics_dom_smoke.py
+          xvfb-run -a python tests/browser_dom_ui_smoke.py
+      - name: WKWebView actions and diagnostics
+        if: runner.os == 'macOS'
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          python tests/browser_diagnostics_dom_smoke.py
+          python tests/browser_dom_ui_smoke.py
+      - name: WebView2 actions and diagnostics
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: windows
+          WEBVIEW2_RELEASE_CHANNELS: '0'
+        shell: bash
+        run: |
+          python tests/browser_diagnostics_dom_smoke.py
+          python tests/browser_dom_ui_smoke.py

@@ -1,4 +1,5 @@
 """Read the Pi event spool in bounded batches on the Qt thread."""
+import json
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -54,7 +55,40 @@ class PiOutput:
         return True
 
     def take(self):
-        return [self.pending.popleft() for _ in range(min(EVENTS_PER_TICK, len(self.pending)))]
+        # Decide at dispatch time: an earlier event may have changed the session.
+        for _ in range(EVENTS_PER_TICK):
+            if not self.pending:
+                break
+            line = self.pending.popleft()
+            if line.startswith(b'{"_umekoChunkSizes":['):
+                line = self._unpack_delta(line)
+            yield line
+
+    def _unpack_delta(self, line):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return line
+        if event.get("type") != "delta":
+            return line
+        text, sizes = event.get("text"), event["_umekoChunkSizes"]
+        if (len(event) != 3 or not isinstance(text, str) or not isinstance(sizes, list) or not 2 <= len(sizes) <= 8
+                or not all(type(n) is int and n > 0 for n in sizes) or sum(sizes) != len(text)):
+            return line
+        record = self.record
+        if (record.phase == "running" and record.action == "prompt" and not record.terminal_clients
+                and not record.terminal_owned and not getattr(record, "_plugin_policy", None)):
+            return json.dumps({"type": "delta", "text": text}).encode()
+
+        # Plugin and terminal observers need the original token-major signal order.
+        chunks = []
+        start = 0
+        for size in sizes:
+            chunks.append(json.dumps({"type": "delta", "text": text[start:start + size]}).encode())
+            start += size
+        # Leftovers count against the same tick limit as all other events.
+        self.pending.extendleft(reversed(chunks[1:]))
+        return chunks[0]
 
     def close(self):
         self.directory.cleanup()

@@ -160,6 +160,7 @@ test('side chat resumes a stalled model, delivers a Markdown card, and preserves
   f.sideScripts.push(timeout,submit,{text:'File delivered'});
   assert.equal((await f.ask('delivery','Show the file')).state,'done');
   assert.equal(f.sideRequests()[1]._umeko_gateway_continuation,true);
+  assert.ok(f.sideRequests().every(body=>body._umeko_auxiliary===true));
   assert.ok(f.events.some(e=>e.id==='delivery' && e.type==='side_retry' && e.delayMs===5000 && e.continuation));
   assert.equal(f.events.find(e=>e.type==='side_tool' && e.tool.name===submit.tool && e.tool.state==='done')?.tool.media[0]?.name,'deliverable.md');
   f.sideScripts.push(failed);
@@ -185,6 +186,7 @@ test('child model recovery uses the shared timeout policy and publishes a chatbo
     e.event.type==='tool' && e.event.name===submit.tool && e.event.state==='done'),'child media');
   const requests=f.requests.filter(isChild);
   assert.equal(requests[1]._umeko_gateway_continuation,true);
+  assert.ok(requests.every(body=>body._umeko_auxiliary===true));
   assert.equal(media.event.media[0].name,'deliverable.md');
   await f.wait(()=>f.events.some(e=>e.type==='tool' && e.subagent?.id===child.id && e.subagent.status==='completed'),
     'recovered child completed');

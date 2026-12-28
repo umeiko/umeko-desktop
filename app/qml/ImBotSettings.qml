@@ -30,10 +30,16 @@ ColumnLayout {
         ownedPage = false
     }
 
-    Component.onCompleted: Qt.callLater(syncEmbeddedPage)
+    // A tab switch can destroy this page before a deferred sync runs.
+    Timer {
+        id: pageSync
+        interval: 0
+        running: true
+        onTriggered: root.syncEmbeddedPage()
+    }
     Component.onDestruction: releaseEmbeddedPage()
-    onVisibleChanged: Qt.callLater(syncEmbeddedPage)
-    onPluginEnabledChanged: Qt.callLater(syncEmbeddedPage)
+    onVisibleChanged: pageSync.restart()
+    onPluginEnabledChanged: pageSync.restart()
 
     SectionCard {
         id: headerCard
