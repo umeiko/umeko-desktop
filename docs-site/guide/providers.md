@@ -72,7 +72,9 @@
 
 视频默认采用 [OpenAI Videos 协议](https://developers.openai.com/api/reference/resources/videos/methods/create)：`POST /videos` 创建，`GET /videos/{id}` 轮询，`GET /videos/{id}/content` 下载。所选供应商需要提供这一兼容协议（OpenAI 官方已关闭该 API）。其他视频任务协议由供应商插件的可选 `video` 能力扩展处理。
 
-在 **图像理解** 中选择辅助模型并启用识图工具。支持视觉的主模型直接接收附图，只有 Agent 调用 `analyze_image` 时，图片和问题才会发送给辅助模型。桌面小助手也支持这两种方式。
+在 **图像与视频理解** 中，选好辅助视觉模型即可使用 `analyze_image`，选好视频理解模型即可使用 `analyze_video`。选择相应的「不使用」即可停用。支持视觉的主模型直接接收附图，只有 Agent 调用 `analyze_image` 时，图片和问题才会发送给辅助模型。桌面小助手也支持这两种方式。
+
+非视觉模型首次调用 `analyze_image` 时，如果辅助视觉未开启，Umeko 会询问是否配置。选择「是」后，在「图像与视频理解」中选好辅助视觉模型，当前调用就会继续。选择「否」后，当前和后续调用都将返回错误，直到你在设置中手动启用。
 
 ## 自定义供应商 {#custom-providers}
 

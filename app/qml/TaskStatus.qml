@@ -22,9 +22,9 @@ Item {
     readonly property bool stopped: state === "stopped"
     readonly property bool failed: state === "failed" || state === "stop_failed" || state === "stop_timed_out"
     readonly property bool waitingState: boldIcons && waitingApproval
-    readonly property bool showState: state.length > 0 || waitingState
     readonly property bool finishedDot: boldIcons && finished && unread && !waitingState
     readonly property bool finishedRead: boldIcons && finished && !unread && !waitingState
+    readonly property bool showState: waitingState || (state.length > 0 && !finishedRead)
     readonly property bool boldGlyph: boldIcons && (stopped || failed) && !waitingState
     readonly property bool timerActive: scheduled || (!!timerInfo && timerInfo.state === "active")
     readonly property bool timerPaused: !timerActive && !!timerInfo && timerInfo.state === "paused"
@@ -51,7 +51,7 @@ Item {
         ? sidebarLiveDuration
         : label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && (live || hasRecordedElapsed) ? " · " + duration : "")
     readonly property string detailStatusText: {
-        if (!showState) return ""
+        if (!state && !waitingState) return ""
         const base = waitingState ? I18n.t("等待你的确认")
             : state === "running" && status.waitingSubagent ? I18n.t("正在等待 subagent 结果")
             : label
@@ -93,7 +93,6 @@ Item {
         : timerText || detailStatusText || text
     readonly property color tint: waitingState ? (Theme.dark ? "#fbbf24" : "#b45309")
                                 : finishedDot ? (Theme.dark ? "#60a5fa" : "#2563eb")
-                                : finishedRead ? (Theme.dark ? "#68c48d" : "#2a7d4f")
                                 : boldIcons && (stopped || failed) ? (Theme.dark ? "#f87171" : "#dc2626")
                                 : failed ? Theme.danger : live || unread ? Theme.accent : Theme.muted
     readonly property real fullWidth: (timerActive ? slotIconSize + statusRow.spacing : timerPaused ? smallIconSize + statusRow.spacing : 0)
@@ -166,7 +165,7 @@ Item {
             width: root.boldGlyph ? root.slotIconSize : root.smallIconSize; height: width
             anchors.verticalCenter: parent.verticalCenter
             color: root.tint
-            opacity: root.boldGlyph ? 1 : root.finishedRead ? (Theme.dark ? 0.92 : 0.88) : (enabled ? 0.9 : 0.4)
+            opacity: root.boldGlyph ? 1 : (enabled ? 0.9 : 0.4)
         }
         Text {
             id: statusLabel; objectName: "taskStatusText"

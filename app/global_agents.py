@@ -655,7 +655,9 @@ class GlobalAgents(QObject):
             if assistant.binding_for(record):
                 tools.append('send_to_user')
                 vision = self.b._auxiliary_vision() if hasattr(self.b, '_auxiliary_vision') else {}
-                if vision.get('model') and vision.get('toolEnabled') and 'analyze_image' not in record.blocked_tools:
+                route = next((row for row in model_choices(self.b.gateway, include_hidden=True) if row['id'] == record.model), {})
+                text_only = 'input' in route and 'image' not in route['input']
+                if (text_only or vision.get('model')) and 'analyze_image' not in record.blocked_tools:
                     tools.append('analyze_image')
                 if assistant.soul_enabled:
                     tools.append('soul_note')

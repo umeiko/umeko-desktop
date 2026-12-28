@@ -1,8 +1,6 @@
 """Real QML + Pi + loopback providers; no real accounts or user configuration."""
 import json
-import cProfile
 import os
-import pstats
 import sys
 import tempfile
 import threading
@@ -53,7 +51,7 @@ try:
     b.store.data['agent'].update(agentDir=str(Path(temp.name)/'agent'),safeMode=True,autoCompaction=False)
     b.store.data.update(providers=[{'id':'p','name':'Local vision fixture','api':'openai','baseUrl':f'http://127.0.0.1:{server.server_port}/v1','key':'',
         # Business-call counts exclude discovery by declaring fixture capabilities.
-        'models':[{'upstream':VISION_MODEL if name=='eyes' else name,'alias':name,'vision':name=='eyes','visionAuto':False,
+        'models':[{'upstream':VISION_MODEL if name=='eyes' else name,'alias':name,'vision':name=='eyes','visionAuto':False,'videoInput':name=='eyes','videoInputAuto':False,
                    'reasoningLevels':[],'reasoningLevelsAuto':False,
                    'reasoningFormat':'openai','reasoningFormatAuto':False} for name in ('text','eyes')]}],selectedProvider='p',selectedModel='text')
     b._view.provider='p';b._view.model='text';b.changed.emit()
@@ -72,13 +70,7 @@ try:
             QTimer.singleShot(10,loop.quit);loop.exec()
     def click(item):
         window.grabWindow()
-        profile=cProfile.Profile();profile.enable()
         QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
-        profile.disable()
-        if item.objectName() == 'auxiliaryVisionTool':
-            config_reads=sum(value[1] for (file,line,function),value in pstats.Stats(profile).stats.items()
-                             if Path(file).name=='controller.py' and Path(file).parent.name=='app' and function=='config')
-            assert config_reads==0,('A vision switch refreshed the whole QML configuration',item.objectName(),config_reads)
     window.setProperty('settingsTab',0);window.setProperty('page','settings')
     wait(lambda:find('settingsTab_13').isVisible())
     wait(lambda:find('settingsTab_13').mapToScene(find('settingsTab_13').boundingRect().topRight()).x() <= window.width())
@@ -93,14 +85,24 @@ try:
     wait(lambda:b.config['auxiliaryVision']['model']=='eyes')
     assert find('auxiliaryVisionAutomatic') is None
     assert 'autoAnalyze' not in b.config['auxiliaryVision']
-    tool=find('auxiliaryVisionTool');click(tool);wait(lambda:not b.config['auxiliaryVision']['toolEnabled'])
-    click(tool);wait(lambda:b.config['auxiliaryVision']['toolEnabled'])
+    assert find('auxiliaryVisionTool') is None and find('auxiliaryVideoTool') is None
+    assert find('auxiliaryVisionToolName').property('text')=='analyze_image'
+    assert find('auxiliaryVideoToolName').property('text')=='analyze_video'
+    video=find('auxiliaryVideoModel')
+    click(video);QTest.keyClick(window,Qt.Key_End);QTest.keyClick(window,Qt.Key_Return)
+    wait(lambda:b.auxiliaryVisionSettings['videoModel']=='eyes')
+    from app.generation import multimodal_tools_config
+    assert multimodal_tools_config(b.store.data)['video']['alias']=='eyes'
+    click(video);QTest.keyClick(window,Qt.Key_Home);QTest.keyClick(window,Qt.Key_Return)
+    wait(lambda:not b.auxiliaryVisionSettings['videoModel'])
+    assert multimodal_tools_config(b.store.data)['video'] is None
+    assert b.auxiliaryVisionSettings['model']=='eyes'
     window.grabWindow().save(str(out/'settings-zh.png'))
     click(find('backMultimodalSettings'));wait(lambda:find('multimodalCategory_vision').isVisible())
     click(find('settingsTab_0'));wait(lambda:find('apiProvidersSection').isVisible())
     click(find('settingsTab_13'));click(find('multimodalCategory_vision'))
     wait(lambda:find('auxiliaryVisionModel') is not None and find('auxiliaryVisionModel').isVisible())
-    picker=find('auxiliaryVisionModel');tool=find('auxiliaryVisionTool')
+    picker=find('auxiliaryVisionModel');tool=find('auxiliaryVisionToolName')
     wait(lambda:picker.property('currentIndex') == 1)
     assert picker.property('currentIndex') == 1
     b.setLanguage('en');b.setFontScale(2.)
@@ -151,6 +153,41 @@ try:
     assert [row['model'] for row in requests] == ['text',VISION_MODEL,'text','text','text']
     assert 'square.png' in json.dumps(requests[-1]['messages'])
     assert not warnings,warnings
+    def start_image_request():
+        b.newSession()
+        requests.clear()
+        assert b.addAttachments(json.dumps([QUrl.fromLocalFile(str(path)).toString()]))
+        assert b.send('Describe the square')
+    assert b.saveAuxiliaryVision('{"providerId":"","model":""}')
+    start_image_request()
+    wait(lambda: b.pendingApproval.get('visionSetup') or not b.busy)
+    assert b.busy and b.pendingApproval.get('visionSetup'), (b.pendingApproval,vision_tools())
+    assert b.pendingApproval['detail']=='模型想要进行图像分析，但辅助视觉功能仍未开启，是否配置？'
+    assert [r['model'] for r in requests]==['text']
+    assert 'image_url' not in json.dumps(requests[0]['messages'])
+    assert find('allowToolButton').property('text')=='是'
+    assert find('denyToolButton').property('text')=='否'
+    window.grabWindow().save(str(out/'vision-setup.png'))
+    click(find('allowToolButton'))
+    wait(lambda: window.property('page')=='settings' and find('auxiliaryVisionModel') is not None and find('auxiliaryVisionModel').isVisible())
+    assert b.busy and not b.pendingApproval and len(requests)==1
+    click(find('auxiliaryVisionModel'));QTest.keyClick(window,Qt.Key_End);QTest.keyClick(window,Qt.Key_Return)
+    wait(lambda:not b.busy)
+    assert [r['model'] for r in requests]==['text',VISION_MODEL,'text'],vision_tools()
+    assert vision_tools()[0]['state']=='done'
+    window.setProperty('page','chat')
+    assert b.saveAuxiliaryVision('{"providerId":"","model":""}')
+    for first in (True,False):
+        start_image_request()
+        wait(lambda:b.pendingApproval or not b.busy)
+        if first:
+            assert b.pendingApproval.get('visionSetup')
+            click(find('denyToolButton'))
+            wait(lambda:not b.busy)
+        assert not b.pendingApproval
+        assert [r['model'] for r in requests]==['text','text']
+        assert vision_tools()[0]['state']=='error'
+    assert not warnings,warnings
     pet=b.desktopPlugins.pet
     bus=b.desktopPlugins.global_agents
     pet.configure({'visible':True,'soulEnabled':False})
@@ -160,8 +197,18 @@ try:
     record=bus.ensure(identifier)
     assert 'analyze_image' in bus.automatic_tools(identifier)
     requests.clear()
+    assert b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}')
+    assert 'visionSetupDeclined' not in b.store.data['ui']
+    assert b.saveAuxiliaryVision('{"providerId":"","model":""}')
     assert pet.assistant.submit('Describe the square',identifier,[QUrl.fromLocalFile(str(path)).toString()])['ok']
+    wait(lambda:b.pendingApproval or not record.busy)
+    assert b.pendingApproval.get('visionSetup') and record.busy
+    click(find('allowToolButton'))
+    wait(lambda:window.property('page')=='settings' and find('auxiliaryVisionModel') is not None and find('auxiliaryVisionModel').isVisible())
+    assert [r['model'] for r in requests]==['text']
+    assert b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}')
     wait(lambda:not record.busy)
+    window.setProperty('page','chat')
     assert [r['model'] for r in requests]==['text',VISION_MODEL,'text'],[r['model'] for r in requests]
     assert 'blue square' in json.dumps(requests[-1]['messages'])
     assert not any('image_url' in json.dumps(r['messages'][-1]) for r in requests if r['model']=='text')

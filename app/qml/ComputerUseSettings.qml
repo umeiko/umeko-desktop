@@ -64,13 +64,13 @@ Column {
                         : I18n.t("未安装")
                 }
             }
-            LabelText { text: I18n.t("通过 Umeko CUA 查看窗口、填写表单和操作应用控件。") }
             LabelText {
                 objectName: "cuaInstallHint"
                 visible: !root.ready && !root.checking && !root.installing && !root.unsupported
                 text: !root.asset && !!root.manager.error ? I18n.t(root.manager.error)
                     : !root.available ? I18n.t("当前客户端未包含适用于本机的 CUA 安装包，请使用包含该组件的版本。")
                     : root.asset?.state === "incomplete" ? I18n.t("CUA 组件不完整，请重新安装。")
+                    : root.asset?.source?.url?.startsWith("https:") ? I18n.t("可重新下载 CUA，或在「管理组件」中恢复随附版本。")
                     : I18n.t("使用前请安装 CUA 组件。安装包已随客户端提供，无需联网下载。")
             }
             LabelText {
@@ -114,10 +114,17 @@ Column {
                     objectName: "cuaManage"
                     quiet: true
                     text: I18n.t("管理组件")
+                    hint: I18n.t("在本地能力管理中检查 CUA 更新")
                     onClicked: root.Window.window.openLocalCapabilities("computer-use")
                 }
             }
         }
+    }
+    Loader {
+        width: parent.width
+        active: Qt.platform.os === "osx"
+        visible: active
+        source: active ? Qt.resolvedUrl("MacComputerUsePermissions.qml") : ""
     }
     SectionCard {
         width: parent.width
@@ -127,6 +134,11 @@ Column {
             spacing: 10
             RowLayout {
                 Title { text: I18n.t("在新建的本机对话中启用") }
+                HelpButton {
+                    objectName: "cuaScopeHelp"
+                    help: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。")
+                        + (Qt.platform.os === "linux" ? "\n" + I18n.t("X11 整屏操作需要 GTK 3 和 XTest。Wayland 仅支持无障碍控件。") : "")
+                }
                 Toggle {
                     objectName: "cuaEnabled"
                     Accessible.name: I18n.t("在新建的本机对话中启用")
@@ -139,13 +151,91 @@ Column {
                     }
                 }
             }
-            LabelText { text: I18n.t("首次访问每个应用前都会询问你。授权仅在当前会话内有效。") }
-            LabelText { text: I18n.t("不适用于远程工作区、外部 Pi 或沙箱会话。") }
+            RowLayout {
+                Title { text: I18n.t("默认同意电脑控制") }
+                HelpButton {
+                    objectName: "cuaApprovalHelp"
+                    help: I18n.t("开启后，本机对话和 ACP 会话可直接截图、点击和输入，截图和文字可能发送给模型。关闭时，每个会话首次操作需确认。")
+                        + "\n" + I18n.t("操作时可点「停止」撤销本次授权。")
+                }
+                Toggle {
+                    objectName: "cuaAutoApprove"
+                    Accessible.name: I18n.t("默认同意电脑控制")
+                    enabled: root.ready && root.allowed
+                    checked: backend.desktopSettings.computerUseAutoApprove === true
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => backend.desktopSettings.computerUseAutoApprove === true)
+                        backend.saveDesktopSettings(JSON.stringify({computerUseAutoApprove: value}))
+                    }
+                }
+            }
+        }
+    }
+    SectionCard {
+        id: browser
+        objectName: "browserUseSettings"
+        width: parent.width
+        padding: 20
+        readonly property bool allowed: backend.desktopSettings.browserUseEnabled !== false
+        readonly property bool readOnly: backend.desktopSettings.browserUseReadOnly === true
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Glyph { name: "widget-browser"; color: Theme.accent }
+                Title { text: I18n.t("浏览器操纵") }
+                HelpButton {
+                    objectName: "browserScopeHelp"
+                    help: I18n.t("仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。")
+                        + "\n" + I18n.t("新建本机对话首次使用时需单独授权，网页内容可能发送给模型。关闭后立即撤销授权。")
+                }
+                LabelText {
+                    objectName: "browserUseStatus"
+                    Layout.fillWidth: false
+                    color: browser.allowed && backend.webviewAvailable ? Theme.accent : Theme.muted
+                    text: !browser.allowed ? I18n.t("已关闭")
+                        : !backend.webviewAvailable ? I18n.t("未就绪")
+                        : browser.readOnly ? I18n.t("只读") : I18n.t("已启用")
+                }
+                Toggle {
+                    objectName: "browserUseEnabled"
+                    Accessible.name: I18n.t("浏览器操纵")
+                    checked: browser.allowed
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.allowed)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseEnabled: value}))
+                    }
+                }
+            }
             LabelText {
-                visible: Qt.platform.os === "osx" || Qt.platform.os === "linux"
-                text: Qt.platform.os === "osx"
-                    ? I18n.t("安装后新建本机对话，首次操作时确认授权。在系统设置的「隐私与安全性」中允许辅助功能。窗口截图还需 macOS 14 或更高版本及录屏权限。")
-                    : I18n.t("安装后新建本机对话，首次操作时确认授权。需要系统 Python 3、PyGObject 和 AT-SPI。Wayland 下可操作无障碍控件，无法截图或发送鼠标和按键事件。")
+                objectName: "browserUseHint"
+                visible: browser.allowed && (backend.desktopSettings.webDisplay === "external" || !backend.webviewAvailable)
+                text: backend.desktopSettings.webDisplay === "external"
+                    ? I18n.t("请在「常规」中将「网页打开方式」改为内置网页预览，并重启 Umeko。")
+                    : I18n.t("网页预览组件尚未安装或无法加载")
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+            RowLayout {
+                Title { text: I18n.t("只读模式") }
+                HelpButton {
+                    objectName: "browserReadOnlyHelp"
+                    help: browser.readOnly ? I18n.t("只读时可浏览和滚动，不能操作控件或开启网页诊断。")
+                        : I18n.t("点击、输入、选择和按键均需逐次确认。网页诊断沿用会话授权，按需采集，本轮结束自动清空。")
+                }
+                Toggle {
+                    objectName: "browserUseReadOnly"
+                    Accessible.name: I18n.t("只读模式")
+                    enabled: browser.allowed
+                    checked: browser.readOnly
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => browser.readOnly)
+                        backend.saveDesktopSettings(JSON.stringify({browserUseReadOnly: value}))
+                    }
+                }
             }
         }
     }

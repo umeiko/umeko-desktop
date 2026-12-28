@@ -59,7 +59,9 @@ from umeko_provider_sdk.network import (
     trace,
 )
 from umeko_provider_sdk import ProviderError, current_request_cancelled, request_scope
-from umeko_provider_sdk.compatibility import ParameterMemory, compatible_open, raise_api_error
+from umeko_provider_sdk.compatibility import (
+    ParameterMemory, compatible_open, raise_api_error, rejected_parameters,
+)
 from umeko_provider_sdk.streaming import normalize_openai_events
 from .project_info import VERSION
 
@@ -372,7 +374,7 @@ class Gateway:
             except RuntimeError:
                 pass  # Closing the Qt application may invalidate the receiver.
 
-    def group_events(self, messages, tools=None, max_tokens=None, parameters=None, *, title=False):
+    def group_events(self, messages, tools=None, max_tokens=None, parameters=None, *, title=False, auxiliary=False):
         if not self.store.data.get("modelGroup", {}).get("enabled"):
             raise ValueError("模型组未启用")
         images = any(isinstance(message.get("content"), list)
@@ -417,7 +419,7 @@ class Gateway:
             try:
                 for event in self.events(model["alias"], messages, tools, max_tokens, provider["id"],
                                          {**inputs, "_umeko_reasoning_effort": effort}, group=True,
-                                         first_packet_timeout=first_packet):
+                                         first_packet_timeout=first_packet, auxiliary=auxiliary):
                     if not committed:
                         if not any(choice.get("finish_reason") or any((choice.get("delta") or choice.get("message") or {}).get(name)
                                    for name in ("content", "reasoning_content", "tool_calls", "refusal"))
@@ -501,8 +503,9 @@ class Gateway:
                         return p, m["upstream"]
         raise ValueError("模型别名不存在，请检查模型映射")
 
-    def complete(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None):
-        return self._completion(self.events(alias, messages, tools, max_tokens, provider_id, parameters))
+    def complete(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, auxiliary=False):
+        return self._completion(self.events(alias, messages, tools, max_tokens, provider_id, parameters,
+                                            auxiliary=auxiliary))
 
     @staticmethod
     def _completion(events):
@@ -520,7 +523,8 @@ class Gateway:
         ]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
+               *, group=False, first_packet_timeout=None, title=False, prefer_no_thinking=False, auxiliary=False):
         cancelled = current_request_cancelled()
         check_cancelled(cancelled)
         p, model = self.resolve(alias, provider_id)
@@ -534,8 +538,7 @@ class Gateway:
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
-                def open_events(projected):
-                    extra = {}
+                def open_events(projected, **extra):
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
@@ -552,10 +555,31 @@ class Gateway:
                 image_session = (parameters or {}).get('_umeko_image_session')
                 if image_session:
                     yield from self.context_images.events(image_session, messages, records, open_events)
+                elif prefer_no_thinking:
+                    # A background preference must not change chat's reasoning capabilities.
+                    fields = set()
+                    started = False
+                    try:
+                        for event in open_events(messages, optional_off=fields):
+                            started = True
+                            yield event
+                    except (ValueError, ProviderError) as error:
+                        check_cancelled(cancelled)
+                        response = records[-1]['response'] if records else {}
+                        status = response.get('status')
+                        detail = response.get('body') or str(error)
+                        if started or not fields or status not in (None, 200, 400, 422):
+                            raise
+                        # An error envelope can also arrive in a successful HTTP response.
+                        if not (is_effort_rejection(detail) or rejected_parameters(400, detail, fields)):
+                            raise
+                        yield from open_events(messages)
                 else:
                     yield from open_events(messages)
             check_cancelled(cancelled)
-            self.diagnostics.compatibility(p, request, records)
+            # Background requests do not establish whether the chat parameters recovered.
+            if not auxiliary:
+                self.diagnostics.compatibility(p, request, records)
         except (IntegrationRequired, PermissionError, RequestCancelled):
             raise
         except Exception as error:
@@ -564,7 +588,8 @@ class Gateway:
             rejection = self._reasoning_rejection(p, model, effort, error, records)
             if rejection is not None:
                 raise rejection from None
-            failure = self.diagnostics.failure(p, request, records[-1]['response'] if records else {}, error, records)
+            failure = self.diagnostics.failure(p, request, records[-1]['response'] if records else {}, error, records,
+                                               update_notice=not auxiliary)
             if group:
                 failure.failover_eligible = bool(failure.tls_code) or _member_unavailable(error, records)
             elif _quota_exhausted(error, records[-1].get('response', {}) if records else {}):
@@ -592,7 +617,8 @@ class Gateway:
         message = safe_text(str(error), self.diagnostics._secrets(provider, {"http": records}))
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
-    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
+    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
+                *, group=False, first_packet_timeout=None, title=False, optional_off=None):
         cancelled = current_request_cancelled()
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
@@ -606,12 +632,14 @@ class Gateway:
         automatic = set((parameters or {}).get('_umeko_auto_parameters', ()))
         default_tokens = max_tokens is None
         max_tokens = 4096 if default_tokens else max_tokens
-        # Capture provenance before the reasoning mapper consumes private intent.
-        user_parameters = {key: value for key, value in (parameters or {}).items()
-                           if not key.startswith('_umeko_') and key not in automatic}
-        if '_umeko_reasoning_effort' in (parameters or {}):
-            user_parameters.pop('reasoning_effort', None)
         parameters = dict(parameters or {})
+        if optional_off is not None:
+            parameters["_umeko_reasoning_effort"] = "off"
+        # Capture provenance before the reasoning mapper consumes private intent.
+        user_parameters = {key: value for key, value in parameters.items()
+                           if not key.startswith('_umeko_') and key not in automatic}
+        if '_umeko_reasoning_effort' in parameters:
+            user_parameters.pop('reasoning_effort', None)
         private_intent = "_umeko_reasoning_effort" in parameters
         continuation = parameters.get("_umeko_gateway_continuation") is True
         probe_override = "_umeko_reasoning_format" in parameters
@@ -633,9 +661,16 @@ class Gateway:
                 format = detection["offFormat"]
             for key in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"):
                 parameters.pop(key, None)
-            parameters.update(format_parameters(format, intent))
+            if optional_off is None or valid_format(format):
+                mapped = format_parameters(format, intent)
+                parameters.update(mapped)
+                if optional_off is not None:
+                    optional_off.update(mapped.keys() - user_parameters.keys())
         if not probe_override:
             automatic.update(set(parameters) - set(user_parameters))
+            if optional_off is not None:
+                # Keep a rejected switch out of the shared parameter cache.
+                automatic.difference_update(optional_off)
             parameters.update(user_parameters)
         else:
             automatic.clear()
@@ -722,7 +757,7 @@ class Gateway:
         else:
             header_timeout = idle_timeout
         connect_timeout = min(DEFAULT_CONNECT_TIMEOUT_SECONDS, header_timeout)
-        request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        request = urllib.request.Request(url, headers=headers, method="POST")
         http_handler = SplitTimeoutHTTPHandler(connect_timeout=connect_timeout)
         https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout)
         if notify:
@@ -735,7 +770,8 @@ class Gateway:
         http_retries = 0 if title or group or probe_override or continuation else provider_request_max_retries(p)
         records = trace.get()
         try:
-            with compatible_open(opener, request, timeout=header_timeout, memory=None if title else self.compatibility,
+            with compatible_open(opener, request, json_body=body, timeout=header_timeout,
+                                 memory=None if title else self.compatibility,
                                  scope=(p['id'], base, model), automatic=() if title else automatic,
                                  records=records, cancelled=cancelled, http_retries=http_retries) as response:
                 check_cancelled(cancelled)
@@ -1116,16 +1152,22 @@ class LocalServer:
                     if provider_id is not None and not isinstance(provider_id, str):
                         raise ValueError('Invalid private provider identity')
                     alias = body["model"]
+                    # Only the private bridge and scoped data tools can opt out of chat notices.
+                    auxiliary = owner.private and (self.data_scope is not None or body.get('_umeko_auxiliary') is True)
                     if owner.private and not provider_id and alias == GROUP_MODEL:
-                        events = owner.gateway.group_events(messages, tools, max_tokens, parameters)
+                        events = owner.gateway.group_events(messages, tools, max_tokens, parameters,
+                                                            auxiliary=auxiliary)
                         if body.get("stream"):
                             return self.stream_events(events, alias, anth)
                         result = self.request_call(lambda: owner.gateway._completion(events))
                     else:
                         if body.get("stream"):
-                            return self.stream_events(owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters), alias, anth)
+                            events = owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id,
+                                                          parameters=parameters, auxiliary=auxiliary)
+                            return self.stream_events(events, alias, anth)
                         result = self.request_call(lambda: owner.gateway.complete(
-                            alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters))
+                            alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters,
+                            auxiliary=auxiliary))
                     self.respond(200, anthropic_response(result, body["model"]) if anth else openai_response(result, body["model"]))
                 except IntegrationRequired as exc:
                     self.respond(422 if owner.private else 503, {"error": {"type": "integration_required", "message": str(exc)}})

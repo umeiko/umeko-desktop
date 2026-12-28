@@ -5,7 +5,7 @@ from math import ceil, sqrt
 import re
 import unicodedata
 
-from pypinyin import Style, lazy_pinyin
+from .phonetics import pinyin_parts
 
 
 NEWS_STYLE = '用沉稳、正式、语速均匀一致的新闻播音腔朗读，声调平稳，不拖音，不要夸张的情绪起伏。'
@@ -140,8 +140,7 @@ def _sounds(text):
             word = re.sub('[ǖǘǚǜü]', 'v', word)
             tokens.append(''.join(c for c in unicodedata.normalize('NFD', word) if c.isalpha()))
         else:
-            tokens.extend(lazy_pinyin(word, style=Style.NORMAL,
-                                      errors=lambda s: re.findall('[a-z]', s.lower())))
+            tokens.extend(pinyin_parts(word, errors=lambda s: re.findall('[a-z]', s.lower())))
     return tokens
 
 

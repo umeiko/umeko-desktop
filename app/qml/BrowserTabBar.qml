@@ -16,6 +16,12 @@ Item {
         readonly property int index: strip.host.tabs.indexOf(target)
         onIndexChanged: if (index < 0) close()
         ContextAction {
+            objectName: "stopBrowserControl"
+            text: I18n.t("停止网页操作")
+            visible: strip.host.controlActive
+            onTriggered: strip.host.stopControl()
+        }
+        ContextAction {
             objectName: "webCloseTab"
             text: I18n.t("关闭标签页")
             onTriggered: strip.host.closeTab(tabMenu.target)
@@ -77,6 +83,9 @@ Item {
             required property var modelData
             required property int index
             readonly property bool selected: strip.host.current === modelData
+            readonly property bool controlled: strip.host.controlled(modelData)
+            readonly property bool targeted: controlled && strip.host.controlTarget === modelData
+            readonly property string description: !controlled ? "" : targeted ? I18n.t("正在操作网页") : I18n.t("本轮已操作")
             width: Math.max(0, list.tabWidth)
             height: list.height
             Button {
@@ -88,6 +97,7 @@ Item {
                 padding: 0
                 Accessible.role: Accessible.PageTab
                 Accessible.name: cell.modelData.label
+                Accessible.description: cell.description
                 Accessible.selected: cell.selected
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 background: Rectangle {
@@ -98,11 +108,12 @@ Item {
                     Item {
                         id: icon
                         x: 9; anchors.verticalCenter: parent.verticalCenter
-                        visible: parent.width >= Theme.control(98)
+                        visible: parent.width >= Theme.control(98) || (cell.controlled && parent.width >= closeButton.width + width + 18)
                         width: Theme.icon(15); height: width
                         Image {
                             id: logo
                             objectName: "webTabIcon_" + cell.index
+                            visible: !cell.controlled
                             anchors.fill: parent
                             source: cell.modelData.item?.siteIcon || ""
                             sourceSize: Qt.size(32, 32)
@@ -110,9 +121,17 @@ Item {
                         }
                         Glyph {
                             anchors.fill: parent
-                            visible: logo.status !== Image.Ready
+                            visible: !cell.controlled && logo.status !== Image.Ready
                             name: cell.modelData.item?.errorMessage ? "alert-triangle" : "globe"
                             color: cell.selected ? Theme.ink : Theme.muted
+                        }
+                        StyledIcon {
+                            objectName: "browserControlMark_" + cell.index
+                            anchors.fill: parent
+                            visible: cell.controlled
+                            assetName: "YanamiCursor"; lineStyle: true
+                            tint: Theme.dark ? "#ffffff" : "#141b2b"
+                            opacity: cell.targeted ? 1 : .55
                         }
                     }
                     Text {

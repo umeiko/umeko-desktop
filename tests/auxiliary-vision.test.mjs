@@ -11,9 +11,9 @@ const image={type:'image',data:Buffer.from('fixture image').toString('base64'),m
 const config=()=>({gateway:'http://127.0.0.1:8787/',token:'private-token',models:[{id:'text',input:['text']},{id:'native',input:['text','image']}],
   auxiliaryVision:{providerId:'vision-provider',model:'eyes',modelName:'vision-upstream-model',providerName:'Vision',label:'Vision / eyes',toolEnabled:true}});
 const reply=text=>new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: [DONE]\n\n');
-function fixture(entries = [], quickOcr) {
+function fixture(entries = [], quickOcr, requestSetup) {
   const value=config(),events=[],requests=[];
-  const host=createAuxiliaryVision({getConfig:()=>value,quickOcr,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
+  const host=createAuxiliaryVision({getConfig:()=>value,quickOcr,requestSetup,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
     requests.push({url:String(url),...options,body:JSON.parse(options.body)});return reply('The screenshot says ERROR 123.');
   }});
   let context;
@@ -33,10 +33,31 @@ test('context never initiates analysis, even with stale automatic settings',asyn
     assert.match(JSON.stringify(projected),/analyze_image/);
     assert.equal(await f.context({messages},{model:{id:'native'}}),undefined);
     f.value.auxiliaryVision.toolEnabled=false;
-    assert.doesNotMatch(JSON.stringify(await f.context({messages},{model:{id:'text'}})),/analyze_image/);
+    assert.equal(await f.context({messages},{model:{id:'text'}}),undefined);
     f.value.auxiliaryVision={};
     assert.equal(await f.context({messages},{model:{id:'text'}}),undefined);
     assert.deepEqual([f.requests,f.entries,f.events],[[],[],[]]);
+  }
+});
+
+test('disabled vision prompts only on invocation and refuses subsequent calls without reading files',async()=>{
+  let prompts=0;
+  const f=fixture([],undefined,async()=>{prompts++;return false;});
+  f.value.auxiliaryVision={};
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}});
+  assert.equal(tool.name,'analyze_image');
+  assert.equal(f.host.toolAvailable('native'),false);
+  assert.equal(prompts,0);
+  const run=()=>tool.execute('id',{paths:['missing.png'],question:'read'},undefined,null,{cwd:tmpdir(),model:'text'});
+  await assert.rejects(run(),/not enabled/);
+  await assert.rejects(run(),/not enabled/);
+  assert.equal(prompts,1);
+  assert.equal(f.requests.length,0);
+  for (const key of ['pluginSessionPolicy','terminalOwned','imChannel']) {
+    f.value[key]=true;
+    assert.equal(f.host.toolAvailable('text'),false);
+    delete f.value[key];
   }
 });
 
@@ -82,7 +103,9 @@ test('desktop assistant reads only actual submitted pixels, never a local file o
   assert.equal(f.host.toolAvailable('text'),false);
   f.value.imChannel=false;
   f.value.auxiliaryVision.toolEnabled=false;
-  f.host.toolExtension({registerTool:()=>assert.fail('disabled tool registered')});
+  assert.equal(f.host.toolAvailable('native'),false);
+  assert.equal(f.host.toolAvailable('text'),true);
+  f.host.toolExtension({registerTool:item=>{tool=item;}});
   await assert.rejects(run(),/not enabled/);
 });
 test('Quick OCR reloads only for approved images without changing global vision settings', async t => {

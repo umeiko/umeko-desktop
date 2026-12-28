@@ -42,10 +42,15 @@ const bases = {
         tintBlue: "#50668A", tintSage: "#446F5B", tintViolet: "#6D598B"
     }
 }
-function palette(base, colors) {
-    const basePalette = bases[base] || bases.white
-    const overrides = colors || {}
-    const merged = Object.assign({}, basePalette, overrides)
+function palette(base, colors, variants, activeVariant) {
+    let effectiveBase = base
+    let variantColors = null
+    if (variants && (activeVariant === "light" || activeVariant === "dark") && variants[activeVariant]) {
+        effectiveBase = activeVariant === "dark" ? "dark" : (base === "dark" ? "white" : base)
+        variantColors = variants[activeVariant]
+    }
+    const overrides = Object.assign({}, colors || {}, variantColors || {})
+    const merged = Object.assign({}, bases[effectiveBase] || bases.white, overrides)
     if (!overrides.iconMuted && overrides.muted) merged.iconMuted = overrides.muted
     if (!overrides.info) merged.info = merged.accent
     return merged

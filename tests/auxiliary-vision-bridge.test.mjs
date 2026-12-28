@@ -43,6 +43,7 @@ test('real Pi sends native images and uses auxiliary vision only through model t
     let delta={role:'assistant',content:'complete'},reason='stop';
     if(body.model==='eyes') {
       assert.equal(body._umeko_provider,'vision-provider');assert.equal(body.tools,undefined);
+      assert.equal(body._umeko_auxiliary,true);
       if(JSON.stringify(body.messages).includes('cancel helper')) {
         res.on('close',closedCancel);res.writeHead(200,{'Content-Type':'text/event-stream'});
         res.write('data: '+JSON.stringify({choices:[{delta:{role:'assistant'}}]})+'\n\n');enteredCancel();return;
@@ -101,6 +102,8 @@ test('real Pi sends native images and uses auxiliary vision only through model t
   assert.ok(loaded,JSON.stringify(inspected.filter(event=>['notice','error'].includes(event.type))));
   const events=await command({type:'prompt',text:'Describe the square',images:[{type:'image',data:png,mimeType:'image/png'}]});
   assert.equal(calls,0);assert.deepEqual(errors,[]);
+  assert.ok(!requests.at(-1).tools.some(tool=>tool.function.name==='ocr_image'));
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).messages),/ocr_image|Quick OCR|local-image-ocr/);
   assert.equal(events.some(event=>event.type==='tool' && event.args?.automatic),false);
   const state=events.findLast(event=>event.type==='state');
   const catalog=state.resources.toolCatalog.find(row=>row.name==='analyze_image');
@@ -183,7 +186,7 @@ test('real Pi sends native images and uses auxiliary vision only through model t
   await command({type:'new',model:'native'});
   await command({type:'prompt',text:'Use native vision in Cowork',images:[{type:'image',data:png,mimeType:'image/png'}]});
   assert.equal(calls,beforeCowork,'A native vision model does not use the helper');
-  assert.equal(requestHasVisionTool(),false);
+  assert.equal(requestHasVisionTool(),true,'An explicitly selected helper remains available alongside native input');
   await command({type:'new',model:'text'});
   await command({type:'prompt',text:'Cowork text probe after switching back'});
   assert.equal(requestHasVisionTool(),true,'The tool returns when switching to a text-only model');
@@ -192,6 +195,9 @@ test('real Pi sends native images and uses auxiliary vision only through model t
     await stop();start();
     await command({...initial,cowork,auxiliaryVision:settings});
     await command({type:'prompt',text:'Cowork text probe with auxiliary tool unavailable'});
+    assert.equal(requestHasVisionTool(),true,'Text models can invoke setup on demand');
+    await command({type:'new',model:'native'});
+    await command({type:'prompt',text:'No setup needed for native vision',images:[{type:'image',data:png,mimeType:'image/png'}]});
     assert.equal(requestHasVisionTool(),false);
   }
   assert.deepEqual(errors,[]);

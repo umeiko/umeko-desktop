@@ -468,14 +468,31 @@ class PiControllerMixin:
         if record.global_agent:
             record.id=info["id"]; record.file=info.get("file") or record.file
             return
+        new_id = info.get("id") or ""
+        pool = getattr(self, "_pool", None)
+        live_records = tuple(pool.records.values()) if pool is not None else ()
+        fork_source_id = getattr(record, "fork_source_id", "")
+        if record.action == "fork":
+            other_live = next(
+                (r for r in live_records if r is not record and r.id and r.id == new_id),
+                None,
+            )
+            if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
+                return
         old_id = record.id
+        old_owned_by_other = bool(
+            old_id and (
+                (fork_source_id and old_id == fork_source_id)
+                or any(r is not record and r.id == old_id for r in live_records)
+            )
+        )
         # A draft uses ``pending-<record.key>`` until Pi emits its real UUID.
         # Move all session metadata first so Database's enablement and legacy
         # data_qa home id survive that promotion.
         old_metadata = {}
-        if old_id and old_id != info.get("id"):
+        if old_id and old_id != new_id and not old_owned_by_other:
             old_metadata = self.store.data["sessionMeta"].pop(old_id, {})
-        record.id = info["id"]
+        record.id = new_id
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
@@ -508,7 +525,7 @@ class PiControllerMixin:
             record.workspace = ''
         elif workspace:
             record.workspace = workspace
-        if old_id and old_id != record.id:
+        if old_id and old_id != record.id and not old_owned_by_other:
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
             metadata.pop("dangerousAllowed", None)
             invalidate = getattr(self, "_invalidate_session_run_time", None)
@@ -525,7 +542,7 @@ class PiControllerMixin:
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
         recovery = getattr(self, "_task_recovery", None)
-        if recovery is not None and self._is_recoverable_record(record):
+        if recovery is not None and record.action != "fork" and not old_owned_by_other and self._is_recoverable_record(record):
             recovery.bind_session(
                 old_id,
                 record.id,
@@ -599,6 +616,8 @@ class PiControllerMixin:
 
     def _pi_start_failed(self, record, error, plugin_policy):
         record.phase, record.failed = "idle", True
+        if record.action == "fork":
+            record.fork_source_id = ""
         if self._tracks_task_recovery(record, record.action, plugin_policy):
             self._task_recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
         self._finish_turn(record, failed=True)
@@ -610,6 +629,23 @@ class PiControllerMixin:
         self.chatChanged.emit()
 
     def _start_pi(self, record, payload, plugin_policy=None):
+        # A quick return may send a command while the previous worker is
+        # flushing the same native session. Reuse the cancellable startup queue.
+        retiring = getattr(record, 'retiring_process', None)
+        if retiring is not None and retiring.state() != QProcess.NotRunning:
+            item = (record, payload, plugin_policy)
+            self._pending_pi_starts.append(item)
+            record.phase = 'loading'
+
+            def resume():
+                for index, pending in enumerate(self._pending_pi_starts):
+                    if pending is item:
+                        self._pending_pi_starts.pop(index)
+                        self._resume_pi_start(*item)
+                        break
+
+            retiring.finished.connect(resume)
+            return
         if record.external_pi:
             ext_bridge = self.root / "runtime/external-pi-bridge.mjs"
             if not ext_bridge.is_file():
@@ -699,6 +735,8 @@ class PiControllerMixin:
             remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            documentReader=[sys.executable, *([] if getattr(sys, 'frozen', False) else [str(self.root / 'main.py')]),
+                            '--umeko-study-pdf'],
             computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
@@ -711,6 +749,8 @@ class PiControllerMixin:
                            databaseInstalled=database.installed,
                            databasePrivateRoot=str(database.private_root),
                            databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+        if self.store.data['ui'].get('visionSetupDeclined'):
+            payload['auxiliaryVision']['setupDeclined'] = True
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -769,7 +809,10 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
-            payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+            # An ACP client may operate only the selected desktop session's visible browser.
+            # The desktop still owns consent and every write confirmation.
+            payload.update(acpBrowserVisible=bool(record.acp_session and record is self._view))
+            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         self._pool.start(record, node_executable(), bridge, payload,
@@ -918,7 +961,7 @@ class PiControllerMixin:
             key, batch, workdir=workdir, workspace=workspace), done)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
+    def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None):
         targeted = terminal_record or workflow_record
         record = targeted or self._view
         if targeted is None and self._cowork.active and not self._cowork.activeRole:
@@ -1005,7 +1048,14 @@ class PiControllerMixin:
             if (not record.subagents_active and not record.background_jobs_active and
                     terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
+                record.acp_session = False
                 record.stale = bool(record.process)
+            # Changing terminal protocols must rebuild the tool set before this turn.
+            if terminal_record is not None and not record.subagents_active and not record.background_jobs_active:
+                if not record.terminal_owned or record.acp_session != acp:
+                    record.terminal_owned = True
+                    record.acp_session = acp
+                    record.stale = bool(record.process)
             self._apply_pending_selection(record)
         paths_only = self._cowork.image_paths_only(record)
         images = [] if paths_only else [
@@ -1028,8 +1078,8 @@ class PiControllerMixin:
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
         if images and not vision_enabled:
             images = []
-            vision = self._auxiliary_vision()
-            if not (vision['model'] and vision['toolEnabled']):
+            # Keep image paths identifiable for analyze_image, never send pixels to text models.
+            if record.external_pi or 'analyze_image' in record.blocked_tools:
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
@@ -1048,10 +1098,14 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
-        # A workflow, terminal client or automatic recovery can also submit a
-        # prompt. Only a local composer turn may use the interactive desktop.
-        if use_composer and not _auto_resume and not record.task_attempt:
-            turn_input["desktopComposer"] = True
+        # Only interactive local desktop and ACP turns can request computer control.
+        if not _auto_resume and not record.task_attempt:
+            if use_composer:
+                turn_input["desktopComposer"] = True
+            elif terminal_record is not None and acp and record.acp_session:
+                turn_input["acpPrompt"] = True
+            if (use_composer or turn_input.get("acpPrompt")) and self.store.data["desktop"].get("computerUseAutoApprove") is True:
+                turn_input["computerUseAutoApprove"] = True
         # A queued desktop message needs the same eligibility check and original
         # composer text as an idle prompt, before paths and tool hints are added.
         memory = getattr(self, "quoteMem", None)
@@ -1284,10 +1338,47 @@ class PiControllerMixin:
                 else:
                     presentation.previewRequested.emit({**item, 'kind': kind})
 
+    def _trim_after_subagent_event(self, record):
+        # Explicit invalidation must also work below the cache capacity.
+        if not self._pool.protected(record):
+            archived = self.store.data["sessionMeta"].get(record.id, {}).get("archived")
+            if archived and record is not self._view:
+                self._pool._clear_body(record)
+            elif record.stale:
+                self._pool.retire(record)
+        self._pool.request_trim()
+
+    def _clear_pi_approval(self, record):
+        child_request = record.approval.get("subagent")
+        record.approval = {}
+        if child_request:
+            if record is self._view:
+                self._subagents.flush_progress()
+            self._trim_after_subagent_event(record)
+        recovery = getattr(self, "_task_recovery", None)
+        if recovery is not None and self._is_recoverable_record(record):
+            recovery.update_state(record.id, session_key=record.key, awaiting_approval=False)
+        if record is self._view:
+            self.approvalChanged.emit()
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_request':
+            self._browser_control.handle(record, event)
+            return
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
+            if kind == 'browser_end':
+                return
+        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+            self._vision_setup.discard(record, event)
+        if kind in ('ui_request', 'side_approval'):
+            request = event['approval'] if kind == 'side_approval' else event
+            if request.get('visionSetup') and request.get('desktopOnly'):
+                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
@@ -1438,12 +1529,7 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
-            archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
-                self._pool._clear_body(record)
-            elif record.stale and not self._pool.protected(record):
-                self._pool.retire(record)
-            self._pool.trim()
+            self._trim_after_subagent_event(record)
             return
         if kind == 'umeko_request':
             def respond(result):
@@ -1478,9 +1564,19 @@ class PiControllerMixin:
         dirty = max(0, len(record.messages) - 2)
         if kind == 'native_entry':
             record.search_leaf = event['entryId']
-            for message in reversed(record.messages):
+            for idx in range(len(record.messages) - 1, -1, -1):
+                message = record.messages[idx]
                 if message.get('role') == event.get('role') and message.get('timestamp') == event.get('timestamp'):
-                    message['entryId'] = event['entryId']
+                    if message.get('entryId') != event['entryId']:
+                        message['entryId'] = event['entryId']
+                        record.body_dirty = True
+                        previous = record.projection_dirty_from
+                        record.projection_dirty_from = min(idx, previous) if previous is not None else idx
+                        if visible:
+                            update_model = getattr(self, '_update_chat_model', None)
+                            if callable(update_model):
+                                update_model()
+                            self.transcriptChanged.emit()
                     break
             return
         elif kind == 'history_checkpoint':
@@ -1760,13 +1856,18 @@ class PiControllerMixin:
                 if remaining != record.preparing_tools:
                     record.preparing_tools = remaining
                     cleared_preparing = True
+            last_child_finished = False
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
+                    was_active = getattr(record, "subagents_active", False)
                     self._subagents.merge(record, event["subagent"])
+                    last_child_finished = was_active and not record.subagents_active
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
                 if previous and previous.get("state") == event["state"]:
+                    if last_child_finished:
+                        self._trim_after_subagent_event(record)
                     if cleared_preparing and visible:
                         self._publish_stream()
                     return
@@ -1802,6 +1903,8 @@ class PiControllerMixin:
                     self._open_chatbox_previews(record, event)
             if event.get("result") is not None:
                 tool["result"] = event["result"]
+            if last_child_finished:
+                self._trim_after_subagent_event(record)
             transcript = True
         elif kind == "network_retry":
             record.network_retry = event if event.get("active") and not record.cancelled else {}
@@ -1854,12 +1957,7 @@ class PiControllerMixin:
             # Send-now, Ctrl+S and steering a queued item interrupt the turn
             # in Pi, which resolves the dialog shown here without an answer.
             if record.approval.get("id") == event.get("id"):
-                record.approval = {}
-                recovery = getattr(self, "_task_recovery", None)
-                if recovery is not None and self._is_recoverable_record(record):
-                    recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=False)
-                if visible:
-                    self.approvalChanged.emit()
+                self._clear_pi_approval(record)
         elif kind == "ui_request":
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):
@@ -1869,6 +1967,8 @@ class PiControllerMixin:
             if service and service.approval(record, event):
                 return
             record.approval = event
+            if visible and event.get("subagent"):
+                self._subagents.flush_progress()
             recovery = getattr(self, "_task_recovery", None)
             if recovery is not None and self._is_recoverable_record(record):
                 recovery.update_state(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''), awaiting_approval=True)
@@ -1971,6 +2071,13 @@ class PiControllerMixin:
             long_running = record.prompt_started is not None and time.monotonic() - record.prompt_started > 180
             if record.task_attempt:
                 self._task_records.end_turn(record, exited=kind == "exit")
+            notify_finished = (was_busy and not record.global_agent and record.action in ("prompt", "staged-continue")
+                               and not record.cancelled and record.id)
+            if notify_finished:
+                # Persist unread and the final receipt together, before notifying listeners.
+                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
+                if record.prompt_started is None:
+                    self.store.save()
             self._finish_turn(record, failed=kind == 'exit')
             if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
                 record.database_clarification = ''
@@ -1992,8 +2099,10 @@ class PiControllerMixin:
             if kind == 'exit' or not record.approval.get('subagent'):
                 record.approval = {}
             recovery = getattr(self, '_task_recovery', None)
-            if recovery is not None:
+            if recovery is not None and record.action != 'fork':
                 recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+            if record.action == 'fork':
+                record.fork_source_id = ''
             inflight_queue = getattr(record, 'resume_inflight_queue', None)
             queued_inputs = getattr(record, 'resume_queued_inputs', None)
             after_done = getattr(record, 'resume_followup_after_done', None)
@@ -2066,9 +2175,7 @@ class PiControllerMixin:
                         transcript = True
                     if visible:
                         self.toast.emit(message)
-            if was_busy and not record.global_agent and record.action in ("prompt", "staged-continue") and not record.cancelled and record.id:
-                self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
-                self.store.save()
+            if notify_finished:
                 self.taskFinished.emit(record.id, record.title, kind == 'done' and not record.failed, long_running)
             if visible:
                 self.approvalChanged.emit()
@@ -2087,6 +2194,9 @@ class PiControllerMixin:
         if transcript:
             record.body_dirty = True
             record.projection_dirty_from = min(dirty, record.projection_dirty_from) if record.projection_dirty_from is not None else dirty
+        elif visible and kind in ('done', 'exit') and record.projection_dirty_from is None:
+            # Status-only completion can reuse the projected prefix, just like streaming.
+            record.projection_dirty_from = dirty
         if visible and kind in ("delta", "thinking_delta"):
             if not self._streaming_timer.isActive(): self._streaming_timer.start()
             return
@@ -2099,6 +2209,8 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        if hasattr(self, '_browser_control'):
+            self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
         waiting = pending and any(item[0] is record for item in pending)
         if waiting or (record.phase == "running" and not record.cancelled):

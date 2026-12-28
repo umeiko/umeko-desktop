@@ -321,24 +321,13 @@ def analyze_video_request(gateway, body: dict) -> dict:
     if not isinstance(body, dict):
         raise ValueError('视频理解请求必须是对象 / Video request must be an object')
     aux = gateway.store.data.get('auxiliaryVision') or {}
-    if aux.get('videoToolEnabled') is not True:
-        raise ValueError('视频理解工具已关闭 / Video understanding tool is disabled')
-
     video_provider_id = str(aux.get('videoProviderId') or '').strip()
     video_model = str(aux.get('videoModel') or '').strip()
-    if video_provider_id:
-        provider, upstream, display_model = _resolve_chat_target(gateway.store.data, video_provider_id, video_model)
-    else:
-        fallback_provider_id = str(aux.get('providerId') or '').strip()
-        fallback_model = str(aux.get('model') or '').strip()
-        provider, upstream, display_model = _resolve_chat_target(
-            gateway.store.data, fallback_provider_id, fallback_model
-        )
-        if not _model_supports_video(provider, fallback_model, upstream):
-            raise ValueError(
-                '当前辅助视觉模型不支持视频理解，请单独配置视频理解模型 / '
-                'Selected vision model does not support video understanding'
-            )
+    if not video_provider_id or not video_model:
+        raise ValueError('未选择视频理解模型 / No video understanding model selected')
+    provider, upstream, display_model = _resolve_chat_target(gateway.store.data, video_provider_id, video_model)
+    if not _model_supports_video(provider, video_model, upstream):
+        raise ValueError('所选模型不支持视频理解 / Selected model does not support video understanding')
 
     mime, _ext, b64 = _decode_media(
         body.get('filename'),

@@ -31,9 +31,83 @@ class AuxiliaryVisionTests(unittest.TestCase):
             config = self.b.store.data['auxiliaryVision']
             self.assertEqual(normalize({**config, 'autoAnalyze': legacy}), config)
             self.assertNotIn('autoAnalyze', config)
-        self.assertTrue(self.b.store.data['auxiliaryVision']['toolEnabled'])
+        self.assertNotIn('toolEnabled', self.b.store.data['auxiliaryVision'])
+        self.assertNotIn('videoToolEnabled', self.b.store.data['auxiliaryVision'])
         from app.storage import Store
         self.assertEqual(Store().data['auxiliaryVision'],self.b.store.data['auxiliaryVision'])
+    def test_migrate_disabled_selections_without_sending_media(self):
+        pair = {'providerId':'p', 'model':'eyes', 'videoProviderId':'v', 'videoModel':'clips'}
+        self.assertEqual(normalize({**pair, 'toolEnabled':True, 'videoToolEnabled':True}),pair)
+        self.assertEqual(normalize({**pair, 'toolEnabled':False}),{**pair,'providerId':'','model':''})
+        self.assertEqual(normalize({**pair, 'videoToolEnabled':False}),{**pair,'videoProviderId':'','videoModel':''})
+        self.assertEqual(normalize({**pair,'toolEnabled':False,'videoToolEnabled':False}),normalize({}))
+
+    def request_setup(self, request_id='setup', *, record=None, side=''):
+        request = dict(type='ui_request', method='confirm', id=request_id, desktopOnly=True, visionSetup=True)
+        event = dict(type='side_approval', id=side, approval=request) if side else request
+        self.b._handle_pi_event(record or self.b._view, event)
+
+    def test_setup_decline_survives_restart_and_only_user_can_reset_it(self):
+        from app.storage import Store
+        b = self.b
+        with patch.object(b, '_write_pi') as send:
+            self.request_setup()
+            self.assertEqual(b.pendingApproval['id'], 'setup')
+            b.respondApproval(False)
+            self.assertIs(send.call_args.args[0]['value'], False)
+            self.assertTrue(Store().data['ui']['visionSetupDeclined'])
+            self.request_setup('again')
+            self.assertFalse(b.pendingApproval)
+            self.assertEqual(send.call_args.args[0], {'type':'ui_response', 'id':'again', 'value':False})
+            model = {'providerId':'p', 'model':'eyes'}
+            change = {'operation':'vision.configure','arguments':{'config':model}}
+            for request in (change, {'operation':'batch','arguments':{'operations':[change]}}):
+                self.assertFalse(b._umeko_control.execute(request, b._view)['ok'])
+            self.assertTrue(b.saveAuxiliaryVision('{"videoToolEnabled":false}'))
+            self.assertTrue(b.store.data['ui']['visionSetupDeclined'])
+            self.assertTrue(b.saveAuxiliaryVision(json.dumps(model)))
+            self.assertNotIn('visionSetupDeclined', Store().data['ui'])
+            self.request_setup('stale')
+            self.assertFalse(b.pendingApproval)
+            self.assertEqual(send.call_args.args[0]['value']['model'], 'eyes')
+
+    def test_setup_waits_for_valid_save_and_routes_concurrent_calls(self):
+        b = self.b
+        opened = QSignalSpy(b.openVisionSettingsRequested)
+        with patch.object(b, '_write_pi') as send:
+            self.request_setup()
+            self.request_setup('other', side='side-turn')
+            b.respondApproval(True)
+            self.assertFalse(b.pendingApproval)
+            self.assertEqual(opened.count(), 1)
+            self.assertFalse(b.saveAuxiliaryVision('{"providerId":"p","model":"text"}'))
+            self.assertTrue(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes","toolEnabled":false}'))
+            with patch.object(b.store, 'save', side_effect=OSError('test')):
+                self.assertFalse(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            send.assert_not_called()
+            self.assertTrue(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            self.assertEqual(send.call_count, 2)
+            main, side = [call.args[0] for call in send.call_args_list]
+            self.assertEqual((main['id'], main['value']['model']), ('setup', 'eyes'))
+            self.assertEqual((side['id'], side['response']['id']), ('side-turn', 'other'))
+            self.assertEqual(side['response']['value'], main['value'])
+            self.assertNotIn('key', main['value'])
+
+    def test_setup_cancel_and_abort_do_not_remember_a_refusal(self):
+        b = self.b
+        with patch.object(b, '_write_pi') as send:
+            self.request_setup()
+            b.respondApproval(True)
+            b.cancelVisionSetup()
+            self.assertIsNone(send.call_args.args[0]['value'])
+            self.assertFalse(b._vision_setup.waiting)
+            self.request_setup('next')
+            self.assertEqual(b.pendingApproval['id'], 'next')
+            b._handle_pi_event(b._view, {'type':'ui_request_cleared', 'id':'next'})
+            self.assertFalse(b.pendingApproval)
+            self.assertTrue(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            send.assert_called_once()
+
     def test_quick_ocr_cannot_write_global_vision_settings(self):
         record = self.b._view
         before = dict(self.b.store.data['auxiliaryVision'])
@@ -57,24 +131,24 @@ class AuxiliaryVisionTests(unittest.TestCase):
     def test_missing_configuration_follows_original_path(self):
         self.assertFalse(self.b._auxiliary_vision()['model'])
 
-    def test_switch_save_is_scoped_and_noop_does_not_invalidate_pi(self):
+    def test_model_save_is_scoped_and_noop_does_not_invalidate_pi(self):
         changed = QSignalSpy(self.b.changed)
         vision = QSignalSpy(self.b.auxiliaryVisionSettingsChanged)
         with patch.object(self.b, '_restart_pi') as restart:
-            self.assertTrue(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
-            self.assertFalse(self.b.auxiliaryVisionSettings['toolEnabled'])
+            self.assertTrue(self.b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            self.assertEqual(self.b.auxiliaryVisionSettings['model'], 'eyes')
             self.assertEqual(changed.count(), 0)
             self.assertEqual(vision.count(), 1)
             restart.assert_called_once()
-            self.assertTrue(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
+            self.assertTrue(self.b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
             self.assertEqual(vision.count(), 1)
             restart.assert_called_once()
 
-    def test_failed_save_preserves_switch_and_running_kernel(self):
+    def test_failed_save_preserves_selection_and_running_kernel(self):
         before = self.b.auxiliaryVisionSettings
         vision = QSignalSpy(self.b.auxiliaryVisionSettingsChanged)
         with patch.object(self.b.store, 'save', side_effect=OSError('fixture write failure')), patch.object(self.b, '_restart_pi') as restart:
-            self.assertFalse(self.b.saveAuxiliaryVision('{"toolEnabled":false}'))
+            self.assertFalse(self.b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
             self.assertEqual(self.b.auxiliaryVisionSettings, before)
             self.assertEqual(vision.count(), 0)
             restart.assert_not_called()

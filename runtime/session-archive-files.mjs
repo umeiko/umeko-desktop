@@ -132,14 +132,14 @@ export async function saveSpill({ sessionFile, text, ext, spillId } = {}) {
 }
 
 export async function readSpillSlice({
-  sessionFile, spillId, startLine = 1, lineCount, query, contextLines = 5, byteOffset, maxTokens = 2048,
+  sessionFile, spillId, startLine = 1, lineCount, query, contextLines = 5, byteOffset, maxTokens = 2048, jsonBudget = false,
 } = {}) {
   try {
     validate(spillId);
     const file = spillPath(sessionFile, spillId);
     if (!file) return { ok: false, code: "archive_missing", error: "归档文件不存在：" + spillId };
     const buffer = await fsp.readFile(file);
-    const starts = startsOf(buffer), budget = tokenBytes(maxTokens);
+    const starts = startsOf(buffer), budget = jsonBudget ? 1024 * 1024 : tokenBytes(maxTokens);
     let start = 0, end = buffer.length;
     let resume;
     if (byteOffset !== undefined) {

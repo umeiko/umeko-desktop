@@ -153,6 +153,24 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
 
 
 class SilentBackgroundUpdateTests(unittest.TestCase):
+    def test_msi_checks_for_updates_but_never_downloads_the_portable_zip(self):
+        with tempfile.TemporaryDirectory() as temp, patch('app.app_about.is_msi_install', return_value=True):
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            about.checkUpdates()
+            release = make_release()
+            host.jobDone.emit('app-update-check', {'ok': True, 'value': release})
+            self.assertTrue(about.msiManaged)
+            self.assertEqual(about.release['state'], 'available')
+            self.assertIn('asset', release)
+            self.assertNotIn('asset', about.release)
+            with patch.object(about, 'openReleases') as show:
+                about.downloadUpdate()
+                show.assert_called_once()
+            self.assertEqual([name for name, _ in host.jobs], ['app-update-check'])
+            self.assertTrue(host.store.data['update']['autoDownload'])
+            self.assertFalse(about.restartToUpdate())
+
     def test_release_discovery_auto_downloads_silently_and_toasts_when_ready(self):
         with tempfile.TemporaryDirectory() as temp:
             host = FakeHost(Path(temp))

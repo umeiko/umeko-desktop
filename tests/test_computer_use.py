@@ -39,6 +39,41 @@ class ComputerUseTests(TestCase):
         controller._write_pi.assert_not_called()
         self.assertTrue(record.approval)
 
+    def test_acp_consent_requires_matching_interactive_acp_control_request(self):
+        for value in (True, False, None):
+            host = SimpleNamespace(protocol_peers={'acp'}, _dirty=Mock())
+            record = SimpleNamespace(id='chat', acp_session=True, approval={
+                'id': '123', 'desktopOnly': True, 'method': 'confirm', 'acpComputerUse': True})
+            host.peers = {'tui': record, 'acp': record}
+            host.controller = SimpleNamespace(_session_files=SimpleNamespace(pending={}, deleted={}),
+                                              _write_pi=Mock(), _view=None)
+            answer = {'op': 'answer', 'approval': '123', 'value': value}
+            with self.assertRaisesRegex(ValueError, 'desktop application'):
+                TerminalHost._handle(host, 'tui', answer)
+            with self.assertRaisesRegex(ValueError, 'already been answered'):
+                TerminalHost._handle(host, 'acp', {**answer, 'approval': 'old'})
+            record.approval.pop('acpComputerUse')
+            with self.assertRaisesRegex(ValueError, 'desktop application'):
+                TerminalHost._handle(host, 'acp', answer)
+            record.approval['acpComputerUse'] = True
+            TerminalHost._handle(host, 'acp', answer)
+            host.controller._write_pi.assert_called_once_with({'type':'ui_response', 'id':'123', 'value':value}, record)
+            self.assertFalse(record.approval)
+
+    def test_automatic_grant_only_reaches_desktop_and_acp_prompts(self):
+        with TemporaryDirectory() as directory:
+            for source in ('desktop', 'terminal', 'acp', 'resume', 'workflow'):
+                with self.subTest(source=source):
+                    host = _SendHarness(Path(directory))
+                    host.store.data['desktop']['computerUseAutoApprove'] = True
+                    args = {'desktop': {}, 'terminal': {'terminal_record': host._view},
+                            'acp': {'terminal_record': host._view, 'acp': True},
+                            'resume': {'_auto_resume': True}, 'workflow': {'workflow_record': host._view}}
+                    self.assertTrue(host._send('test', **args[source]))
+                    turn = host._command_pi.call_args.kwargs
+                    self.assertEqual(turn.get('acpPrompt', False), source == 'acp')
+                    self.assertEqual(turn.get('computerUseAutoApprove', False), source in ('desktop', 'acp'))
+
     def test_guide_is_readable_through_desktop_help(self):
         with TemporaryDirectory() as directory:
             host = SimpleNamespace(b=SimpleNamespace(

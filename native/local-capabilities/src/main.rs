@@ -647,6 +647,9 @@ impl Store<'_> {
                 executable(&path)?;
             }
         }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &payload, &files)?;
+        }
         let record = Installed {
             schema: 1,
             id: asset.id.clone(),
@@ -848,15 +851,18 @@ impl Store<'_> {
             .context("No verifiable package for this platform")?;
         let saved = self.installed(asset, platform, source)?;
         let folder = self.folder(asset, platform);
-        for (relative, info) in saved.files {
-            let path = folder.join(portable_path(&relative)?);
+        for (relative, info) in &saved.files {
+            let path = folder.join(portable_path(relative)?);
             checked_path(&folder, &path)?;
-            if let Err(error) = archive::verify_file(&path, &info) {
+            if let Err(error) = archive::verify_file(&path, info) {
                 let marker = folder.join("asset.invalid");
                 checked_path(&folder, &marker)?;
                 File::create(marker)?;
                 return Err(error);
             }
+        }
+        if asset.id == updates::cua::ID && source.format == "tar.gz" {
+            updates::cua::validate(asset, platform, source, &folder, &saved.files)?;
         }
         self.row(asset)
     }
@@ -1165,7 +1171,7 @@ fn run(request: Request) -> Result<Value> {
     updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
         "check-updates" => updates::check(&request, &store, &catalog),
-        "check-quotemem" => updates::check_quotemem(&request, &store, &catalog),
+        "check-quotemem" | "check-cua" => updates::check_release(&request, &store, &catalog),
         "cleanup-quotemem" => updates::cleanup::run(&request, &store, &catalog),
         "initialize" | "list" => {
             if request.operation == "initialize" {

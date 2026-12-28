@@ -30,6 +30,52 @@ class DesktopPreferencesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_patch(patch)
 
+    def test_computer_control_requires_an_explicit_user_preference(self):
+        key = 'computerUseAutoApprove'
+        self.assertFalse(normalize({})[key])
+        for value in (1, 'true', None):
+            self.assertFalse(normalize({key: value})[key])
+            with self.assertRaises(ValueError):
+                validate_patch({key: value})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                result = controller._umeko_control.execute({'operation': 'desktop.configure',
+                                                            'arguments': {'config': {key: True}}})
+                self.assertFalse(result['ok'])
+                self.assertFalse(controller.desktopSettings[key])
+                self.assertTrue(controller.saveDesktopSettings(json.dumps({key: True})))
+                self.assertTrue(Store().data['desktop'][key])
+            finally:
+                controller.close()
+
+    def test_browser_control_can_only_be_relaxed_by_the_user(self):
+        defaults = {'browserUseEnabled': True, 'browserUseReadOnly': False}
+        restricted = {'browserUseEnabled': False, 'browserUseReadOnly': True}
+        for key, default in defaults.items():
+            self.assertIs(normalize({})[key], default)
+            for invalid in (1, 'true', None):
+                with self.assertRaises(ValueError):
+                    validate_patch({key: invalid})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                def configure(config):
+                    return controller._umeko_control.execute({'operation': 'desktop.configure',
+                                                              'arguments': {'config': config}})
+
+                self.assertTrue(configure(restricted)['ok'])
+                self.assertTrue(controller.saveDesktopSettings('{"computerUseAutoApprove": true}'))
+                for key, value in defaults.items():
+                    self.assertFalse(configure({key: value})['ok'])
+                    self.assertIs(controller.desktopSettings[key], restricted[key])
+                    self.assertIs(Store().data['desktop'][key], restricted[key])
+                self.assertTrue(controller.saveDesktopSettings(json.dumps(defaults)))
+                for key, value in defaults.items():
+                    self.assertIs(Store().data['desktop'][key], value)
+            finally:
+                controller.close()
+
     def test_custom_completion_sound_persists_a_local_copy(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
             profile = Path(temp)
@@ -116,11 +162,11 @@ class DesktopPreferencesTests(unittest.TestCase):
                 vision = QSignalSpy(controller.auxiliaryVisionSettingsChanged)
                 data = json.loads(controller.store.path.read_text())
                 data['desktop']['chatWidthHints'] = False
-                data['auxiliaryVision']['toolEnabled'] = False
+                data['auxiliaryVision'].update(providerId='fixture', model='eyes')
                 controller.store.path.write_text(json.dumps(data))
                 controller.store.save()
                 self.assertFalse(controller.desktopSettings['chatWidthHints'])
-                self.assertFalse(controller.auxiliaryVisionSettings['toolEnabled'])
+                self.assertEqual(controller.auxiliaryVisionSettings['model'], 'eyes')
                 self.assertEqual(desktop.count(), 1)
                 self.assertEqual(vision.count(), 1)
             finally:
