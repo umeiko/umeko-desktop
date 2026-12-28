@@ -91,6 +91,7 @@ QtObject {
     readonly property color line: palette.line
     readonly property color ink: palette.ink
     readonly property color muted: palette.muted
+    readonly property color iconMuted: palette.iconMuted
     readonly property color accent: palette.accent
     readonly property color accentBg: palette.accentBg
     readonly property color selectionBg: palette.selectionBg
@@ -98,4 +99,18 @@ QtObject {
     readonly property color button: palette.button
     readonly property color buttonText: palette.buttonText
     readonly property color danger: palette.danger
+    readonly property color success: palette.success
+    readonly property color successBg: palette.successBg
+    readonly property color warning: palette.warning
+    readonly property color warningBg: palette.warningBg
+    readonly property color info: palette.info
+    readonly property color tintBlue: palette.tintBlue
+    readonly property color tintSage: palette.tintSage
+    readonly property color tintViolet: palette.tintViolet
+    function softToneColor(tone) {
+        if (tone === "blue") return tintBlue
+        if (tone === "sage") return tintSage
+        if (tone === "violet") return tintViolet
+        return iconMuted
+    }
 }

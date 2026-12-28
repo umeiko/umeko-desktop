@@ -126,8 +126,8 @@ Item {
             name: visible ? "clock" : ""
             width: root.smallIconSize; height: width
             anchors.verticalCenter: parent.verticalCenter
-            color: Theme.muted
-            opacity: Theme.lineIcons ? 0.55 : 0.65
+            color: Theme.iconMuted
+            opacity: 0.65
         }
         ActivitySpinner {
             objectName: "taskStatusSpinner"

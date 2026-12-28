@@ -2727,6 +2727,7 @@ var strings = {
   "收起到托盘": "Minimize to tray",
   "图标风格": "Icon style",
   "彩色": "Color",
+  "柔彩": "Soft Tint",
   "单线": "Outline",
   "界面字体": "Interface font",
   "30%–200%，即时预览并自动保存。": "30%–200%, previewed and saved automatically.",

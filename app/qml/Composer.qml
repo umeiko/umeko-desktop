@@ -353,7 +353,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 150 } }
                     scale: sendArea.pressed ? 0.92 : 1
                     Behavior on scale { NumberAnimation { duration: 100 } }
-                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: sendButton.stopAction ? "stop" : (sendButton.hasDraft || root.suggestedQuestion) && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
+                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.iconMuted : Theme.buttonText; semanticTint: true; anchors.centerIn: parent; name: sendButton.stopAction ? "stop" : "send"; width: Theme.icon(17); height: Theme.icon(17) }
                     MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: sendButton.activate() }
                     HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }

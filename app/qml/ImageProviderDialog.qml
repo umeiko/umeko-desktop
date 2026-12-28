@@ -138,11 +138,15 @@ Popup {
                         objectName: "imageProviderKeyLink"
                         readonly property string targetUrl: root.selected ? root.selected.keyUrl : ""
                         visible: !root.custom
-                        text: I18n.t("申请 API Key") + " ↗"; enabled: targetUrl.length > 0
-                        padding: 0; implicitWidth: linkLabel.implicitWidth; implicitHeight: linkLabel.implicitHeight
+                        text: I18n.t("申请 API Key"); enabled: targetUrl.length > 0
+                        padding: 0; implicitWidth: imgKeyLinkRow.implicitWidth; implicitHeight: imgKeyLinkRow.implicitHeight
                         Accessible.role: Accessible.Link
                         background: Rectangle { color: "transparent"; radius: 2; border.color: keyLink.activeFocus ? Theme.accent : "transparent" }
-                        contentItem: Text { id: linkLabel; text: keyLink.text; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.underline: true }
+                        contentItem: Row {
+                            id: imgKeyLinkRow; spacing: 3
+                            Text { id: linkLabel; text: keyLink.text; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                            Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
+                        }
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                         onClicked: Qt.openUrlExternally(targetUrl)
                     }

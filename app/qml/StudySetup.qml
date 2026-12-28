@@ -177,8 +177,9 @@ Popup {
                     color: setup.note ? Theme.accentBg : Theme.hover; radius: 8
                     Glyph {
                         anchors.centerIn: parent
-                        name: setup.glyph; color: setup.note ? Theme.accent : "transparent"
-                        width: setup.note ? 18 : 22; height: width
+                        name: setup.glyph; color: setup.note ? Theme.accent : Theme.iconMuted
+                        softTint: !setup.note
+                        width: 20; height: width
                     }
                 }
                 Text {

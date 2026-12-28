@@ -187,15 +187,13 @@ Column {
             width: parent.width; spacing: 12
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                Image {
+                Glyph {
                     objectName: "aboutNativeFallbackIcon"
-                    source: "../icons/alert-triangle.svg"
+                    name: "alert-triangle"
+                    color: Theme.warning
+                    semanticTint: true
                     Layout.preferredWidth: Theme.icon(18)
                     Layout.preferredHeight: Theme.icon(18)
-                    sourceSize: Qt.size(36, 36)
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
-                    mipmap: true
                 }
                 Text {
                     objectName: "aboutNativeFallbackTitle"

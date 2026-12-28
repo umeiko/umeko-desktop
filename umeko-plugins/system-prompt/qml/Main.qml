@@ -201,7 +201,9 @@ FocusScope {
             Layout.fillWidth: true
             Umeko.StyledIcon {
                 lineSource: Qt.resolvedUrl("../assets/system-prompt.svg").toString()
-                colorSource: Qt.resolvedUrl("../assets/color/system-prompt.svg").toString()
+                tintSource: Qt.resolvedUrl("../assets/tint/system-prompt.svg").toString()
+                tone: "violet"
+                softTint: true
                 Layout.preferredWidth: 21 * root.sdk.scale
                 Layout.preferredHeight: Layout.preferredWidth
             }
