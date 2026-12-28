@@ -115,9 +115,7 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        // A warm switch always shows the latest message. Only a rebuilt
-        // pane needs the saved reading position after idle eviction.
-        if (openAtBottom && (initialized || pane.controller.followTail)) {
+        if (openAtBottom && pane.controller.followTail) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();
@@ -331,9 +329,9 @@ Item {
             anchoring = false;
         }
         function settleGroups(above) {
-            // A group wholly above the viewport can lay out without changing
-            // the displayed heights. Apply its measured heights together
-            // when scrolling reaches it and keep the visible row anchored.
+            // Keep estimates above the viewport until scrolling needs those
+            // rows. Even the first visible group can have a late prefix after
+            // a jump; committing it at rest would shift contentY in keepAnchor.
             // A cached view that was shown and is now hidden keeps its groups
             // as they are: keepAnchor() does not correct a hidden view, so a
             // group above the reader that finished loading in the background
@@ -395,7 +393,7 @@ Item {
                     const slot = slots[other];
                     checked[other] = true;
                     complete = complete && slot.bodyLoaded;
-                    if (!slot.shown)
+                    if (!slot.shown && other >= top)
                         rows.push(slot);
                 }
                 if (complete)
@@ -1418,8 +1416,15 @@ Item {
                                 preparedBlocks: modelData._rendered || null
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                readonly property string activeStatusText: {
+                                    const raw = (pane.turnStatus && pane.turnStatus.state === "stopping")
+                                        ? (pane.toolStatus === "正在清理进程" ? "正在清理进程" : "正在停止")
+                                        : pane.toolStatus
+                                    const translated = I18n.t(raw)
+                                    return translated.endsWith("…") || translated.endsWith("...") ? translated : translated + "…"
+                                }
                                 visible: modelData.role !== "user" && text.length > 0 && !(modelData.activity || []).length
-                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? I18n.t(pane.toolStatus) + "…" : "")
+                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? activeStatusText : "")
                                 markdown: modelData.role === "assistant" && !modelData.error
                                 textColor: modelData.error ? Theme.danger : Theme.ink
                             }

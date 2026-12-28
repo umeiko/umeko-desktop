@@ -159,7 +159,7 @@ class PreferencesMixin:
 
     def configure_speech_voice(self, config):
         from .generation import selection
-        from .multimodal_settings import speech_voices
+        from .multimodal_settings import is_irodori_provider, speech_voices
 
         if not isinstance(config, dict) or set(config) - {'voice'}:
             raise ValueError('语音配置仅支持 voice / Speech config only supports voice')
@@ -170,7 +170,7 @@ class PreferencesMixin:
         current = speech['voice']
         if current and not any(row['id'] == current for row in voices):
             voices.append({'id': current, 'name': current})
-        provider_default = provider.get('api') == 'plugin'
+        provider_default = provider.get('api') == 'plugin' or is_irodori_provider(provider)
         if 'voice' in config:
             voice = config['voice']
             if not isinstance(voice, str) or not (any(row['id'] == voice for row in voices) or (voice == '' and provider_default)):

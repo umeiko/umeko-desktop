@@ -196,7 +196,7 @@ DEFAULTS = {
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
     "update": {"channel": "release", "customUrl": "", "autoDownload": True, "deletePackageAfterInstall": True, "deletePackageDefaultVersion": 1},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3,
-           "iconStyle": "color", "coworkSidebarView": "feature", "coworkCollapsed": []},
+           "iconStyle": "line", "coworkSidebarView": "feature", "coworkCollapsed": []},
 }
 
 

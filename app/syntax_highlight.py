@@ -10,7 +10,8 @@ import weakref
 import shiboken6
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QCoreApplication
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument, QTextLayout
-from PySide6.QtQml import qmlRegisterType
+from PySide6.QtQml import qmlRegisterSingletonType, qmlRegisterType
+from PySide6.QtQuick import QQuickItem
 
 MAX_CHARS, MAX_LINES, MAX_LINE = 48_000, 1_000, 2_000
 MAX_SPANS, MAX_PENDING, CACHE_BYTES, CACHE_ENTRIES = 32_000, 8, 8 * 1024 * 1024, 64
@@ -222,6 +223,7 @@ class SyntaxHighlighter(QObject):
             value = QTextCharFormat(); value.setForeground(QColor(color))
             self.native.formats[group] = value
 
+    @Slot(int, int, int)
     def _schedule(self, *change):
         if change and change[1:] == (0, 0): return  # Formatting is not a text edit.
         if not shiboken6.isValid(self.native):
@@ -373,6 +375,7 @@ class SyntaxHighlighter(QObject):
     dark = Property(bool, get_dark, set_dark, notify=changed)
     status = Property(str, lambda self: self._status, notify=changed)
 
+    @Slot()
     def _prepare(self):
         if not self._enabled or self._doc is None: return
         self._first_block = None
@@ -422,16 +425,29 @@ class SyntaxHighlighter(QObject):
         self.changed.emit()
 
 
+class EditorHelpers(QObject):
+    """Create Python-owned wrappers with the native editor as QObject parent.
+
+    PySide 6.10.2 retains wrappers for QML-constructed Python types after
+    their native objects die. Use a factory for the frequently recycled
+    conversation delegates so documents and timers die with their editor.
+    """
+    types = {}
+
+    @Slot(str, QQuickItem, result=QObject)
+    def create(self, name, editor):
+        return self.types[name](editor)
+
+
 def register_text_types():
     global _registered
     if not _registered:
         from .text_spacing import DiffLineBackdrop, InlineCodeBackdrop, TextSpacing
         from .text_links import TextLinks
-        qmlRegisterType(TextSpacing, "Umeko.Text", 1, 0, "TextSpacing")
-        qmlRegisterType(InlineCodeBackdrop, "Umeko.Text", 1, 0, "InlineCodeBackdrop")
-        qmlRegisterType(DiffLineBackdrop, "Umeko.Text", 1, 0, "DiffLineBackdrop")
-        qmlRegisterType(TextLinks, "Umeko.Text", 1, 0, "TextLinks")
         from .math_render import FormulaSelection
-        qmlRegisterType(FormulaSelection, "Umeko.Text", 1, 0, "FormulaSelection")
-        qmlRegisterType(SyntaxHighlighter, "Umeko.Text", 1, 0, "SyntaxHighlighter")
+        for helper in (TextSpacing, InlineCodeBackdrop, DiffLineBackdrop, TextLinks,
+                       FormulaSelection, SyntaxHighlighter):
+            EditorHelpers.types[helper.__name__] = helper
+            qmlRegisterType(helper, "Umeko.Text", 1, 0, helper.__name__)
+        qmlRegisterSingletonType(EditorHelpers, "Umeko.Text", 1, 0, "EditorHelpers")
         _registered = True

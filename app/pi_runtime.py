@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ _PATCHED_RUNTIME_TARGETS = (
     "node_modules/@earendil-works/pi-ai/dist/utils/retry.js",
     "node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js",
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/powershell.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js",
@@ -119,10 +121,72 @@ def build_only_packages(source: Path):
     return ignore
 
 
+def _update_dependencies(runtime: Path, version: str):
+    dependencies = json.loads((runtime / "package.json").read_text(encoding="utf-8"))["dependencies"]
+    if not isinstance(dependencies, dict) or PACKAGE not in dependencies:
+        raise RuntimeError("Pi 内核依赖清单无效")
+    # pi-bg and pi-subagents accept newer peers. Letting npm pick those
+    # independently can leave Pi using a nested, unpatched provider catalog.
+    for name in (PACKAGE, "@earendil-works/pi-ai", "@earendil-works/pi-agent-core", "@earendil-works/pi-tui"):
+        dependencies[name] = version
+    return dependencies
+
+
+def install_kernel_update(runtime: Path, kernels: Path, version: str, environment: dict) -> Path:
+    """Publish a verified, self-contained release without modifying any existing one."""
+    from .data_location import _remove_staging_tree
+    from .windows_job import run_managed
+
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version):
+        raise ValueError("版本号无效")
+    runtime, kernels = filesystem_path(runtime), filesystem_path(kernels)
+    dependencies = _update_dependencies(runtime, version)
+    kernels.mkdir(exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(dir=kernels, prefix="staging-"))
+    candidate = None
+    try:
+        stage = temporary / "install"
+        stage.mkdir()
+        (stage / "package.json").write_text(json.dumps({"private": True, "dependencies": dependencies}), encoding="utf-8")
+        result = run_managed([*npm_command(), "install", "--prefix", str(ordinary_path(stage)),
+                              "--ignore-scripts", "--no-audit", "--no-fund"],
+                             env=environment, cwd=ordinary_path(stage), capture_output=True,
+                             timeout=180, creationflags=CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError("内核下载失败；原有版本未改变")
+        for name, expected in dependencies.items():
+            package = stage / "node_modules" / name / "package.json"
+            if not package.is_file() or json.loads(package.read_text(encoding="utf-8")).get("version") != expected:
+                raise RuntimeError(f"Pi 内核依赖缺失或版本不匹配：{name}")
+        # Reserve a private destination. Windows may lock files opened by Node
+        # during verification, so never rename or overwrite a release tree.
+        candidate = Path(tempfile.mkdtemp(dir=kernels, prefix="coding-" + version + "-"))
+        _project_modules(stage, candidate)
+        factory = runtime / "releases" / RELEASE_NAME
+        for name in ("bin", "remote-exec-assets"):
+            if (factory / name).is_dir():
+                shutil.copytree(factory / name, candidate / name)
+        verify_runtime(candidate, runtime / "bridge.mjs")
+        final = ordinary_path(candidate)
+        pointer = temporary / "active.json"
+        pointer.write_text(json.dumps({"version": version, "directory": final.name}), encoding="utf-8")
+        pointer.replace(kernels / "active.json")
+        candidate = None  # Committed. Cleanup must never roll back or mask success.
+        return final
+    finally:
+        if candidate is not None:
+            _remove_staging_tree(candidate)
+        _remove_staging_tree(temporary)
+
+
 def project_runtime(source: Path, destination: Path):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
         raise ValueError("内核目标目录已存在")
+    _project_modules(source, destination)
+
+
+def _project_modules(source: Path, destination: Path):
     modules = source / "node_modules"
     version = json.loads((modules / PACKAGE / "package.json").read_text(encoding="utf-8"))["version"]
     # Preserve the complete upstream SDK, native tools, resource loader and dependencies.
@@ -134,6 +198,13 @@ def project_runtime(source: Path, destination: Path):
     if not (ai / "providers/all.js").is_file() or not (ai / "models.generated.js").is_file():
         raise RuntimeError("Pi provider 接口已变化，需要更新桥接适配")
     (ai / "providers/all.js").write_text(CATALOG, encoding="utf-8")
+    # Newer Pi versions append this provider outside builtinProviders().
+    model_runtime = destination / "node_modules" / PACKAGE / "dist/core/model-runtime.js"
+    if model_runtime.is_file():
+        text = model_runtime.read_text(encoding="utf-8")
+        extra = "            builtinProviderCatalog.googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT),\n"
+        if text.count(extra) == 1:
+            model_runtime.write_text(text.replace(extra, ""), encoding="utf-8")
     (ai / "models.generated.js").write_text("export const MODELS = {};\nexport const IMAGE_MODELS = {};\nexport const CLASSIFIER_MODELS = {};\n", encoding="utf-8")
     (destination / "manifest.json").write_text(json.dumps({
         "package": PACKAGE, "version": version, "providerCatalog": False,
@@ -190,6 +261,20 @@ def patch_gemini_completions(release: Path):
         path.write_text(updated, encoding="utf-8")
 
 
+def _unique_anchor(text, *variants):
+    """Accept only one occurrence across all supported upstream layouts."""
+    matches = [anchor for anchor in variants if anchor in text]
+    if len(matches) != 1 or text.count(matches[0]) != 1:
+        raise RuntimeError("Pi Bash 接口已变化，需要更新进程清理适配")
+    return matches[0]
+
+
+def _transport_anchor(text):
+    return _unique_anchor(text,
+        'const commandFromStdin = shellConfig.commandTransport === "stdin";',
+        'const transport = shellConfig.commandTransport ?? "argv";')
+
+
 def patch_bash_job(release: Path):
     # Keep the built-in tool's source, policy, output handling, and shell
     # settings. The hook also covers Pi's direct Bash execution API.
@@ -200,13 +285,14 @@ def patch_bash_job(release: Path):
     hook = 'const host = globalThis[Symbol.for("umeko:bash-job")];'
     if hook in text:
         return
+    transport = _transport_anchor(text)
     replacements = {
         "exec: async (command, cwd, { onData, signal, timeout, env }) => {":
             "exec: async (command, cwd, { onData, signal, timeout, env, toolCallId }) => {",
-        'const commandFromStdin = shellConfig.commandTransport === "stdin";':
+        transport:
             f'{hook}\n            if (shellName === "bash" && host) {{\n'
             '                return host({ shellConfig, command, cwd, onData, signal, timeout, timeoutMs, env: env ?? getShellEnv(), toolCallId });\n'
-            '            }\n            const commandFromStdin = shellConfig.commandTransport === "stdin";',
+            f'            }}\n            {transport}',
         "env: spawnContext.env,": "env: spawnContext.env,\n                        toolCallId: _toolCallId,",
     }
     for original, replacement in replacements.items():
@@ -279,9 +365,6 @@ def patch_powershell_output_encoding(release: Path):
         (bash, "supportsOutputEncoding ?", {
             'timeout, env, toolCallId }) => {': 'timeout, env, toolCallId, outputEncoding }) => {',
             'env: env ?? getShellEnv(), toolCallId });': 'env: env ?? getShellEnv(), toolCallId, outputEncoding });',
-            '            const commandFromStdin = shellConfig.commandTransport === "stdin";':
-                '            if (outputEncoding === "gbk") throw new Error("GBK output requires the Umeko Windows command host");\n'
-                '            const commandFromStdin = shellConfig.commandTransport === "stdin";',
             '        parameters: bashSchema,': '        parameters: options?.supportsOutputEncoding ? Type.Object({ ...bashSchema.properties,\n'
                 '            output_encoding: Type.Optional(Type.Union([Type.Literal("utf8"), Type.Literal("gbk")], { description: "Force UTF-8 or GBK on both streams; omit to detect the encoding" })),\n'
                 '        }) : bashSchema,',
@@ -302,6 +385,11 @@ def patch_powershell_output_encoding(release: Path):
         text = path.read_text(encoding="utf-8")
         if marker in text:
             continue
+        if path == bash:
+            transport = _transport_anchor(text)
+            replacements[transport] = (
+                'if (outputEncoding === "gbk") throw new Error("GBK output requires the Umeko Windows command host");\n'
+                f'            {transport}')
         for original, replacement in replacements.items():
             if text.count(original) != 1:
                 raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
@@ -319,6 +407,9 @@ def patch_windows_shell_selection(release: Path):
     hook = 'globalThis[Symbol.for("umeko:bash-config")]'
     if hook in text:
         return
+    local = _unique_anchor(text,
+        'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath))',
+        'createLocalShellOperations("bash", cacheShellConfig(() => getShellConfig(options?.shellPath)))')
     replacements = {
         "createLocalShellOperations(shellName, resolveShellConfig)":
             "createLocalShellOperations(shellName, resolveShellConfig, shellPath)",
@@ -326,8 +417,7 @@ def patch_windows_shell_selection(release: Path):
             f'const resolveBash = {hook};\n'
             '            const shellConfig = shellName === "bash" && resolveBash\n'
             '                ? await resolveBash(shellPath, signal) : resolveShellConfig();',
-        'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath))':
-            'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath), options?.shellPath)',
+        local: local[:-1] + ', options?.shellPath)',
         'Optionally provide a timeout in seconds.`,':
             'Optionally provide a timeout in seconds.' +
             '${globalThis[Symbol.for("umeko:shell-hints")]?.(config.name) || ""}`,',
@@ -347,14 +437,17 @@ def patch_command_previews(release: Path, bridge_source: Path):
     text = path.read_text(encoding="utf-8")
     if 'Process running with session ID' in text:
         return
+    # Pi 1.8 reports failed writes separately. Keep its full_output_error branch.
+    saved = _unique_anchor(text,
+        'fullOutput.truncated && snapshot.fullOutputPath\n                        ? { full_output_path: snapshot.fullOutputPath }',
+        'fullOutput.truncated && snapshot.fullOutputFile?.kind === "saved"\n                        ? { full_output_path: snapshot.fullOutputFile.path }')
     replacements = {
         'let exitCode, commandSession;': 'let exitCode, commandSession, outputPreview;',
         'commandSession = result.commandSession;':
             'commandSession = result.commandSession;\n                    outputPreview = result.outputPreview;',
         'truncated: fullOutput.truncated,': 'truncated: fullOutput.truncated || Boolean(outputPreview),',
-        '...(fullOutput.truncated && snapshot.fullOutputPath\n                        ? { full_output_path: snapshot.fullOutputPath }':
-            '...(outputPreview?.fullOutputPath || (fullOutput.truncated && snapshot.fullOutputPath)\n'
-            '                        ? { full_output_path: outputPreview?.fullOutputPath || snapshot.fullOutputPath }',
+        saved: 'outputPreview?.fullOutputPath ? { full_output_path: outputPreview.fullOutputPath }\n'
+               f'                        : {saved}',
         'let text = appendStatus(snapshot.content, "Command session: " + JSON.stringify(commandSession));':
             'let text = appendStatus(snapshot.content, `Process running with session ID ${commandSession.id}. '
             'Use background_job with action read, stdoutOffset ${commandSession.stdoutOffset} and '
@@ -539,9 +632,12 @@ def patch_read_tool(release: Path, bridge_source: Path):
     copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
     text = path.read_text(encoding='utf-8')
     hook = 'from "../../../../../../read-text.mjs";'
-    if 'documentChunks(' in text:
+    streaming = hook in text and 'readTextRange' in text
+    documents = 'documentChunks(' in text
+    described = 'Zero-based Unicode code point offset' in text
+    if streaming and documents and described:
         return
-    replacements = {
+    replacements = {} if hook in text else {
         'const readSchema = Type.Object({':
             'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
             f'import {{ readDecodedText, readLineSlice, withEncodingNote }} {hook}\n'
@@ -589,29 +685,75 @@ def patch_read_tool(release: Path, bridge_source: Path):
                             }
                             content = [{ type: "text", text: outputText }];''',
     }
-    if hook in text:
-        replacements.clear()  # Previous prepared bridge already has the text adapter.
-    replacements.update({
-        'import { readDecodedText,': 'import { documentChunks, readDecodedText,',
-        'const chunks = ops.createReadStream && (streamable || characterRange)': 'const sourceChunks = ops.createReadStream',
-        'const slice = line => readLineSlice(chunks,': (
-            'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
-            '                            const slice = line => readLineSlice(chunks,'),
-        'When you need the full file, follow the continuation notice.': (
-            'Desktop read also extracts text from DOCX, XLSX and PDF files. '
-            'When you need the full file, follow the continuation notice.'),
-    })
+    # Upgrade both earlier text-only kernels and document-aware kernels.
+    if not streaming:
+        replacements.update(_streaming_read_replacements(documents))
+    if not described:
+        replacements.update({
+            'Zero-based Unicode character offset within the line selected by offset; reads only that line':
+                'Zero-based Unicode code point offset within one line (offset defaults to 1). '
+                'Either character parameter selects only that line and ignores limit.',
+            'Maximum characters to return from one line, also bounded by the byte cap':
+                'Maximum Unicode code points from that line (charOffset defaults to 0), capped at 50 KiB of UTF-8.',
+        })
+    if not documents:
+        replacements.update({
+            'import { readTextRange,': 'import { documentChunks, readTextRange,',
+            'const chunks = ops.createReadStream': 'const sourceChunks = ops.createReadStream',
+            'const slice = line => readLineSlice(chunks,': (
+                'const chunks = documentChunks(absolutePath, sourceChunks, signal);\n'
+                '                            const slice = line => readLineSlice(chunks,'),
+            'When you need the full file, follow the continuation notice.': (
+                'Desktop read also extracts text from DOCX, XLSX and PDF files. '
+                'When you need the full file, follow the continuation notice.'),
+        })
     for original, replacement in replacements.items():
+        if 'Use bash: sed ' in original and 'const absolutePath = lookup.candidate.absolutePath;' in text:
+            original = original.replace('${path}', '${lookup.candidate.spelling}')
         if text.count(original) != 1:
             raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
         text = text.replace(original, replacement, 1)
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as output:
             output.write(text)
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def _streaming_read_replacements(documents):
+    prefix = 'documentChunks, ' if documents else ''
+    source = ('sourceChunks = ops.createReadStream' if documents else
+              'chunks = ops.createReadStream && (streamable || characterRange)')
+    target = 'sourceChunks' if documents else 'chunks'
+    return {
+        'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
+        f'import {{ {prefix}readDecodedText, readLineSlice, withEncodingNote }}':
+            f'import {{ {prefix}readTextRange, readLineSlice, firstLinePage, withEncodingNote }}',
+        f'''const streamable = isStreamableRange(offset, limit);
+                            const {source}''':
+            f'const {target} = ops.createReadStream',
+        '''const { value, encoding } = await readDecodedText(chunks, streamable
+                                ? source => selectLinesFromStream(source, startLine, limit, signal)
+                                : async source => selectLinesFromBuffer(await collectReadBytes(source), startLine, limit));''':
+            '''const { value, encoding, bom } = await readTextRange(chunks, selectLinesFromStream, startLine, limit, signal);''',
+        'withEncodingNote(outputText, encoding)': 'withEncodingNote(outputText, encoding, bom)',
+        '        select(decoder.decode(chunk, { stream: true }));':
+            '''        select(decoder.decode(chunk, { stream: true }));
+        if (firstLineBytes > DEFAULT_MAX_BYTES || (selectedLines === 0 && lineBytes > DEFAULT_MAX_BYTES)) {
+            return { firstLinePrefix: storedLines[0] ?? pieces.join("") };
+        }''',
+        'const { totalFileLines, truncation } = value;':
+            '''if (value.firstLinePrefix !== undefined) {
+                                const page = firstLinePage(value.firstLinePrefix, Math.floor(startLineDisplay), DEFAULT_MAX_BYTES, encoding, bom);
+                                if (aborted) return;
+                                signal?.removeEventListener("abort", onAbort);
+                                resolve({ content: [{ type: "text", text: page.text }], details: page.details });
+                                return;
+                            }
+                            const { totalFileLines, truncation } = value;''',
+    }
 
 
 def _stat_signature(path: Path):
