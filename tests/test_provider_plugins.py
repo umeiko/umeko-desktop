@@ -421,6 +421,18 @@ class ProviderPluginTests(unittest.TestCase):
         self.assertEqual(received, expected)
         self.assertEqual(messages, original)
 
+    def test_pause_conflict_does_not_pause_earlier_accounts(self):
+        first, other = self.install(), self.install()
+        owner = self.manager.pause_local((other,), owner=object())
+        try:
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first, other), owner=object())
+            self.assertNotIn(first, self.manager._paused_local)
+            self.assertNotIn(first, self.manager._pause_owners)
+            self.assertIs(self.manager._pause_owners[other], owner)
+        finally:
+            self.manager.resume_local((other,), owner=owner)
+
     def test_local_stop_releases_only_the_requested_client_and_allows_reuse(self):
         first, other = self.install(), self.install()
         self.login(first)

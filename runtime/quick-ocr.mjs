@@ -20,7 +20,8 @@ function taskFor(text) {
   return 'text';
 }
 
-export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand, emit, run = execute}) {
+export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand, emit, run = execute,
+  acquireRuntimeLease, releaseRuntimeLease}) {
   const policy = () => getConfig().auxiliaryVision.ocrFallback;
   let current;
   async function assets(id, signal) {
@@ -40,11 +41,14 @@ export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand,
         if (job.status !== 'done') { await delay(750, undefined, {signal}); continue; }
       }
       const {assets:rows, busy, error} = await call('localCapabilities.get', {id});
-      if (rows.length && rows.every(installed)) return Object.assign({}, ...rows.map(row => row.paths));
+      if (rows.length && rows.every(installed)) {
+        if (acquireRuntimeLease) return acquire(id, signal);
+        return {paths:Object.assign({}, ...rows.map(row => row.paths))};
+      }
       if (busy) { await delay(500, undefined, {signal}); continue; }
       if (rows.some(row => row.state === 'unsupported')) {
         const {UMEKO_XIAOMI_OCR_BIN:engine, UMEKO_XIAOMI_OCR_MODEL:model, UMEKO_XIAOMI_OCR_MMPROJ:projector} = process.env;
-        if (id === 'complex-ocr' && engine && model && projector) return {engine, model, projector};
+        if (id === 'complex-ocr' && engine && model && projector) return {paths:{engine, model, projector}};
         throw new Error('OCR engine unavailable on this platform');
       }
       if (!rows.length || error || jobId) throw new Error(error || 'Incomplete OCR installation');
@@ -60,6 +64,22 @@ export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand,
     return getRemoteFs().resolve(path, {mirrorDir:cwd}, signal);
   }
 
+  async function acquire(id, signal) {
+    signal.throwIfAborted();
+    // Once sent, the acquire request must be allowed to complete so a lease
+    // can be released even when AbortSignal fires during the round trip.
+    const value = await acquireRuntimeLease({capability:id});
+    if (!value || value.ok === false) throw new Error(value?.error || 'Unable to reserve OCR assets');
+    const result = value.result && typeof value.result === 'object' ? value.result : value;
+    if (!result.leaseId) throw new Error('OCR lease response is missing leaseId');
+    return result;
+  }
+  async function release(lease) {
+    if (!lease?.leaseId || typeof releaseRuntimeLease !== 'function') return;
+    // A cancelled OCR signal must not prevent the release request itself.
+    await releaseRuntimeLease({leaseId:lease.leaseId}).catch(() => {});
+  }
+
   async function recognize(path, task, cwd, signal) {
     const id = task === 'text' ? 'quick-ocr' : 'complex-ocr';
     if (!policy().engines.includes(id)) throw new Error('Local OCR tool or required Skill disabled: ' + id);
@@ -71,35 +91,42 @@ export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand,
     const info = await stat(path);
     if (!info.isFile() || !info.size || info.size > 80 * 1024 * 1024 ||
         !/^\.(png|jpe?g|bmp|tiff?|webp|gif)$/i.test(extname(path))) throw new Error('Invalid OCR input');
-    const {engine, models, model, projector} = await assets(id, signal);
-    if (!engine || (task === 'text' ? !models : !model || !projector)) throw new Error('Missing local OCR assets');
-    const args = task === 'text' ? ['--model-dir', models, '--', path]
-      : ['--model', model, '--mmproj', projector, '--task', task, '--json', '--', path];
-    const launch = await prepareCommand({file:engine, args, cwd}, signal);
-    const fingerprint = info.size <= 8 * 1024 * 1024 && /^\.(png|jpe?g|webp|gif)$/i.test(extname(path))
-      ? digest(await readFile(path, {signal})) : undefined;
-    let output;
+    let lease;
     try {
-      const {stdout} = await run(launch.file, launch.args, {signal, timeout:180000, maxBuffer:2*1024*1024,
-        env:launch.env, cwd:launch.cwd || cwd, windowsHide:true});
-      output = stdout;
-    } catch (error) {
+      lease = await assets(id, signal);
       signal.throwIfAborted();
-      // A native per-image error may also carry a structured result on stdout.
-      if (typeof error.code !== 'number' || !error.stdout) throw new Error('Could not run ' + engineName(task));
-      output = error.stdout;
+      const {engine, models, model, projector} = lease.paths;
+      if (!engine || (task === 'text' ? !models : !model || !projector)) throw new Error('Missing local OCR assets');
+      const args = task === 'text' ? ['--model-dir', models, '--', path]
+        : ['--model', model, '--mmproj', projector, '--task', task, '--json', '--', path];
+      const launch = await prepareCommand({file:engine, args, cwd}, signal);
+      const fingerprint = info.size <= 8 * 1024 * 1024 && /^\.(png|jpe?g|webp|gif)$/i.test(extname(path))
+        ? digest(await readFile(path, {signal})) : undefined;
+      let output;
+      try {
+        const {stdout} = await run(launch.file, launch.args, {signal, timeout:180000, maxBuffer:2*1024*1024,
+          env:launch.env, cwd:launch.cwd || cwd, windowsHide:true});
+        output = stdout;
+      } catch (error) {
+        signal.throwIfAborted();
+        // A native per-image error may also carry a structured result on stdout.
+        if (typeof error.code !== 'number' || !error.stdout) throw new Error('Could not run ' + engineName(task));
+        output = error.stdout;
+      }
+      const result = JSON.parse(output);
+      if (result.ok !== false && (typeof result.text !== 'string' || (task === 'text' && result.ok !== true)))
+        throw new Error('Invalid OCR response');
+      if (result.text?.trim()) return {text:result.text.slice(0,32768),
+        truncated:!!(result.truncated || result.reached_token_limit || result.text.length > 32768)};
+      if (result.truncated || result.reached_token_limit) throw new Error('Incomplete OCR response');
+      const error = String(result.error || (getConfig().language?.startsWith('zh')
+        ? '本地 OCR 未识别出文字' : 'Local OCR returned no readable text')).slice(0,512);
+      if (/permission denied|access denied|not found|no such file|failed to load|cancelled|权限不足|拒绝访问/i.test(error))
+        throw new Error(error);
+      return {error, fingerprint};
+    } finally {
+      await release(lease);
     }
-    const result = JSON.parse(output);
-    if (result.ok !== false && (typeof result.text !== 'string' || (task === 'text' && result.ok !== true)))
-      throw new Error('Invalid OCR response');
-    if (result.text?.trim()) return {text:result.text.slice(0,32768),
-      truncated:!!(result.truncated || result.reached_token_limit || result.text.length > 32768)};
-    if (result.truncated || result.reached_token_limit) throw new Error('Incomplete OCR response');
-    const error = String(result.error || (getConfig().language?.startsWith('zh')
-      ? '本地 OCR 未识别出文字' : 'Local OCR returned no readable text')).slice(0,512);
-    if (/permission denied|access denied|not found|no such file|failed to load|cancelled|权限不足|拒绝访问/i.test(error))
-      throw new Error(error);
-    return {error, fingerprint};
   }
 
   async function prepare(input, session, signal, confirm, reload) {

@@ -21,6 +21,15 @@ from .voice_models import CLONE_ASSETS, qwen_engine, speech_engine, voices_dir
 QWEN_LANGUAGES = {'zh': 'chinese', 'en': 'english', 'ja': 'japanese', 'ko': 'korean', 'auto': 'auto',
                   'de': 'german', 'fr': 'french', 'ru': 'russian', 'pt': 'portuguese', 'es': 'spanish', 'it': 'italian'}
 
+# A clone job holds the engine and its managed model/weights as one
+# transaction.  LocalCapabilities asks by asset id while ProviderPlugins asks
+# by account id, so retain both aliases in the worker row.
+CLONE_OCCUPIED_ASSETS = {
+    'speech-irodori': ('irodori-zh', 'irodori-engine', 'irodori-codec', 'irodori-tokenizer', 'irodori-ja'),
+    'speech-output': ('sovits-clone', 'tts-engine', 'tts-shared'),
+    'speech-qwen3': ('qwen3-tts-base', 'qwen3-tts-engine', 'qwen3-tts-tokenizer'),
+}
+
 
 def clone_command(manager, account, reference, output, language, transcript):
     args = ['--reference', str(reference), '--output', str(output), '--name', output.stem]
@@ -77,7 +86,7 @@ def preview_irodori(manager, account, reference, work, text, cancelled):
         settings = irodori.manage(plugins, identifier, {})['settings']
         package = plugins._package_path(account)
         engine = speech_engine(package, manager.platform, 'haidass-irodori-tts')
-        plugins.pause_local([identifier])
+        plugins.pause_local([identifier], owner=cancelled)
     try:
         plugins.close_paused_clients([identifier])
         # The engine resolves relative model paths against the config directory.
@@ -91,23 +100,56 @@ def preview_irodori(manager, account, reference, work, text, cancelled):
         return render_preview([str(engine), 'serve', '--config', str(config)], out, out.read_bytes,
                               cancelled, payload=request.encode())
     finally:
-        plugins.resume_local([identifier])
+        plugins.resume_local([identifier], owner=cancelled)
 
 
 class VoiceCloning(QObject):
     changed = Signal()
     finished = Signal(object, object, str)
+    # Emitted by the worker's finally block and delivered on the Qt thread.
+    # The worker table is removed before this signal is emitted so occupancy
+    # cannot be released by cancel() or by a stale completion callback.
+    _workerExited = Signal(object)
 
     def __init__(self, controller):
         super().__init__(controller)
         self.b = controller
         self._capture = self._decoder = self._job = self._draft = self._temp = None
+        self._workers_lock = threading.RLock()
+        self._active_workers = {}
         self._cap = 'speech-output'
         self._samples = bytearray()
         self._sample_rate = 16000
         self._duration_sec = 0.0
         self._error = self._source = self._preview = ''
         self.finished.connect(self._complete, Qt.QueuedConnection)
+        self._workerExited.connect(self._worker_exit, Qt.QueuedConnection)
+
+    def occupancy_reason(self, capability=None, asset_id=None, *, owner=None):
+        """Return the reason a live clone worker occupies a TTS capability.
+
+        A cancellation request leaves the worker in this table until its
+        subprocess and preview synthesis have actually exited.  This makes
+        management operations observe the real lifecycle rather than the UI's
+        request-to-cancel state.
+        """
+        with self._workers_lock:
+            for token, row in self._active_workers.items():
+                if token is owner:
+                    continue
+                if capability is not None and row['capability'] != capability:
+                    continue
+                # ProviderPlugins passes an account id when checking a lease;
+                # LocalCapabilities passes the managed asset id.  Both refer
+                # to the same live worker and are intentionally supported.
+                aliases = (*row.get('asset_ids', (row['asset_id'],)), row['account_id'])
+                if asset_id is not None and asset_id not in aliases:
+                    continue
+                return 'voice_cloning_running'
+        return ''
+
+    def occupies(self, capability=None, asset_id=None, *, owner=None):
+        return bool(self.occupancy_reason(capability, asset_id, owner=owner))
 
     @Property('QVariantMap', notify=changed)
     def state(self):
@@ -154,15 +196,22 @@ class VoiceCloning(QObject):
         self._stop_input()
         if self._job:
             self._job.set()
-            self._job = None
-        if self._temp:
+        # Keep _job and the worker table until the worker's finally block.
+        # Clearing it here allowed a remove/uninstall to race the still-live
+        # clone process after the user pressed cancel.
+        if self._temp and not self._job:
             self._temp.cleanup()
-            self._temp = None
+        self._temp = None  # An active worker holds its own reference until exit.
         self._samples.clear()
         self._sample_rate = 16000
         self._duration_sec = 0.0
         self._source = self._error = ''
         self.discardPreview()
+
+    @Slot()
+    def cancel(self):
+        """Request cancellation while retaining occupancy until worker exit."""
+        self.close()
 
     def _fail(self, message):
         self._stop_input()
@@ -302,7 +351,7 @@ class VoiceCloning(QObject):
 
     @Slot(str, str, str, bool)
     def generate(self, name, language, transcript, consent):
-        if self._job or not self._source or self._draft:
+        if self._job or self._active_workers or not self._source or self._draft:
             return
         if self._cap == IRODORI_CAPABILITY:
             self._generate_irodori(name, language, consent)
@@ -317,9 +366,10 @@ class VoiceCloning(QObject):
                 raise ValueError('请选择有效的样本语言')
             manager = self.b.localCapabilities
             account = manager._deployment.account(self._cap)
-            if not account or manager.busy:
+            if not account:
                 raise ValueError('请等待本地引擎安装完成')
             identifier = account['id']
+            plugins = self.b.providerPlugins
             reference = Path(QUrl(self._source).toLocalFile())
             key = 'clone_' + secrets.token_hex(8)
             if iro:
@@ -337,6 +387,35 @@ class VoiceCloning(QObject):
             return
         self._error = ''
         token = self._job = threading.Event()
+        worker_row = {
+            'capability': self._cap,
+            'asset_id': CLONE_ASSETS[self._cap],
+            'asset_ids': CLONE_OCCUPIED_ASSETS[self._cap],
+            'account_id': identifier,
+            'model': model,
+        }
+        # Provider pause/remove and clone startup use the same RLock.  The
+        # registration happens while the account is checked so a management
+        # transaction cannot pass the check between these two operations.
+        try:
+            from .local_capabilities import MESSAGES
+            with plugins.lock:
+                if manager.blocks_capability(self._cap):
+                    raise ValueError(MESSAGES['provider_stopping'])
+                if plugins._account_in_use(identifier):
+                    state = plugins.local_activity(identifier)
+                    reason = {'stopping': 'provider_stopping', 'managing': 'provider_managing',
+                              'running': 'speech_running'}.get(state, 'provider_running')
+                    raise ValueError(MESSAGES[reason])
+                with self._workers_lock:
+                    self._active_workers[token] = worker_row
+        except Exception as exc:
+            token.set()
+            self._job = None
+            pack.unlink(missing_ok=True)
+            self._error = str(exc)
+            self.changed.emit()
+            return
         temp = self._temp
         self.changed.emit()
 
@@ -352,24 +431,44 @@ class VoiceCloning(QObject):
         def run():
             draft = dict(name=name, model=model, identifier=identifier, pack=pack)
             try:
-                if iro:
-                    # Irodori conditions directly on a WAV; it needs no extra clone model or transcript.
-                    pack.write_bytes(reference.read_bytes())
-                    audio = preview_irodori(manager, account, pack, Path(temp.name), '你好，很高兴认识你。', token)
-                else:
-                    audio = render_preview(command, pack, synthesize, token)
-                preview = Path(temp.name) / (pack.stem + '-preview.wav')
-                preview.write_bytes(audio)
-                draft['preview'] = QUrl.fromLocalFile(str(preview)).toString()
-                error = ''
-            except Exception as exc:
-                error = str(exc)[:400] or '生成试听失败'
-            if token.is_set() or error:
-                pack.unlink(missing_ok=True)
-            if not token.is_set():
-                self.finished.emit(token, draft, error)
+                try:
+                    if iro:
+                        # Irodori conditions directly on a WAV; it needs no extra clone model or transcript.
+                        pack.write_bytes(reference.read_bytes())
+                        audio = preview_irodori(manager, account, pack, Path(temp.name), '你好，很高兴认识你。', token)
+                    else:
+                        audio = render_preview(command, pack, synthesize, token)
+                    preview = Path(temp.name) / (pack.stem + '-preview.wav')
+                    preview.write_bytes(audio)
+                    draft['preview'] = QUrl.fromLocalFile(str(preview)).toString()
+                    error = ''
+                except Exception as exc:
+                    error = str(exc)[:400] or '生成试听失败'
+                if token.is_set() or error:
+                    pack.unlink(missing_ok=True)
+                if not token.is_set():
+                    self.finished.emit(token, draft, error)
+            # This is the sole release point for the real worker occupancy.
+            # Emit a queued signal after removing the row so Qt state follows
+            # the actual process lifecycle.
+            finally:
+                with self._workers_lock:
+                    self._active_workers.pop(token, None)
+                if token.is_set() and temp:
+                    temp.cleanup()
+                self._workerExited.emit(token)
 
-        threading.Thread(target=run, daemon=True, name='voice-clone').start()
+        worker = threading.Thread(target=run, daemon=True, name='voice-clone')
+        try:
+            worker.start()
+        except Exception as exc:
+            with self._workers_lock:
+                self._active_workers.pop(token, None)
+            token.set()
+            self._job = None
+            pack.unlink(missing_ok=True)
+            self._error = str(exc)[:400] or '无法启动克隆任务'
+            self.changed.emit()
 
     def _generate_irodori(self, name, language, consent):
         try:
@@ -461,11 +560,21 @@ class VoiceCloning(QObject):
             if not draft.get('irodori') or draft.get('packed'):
                 draft['pack'].unlink(missing_ok=True)
             return
-        self._job = None
+        if token.is_set():
+            draft['pack'].unlink(missing_ok=True)
+            self._error = '已取消'
+            self.changed.emit()
+            return
         self._error = error
         if not error:
             self._draft = draft
             self._preview = draft['preview']
+        self.changed.emit()
+
+    @Slot(object)
+    def _worker_exit(self, token):
+        if token is self._job:
+            self._job = None
         self.changed.emit()
 
     @Slot(result=bool)
@@ -504,7 +613,12 @@ class VoiceCloning(QObject):
         try:
             account = self.b.localCapabilities._deployment.account(self._cap)
             identifier, model = draft['identifier'], draft['model']
-            if not account or account['id'] != identifier or self.b._models_busy():
+            blocks = getattr(self.b.localCapabilities, 'blocks_capability', None)
+            plugins = self.b.providerPlugins
+            if (not account or account['id'] != identifier
+                    or (blocks and blocks(self._cap))
+                    or (callable(getattr(plugins, '_account_in_use', None))
+                        and plugins._account_in_use(identifier))):
                 raise ValueError('请检查引擎是否已安装，并在当前任务结束后保存')
             models = list(provider_models(account, 'speech'))
             old = speech_voices(account).get(model, [])

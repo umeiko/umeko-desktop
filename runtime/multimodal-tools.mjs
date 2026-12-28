@@ -126,6 +126,7 @@ export function createMultimodalToolsExtension({
   getConfig,
   fetchImpl = globalThis.fetch,
   getRemoteFs = currentRemoteSessionFs,
+  getGenerationContextId,
 } = {}) {
   return pi => {
     const initial = getConfig?.() || {};
@@ -161,6 +162,8 @@ export function createMultimodalToolsExtension({
           });
           const body = { filename: file.filename, data: file.data };
           if (params.question !== undefined) body.question = params.question;
+          const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+          if (generationContextId) body.generationContextId = generationContextId;
           const result = await postGateway(
             fetchImpl,
             config,
@@ -207,6 +210,8 @@ export function createMultimodalToolsExtension({
           });
           const body = { filename: file.filename, data: file.data };
           if (params.question !== undefined) body.question = params.question;
+          const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+          if (generationContextId) body.generationContextId = generationContextId;
           const result = await postGateway(
             fetchImpl,
             config,
@@ -276,6 +281,8 @@ export function createMultimodalToolsExtension({
           }
           const body = { input: params.input, questions: params.questions };
           if (files.length) body.files = files;
+          const generationContextId = typeof getGenerationContextId === "function" ? getGenerationContextId(ctx) : "";
+          if (generationContextId) body.generationContextId = generationContextId;
           const result = await postGateway(
             fetchImpl,
             config,

@@ -153,6 +153,7 @@ SectionCard {
             visible: root.kind === "speech"
             quiet: true
             text: I18n.t("本地引擎") + " · Haidass / GPT-SoVITS / Qwen3-TTS"
+            objectName: root.kind === "speech" ? "toggleSpeechPluginEngines" : ""
             onClicked: pluginEngines.active = !pluginEngines.active
         }
         Loader {
@@ -274,8 +275,10 @@ SectionCard {
                                     : engines.provider.state === "enabled" ? I18n.t("已启用")
                                     : engines.provider.state === "upgrade" ? I18n.t("升级并启用")
                                     : engines.provider.state === "installed" ? I18n.t("启用") : I18n.t("安装并启用")
-                                enabled: !!engines.provider?.available && engines.provider.state !== "enabled"
-                                    && !engines.isCurrentActive && !engines.isCurrentQueued
+                                readonly property var blocker: visible ? engines.manager.activity.operationBlockers?.installProvider?.[engines.currentId] : null
+                                hint: I18n.t(blocker?.message || "")
+                                enabled: !blocker?.blocked && !!engines.provider?.available && engines.provider.state !== "enabled"
+                                    && !engines.isCurrentActive && !engines.isCurrentQueued && !engines.isCurrentWaiting && !engines.isCurrentDeploying
                                     && (!engines.manager.busy || !!engines.downloads.active)
                                 onClicked: {
                                     const needsDownload = engines.provider.state === "missing" || engines.provider.state === "upgrade" || (engines.provider.downloadBytes || 0) > 0

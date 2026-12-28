@@ -13,6 +13,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class UmekoControlTests(unittest.TestCase):
+    def test_runtime_lease_bridge_is_scoped_to_allowed_capabilities_and_caller(self):
+        calls = []
+        manager = SimpleNamespace(
+            acquire_runtime_lease=lambda capability, asset_id='', owner='': calls.append(('acquire', capability, asset_id, owner)) or {'leaseId': 'lease-a', 'paths': {'engine': 'x'}},
+            release_runtime_lease=lambda lease_id, owner='': calls.append(('release', lease_id, owner)) or (lease_id == 'lease-a' and owner == 'caller-a'),
+        )
+        control = UmekoControl.__new__(UmekoControl)
+        control.b = SimpleNamespace(localCapabilities=manager)
+        caller = SimpleNamespace(key='caller-a', cowork='')
+        control.operations = {}
+        self.assertIn('sessions.get', control._execute('operations.list', {}, caller, False)['reads'])
+        request = {'operation': 'localCapabilities.acquireRuntimeLease',
+                   'arguments': {'capability': 'quick-ocr'}}
+        self.assertTrue(control.allows_runtime_lease_request(caller, request))
+        self.assertEqual(control._execute(request['operation'], request['arguments'], caller, False)['leaseId'], 'lease-a')
+        self.assertEqual(calls[-1], ('acquire', 'quick-ocr', '', 'caller-a'))
+        self.assertFalse(control.allows_runtime_lease_request(caller, {
+            'operation': 'localCapabilities.acquireRuntimeLease',
+            'arguments': {'capability': 'speech-input'},
+        }))
+        self.assertTrue(control.allows_runtime_lease_request(caller, {
+            'operation': 'localCapabilities.releaseRuntimeLease',
+            'arguments': {'leaseId': 'lease-a'},
+        }))
+        self.assertEqual(control._execute('localCapabilities.releaseRuntimeLease', {'leaseId': 'lease-a'}, caller, False), {'released': True})
+        other = SimpleNamespace(key='caller-b', cowork='')
+        with self.assertRaises(ValueError):
+            control._execute('localCapabilities.releaseRuntimeLease', {'leaseId': 'lease-a'}, other, False)
+
     def test_external_im_rejects_desktop_operations_and_finishes_jobs(self):
         control = UmekoControl.__new__(UmekoControl)
         control.jobs = {}

@@ -169,6 +169,11 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     const { host, platform } = settings;
     const status = {}, listeners = new Set();
     const connection = new RemoteConnection({ host, platform, ...(identityFile ? { identityFile } : {}) }, {
+      // The desktop bridge owns the local capability catalog. The connection
+      // only receives these narrow callbacks so an upload can reserve the
+      // exact architecture asset for its short prepare/transfer window.
+      acquireRuntimeLease: (args, leaseSignal) => request("localCapabilities.acquireRuntimeLease", args, leaseSignal),
+      releaseRuntimeLease: (args, leaseSignal) => request("localCapabilities.releaseRuntimeLease", args, leaseSignal),
       sshWrapper: getConfig()?.remoteTestSshCommand,
       getManagedAssetPaths: () => getConfig()?.remoteExecAssets,
       getLocalCapabilitiesRoot: () => getConfig()?.localCapabilitiesRoot || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT || "",

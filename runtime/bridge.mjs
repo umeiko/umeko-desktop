@@ -446,13 +446,17 @@ const umekoControl = createUmekoControl({
   },
 });
 const generationExtension = createGenerationExtension({
-  getConfig: () => config,
-  requestVoiceConfig: (options, signal) => umekoControl.request("generation.speechVoice", {config: options}, signal),
+  getConfig: () => ({...config, ...generationTaskContext.getStore()?.config}),
+  getGenerationContextId: () => generationTaskContext.getStore()?.generationContextId || "",
+  requestVoiceConfig: (options, signal, generationContextId) => umekoControl.request("generation.speechVoice", {
+    config: options, ...(generationContextId ? {generationContextId} : {}),
+  }, signal),
   onDelivery: (id, items) => taskDelivery("generated", id, items),
   getRemoteFs: () => remoteSessionFs(),
 });
 const multimodalToolsExtension = createMultimodalToolsExtension({
-  getConfig: () => config,
+  getConfig: () => ({...config, ...generationTaskContext.getStore()?.config}),
+  getGenerationContextId: () => generationTaskContext.getStore()?.generationContextId || "",
   getRemoteFs: () => remoteSessionFs(),
 });
 const remoteEnvironments = createRemoteEnvironments({
@@ -473,7 +477,10 @@ function remoteSessionFs() {
   return remoteSessionFsCache.fs;
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
-const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request,
+  acquireRuntimeLease: (args, signal) => umekoControl.request('localCapabilities.acquireRuntimeLease', args, signal),
+  releaseRuntimeLease: (args, signal) => umekoControl.request('localCapabilities.releaseRuntimeLease', args, signal),
+  prepareCommand:prepareCoworkCommand, emit});
 const auxiliaryVision = createAuxiliaryVision({
   getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
   requestSetup(ctx, signal) {
@@ -512,6 +519,11 @@ const manuallyRenamedSessions = new Set();
 let pendingRename;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
 let trackingTask = false, adoptedRun = false;
+// A Pi process may service a new desktop command while work spawned by the
+// previous command is still settling. Keep task identity and public
+// generation configuration in async-local state so delayed tool requests
+// cannot observe the next command's snapshot.
+const generationTaskContext = new AsyncLocalStorage();
 
 function taskDelivery(source, id, items, failed = 0) {
   if (trackingTask) emit({ type: "task_delivery", source, id, items, failed });
@@ -539,6 +551,8 @@ function backgroundResultView(entry) {
     entryId: entry.id, timestamp: entry.timestamp };
 }
 let backgroundResults = [], backgroundResultSession, backgroundDelivery, backgroundDispatch;
+const backgroundResultContexts = new WeakMap();
+const backgroundOwners = new Map();
 function backgroundResultMessage(results) {
   return {
     customType: backgroundResultType, display: false,
@@ -561,7 +575,8 @@ function scheduleBackgroundResults() {
     if (closing || stopWork || !runtime) return;
     const session = runtime.session, sessionId = session.sessionManager.getSessionId();
     if (sessionId !== backgroundResultSession) return;
-    if (session.isStreaming && !blockedSessions.has(session) && backgroundResults.length) {
+    if (session.isStreaming && !blockedSessions.has(session) && backgroundResults.length &&
+        backgroundResults.every(result => backgroundResultContexts.get(result)?.generationContextId === currentRun?.generationContextId)) {
       const message = backgroundResultMessage(backgroundResults);
       backgroundResults = [];
       steeredBackgroundResults.set(message.details.id, message);
@@ -576,8 +591,22 @@ function scheduleBackgroundResults() {
     const results = [...steeredBackgroundResults.values()].flatMap(message => message.details.jobs).concat(backgroundResults);
     steeredBackgroundResults.clear();
     backgroundResults = [];
+    // Keep report turns isolated when jobs from multiple originating tasks
+    // finish together. Each report gets the context of its owner. Results
+    // without an owner retain the legacy live-selection behaviour.
+    const groups = new Map();
+    for (const result of results) {
+      const contextId = backgroundResultContexts.get(result)?.generationContextId || "";
+      if (!groups.has(contextId)) groups.set(contextId, []);
+      groups.get(contextId).push(result);
+    }
+    const [generationContextId, selected] = groups.entries().next().value || ["", []];
+    for (const [contextId, group] of groups) {
+      if (contextId === generationContextId && group === selected) continue;
+      backgroundResults.push(...group);
+    }
     backgroundDelivery = sessionId;
-    void execute({ type: "background-job-results", results }).finally(() => {
+    void execute({ type: "background-job-results", generationContextId, ...backgroundResultContexts.get(selected[0])?.config, results: selected }).finally(() => {
       backgroundDelivery = undefined;
       if (runtime?.session.sessionManager.getSessionId() === sessionId) publishBackgroundJobs(sessionId);
       scheduleBackgroundResults();
@@ -594,12 +623,17 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (closing || runtime?.session.sessionManager.getSessionId() !== sessionId) return;
     const { id, command, cwd, status, startedAt, stopping, exitCode, signal, reason, error, sandboxFailure } = job;
     const summary = { id, command: command.slice(0, 1000), cwd, status, startedAt };
-    if (status === "running") activeBackgroundJobs.set(id, { ...summary, stopping });
-    else {
+    if (status === "running") {
+      if (!activeBackgroundJobs.has(id)) backgroundOwners.set(id, generationTaskContext.getStore());
+      activeBackgroundJobs.set(id, { ...summary, stopping });
+    } else {
+      const owner = backgroundOwners.get(id);
+      backgroundOwners.delete(id);
       activeBackgroundJobs.delete(id);
       if (reason !== "session closed" && !job.toolStop) {
         backgroundResultSession = sessionId;
         const result = { ...summary, exitCode, signal, reason, error, sandboxFailure, ...(job.artifact && {artifact:job.artifact}) };
+        backgroundResultContexts.set(result, owner || generationTaskContext.getStore());
         backgroundOutputReads.add(result);
         emit({ type: "background_job_result", command: summary.command, status });
         void (async () => {
@@ -706,7 +740,9 @@ function stopComputerUse() {
   computerUseStops.get(runtime?.session.sessionManager)?.();
 }
 let permissionPolicy = { mode: "auto", language: "en" };
-const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
+const currentToolPolicy = () => ({ ...permissionPolicy,
+  generation: generationTaskContext.getStore()?.config.generation ?? permissionPolicy.generation,
+  powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
 const userHooks = createUserHooks({
   getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
@@ -2005,6 +2041,7 @@ async function init(input, testExtensions = []) {
       } finally {
         if (oldId !== id) {
           activeBackgroundJobs.clear();
+          backgroundOwners.clear();
           backgroundOutputReads.clear();
           steeredBackgroundResults.clear();
           backgroundResults = [];
@@ -2566,7 +2603,8 @@ async function finishCoordinatorChanges(run) {
 
 function adoptAgentRun(session) {
   if (executing || closing || runtime?.session !== session || blockedSessions.has(session)) return;
-  void execute({ type: "agent-run" });
+  const task = generationTaskContext.getStore();
+  void execute({ type: "agent-run", generationContextId: task?.generationContextId, ...task?.config });
 }
 
 function stopRun() {
@@ -2657,7 +2695,7 @@ function failPendingRename(error) {
   emit({ type: "rename", id: target.id || "", key: target.key, title: target.title, ok: false, error: error?.message || "会话初始化失败，未重命名" });
 }
 
-async function execute(input) {
+async function executeInContext(input) {
   writeEvent.flush?.();
   if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
     const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
@@ -2969,6 +3007,7 @@ async function execute(input) {
   }
   executing = true;
   const run = createRun(input);
+  run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
   run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
@@ -3143,11 +3182,25 @@ async function execute(input) {
       if (runtime) exposeNativeTools(runtime.session);
     }
     if (currentRun === run) currentRun = undefined;
-    executing = false; adoptedRun = false; emit({ type: "done", action: input.type });
+    executing = false; adoptedRun = false;
+    const adopting = Boolean(runtime && !closing && !runtime.session.isIdle && !blockedSessions.has(runtime.session));
+    emit({ type: "done", action: input.type, ...(adopting ? { adopting: true } : {}) });
     // A run Pi started while this action was finishing still needs tracking.
-    if (runtime && !closing && !runtime.session.isIdle) adoptAgentRun(runtime.session);
+    if (adopting) adoptAgentRun(runtime.session);
     scheduleBackgroundResults();
   }
+}
+
+function execute(input) {
+  const supplied = input && typeof input === "object" ? input : {};
+  const taskConfig = {
+    ...(supplied.generation && typeof supplied.generation === "object" ? {generation: supplied.generation} : {}),
+    ...(supplied.multimodalTools && typeof supplied.multimodalTools === "object" ? {multimodalTools: supplied.multimodalTools} : {}),
+  };
+  return generationTaskContext.run({
+    generationContextId: typeof supplied.generationContextId === "string" ? supplied.generationContextId : "",
+    config: taskConfig,
+  }, () => executeInContext(supplied));
 }
 
 let rl;

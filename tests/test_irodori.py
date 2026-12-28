@@ -134,6 +134,32 @@ class SpeechEngineTests(unittest.TestCase):
         self.assertFalse(sample.exists())
         self.assertEqual(self.call()['result']['settings']['voices'][key]['reference'], 'voices/' + sample.name)
 
+    def test_clone_can_pause_its_own_engine_while_other_actions_stay_blocked(self):
+        from PySide6.QtTest import QSignalSpy
+        self.assertTrue(self.call(settings=self.base)['ok'])
+        service = self.b.voiceCloning
+        service.begin('speech-irodori')
+        service._append(b'\x00\x04' * 64000)
+        service._prepare()
+        record = self.manager._record(self.account)
+        exited = QSignalSpy(service._workerExited)
+        observed = []
+
+        def render(*args, **kwargs):
+            observed.append((self.manager.local_activity(self.account),
+                             service.occupies('speech-irodori', 'irodori-codec'),
+                             self.manager._account_in_use(self.account)))
+            return b'preview'
+
+        with patch.object(self.b.localCapabilities._deployment, 'account', return_value=record), \
+             patch('app.voice_cloning.irodori.bind_library'), \
+             patch('app.voice_cloning.speech_engine', return_value='fixture'), \
+             patch('app.voice_cloning.render_preview', side_effect=render):
+            service.generate('Reader', '', '', True)
+            self.assertTrue(exited.count() or exited.wait(5000), service.state['error'])
+        self.assertEqual(observed, [('stopping', True, True)], service.state['error'])
+        self.assertFalse(self.manager._account_in_use(self.account))
+
     def test_reject_bad_patch_and_busy_account(self):
         self.assertTrue(self.call(settings=self.base)['ok'])
         with self.manager._lease(self.account) as worker:

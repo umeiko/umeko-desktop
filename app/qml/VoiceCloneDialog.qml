@@ -23,6 +23,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     readonly property var provider: manager.providerRows.find(p => p.id === capability)
     readonly property var asset: manager.rows.find(a => a.id === (irodori ? "irodori-zh" : qwen ? "qwen3-tts-base" : "sovits-clone"))
+    readonly property var blocker: visible ? manager.activity.operationBlockers?.installProvider?.[capability] : null
     readonly property bool installed: ["enabled", "installed"].includes(provider?.state)
     readonly property bool ready: serviceMode || installed && asset?.state === "installed"
         && (!irodori || manager.displayAssets.filter(a => a.capability === capability && !a.optional)
@@ -151,7 +152,9 @@ PidPopup {
                             : I18n.t("仅首次使用需要下载额外权重。你提供的样本和生成的音色都只保存在本机。")
                     }
                     ActionButton {
-                        enabled: !!root.provider?.available && !root.manager.busy
+                        objectName: "voiceCloneInstall"
+                        hint: root.needsClone ? "" : I18n.t(root.blocker?.message || "")
+                        enabled: (root.needsClone || !root.blocker?.blocked) && !!root.provider?.available && !root.manager.busy
                         text: root.manager.busy ? (root.fraction > 0 ? I18n.t("正在下载  ") + Math.floor(root.fraction * 100) + "%" : I18n.t("正在准备资源…")) : (root.needsClone ? I18n.t("下载克隆权重") : I18n.t("安装并启用")) +
                               "  ·  " + Math.ceil((root.needsClone ? root.asset?.source?.bytes : root.provider?.downloadBytes) / 1048576 || 0) + " MB"
                         onClicked: root.manager.perform(root.needsClone ? "download" : "installProvider",
@@ -269,11 +272,12 @@ PidPopup {
             }
             ActionButton {
                 primary: true; objectName: "voiceCloneNext"; visible: root.ready
+                hint: I18n.t(root.blocker?.message || "")
                 text: (root.irodori && root.irodoriMode !== 0)
                     ? I18n.t("保存并使用")
                     : [I18n.t("下一步"), I18n.t("生成试听"), I18n.t("保存并使用")][root.step]
                 enabled: {
-                    if (!root.ready || root.state.busy) return false
+                    if (root.blocker?.blocked || !root.ready || root.state.busy) return false
                     if (root.irodori && root.irodoriMode === 1)
                         return !!irospkNameField.text.trim() && !!irospkPathField.text.trim() && irospkConsent.checked
                     if (root.irodori && root.irodoriMode === 2)

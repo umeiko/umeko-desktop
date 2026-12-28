@@ -115,3 +115,29 @@ test('remote OCR reads downloaded bytes and grants only the server path', async 
   assert.throws(()=>f.host.verify(f.ctx,f.files[1],bytes));
   assert.throws(()=>f.host.verify(f.ctx,server,Buffer.from('changed')));
 });
+
+test('OCR runtime lease is released on success, execution error, and abort', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'umeko-ocr-lease-'));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  const path = join(cwd, 'lease.png'); writeFileSync(path, 'lease fixture');
+  async function scenario(mode) {
+    const controller = new AbortController(), events = [], calls = [];
+    const config = {auxiliaryVision:{ocrFallback:{engines:['quick-ocr'], allowed:false}}};
+    const host = createQuickOcr({getConfig:()=>config, getRemoteFs:()=>null, emit:e=>events.push(e),
+      request:async()=>({ok:true, assets:[{state:'installed', paths:{engine:'stale'}}]}),
+      prepareCommand:async command=>{ calls.push(['prepare', command.file]); return command; },
+      acquireRuntimeLease:async args => { calls.push(['acquire', args]); return {leaseId:'lease-1', paths:{engine:'engine', models:'models'}}; },
+      releaseRuntimeLease:async args => { calls.push(['release', args]); },
+      run:async (_file, _args, options) => {
+        if (mode === 'abort') { controller.abort(); options.signal.throwIfAborted(); }
+        if (mode === 'error') throw new Error('spawn failed');
+        return {stdout:'{"ok":true,"text":"recognized"}'};
+      }});
+    const session = {sessionManager:{getCwd:()=>cwd, getSessionId:()=>'lease-session'}};
+    const run = host.prepare({ocrFiles:[path], text:'OCR'}, session, controller.signal, async()=>undefined, async()=>{});
+    if (mode === 'abort') await assert.rejects(run, {name:'AbortError'});
+    else await run;
+    assert.deepEqual(calls, [['acquire',{capability:'quick-ocr'}], ['prepare','engine'], ['release',{leaseId:'lease-1'}]]);
+  }
+  await scenario('success'); await scenario('error'); await scenario('abort');
+});

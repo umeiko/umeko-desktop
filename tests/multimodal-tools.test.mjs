@@ -27,6 +27,7 @@ async function setup(t, { multimodalTools = {}, globalCoordinator = false, fetch
   };
   createMultimodalToolsExtension({
     getConfig: () => config,
+    getGenerationContextId: () => "task-fixture",
     getRemoteFs: () => remoteFs,
     fetchImpl: async (url, options) => {
       requests.push({
@@ -91,6 +92,7 @@ test("analyze_video reads file, posts base64 with question, and validates inputs
   assert.ok(!JSON.stringify(result).includes("fixture-secret-token-xyz"));
 
   assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].body.generationContextId, "task-fixture");
   assert.equal(f.requests[0].url, "http://127.0.0.1:45678/umeko/analyze-video");
   assert.equal(f.requests[0].headers.Authorization, "Bearer fixture-secret-token-xyz");
   assert.equal(f.requests[0].body.filename, "clip.mp4");
@@ -125,6 +127,7 @@ test("analyze_audio reads audio file and propagates gateway errors", async t => 
   const result = await f.run(ANALYZE_AUDIO, { path: "call.m4a" });
   assert.equal(result.content[0].text, "Speaker A approves the proposal.");
   assert.deepEqual(result.details, { model: "gpt-6.3-astra", provider: "OpenAI Compat" });
+  assert.equal(f.requests[0].body.generationContextId, "task-fixture");
   assert.equal(f.requests[0].url, "http://127.0.0.1:45678/umeko/analyze-audio");
   assert.equal(f.requests[0].body.filename, "call.m4a");
   assert.equal(f.requests[0].body.question, undefined);
@@ -170,6 +173,7 @@ test("fast_decision posts text, questions, and optional attachments", async t =>
       queue: { choice: "billing", confidence: 0.9 },
     },
   });
+  assert.equal(f.requests[0].body.generationContextId, "task-fixture");
   assert.equal(f.requests[0].url, "http://127.0.0.1:45678/umeko/fast-decision");
   assert.equal(f.requests[0].body.files.length, 2);
   assert.equal(f.requests[0].body.files[0].filename, "shot.png");

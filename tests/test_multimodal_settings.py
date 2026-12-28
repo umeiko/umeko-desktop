@@ -88,13 +88,33 @@ class MultimodalSettingsTests(unittest.TestCase):
                 with patch.object(controller.store, 'save', side_effect=OSError('fixture save failure')):
                     self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'another-image'}})))
                 self.assertEqual(controller.store.data['multimodal'], before)
+                # A task keeps its immutable provider/model selection while
+                # the live preference can be edited for the next task.
+                notices = []
+                controller.toast.connect(notices.append)
+                for phase, expected in [('running', 1), ('idle', 0)]:
+                    controller._view.phase = phase
+                    for kind, key, field in [('image', 'size', '1024x1024'), ('speech', 'speed', 1.25),
+                                             ('speech', 'voice', 'new-voice')]:
+                        notices.clear()
+                        value = field if expected else before[kind][key]
+                        self.assertTrue(controller.saveMultimodalSettings(json.dumps({kind: {key: value}})))
+                        self.assertEqual(notices, ['配置已保存，运行中的任务结束后将使用新设置。'] * expected, key)
+                old_context = controller.gateway.generation_contexts.create('another-chat-account', before)
                 controller._view.phase = 'running'
                 controller._view.provider = 'another-chat-account'
-                self.assertTrue(controller._models_busy(image_provider['id']))
-                self.assertFalse(controller.saveCustomMultimodalProvider('image', json.dumps({
+                self.assertFalse(controller._models_busy(image_provider['id']))
+                self.assertTrue(controller._models_busy('another-chat-account'))
+                self.assertTrue(controller.saveCustomMultimodalProvider('image', json.dumps({
                     'id': image_provider['id'], 'name': 'Changed during generation',
                     'baseUrl': image_provider['baseUrl'], 'model': 'test-image-model', 'key': ''})))
-                self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'while-running'}})))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'while-running'}})))
+                self.assertEqual(controller.gateway.generation_contexts.resolve(old_context, 'image')['model'], 'manual-image')
+                new_context = controller.gateway.generation_contexts.create('next-task', controller.store.data['multimodal'])
+                self.assertEqual(controller.gateway.generation_contexts.resolve(new_context, 'image')['model'], 'while-running')
+                controller.gateway.generation_contexts.release(old_context)
+                controller.gateway.generation_contexts.release(new_context)
+                self.assertEqual(controller._view.phase, 'running')
                 controller._view.phase = 'idle'
                 self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'providerId': ''}})))
                 self.assertIsNone(generation_config(controller.store.data)['image'])

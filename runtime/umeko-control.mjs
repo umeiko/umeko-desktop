@@ -251,6 +251,16 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
+          // Runtime leases are an internal bridge protocol. Exposing them via
+          // umeko_desktop would let an Agent pin another session's assets or
+          // tamper with a lease it did not acquire. The OCR and remote bridges
+          // call request() directly with their scoped session identity.
+          const internalRuntimeOperations = new Set([
+            'localCapabilities.acquireRuntimeLease', 'localCapabilities.releaseRuntimeLease',
+          ]);
+          if (operations.some(item => internalRuntimeOperations.has(item?.operation))) {
+            return {content:[{type:'text', text:'Runtime capability leases are available only to the active runtime bridge.'}], isError:true};
+          }
           if (operations.some(item => String(item?.operation).startsWith('hooks.'))) {
             if (!canManageHooks() || params.operation === 'batch')
               return {content:[{type:'text',text:'Call hook operations individually in a local desktop session.'}], isError:true};

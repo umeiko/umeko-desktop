@@ -10,9 +10,18 @@ const emit = payload => process.stdout.write(JSON.stringify(payload) + "\n");
 let configuredEnvironments = [];
 let serviceConfig = {};
 const inflight = new Map();
+const leaseReplies = new Map();
+let leaseSequence = 0;
 
 const remote = createRemoteEnvironments({
-  request: async operation => {
+  request: async (operation, args) => {
+    if (operation === "localCapabilities.acquireRuntimeLease" || operation === "localCapabilities.releaseRuntimeLease") {
+      const id = ++leaseSequence;
+      return new Promise(resolve => {
+        leaseReplies.set(id, resolve);
+        emit({ type: "runtimeLease", id, operation, args });
+      });
+    }
     if (operation === "remote-environments.list") {
       return { ok: true, environments: configuredEnvironments };
     }
@@ -31,6 +40,11 @@ function updateEnvironments(list) {
 
 async function handle(message) {
   if (!message || typeof message !== "object") return;
+  if (message.type === "runtimeLeaseReply") {
+    leaseReplies.get(message.id)?.(message.result);
+    leaseReplies.delete(message.id);
+    return;
+  }
   if (message.type === "cancel" && message.id) {
     inflight.get(message.id)?.abort();
     return;

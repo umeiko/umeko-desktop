@@ -190,6 +190,6 @@ class AuxiliaryVisionMixin:
         if enabled and self._vision_setup.waiting:
             self._vision_setup.finish(self._auxiliary_vision())
         if value != previous:
-            self._restart_pi()
+            self._notify_deferred_apply(self._restart_pi())
             self.auxiliaryVisionSettingsChanged.emit()
         return True
