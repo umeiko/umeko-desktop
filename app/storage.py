@@ -12,6 +12,9 @@ import math
 import os
 import shutil
 import hashlib
+import tempfile
+import threading
+import time
 import uuid
 import sys
 from pathlib import Path
@@ -98,6 +101,40 @@ def _load_secret(name, token):
 
 LOG = logging.getLogger("umeko.settings")
 _MISSING = object()
+# Store instances may share a profile. Windows readers can block replacement
+# while their file handle is open, even when writers use distinct temp files.
+_SETTINGS_LOCK = threading.RLock()
+_SESSIONS_LOCK = threading.Lock()
+
+
+def _retry_windows_lock(operation, *args, **kwargs):
+    # Match the short AV/indexer retry window used by pet_packs.
+    for attempt in range(5):
+        try:
+            return operation(*args, **kwargs)
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+def _write_atomic(path: Path, text: str):
+    payload = text.encode("utf-8")
+    stream = tempfile.NamedTemporaryFile(
+        mode="wb", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _retry_windows_lock(temporary.replace, path)
+    except BaseException:
+        try:
+            _retry_windows_lock(temporary.unlink, missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove temporary file %s", temporary)
+        raise
 
 
 def merge_external(base, ours, theirs):
@@ -191,7 +228,8 @@ class Store:
         settings_recovered = False
         if self.path.exists():
             try:
-                self._disk_text = self.path.read_text(encoding="utf-8")
+                with _SETTINGS_LOCK:
+                    self._disk_text = self.path.read_text(encoding="utf-8")
                 loaded = json.loads(self._disk_text)
                 if not isinstance(loaded, dict):
                     raise ValueError("settings.json root must be a JSON object")
@@ -390,14 +428,23 @@ class Store:
         return protected
 
     def _serialize(self):
-        saved = copy.deepcopy(self.data)
+        """Return a detached snapshot, including nested session metadata."""
+        with _SETTINGS_LOCK:
+            saved = copy.deepcopy(self.data)
+            self._protect_fields(saved)
+            return saved
+
+    def _protect_fields(self, saved):
         if self._pending_server_token and not saved['server'].get('keys'):
             saved['server'].pop('keys', None)
             saved['server']['token'] = self._pending_server_token
         saved['password'] = self._protect_secret('password', saved.get('password', ''))
+        protected_rows = set()
         for provider in saved['providers']:
+            if id(provider) in protected_rows:
+                continue
             provider['key'] = self._protect_secret('provider:' + provider['id'], provider.get('key', ''))
-        return saved
+            protected_rows.add(id(provider))
 
     def _absorb_external(self, saved):
         """Merge edits another program wrote to settings.json since our last
@@ -465,17 +512,26 @@ class Store:
         return merged, changed, False
 
     def save(self):
-        saved, changed, invalid = self._absorb_external(self._serialize())
-        text = json.dumps(saved, ensure_ascii=False, indent=2)
-        if not changed and not invalid and text == self._serialized and self.path.exists():
-            return
-        temp = self.path.with_suffix('.tmp')
-        temp.write_text(text, encoding='utf-8')
-        temp.replace(self.path)
-        self._serialized = text
-        if self._pending_server_token and saved["server"].get("keys"):
-            self._pending_server_token = None
-        self._disk_text = text
+        with _SETTINGS_LOCK:
+            # A provider row can also be referenced by a nested extension.
+            # Deepcopy preserves those aliases so protection covers every path.
+            if self.data['providers'] or self._pending_server_token:
+                saved = self._serialize()
+            else:
+                # Only the top-level password changes in this synchronous view.
+                saved = self.data.copy()
+                saved['providers'] = []
+                self._protect_fields(saved)
+            saved, changed, invalid = self._absorb_external(saved)
+            # Users edit pluginSessionProfiles directly in settings.json.
+            text = json.dumps(saved, ensure_ascii=False, indent=2)
+            if not changed and not invalid and text == self._serialized and self.path.exists():
+                return
+            _write_atomic(self.path, text)
+            self._serialized = text
+            if self._pending_server_token and saved["server"].get("keys"):
+                self._pending_server_token = None
+            self._disk_text = text
         if (changed or invalid) and callable(getattr(self, 'external_change', None)):
             self.external_change(changed, invalid)
 
@@ -484,7 +540,9 @@ class Store:
         if not path.exists():
             return []
         try:
-            raw_sessions = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            with _SESSIONS_LOCK:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            raw_sessions = json.loads(text)
             if not isinstance(raw_sessions, list):
                 raise ValueError("sessions.json root must be a JSON array")
         except (OSError, ValueError) as error:
@@ -535,6 +593,6 @@ class Store:
 
     def save_sessions(self, sessions):
         path = self.directory / "sessions.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(sessions, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(path)
+        text = json.dumps(sessions, ensure_ascii=False, separators=(',', ':'))
+        with _SESSIONS_LOCK:
+            _write_atomic(path, text)
