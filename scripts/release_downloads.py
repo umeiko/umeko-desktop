@@ -31,9 +31,18 @@ def download_buttons(repo, tag, assets, section='release', language='bilingual',
         candidates = [name for name in names if name.startswith(prefix + platform) and name.endswith(suffix)]
         if len(candidates) != 1:
             raise ValueError(f'Expected exactly one {platform} {suffix} download, found {len(candidates)}')
-        url = f'https://github.com/{repo}/releases/download/{tag}/{quote(candidates[0], safe="")}'
-        image = f'https://raw.githubusercontent.com/{repo}/main/docs/downloads/{icon}'
-        links.append(f'[![{label}]({image})]({url})')
+        buttons = [(candidates[0], icon, label)]
+        if platform == 'windows-x64' and repo == 'umeiko/umeko-desktop':
+            installer = candidates[0].removesuffix('.zip') + '.msi'
+            if installer in names:
+                # Keep both formats on the release page, but only the installer in READMEs.
+                if section != 'release':
+                    buttons.clear()
+                buttons.append((installer, 'windows-msi.svg', 'Windows x64 MSI'))
+        for name, image_name, title in buttons:
+            url = f'https://github.com/{repo}/releases/download/{tag}/{quote(name, safe="")}'
+            image = f'https://raw.githubusercontent.com/{repo}/main/docs/downloads/{image_name}'
+            links.append(f'[![{title}]({image})]({url})')
     edition_label = {'en': 'Minimal', 'zh': '精简版', 'bilingual': 'Minimal / 精简版'}[language]
     edition = ' · ' + edition_label if tag.endswith('-minimal') else ''
     heading = f'Download {tag}{edition}' if language == 'en' else f'下载 {tag}{edition} · 点击下载' if language == 'zh' else f'Download {tag}{edition} · 点击下载'

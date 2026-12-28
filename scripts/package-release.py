@@ -19,6 +19,7 @@ from app.sandbox_git_bash import COMPONENT_MANIFEST, component_metadata
 from macos_dmg import create_dmg
 from package_size import write_report, markdown
 from ora_plugin import build_ora_plugin
+from windows_msi import create_msi
 
 
 def verify_macos_update(archive, bundle, build, checksum):
@@ -77,6 +78,8 @@ def main():
         archive = Path(str(base) + ".zip")
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(ROOT / "dist/Umeko.app"), str(archive)], check=True)
     elif sys.platform == "win32":
+        if architecture not in ('amd64', 'x86_64', 'x64'):
+            raise RuntimeError('Windows packages require an x64 build')
         report["oraPlugin"] = build_ora_plugin(output, VERSION)
         manifest = ROOT / "dist/Umeko/_internal/runtime" / COMPONENT_MANIFEST
         if manifest.is_file():
@@ -85,6 +88,7 @@ def main():
                 shutil.copy2(ROOT / "build/sandbox-git-component" / name, output / name)
             report["gitBash"] = component
         archive = Path(shutil.make_archive(str(base), "zip", root_dir=ROOT / "dist", base_dir="Umeko"))
+        report["windowsInstaller"] = create_msi(ROOT / "dist/Umeko", archive.with_suffix(".msi"), VERSION)
     else:
         archive = Path(str(base) + ".tar.gz")
         with tarfile.open(archive, "w:gz") as stream: stream.add(ROOT / "dist/Umeko", arcname="Umeko")
@@ -105,6 +109,9 @@ def main():
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"### {args.platform}\n\nGUI and Pi verification passed.\n\n- Package: `{archive.name}`\n- SHA-256: `{checksum}`\n")
             handle.write(markdown(size_report))
+            if "windowsInstaller" in report:
+                msi = report["windowsInstaller"]
+                handle.write(f"\n- Verified MSI: {msi['name']}\n- MSI SHA-256: {msi['sha256']}\n")
     print(archive)
 
 
