@@ -19,6 +19,97 @@ class KernelUpdateTests(unittest.TestCase):
         from PySide6.QtCore import QCoreApplication
         cls.app = QCoreApplication.instance() or QCoreApplication([])
 
+    def test_worker_notices_run_on_controller_thread_and_stop_at_close(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import get_ident
+        from PySide6.QtCore import QCoreApplication, QEvent, Qt
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            diagnostics = controller.gateway.diagnostics
+            deliveries = []
+            controller.providerCompatibilityChanged.connect(
+                lambda: deliveries.append(get_ident()), Qt.DirectConnection)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    report = pool.submit(diagnostics.compatibility, {'id': 'sample'}, {},
+                                         [{'parameterRetry': True}]).result(timeout=5)
+                    self.assertFalse(deliveries)
+                    QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                    self.assertEqual(deliveries, [get_ident()])
+                    self.assertEqual(controller.providerCompatibility['sample']['compatibilityReportId'], report)
+                    pool.submit(diagnostics.compatibility, {'id': 'sample'}, {}, []).result(timeout=5)
+                finally:
+                    controller.close()
+                QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                self.assertEqual(deliveries, [get_ident()])
+
+    def test_cached_chat_and_follow_up_do_not_refresh_config(self):
+        import copy
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlComponent, QQmlEngine
+        from app.composer_assist import follow_up
+        from tests.test_gateway_compat import MESSAGES, OK, Service
+
+        def reply(body, count):
+            if 'stream_options' in body and count == 1:
+                return 400, {'error': {'message': 'stream_options is not supported', 'param': 'stream_options'}}, {}
+            return 200, OK, {}
+
+        service = Service(reply)
+        self.addCleanup(service.close)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                controller.store.data['ui']['language'] = 'zh'
+                controller.store.data['providers'] = [{
+                    'id': 'fixture', 'name': 'Fixture', 'api': 'openai', 'baseUrl': service.base,
+                    'key': 'fixture-key', 'proxy': {'mode': 'direct'},
+                    'models': [{'alias': 'fixture', 'upstream': 'fixture'}],
+                }]
+                gateway = controller.gateway
+                params = {'stream_options': {'include_usage': True}, '_umeko_auto_parameters': ['stream_options']}
+                gateway.complete('fixture', MESSAGES, parameters=params)
+                self.assertEqual(len(service.requests), 2)
+                engine = QQmlEngine()
+                engine.rootContext().setContextProperty('backend', controller)
+                component = QQmlComponent(engine)
+                component.setData(b'import QtQml\nQtObject { property var settings: backend.config }', QUrl())
+                binding = component.create()
+                self.assertIsNotNone(binding, component.errorString())
+                changes = []
+                controller.changed.connect(lambda: changes.append(True))
+                with patch('app.controller.copy', wraps=copy) as copies:
+                    def counts():
+                        return len(changes), sum(isinstance(call.args[0], dict) and 'providers' in call.args[0]
+                                                 for call in copies.deepcopy.call_args_list)
+
+                    gateway.complete('fixture', MESSAGES, parameters=params)
+                    chat = counts()
+                    latest = gateway.diagnostics.latest_compatibility('fixture')
+                    self.assertIn('stream_options', latest['compatibilityNotice'])
+                    self.assertEqual(follow_up(gateway, 'fixture', 'fixture', 'en', [('user', 'hello')]), 'OK')
+                    total = counts()
+                    preserved = gateway.diagnostics.latest_compatibility('fixture') == latest
+                    print('changed/config copies: chat', chat, 'with follow-up', total, 'preserved', preserved)
+                self.assertEqual(['stream_options' in body for body in service.requests], [True, False, False, False])
+                self.assertEqual(total, (0, 0))
+                self.assertTrue(preserved)
+                self.assertEqual(controller.providerCompatibility, {'fixture': latest})
+                for provider in (controller.config['providers'][0], controller.apiProviderSettings[0]):
+                    self.assertNotIn('compatibilityNotice', provider)
+                    self.assertNotIn('compatibilityReportId', provider)
+                controller.store.data['ui']['language'] = 'en'
+                controller.appearanceChanged.emit()
+                self.assertIn('omitted stream_options', controller.providerCompatibility['fixture']['compatibilityNotice'])
+                gateway.compatibility.clear_provider('fixture')
+                gateway.complete('fixture', MESSAGES, parameters=params)
+                self.assertIn('stream_options', service.requests[-1])
+                self.assertEqual(controller.providerCompatibility, {})
+                self.assertFalse(changes)
+            finally:
+                controller.close()
+
     def test_live_partial_failure_keeps_error_report_independent_from_prose(self):
         from app.chat_model import ChatModel
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": temp}):

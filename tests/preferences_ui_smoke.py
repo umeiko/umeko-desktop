@@ -123,6 +123,7 @@ try:
     assert find('sendGlyph').width()==34
     assert find('attachFilesButton').width()==62
     window.setProperty('page','settings');QTest.qWait(150)
+    reveal(slider)  # The 200% layout can move the slider below the viewport.
     drag_slider(0)
     window.setProperty('page','chat');QTest.qWait(150)
     assert backend.fontScale==.3 and find('promptInput').property('font').pixelSize()==4

@@ -8,6 +8,7 @@ WindowContainer {
     id: pointer
     objectName: "browserPointer"
     required property Item viewport
+    property bool diagnosing: false
     property point position: Qt.point(32, 58)
     property point origin
     property point goal: Qt.point(32, 58)
@@ -80,7 +81,7 @@ WindowContainer {
                     width: Math.max(0, parent.width - 24)
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
-                    text: "✦  " + I18n.t("Umeko · 正在操作")
+                    text: "✦  " + (pointer.diagnosing ? I18n.t("Umeko · 网页诊断中") : I18n.t("Umeko · 正在操作"))
                     color: "white"
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(13)

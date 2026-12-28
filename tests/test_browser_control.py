@@ -34,6 +34,16 @@ class BrowserControlTests(TestCase):
     def request(self, key='one', turn='first', record=None, action='tabs'):
         self.bridge.handle(record or self.record, {'id': key, 'turn': turn, 'params': {'action': action}})
 
+    def test_recover_json_only_when_lossless_and_reject_a_claimed_capture_path(self):
+        text = '{"name":"上海"}'
+        self.request(action="text")
+        self.bridge.reply("one", json.dumps(dict(ok=True, charset="GBK", contentType="application/json",
+                                                  text=text.encode("utf-8").decode("gbk"))))
+        self.assertEqual(self.backend._write_pi.call_args.args[0]["result"]["text"], text)
+        self.request("two", action="screenshot")
+        self.bridge.reply("two", json.dumps(dict(ok=True, path="/fake.png")))
+        self.assertFalse(self.backend._write_pi.call_args.args[0]["result"]["ok"])
+
     def test_background_and_restricted_sessions(self):
         self.request(record=SessionState(phase='running'))
         for attr in ('terminal_owned', 'external_pi', 'cowork', 'global_agent', 'im_channel', '_plugin_policy', 'cancelled'):
@@ -93,3 +103,22 @@ class BrowserControlTests(TestCase):
             {'name': 'Add', 'role': 'button', 'ref': 'b0123456789abcdef_0', 'extra': {'action':'navigate'}}]}))
         self.assertFalse(self.backend._write_pi.call_args.args[0]['result']['ok'])
         self.bridge.finish()
+
+    def test_diagnostic_scope_read_only_and_untrusted_results(self):
+        def accept(mode, **extra):
+            self.bridge.handle(self.record, {"type": "browser_request", "id": "event", "turn": "turn",
+                               "params": dict(action="diagnostics", tabId="t1", mode=mode, **extra)})
+        for params in [dict(mode="start"), dict(mode="start", url="https://example.org/", script="alert()"),
+                       dict(mode="read", kind="cookies"), dict(mode="read", limit=True), dict(mode="read", limit=51)]:
+            accept(**params)
+        self.assertFalse(self.requests)
+        self.assertTrue(self.backend.saveDesktopSettings('{"browserUseReadOnly":true}'))
+        accept("start", url="https://example.org/")
+        self.assertFalse(self.requests)
+        row = dict(kind='network', type='fetch', url='https://example.org/test', seq=1, time=10, status=500)
+        for patch in ({'headers': {}}, {'url': 'https://example.org/?key=private'}, {'status': 600},
+                      {'url': 'https://a:b@example.org'}, {'message': {}}, {'type': []}, {'seq': False}, {}):
+            accept('read', kind='network')
+            response = dict(ok=True, entries=[{**row, **patch}], active=True, truncated=False, tabId="t1")
+            self.bridge.reply('event', json.dumps(response))
+            self.assertEqual(self.backend._write_pi.call_args.args[0]['result']['ok'], not patch, patch)

@@ -65,6 +65,12 @@ try:
     manager.changed.emit()
     QTest.qWait(550)
     assert not find("cuaEnabled").isEnabled()
+    assert "沙箱" in find("cuaScopeHelp").property("help")
+    click("cuaApprovalHelp")
+    assert find("cuaApprovalHelp").property("pinned")
+    assert "发送给模型" in find("cuaApprovalHelp").property("help")
+    click("cuaApprovalHelp")
+    QTest.qWait(150)
     if os.environ.get("UMEKO_CUA_TEST_PREVIEW"):
         window.grabWindow().save(str(ROOT / "build/cua-missing.png"))
     # Browser control is independent of CUA installation and desktop consent.
@@ -146,6 +152,8 @@ try:
     backend.setLanguage("en")
     QTest.qWait(150)
     assert find("settingsTab_16").property("text") == "Computer use"
+    assert "Screenshots" in find("cuaApprovalHelp").property("help")
+    assert "Remote" in find("cuaScopeHelp").property("help")
     assert find("browserUseStatus").property("text") == ("Read-only" if backend.webviewAvailable else "Not ready")
     click("cuaManage")
     assert find("verifyLocalAsset_umeko-cua").isVisible()

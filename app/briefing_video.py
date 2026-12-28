@@ -1,7 +1,7 @@
 """Render a Morning Briefing video with locally installed Umeko voices."""
 
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 from html import escape
@@ -386,40 +386,56 @@ def _decode_voice(media, stage, tools, index, cancelled):
 
 @dataclass
 class BroadcastCheck:
-    """Only the installed local X-ASR may receive a briefing audio clip."""
+    """Collect optional, local listening notes without making editorial decisions."""
     engine: str | None = None
     models: str | None = None
     retries: int = 0
+    warnings: list[dict] = field(default_factory=list)
+    asr_segments: list[int] = field(default_factory=list)
+    _asr_unavailable: bool = field(default=False, init=False)
 
     @property
     def mode(self):
         return 'local-asr' if self.engine and self.models else 'rate-only'
 
-    def issue(self, text, pcm, stage, cancelled):
+    def review(self, index, text, pcm, stage, cancelled):
+        if cancelled.is_set():
+            raise InterruptedError('Briefing video cancelled')
         duration = len(pcm) / (2 * SAMPLE_RATE)
-        if duration < 1.2:
-            return 'silent or truncated audio'
         rate = speech.syllables(text) / duration
         if not 3.05 <= rate <= 5.6:
-            return f'unusual pace ({rate:.1f} syllables/s)'
-        if self.mode == 'rate-only':
-            return ''
-        clip = stage / 'review.wav'
-        with wave.open(str(clip), 'wb') as stream:
-            stream.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', ''))
-            stream.writeframes(pcm + SPEECH_TAIL)
+            self.warnings.append({'segment': index, 'kind': 'pace',
+                                  'message': f'Unusual pace ({rate:.1f} syllables/s)'})
+        if self.mode == 'rate-only' or self._asr_unavailable:
+            return
         try:
+            clip = stage / 'review.wav'
+            with wave.open(str(clip), 'wb') as stream:
+                stream.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', ''))
+                stream.writeframes(pcm + SPEECH_TAIL)
             raw = _run([self.engine, '--model-dir', self.models, 'transcribe', str(clip), '--json'],
-                       stage, cancelled, 60).decode('utf-8').strip()
+                       stage, cancelled, 20).decode('utf-8').strip()
             result = json.loads(raw[raw.rfind('\n{') + 1:])
             if not isinstance(result, dict) or not isinstance(result.get('text'), str):
                 raise ValueError('Invalid transcription')
+            issue = speech.audit_issue(text, result['text'])
         except InterruptedError:
             raise
-        except (OSError, ValueError) as error:
-            raise ValueError('Local speech review failed. Check asr-engine and asr-weights in Local Capabilities. '
-                             + str(error)[:200]) from error
-        return speech.audit_issue(text, result['text'])
+        except (OSError, ValueError, RuntimeError, ImportError, wave.Error, subprocess.SubprocessError):
+            # A broken local engine should cost at most one timeout per render.
+            # Never pass command output, paths or the raw transcript to the agent.
+            self._asr_unavailable = True
+            self.warnings.append({'segment': index, 'kind': 'asr-unavailable',
+                                  'message': 'Local ASR unavailable from this segment onward.'})
+            return
+        self.asr_segments.append(index)
+        if issue:
+            self.warnings.append({'segment': index, 'kind': 'asr', 'message': f'ASR discrepancy ({issue})'})
+
+    def report(self):
+        return {'mode': 'local-asr' if self.asr_segments else 'rate-only',
+                'retries': self.retries, 'advisory': True,
+                'asrSegments': self.asr_segments, 'warnings': self.warnings}
 
 
 def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache, voice, *,
@@ -427,11 +443,13 @@ def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache,
     text = spoken or caption
     if broadcast:
         text = speech.pronunciation(speech.spoken_copy(text))
-    # An interrupted render can reuse only checked audio with the same review level.
+    # ASR availability does not change the audio. Review cached clips too so
+    # a resumed edition keeps the same segment numbers in its listening notes.
+    pcm = None
     if voice:
         key = [voice, caption, SAMPLE_RATE]
         if broadcast:
-            key.extend([text, broadcast.mode, speech.SAMPLING, speech.NEWS_STYLE, speech.SEEDS,
+            key.extend([text, speech.SAMPLING, speech.NEWS_STYLE, speech.SEEDS,
                         speech.PAUSE_MS, len(SPEECH_TAIL)])
         elif spoken:
             key.append(spoken)
@@ -441,10 +459,11 @@ def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache,
                 and 32 < target.stat().st_size <= 32 + 45 * SAMPLE_RATE * 2):
             block = target.read_bytes()
             if block[:32] == digest and len(block) % 2 == 0:
-                return block[32:]
-    if not broadcast:
+                pcm = block[32:]
+    cached = pcm is not None
+    if not cached and not broadcast:
         pcm = _decode_voice(synthesize(text), stage, tools, index, cancelled)
-    else:
+    elif not cached:
         for attempt, seed in enumerate(speech.SEEDS):
             if cancelled.is_set():
                 raise InterruptedError('Briefing video cancelled')
@@ -452,14 +471,16 @@ def _narration_block(stage, tools, synthesize, caption, index, cancelled, cache,
                 broadcast.retries += 1
             media = synthesize(text, seed=seed)
             pcm = speech.level_voice(_decode_voice(media, stage, tools, index, cancelled), SAMPLE_RATE, text=text)
-            issue = broadcast.issue(text, pcm, stage, cancelled)
-            if not issue:
+            # Retry only unusable audio. Neither pace nor an ASR mismatch
+            # tells us whether the narrator actually mispronounced a word.
+            if len(pcm) >= 1.2 * SAMPLE_RATE * 2:
                 break
         else:
-            raise ValueError(f'Segment {index}: speech review failed after {len(speech.SEEDS)} takes ({issue}). '
-                             'Rewrite only this segment’s spoken wording, preserving facts and caption, then render '
-                             'the same edition again.')
-    if voice:
+            raise ValueError(f'Segment {index}: silent or truncated audio after {len(speech.SEEDS)} takes. '
+                             'Check the narrator and keep the original story.')
+    if broadcast:
+        broadcast.review(index, text, pcm, stage, cancelled)
+    if voice and not cached:
         with TemporaryDirectory(dir=cache) as tmp:
             clip = Path(tmp) / 'segment'
             clip.write_bytes(digest + pcm)
@@ -538,6 +559,6 @@ def render_video(script, destination, workspace, synthesize, cancelled, *, max_s
         with suppress(OSError):
             speech_cache.rmdir()
     if broadcast:
-        details['speechCheck'] = {'mode': broadcast.mode, 'retries': broadcast.retries}
+        details['speechCheck'] = broadcast.report()
     return {'path': str(destination), 'durationSeconds': duration, 'segments': len(scenes),
             'verifiedTracks': ['video', 'audio'], **coverage, **details}

@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
+from shiboken6 import isValid
 
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
@@ -104,7 +105,7 @@ class Subagents(QObject):
             self.presentation.chatChanged.emit()
 
     def _notify_changed(self, *, immediate=False):
-        if self._closed:
+        if self._closed or not isValid(self):
             return
         self._list_notification_pending = True
         if immediate:
@@ -113,8 +114,16 @@ class Subagents(QObject):
         elif not self._change_timer.isActive():
             self._change_timer.start()
 
+    def flush_progress(self):
+        if self._closed or not isValid(self):
+            return
+        if self._stream.isActive():
+            self._publish()
+        if self._list_notification_pending:
+            self._notify_changed(immediate=True)
+
     def _emit_changed(self):
-        if self._closed:
+        if self._closed or not isValid(self):
             return
         if self._list_notification_pending:
             self._list_notification_pending = False
@@ -342,31 +351,54 @@ class Subagents(QObject):
     def steerQueued(self, identifier): self._queue_command("steer-queued", identifier)
 
     def merge(self, record, row):
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+        self._merge_rows(record, (row,))
+
+    def _merge_rows(self, record, updates):
+        if self._closed or not isValid(self):
             return
         rows = self._rows(record)
-        old = rows.get(row["id"], {})
-        current = {**old, **row}
-        if not isinstance(current.get("avatarSlot"), int):
-            counts = [sum(r.get("avatarSlot") == i and r.get("status") in ACTIVE for r in rows.values()) for i in range(4)]
-            current["avatarSlot"] = counts.index(min(counts)) if current.get("status") in ACTIVE else len(rows) % 4
-        rows[row["id"]] = current
+        changed = persist = immediate = flush_stream = False
+        for row in updates:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                continue
+            identifier = row["id"]
+            old = rows.get(identifier, {})
+            current = {**old, **row}
+            if row.get("status") in ACTIVE and "pendingQuestion" not in row:
+                current.pop("pendingQuestion", None)
+            if not isinstance(current.get("avatarSlot"), int):
+                counts = [sum(r.get("avatarSlot") == i and r.get("status") in ACTIVE for r in rows.values()) for i in range(4)]
+                current["avatarSlot"] = counts.index(min(counts)) if current.get("status") in ACTIVE else len(rows) % 4
+            if old == current:
+                continue
+            rows[identifier] = current
+            changed = True
+            persist = persist or any(old.get(key) != current.get(key) for key in
+                                     ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
+            question_changed = old.get("pendingQuestion") != current.get("pendingQuestion")
+            immediate = immediate or not old or question_changed
+            if record is self.owner and identifier == self.selected_id:
+                flush_stream = question_changed or current.get("status") not in ACTIVE
+            if record is self.controller._view:
+                # Only membership and naming changes can affect other rows.
+                if (not old or old.get("avatarSlot") != current["avatarSlot"]
+                        or old.get("profileName") != current.get("profileName")):
+                    self._roster_needs_sync = True
+                else:
+                    self._roster_dirty.add(identifier)
+        if not changed:
+            return
         self._projection_cache.pop(record.key, None)
         record.subagents_active = any(r.get("status") in ACTIVE for r in rows.values())
-        signature = lambda value: tuple(value.get(key) for key in
-            ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
-        signature_changed = signature(old) != signature(current)
-        if signature_changed and record.id:
+        if persist and record.id:
             # Persist compact pointers, not partial messages or large results.
             compact = [{k: v for k, v in r.items() if k not in ("result", "error", "activity")} for r in rows.values()]
             self.controller.store.data["sessionMeta"].setdefault(record.id, {})["subagents"] = compact
             self._save.start()
-        if record is self.controller._view:
-            if signature_changed or old.get("profileName") != current.get("profileName"):
-                self._roster_needs_sync = True
-            elif old != current:
-                self._roster_dirty.add(row["id"])
-            self._notify_changed(immediate=signature_changed)
+        if record is self.controller._view and record.key != self._forgotten_view:
+            if flush_stream and self._stream.isActive():
+                self._publish()
+            self._notify_changed(immediate=persist or immediate)
 
     def sync(self, record):
         for message in record.messages:
@@ -479,6 +511,9 @@ class Subagents(QObject):
             self._roster_needs_sync = True
             self._notify_changed(immediate=True)
 
+    def has_pending_input(self, record):
+        return any(item['key'][0] == record.key for item in self._pending.values())
+
     def _command(self, record, command):
         switching = record.busy and record.action in ("open", "new", "reload", "fork", "navigate", "subagent-open")
         if record.process and record.ready and not switching:
@@ -589,10 +624,11 @@ class Subagents(QObject):
             self._command(self.owner, {"action": "stop", "id": self.selected_id})
 
     def handle(self, record, event):
+        if self._closed or not isValid(self):
+            return
         kind = event.get("type")
         if kind == "subagents":
-            for row in event.get("agents", []):
-                self.merge(record, row)
+            self._merge_rows(record, event.get("agents", []))
         elif kind == "subagent_queue":
             self._queues[(record.key, event["id"])] = copy.deepcopy(event.get("items", []))
             self.queueChanged.emit()
@@ -731,6 +767,9 @@ class Subagents(QObject):
             self._stream.start()
 
     def _publish(self):
+        if self._closed or not isValid(self):
+            return
+        self._stream.stop()
         # A single very long live turn must not grow the native QML document
         # without bound. Full history is still readable from its native file.
         weight = 0
@@ -765,7 +804,7 @@ class Subagents(QObject):
                 result["signature"] = signature
             except Exception as error:
                 result["error"] = str(error)
-            if not self._closed:
+            if not self._closed and isValid(self):
                 self.loaded.emit(result)
         if self._file_job is not None: self._file_job.cancel()
         self._file_job = self._file_reader.submit(read)
@@ -807,7 +846,10 @@ class Subagents(QObject):
             self.contextChanged.emit()
 
     def close(self):
+        if self._closed or not isValid(self):
+            return
         self._closed = True
+        self._list_notification_pending = False
         self._change_timer.stop()
         self._file_reader.shutdown(wait=False, cancel_futures=True)
         self.closeView()

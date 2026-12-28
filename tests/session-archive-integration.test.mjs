@@ -183,3 +183,21 @@ test('restricted bridge sessions do not publish archive tools', async t => {
       `archive leaked during dynamic IM turn: ${JSON.stringify(options)}`);
   }
 });
+
+test('codemode reads a structured spill in branch under the same quota', async t => {
+  const f = await fixture(t);
+  await f.command({...f.input,permissionMode:'ask'});
+  let id=0;
+  async function run(name,args) {
+    f.replies.push({tool:{id:'c-'+ ++id,name,arguments:args}},{content:'done'});
+    await f.command({type:'prompt',text:'archive '+id});
+    return f.calls.at(-1).messages.at(-1).content;
+  }
+  const spillId = (await run('fixture_rows',{})).match(/sp_[a-f0-9]{32}/)[0];
+  const code = 'const r = await tools.session_archive_expand({spillId:"'+spillId+'",json:true});return [r.content.length,r.content[4500].i,r.remainingCalls]';
+  const result=await run('codemode',{code});
+  assert.match(result,/9000[\s,]+4500[\s,]+5/);
+  const next=JSON.parse(await run('session_archive_expand',{spillId,json:true}));
+  assert.equal(next.code,'partial_json');
+  assert.equal(next.remainingCalls,4);
+});

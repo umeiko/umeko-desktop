@@ -151,9 +151,9 @@ class SessionDangerGrantTests(unittest.TestCase):
     def test_message_fork_checks_live_view_and_stable_entry_before_creating_branch(self):
         backend = self.backend
         backend._sessions[0].update(file="original.jsonl", model="selected-model", workspace="project")
-        backend._new_view = Mock(return_value=SessionState(key="branch"))
+        backend._new_view = Mock(side_effect=lambda *_: SessionState(key="branch"))
         backend._activate = Mock()
-        backend._command_pi = Mock()
+        backend._command_pi = Mock(return_value=True)
         backend._chat_model = Mock()
         message = {"role": "user", "entryId": "selected"}
         backend._chat_model.message.return_value = message
@@ -166,15 +166,29 @@ class SessionDangerGrantTests(unittest.TestCase):
                       {"role": "assistant", "text": "notice", "customType": "umeko-interruption"}):
             backend._chat_model.message.return_value = {**message, **patch}
             backend.forkAtMessage("view", 2, "selected")
+        backend._activate.assert_not_called()
+        backend._command_pi.assert_not_called()
         backend._chat_model.message.return_value = message
+        # Running session with a flushed native file can fork a stable persisted entry live.
         backend._view.phase = "running"
+        backend.forkAtMessage("view", 2, "selected")
+        backend._new_view.assert_called_once_with("project")
+        forked_live = backend._activate.call_args.args[0]
+        self.assertEqual(forked_live.model, "selected-model")
+        self.assertEqual(forked_live.fork_source_id, "chat-a")
+        backend._command_pi.assert_called_once_with("fork", targetFile="original.jsonl", entryId="selected")
+        # Running session without a flushed file cannot fork yet.
+        backend._activate.reset_mock()
+        backend._command_pi.reset_mock()
+        backend._sessions[0]["file"] = ""
+        backend._view.file = ""
         backend.forkAtMessage("view", 2, "selected")
         backend._activate.assert_not_called()
         backend._command_pi.assert_not_called()
+        # Idle session with a flushed file also forks cleanly.
+        backend._sessions[0]["file"] = "original.jsonl"
         backend._view.phase = "idle"
         backend.forkAtMessage("view", 2, "selected")
-        backend._new_view.assert_called_once_with("project")
-        self.assertEqual(backend._activate.call_args.args[0].model, "selected-model")
         backend._command_pi.assert_called_once_with("fork", targetFile="original.jsonl", entryId="selected")
 
     def test_reply_fork_uses_final_native_entry_after_tools(self):
@@ -201,14 +215,33 @@ class SessionDangerGrantTests(unittest.TestCase):
         self.grant()
         backend = self.backend
         backend.store.data["workspace"] = ""
-        backend._new_view = Mock(return_value=SessionState(key="fork"))
+        backend._new_view = Mock(side_effect=lambda *_: SessionState(key="fork"))
         backend._activate = Mock()
-        backend._command_pi = Mock()
-        backend.forkSessionById("chat-a")
+        backend._command_pi = Mock(return_value=True)
+        # Idle session with neither file nor legacy history cannot fork yet.
+        self.assertFalse(backend.forkSessionById("chat-a"))
+        backend._activate.assert_not_called()
+        backend._command_pi.assert_not_called()
+        # Legacy idle session with history forks cleanly without copying grants.
+        backend._sessions[0]["history"] = [{"role": "user", "content": "hi"}]
+        self.assertTrue(backend.forkSessionById("chat-a"))
         fork = backend._activate.call_args.args[0]
+        self.assertEqual(fork.fork_source_id, "chat-a")
         self.assertFalse(backend._dangerous_allowed(fork))
         self.assertTrue(backend._dangerous_allowed(backend._view))
         backend._command_pi.assert_called_once_with("fork", targetFile="")
+        # Live fork while running also starts a fresh record without copying grants.
+        backend._activate.reset_mock()
+        backend._command_pi.reset_mock()
+        backend._sessions[0]["file"] = "live.jsonl"
+        backend._view.file = "live.jsonl"
+        backend._view.phase = "running"
+        self.assertTrue(backend.forkSessionById("chat-a"))
+        live_fork = backend._activate.call_args.args[0]
+        self.assertEqual(live_fork.fork_source_id, "chat-a")
+        self.assertFalse(backend._dangerous_allowed(live_fork))
+        self.assertTrue(backend._dangerous_allowed(backend._view))
+        backend._command_pi.assert_called_once_with("fork", targetFile="live.jsonl")
 
 
 if __name__ == "__main__":

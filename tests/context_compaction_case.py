@@ -16,6 +16,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 
+# These fixtures load Main.qml directly, bypassing main.py's Qt setup.
+from app.platform_support import configure_qml_gc
+configure_qml_gc()
+
 from PySide6.QtCore import Qt, QUrl, QObject, QProcess, QMetaObject
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine
