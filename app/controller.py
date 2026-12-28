@@ -674,6 +674,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .browser_control import BrowserControl
         self._browser_control = BrowserControl(self)
         self._document_preview = DocumentPreview(self, store=self.store)
+        from .briefing_playback import BriefingPlayback
+        self._briefing_playback = BriefingPlayback(self)
         self._subagents = Subagents(self)
         self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
@@ -1010,6 +1012,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def documentPreview(self):
         return self._document_preview
+
+    @Property(QObject, constant=True)
+    def briefingPlayback(self):
+        return self._briefing_playback
 
     @Property(QObject, constant=True)
     def subagents(self):
@@ -5641,6 +5647,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         self._closing = True
         self._sidebar_inputs = None
+        self._briefing_playback.close()
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()

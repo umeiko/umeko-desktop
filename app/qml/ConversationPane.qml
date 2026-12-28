@@ -331,9 +331,9 @@ Item {
             anchoring = false;
         }
         function settleGroups(above) {
-            // A group wholly above the viewport can lay out without changing
-            // the displayed heights. Apply its measured heights together
-            // when scrolling reaches it and keep the visible row anchored.
+            // Keep estimates above the viewport until scrolling needs those
+            // rows. Even the first visible group can have a late prefix after
+            // a jump; committing it at rest would shift contentY in keepAnchor.
             // A cached view that was shown and is now hidden keeps its groups
             // as they are: keepAnchor() does not correct a hidden view, so a
             // group above the reader that finished loading in the background
@@ -395,7 +395,7 @@ Item {
                     const slot = slots[other];
                     checked[other] = true;
                     complete = complete && slot.bodyLoaded;
-                    if (!slot.shown)
+                    if (!slot.shown && other >= top)
                         rows.push(slot);
                 }
                 if (complete)
