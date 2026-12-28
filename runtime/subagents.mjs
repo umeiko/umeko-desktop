@@ -310,8 +310,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     };
     const configurePayload = async (payload, model) => {
       const original = await originalPayload?.(payload, model) ?? payload;
-      if (!appliedSelection && !recovery?.inFlight) return original;
-      const result = { ...original };
+      const result = { ...original, _umeko_auxiliary: true };
       if (appliedSelection) {
         result._umeko_reasoning_effort = appliedSelection.effort;
         if (appliedSelection.effort === "off") delete result.reasoning_effort;
@@ -321,7 +320,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       return result;
     };
     if (resolveModel) session.agent.prepareRequest = prepareRequest;
-    if (resolveModel || recovery) session.agent.onPayload = configurePayload;
+    if (session.agent) session.agent.onPayload = configurePayload;
     const {policy,controller} = globalThis[Symbol.for("umeko:compaction")]?.bind(session,
       ()=>publishUsage(identify()),event=>project(event)) ?? {};
     const detachPolicy = controller ? session.subscribe(event=>controller.observeEvent(event)) : undefined;

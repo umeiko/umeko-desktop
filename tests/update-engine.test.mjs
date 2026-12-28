@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry} from '../runtime/update-engine.mjs';
+import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature} from '../runtime/update-engine.mjs';
 import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
@@ -20,6 +20,28 @@ const url = name => `https://github.com/umeiko/${repo}/releases/download/${versi
 const exe = process.platform === 'win32' ? 'UmekoCpp.exe' : 'UmekoCpp';
 const system = {linux:'Linux',darwin:'Darwin',win32:'Windows'}[process.platform];
 const info = {version:'0.3.0',system,architecture:process.arch};
+
+test('macOS updates require a successful strict signature check even on slow hosts', t => {
+  const payload = '/tmp/fixture/Umeko.app';
+  const log = t.mock.method(console, 'error', () => {});
+  verifyMacAppSignature(payload, 'en', (executable, args, options) => {
+    assert.equal(executable, '/usr/bin/codesign');
+    assert.deepEqual(args, ['--verify', '--deep', '--strict', payload]);
+    assert.ok(options.timeout > 45000 && options.timeout <= 180000);
+    return {status:0};
+  });
+  assert.throws(() => verifyMacAppSignature(payload, 'zh', () => ({
+    status:null, error:{code:'ETIMEDOUT'}, signal:'SIGTERM'
+  })), /校验超时/);
+  assert.throws(() => verifyMacAppSignature(payload, 'en', () => ({
+    status:1, stderr:payload + ': sealed resource is missing'
+  })), /verification failed/);
+  assert.equal(log.mock.calls[1].arguments[2], 'Umeko.app: sealed resource is missing');
+  assert.throws(() => verifyMacAppSignature(payload, 'zh', () => ({
+    status:null, error:{code:'ENOENT'}
+  })), /校验失败/);
+});
+
 function zip(entries) {
   const parts=[], central=[]; let offset=0;
   for (const e of entries) {

@@ -25,6 +25,14 @@ test('literal CJK, quoted code, one/two characters and emoji use original visibl
   }
   assert.equal((await run(f,'content')).hits.length,0,'JSON field names are excluded');
 });
+test('session search remains literal on first and cached mixed-language queries',async t=>{
+  const f=await fixture(t,[message('u',null,'user','文档整理 API'),message('a','u','assistant','wdzl')]);
+  for(let i=0;i<2;i++){
+    for(const [query,ids] of [['文档整理 api',['u']],['wendangzhengli',[]],['wdzl',['a']]]){
+      assert.deepEqual((await run(f,query)).hits.map(hit=>hit.entryId),ids);
+    }
+  }
+});
 test('case, whole-word, regex, role and time filters combine correctly',async t=>{
   const f=await fixture(t,[message('u',null,'user','Widget widgets WIDGET',1000),message('a','u','assistant','Widget foobar',3000)]);
   assert.equal((await run(f,'Widget',{caseSensitive:true,wholeWord:true,role:'user'})).hits.length,1);

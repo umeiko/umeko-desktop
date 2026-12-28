@@ -4,11 +4,15 @@ Pi remains the sole owner of transcript writes, context assembly and branching.
 """
 import json
 import math
+import os
 import re
+import stat
 from pathlib import Path
 from uuid import UUID
 from .chatbox import result_media
 from . import remote_paths
+
+_PATH_CACHE_LIMIT = 256
 
 # Set by the desktop controller: maps a session cwd (a remote project's local
 # mirror folder) to its remote project ``{environment, host, platform,
@@ -43,6 +47,49 @@ def patch_files(value):
     return [item['path'] for item in value if isinstance(item, dict) and isinstance(item.get('path'), str)]
 
 
+def _still_direct(path):
+    """A file or any parent may have become a link since the last group."""
+    while path:
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            # resolve(strict=False) also permits a missing suffix.
+            pass
+        except (OSError, ValueError):
+            return False
+        else:
+            if (stat.S_ISLNK(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return False
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return True
+
+
+def _local_tool_path(raw, cwd, cache):
+    key = (str(cwd), raw)
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        if _still_direct(cached):
+            return cached
+        del cache[key]
+    try:
+        value = Path(raw).expanduser()
+        candidate = value if value.is_absolute() else Path(cwd) / value
+        resolved = str(candidate.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    # Only memoize direct, absolute spellings. Never retain a link target,
+    # network path, home expansion or process-relative resolution.
+    if (cache is not None and len(cache) < _PATH_CACHE_LIMIT and candidate.is_absolute()
+            and not raw.startswith('~') and not resolved.startswith(('\\\\', '//'))
+            and resolved == str(candidate)):
+        cache[key] = resolved
+    return resolved
+
+
 def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     result = result if isinstance(result, dict) else None
@@ -62,18 +109,7 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
         except (ValueError, KeyError):
             path, location = "", {}
     elif path:
-        cache_key = (cwd, path)
-        cached = _path_cache.get(cache_key) if _path_cache is not None else None
-        if cached is not None:
-            path = cached
-        else:
-            try:
-                value = Path(path).expanduser()
-                path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
-            except (OSError, ValueError, RuntimeError):
-                path = ""
-            if _path_cache is not None:
-                _path_cache[cache_key] = path
+        path = _local_tool_path(path, cwd, _path_cache)
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
@@ -268,11 +304,11 @@ def preview(file, leaf=None, *, tail_bytes=None):
     return present(list(reversed(branch)), cwd)
 
 
-def present(entries, cwd, active_compactions=()):
+def present(entries, cwd, active_compactions=(), *, _path_cache=None):
     """Project an already ordered branch or a bounded group and its tool results."""
     messages, tree = [], []
     call_rows, subagents, compactions = {}, [], {}
-    path_cache = {}
+    path_cache = {} if _path_cache is None else _path_cache
     previous_assistant = None
     valid_entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
     omissions = {
@@ -440,8 +476,10 @@ def present(entries, cwd, active_compactions=()):
         if isinstance(call_id, str):
             launches.add(call_id)
     for row in messages:
-        if "tools" in row:
+        if launches and "tools" in row:
             row["tools"] = [tool for tool in row["tools"] if not (tool.get("name") == "subagent"
                             and tool["id"] in launches and tool["id"] not in children
                             and not tool.get("subagent", {}).get("resumeCall"))]
+    if active_compactions is None:
+        return messages, tree
     return [compaction_status(row, active_compactions) for row in messages], tree
