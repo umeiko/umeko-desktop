@@ -184,17 +184,25 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
 }
 
 // Foreground delegation normally passes the tool's cancellation signal to the
-// child. On desktop Stop, release only the parent's wait. Native child events
-// still update the panel and transcript, but the old tool call is finished.
-async function waitForChild(parent, signal, onUpdate, start) {
+// child. On desktop Stop or priority-send interrupt, release only the parent's
+// wait. Native child events still update the panel and transcript, while the
+// old tool call finishes cleanly so the main turn can move on.
+async function waitForChild(parent, signal, onUpdate, start, { getAgentId, onDetachedComplete } = {}) {
   if (!parent || !signal) return start(signal, onUpdate);
   signal.throwIfAborted();
   const child = new AbortController();
   let detach;
+  let detachedReason = "";
   const stopped = new Promise(resolve => { detach = resolve; });
   const cancel = () => {
+    const agentId = getAgentId?.();
+    const idPrefix = agentId ? `Agent ID: ${agentId}\n\n` : "";
     if (parent.cancelled) {
-      detach({content: [{type: "text", text: "Main turn stopped waiting. The subagent continues independently."}]});
+      detachedReason = "cancelled";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn stopped waiting. The subagent continues independently.`}]});
+    } else if (parent.interrupted) {
+      detachedReason = "interrupted";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn moved on to handle a new user message. The subagent continues independently in the background.`}]});
     } else child.abort(signal.reason);
   };
   signal.addEventListener("abort", cancel, {once:true});
@@ -202,6 +210,20 @@ async function waitForChild(parent, signal, onUpdate, start) {
     const work = start(child.signal, onUpdate && (progress => {
       if (!signal.aborted) onUpdate(progress);
     }));
+    // Keep detached child failures from turning into unhandled rejections,
+    // and announce completion when a foreground child was detached by steer.
+    work.then(
+      result => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), result });
+        }
+      },
+      error => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), error });
+        }
+      },
+    );
     return await Promise.race([work, stopped]);
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -274,6 +296,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     try { return await work; } finally { if(loadingChildren.get(id)===work)loadingChildren.delete(id); }
   }
   function observe(session, options = {}, explicitId) {
+    const invocation = calls.getStore();
+    if (invocation?.batch && invocation.args.subagent_type === "Explore") {
+      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls"].includes(name)));
+    }
     let id = explicitId || calls.getStore()?.agentId;
     if(id && sessions.get(id)?.session === session)return;
     const identify = () => id ||= getService?.()?.listAgents?.().find(row => row.outputFile === session.sessionManager.getSessionFile())?.id
@@ -759,7 +785,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
   }
 
-  async function extension(pi, { worktrees = false } = {}) {
+  async function extension(pi, { worktrees = false, batch } = {}) {
     dispose(); api = pi;
     hook = (session,options) => observe(session,options);
     globalThis[sessionHook] = hook;
@@ -776,6 +802,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued") update("progress", {id, activity:waiting.label}, record, scope);
         }}, async () => {
+          if (scope?.batch) scope.admitted = true;
           clearWaiting();
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued" && rows.has(id)) update("progress", {id, activity:""}, record, scope);
@@ -831,6 +858,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     pi.on("session_before_switch", dispose);
     pi.on("session_shutdown", dispose);
     pi.on("session_start", (_event,ctx) => hydrate(ctx.sessionManager?.getBranch()));
+    let nativeTool;
     await loaded.factory(new Proxy(pi, {
       get(target, property) {
         // The desktop exposes delegation through natural language, not new commands.
@@ -861,6 +889,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             } });
           }
           if (tool.name !== "subagent") return target.registerTool(tool);
+          nativeTool = tool;
           target.registerTool({ ...tool, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
             const cowork = getCowork?.();
             const profile = cowork?.subagents?.find(row => row.id === args.subagent_type);
@@ -869,6 +898,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             const ownerEntryId = ctx.sessionManager?.getBranch().find(entry => entry.type === "message" &&
               Array.isArray(entry.message.content) && entry.message.content.some(block => block.type === "toolCall" && block.id === toolCallId))?.id;
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
+            const token = generation;
             return waitForChild(scope.parentRun, parentSignal, parentUpdate, (signal, onUpdate) => calls.run(scope, async () => {
               try {
                 const stored = args.resume && rows.get(args.resume)?.tool.subagent;
@@ -917,13 +947,62 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                   args, state: "error", result: error.message });
                 throw error;
               }
-            }));
+            }), {
+              getAgentId: () => scope.agentId || args.resume || "",
+              onDetachedComplete: ({ agentId, result, error }) => {
+                if (!agentId || token !== generation || scope.parentRun?.cancelled) return;
+                const rec = getService?.()?.getRecord(agentId) || rows.get(agentId)?.tool.subagent;
+                const status = rec?.status || (error || result?.isError ? "error" : "completed");
+                if (status === "stopped" || status === "aborted") return;
+                const summary = rec?.pendingQuestion || rec?.error || rec?.result
+                  || (error ? String(error.message || error) : textOf(result?.content));
+                api?.sendMessage?.({
+                  customType: "subagent-notification",
+                  content: [
+                    "<task-notification>",
+                    `<task-id>${notificationText(agentId)}</task-id>`,
+                    `<status>${status}</status>`,
+                    `<result>${notificationText(String(summary || "").slice(0, 500))}</result>`,
+                    "</task-notification>",
+                    "Use get_subagent_result to collect this subagent's outcome.",
+                  ].join("\n"),
+                  display: true,
+                  details: { id: agentId },
+                }, { deliverAs: "followUp", triggerTurn: true });
+              },
+            });
           } });
         };
       },
     }));
     const service = getService?.();
     getService = () => service;
+    // The package has a single provider slot. Decorate the optional automatic
+    // provider at registration so ordinary delegations keep their own policy.
+    const register = service?.registerWorkspaceProvider;
+    const route = fallback => register.call(service, {
+      async prepare(context) {
+        const scope = calls.getStore();
+        if (!scope?.batch) return fallback?.prepare(context);
+        if (!scope.admitted) throw new Error("Desktop admission required");
+        scope.child = context.agentId;
+        return {cwd:await scope.prepare(), dispose() {}};
+      },
+    });
+    if (batch && admission && nativeTool && register) {
+      batch.install(pi, async (toolCallId, slice, signal, ctx, prepare) => {
+        const args = {subagent_type:slice.readOnly ? "Explore" : "general-purpose",
+          description:slice.name, inherit_context:false, run_in_background:false,
+          prompt:[slice.goal, "Repository-relative scope: " + JSON.stringify(slice.paths),
+            slice.readOnly ? "Inspect only. Report findings." :
+              "Edit only these paths in this checkout. Do not switch branches or merge. The host saves and checks your work."].join("\n")};
+        const scope = {toolCallId, args, batch:true, prepare, parentRun:getParentRun?.()};
+        const result = await calls.run(scope, () => nativeTool.execute(toolCallId, args, signal, undefined, ctx));
+        return (scope.child && service.getRecord(scope.child)) || (scope.agentId && service.getRecord(scope.agentId)) ||
+          {status:"error", error:textOf(result.content)};
+      });
+      if (!loaded.worktreeFactory) unbind.push(route());
+    }
     if (loaded.worktreeFactory) {
       const path = join(process.env.PI_CODING_AGENT_DIR, "subagents-worktrees.json");
       try {
@@ -931,9 +1010,15 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
       }
-      loaded.worktreeFactory(new Proxy(pi, {
-        get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
-      }));
+      const decorate = batch && admission && nativeTool && register;
+      if (decorate) service.registerWorkspaceProvider = route;
+      try {
+        loaded.worktreeFactory(new Proxy(pi, {
+          get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
+        }));
+      } finally {
+        if (decorate) service.registerWorkspaceProvider = register;
+      }
     }
   }
   function loadedSessionCounts() {

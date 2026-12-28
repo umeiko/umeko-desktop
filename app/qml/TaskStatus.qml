@@ -36,8 +36,14 @@ Item {
     readonly property int slotIconSize: compact ? Math.min(Theme.icon(14), 20) : Theme.icon(14)
     readonly property int smallIconSize: compact ? Math.min(Theme.icon(13), 18) : Theme.icon(13)
     readonly property int dotSize: compact ? Math.min(Theme.icon(8), 12) : Theme.icon(8)
-    readonly property string stopLabel: ({stop_requested: "正在停止（已请求）", stopping: "正在清理进程"})[status.stopStage] || "正在停止"
-    readonly property string runningLabel: !compact && status.waitingSubagent ? "正在等待 subagent 结果" : "运行中"
+    readonly property string stopLabel: ({
+        stop_requested: "正在停止（已请求）",
+        stopping: "正在清理进程",
+        stopped: "已停止",
+        stop_failed: "停止清理失败",
+        stop_timed_out: "停止清理超时"
+    })[status.stopStage] || "正在停止"
+    readonly property string runningLabel: status.waitingSubagent ? (compact ? "等待子代理" : "正在等待 subagent 结果") : "运行中"
     readonly property string label: I18n.t(waitingState ? "待确认" : ({running: runningLabel, stopping: stopLabel, finished: "已完成", failed: "失败", stopped: "已停止", stop_failed: "停止清理失败", stop_timed_out: "停止清理超时", unread: "未读"})[state] || "")
     property double clock: Date.now()
     readonly property bool hasStartedAt: typeof status.startedAt === "number" && isFinite(status.startedAt) && status.startedAt > 0
@@ -49,7 +55,7 @@ Item {
     readonly property bool sidebarLiveText: boldIcons && !waitingState && state === "running" && hasStartedAt
     readonly property string statusText: sidebarLiveText
         ? sidebarLiveDuration
-        : label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && (live || hasRecordedElapsed) ? " · " + duration : "")
+        : label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && hasDetailDuration ? " · " + duration : "")
     readonly property string detailStatusText: {
         if (!state && !waitingState) return ""
         const base = waitingState ? I18n.t("等待你的确认")
@@ -126,8 +132,8 @@ Item {
             name: visible ? "clock" : ""
             width: root.smallIconSize; height: width
             anchors.verticalCenter: parent.verticalCenter
-            color: Theme.muted
-            opacity: Theme.lineIcons ? 0.55 : 0.65
+            color: Theme.iconMuted
+            opacity: 0.65
         }
         ActivitySpinner {
             objectName: "taskStatusSpinner"

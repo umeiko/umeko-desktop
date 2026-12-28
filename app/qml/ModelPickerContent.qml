@@ -296,7 +296,7 @@ Item {
                     Glyph {
                         id: providersIcon; name: "providers-stack"
                         width: Theme.icon(51); height: Theme.icon(17); anchors.verticalCenter: parent.verticalCenter
-                        color: manageProviders.interactionHovered ? Theme.accent : Theme.muted
+                        color: manageProviders.interactionHovered ? Theme.accent : Theme.iconMuted
                     }
                     Text {
                         text: manageProviders.text; textFormat: Text.PlainText

@@ -116,9 +116,26 @@ test('separate conversation tool and directory-only desktop help keep management
     assert.match(text, /widgets\.docs/);
   }
   assert.equal(help.topics.database, 'database.md');
+  assert.equal(help.topics.hooks, 'hooks.md');
+  assert.match(UMEKO_PROMPT, /help topic "hooks"/);
+  assert.ok(existsSync(join(help.docsRoot, help.topics.hooks)));
   assert.ok(existsSync(join(help.docsRoot, help.topics.database)));
   assert.equal(help.topics.agents, 'global-agents.md');
   assert.ok(readFileSync(help.entry, 'utf8').includes('providers.md'));
+});
+
+test('hook changes cannot bypass desktop scope or disable approval in a batch', async () => {
+  let desktop, allowed = false, approvals = 0;
+  const control = createUmekoControl({canManageHooks:() => allowed, emit:() => assert.fail('unexpected host edit')});
+  control.extension({registerTool:tool => {desktop = tool;}, registerCommand(){}});
+  const disable = {operation:'hooks.toggle', arguments:{source:'user',id:'check',enabled:false}};
+  const ctx = {hasUI:true,ui:{confirm:async () => {approvals++; return false;}}};
+  const call = request => desktop.execute('call',request,undefined,undefined,ctx);
+  assert.ok((await call(disable)).isError);
+  allowed = true;
+  assert.ok((await call({operation:'batch', arguments:{operations:[disable]}})).isError);
+  assert.ok((await call(disable)).isError);
+  assert.equal(approvals,1);
 });
 
 test('desktop requests correlate out-of-order replies and retain explicit failures', async () => {

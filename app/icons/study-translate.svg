@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="page" x2=".75" y2="1">
-      <stop stop-color="#ba96ff"/><stop offset="1" stop-color="#8956eb"/>
-    </linearGradient>
-    <linearGradient id="label" x2=".6" y2="1">
-      <stop stop-color="#8b58ed"/><stop offset="1" stop-color="#512abc"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="21" height="25" rx="3" fill="url(#page)"/>
-  <path d="m4.9 15 3.7-9 3.7 9m-6-3h4.6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="13" y="12" width="17.5" height="18" rx="3" fill="url(#label)"/>
-  <path d="m21.1 15.8 1 2M16.3 18.4h10.8m-2.2 0c-.8 4.3-4 6.7-8.1 8.1m2.5-6c1.3 2.5 3.6 4.8 7.3 6" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h9M8.5 4.5v2m2.5 0c-.75 3.25-3 6-6.25 7.5"/><path d="M6.25 9.25c1 1.75 2.5 3.25 4.5 4.25"/><path d="m13.25 19.5 3-7.5 3 7.5M14.3 17h3.9"/></svg>

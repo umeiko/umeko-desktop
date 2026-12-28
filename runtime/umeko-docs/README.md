@@ -19,6 +19,7 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 - [动画形象、角色资源和第三方形象包](characters.md)
 - [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)
+- [事件钩子与审核](hooks.md)（`help` 的 `hooks` 主题）
 - [报错排查、SSL 断连与上下文恢复 sessions.recover](sessions.md)（`help` 的 `troubleshooting` 主题）
 - [项目、跨会话提问、执行状态、最终回复、归档与分支](sessions.md)（`help` 的 `sessions` 主题）
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
@@ -34,6 +35,10 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取 [Generation 配置指南](generation-providers.md)，查找 `image_gen`、`voice_gen`、`video_gen`、`audio_recognition` 的配置方法，以及 HAIDASS ASR 的本地语音输入部署流程。用 `generation.get` 核对当前选择。辅助图像理解使用 [`analyze_image`](auxiliary-vision.md)。
 
 ## 使用约定
+
+用 `read` 读取文件时，`offset` 从第 1 行开始，`limit` 限制行数。单行超过 50 KiB 时，按返回提示保留行号并传入下一个 `charOffset`。例如 `{"path":"data.json","offset":1,"charOffset":51200,"charLimit":1000}` 从第 1 行跳过 51200 个 Unicode 码点，再读最多 1000 个。中文和 emoji 按码点计数，每页正文仍受 50 KiB 限制。
+
+传入任一字符参数后只读指定行，忽略 `limit`。默认从第 1 行、第 0 个码点开始。读取时隐藏文件开头的 UTF-8 BOM，它不计入字符偏移，磁盘内容不变。UTF-16、GB18030（含 GBK）和 Shift-JIS 文本会在开头注明编码。无 BOM 的编码根据内容推断，短文本可能有歧义，编辑时请确认并保留原编码。
 
 先查询实际配置和 ID，再做用户要求的修改。密钥只使用用户提供的值；已保存的密钥无需读出，编辑供应商时留空即保留原值。删除、卸载、恢复出厂、安装更新等操作按用户的明确要求执行。任务正在使用的连接及会话会排队处理；返回 `queued` 或 `accepted` 时，告诉用户操作已排队，等 `done` 后再报告完成。
 

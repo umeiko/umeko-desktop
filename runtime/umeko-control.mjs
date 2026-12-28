@@ -20,11 +20,12 @@ export const coordinatorNativeTools = value => Array.isArray(value)
 let instanceDocs;
 export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('./umeko-docs/', import.meta.url));
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
-  topics:{database:'database.md',cowork:'cowork.md','computer-use':'computer-use.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',speech:'speech-engine.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',troubleshooting:'sessions.md',command_rules:'command-rules.md'}});
+  topics:{database:'database.md',cowork:'cowork.md','computer-use':'computer-use.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',speech:'speech-engine.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',troubleshooting:'sessions.md',command_rules:'command-rules.md',hooks:'hooks.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. For creating or editing Coworkers and action cards, read help topic "cowork". Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. For creating or editing Coworkers and action cards, read help topic "cowork". Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. For event automation, use umeko_desktop help topic "hooks", then hooks.list and hooks.test before drafting changes for user review. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
+  canManageHooks = () => false,
   getBoundWidgetTools = () => [], isQuickOcr = () => false,
   getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '' }) {
   const pending = new Map();
@@ -259,6 +260,16 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           ]);
           if (operations.some(item => internalRuntimeOperations.has(item?.operation))) {
             return {content:[{type:'text', text:'Runtime capability leases are available only to the active runtime bridge.'}], isError:true};
+          }
+          if (operations.some(item => String(item?.operation).startsWith('hooks.'))) {
+            if (!canManageHooks() || params.operation === 'batch')
+              return {content:[{type:'text',text:'Call hook operations individually in a local desktop session.'}], isError:true};
+            if (params.operation === 'hooks.toggle' && args.enabled === false) {
+              const zh = getCommandRulesContext?.(ctx)?.language === 'zh';
+              const label = JSON.stringify([args.source, args.id]);
+              if (!ctx?.hasUI || !(await ctx.ui.confirm(zh ? '禁用事件钩子？' : 'Disable event hook?', label)))
+                return {content:[{type:'text',text:'Hook change not approved.'}], isError:true};
+            }
           }
           if (isQuickOcr() && operations.some(item => item?.operation === 'vision.configure')) {
             return {content:[{type:'text', text:'Quick OCR cannot change global vision settings. Approval applies only to this request.'}], isError:true};

@@ -6,7 +6,7 @@
 
 `pi.run` 的 `arguments.command` 可传 Pi 管理命令、斜杠命令或 `!<Bash 命令>`。`!` 后的命令使用当前会话的 Bash 工具，沿用工具审批、工作区和 Windows 沙箱设置。
 
-只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`themes.catalog`、`themes.repos`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`、`system.changelog`。
+只读及组合操作：`hooks.list`、`hooks.lastRuns`、`hooks.test`、`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`themes.catalog`、`themes.repos`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`、`system.changelog`。
 
 会话专用：`models.select(provider, model, sessionId?)`、`sessions.reasoning(value, sessionId?)`。缺省关联调用会话。
 
@@ -39,6 +39,12 @@
 | `generation.get` | 无 | 无 | 否 |
 | `generation.speechEngine`（仅 python） | `id: string`, `config: json={}` | 无 | 否 |
 | `generation.configure` | `config: json` | 无 | 否 |
+| `irodoriTts.status`（仅 python） | 无 | 无 | 否 |
+| `irodoriTts.configure`（仅 python） | `config: json` | 无 | 否 |
+| `irodoriTts.voices`（仅 python） | 无 | 无 | 否 |
+| `irodoriTts.addVoice`（仅 python） | `config: json` | 无 | 否 |
+| `irodoriTts.deleteVoice`（仅 python） | `id: string` | 无 | 否 |
+| `irodoriTts.test`（仅 python） | `config: json={}` | 无 | 是 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
 | `providers.remove` | `id: string` | provider | 否 |
@@ -108,6 +114,13 @@
 | `command_rules.list` | `scope: string=""` | 无 | 否 |
 | `command_rules.add` | `scope: string`, `pattern: json`, `decision: string`, `shell: string=""` | 无 | 否 |
 | `command_rules.remove` | `scope: string`, `pattern: json`, `decision: string`, `shell: string=""` | 无 | 否 |
+| `hooks.list` | `workspace: string=""` | 无 | 否 |
+| `hooks.lastRuns` | `workspace: string=""` | 无 | 否 |
+| `hooks.add` | `source: string`, `config: json`, `workspace: string=""` | 无 | 否 |
+| `hooks.update` | `source: string`, `id: string`, `config: json`, `workspace: string=""` | 无 | 否 |
+| `hooks.remove` | `source: string`, `id: string`, `workspace: string=""` | 无 | 否 |
+| `hooks.toggle` | `source: string`, `id: string`, `enabled: boolean`, `workspace: string=""` | 无 | 否 |
+| `hooks.test` | `source: string`, `config: json`, `workspace: string=""` | 无 | 否 |
 | `plugins.import` | `path: string` | 无 | 否 |
 | `plugins.addAccount` | `plugin: string`, `version: string` | 无 | 否 |
 | `plugins.uninstall` | `plugin: string`, `version: string` | all | 否 |
@@ -199,7 +212,7 @@ Widget 只读查询：`widgets.list`、`widgets.status`、`widgets.docs`、`widg
 
 `localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。
 
-`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities`、`computer-use` 或 `database`。
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules`、`hooks` 、`local-capabilities`、`computer-use` 或 `database`。
 
 ### `system.get`
 

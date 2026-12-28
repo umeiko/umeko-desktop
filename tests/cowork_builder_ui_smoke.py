@@ -239,7 +239,9 @@ def test():
             cowork.showOverview()
             assert not cowork.builderMode
             b.sessionFiles.deleteCoworker(usage.cowork)
-            wait(lambda: usage.cowork not in cowork.profiles, 'remove first instance')
+            # The profile disappears before the background transcript index purge finishes.
+            wait(lambda: usage.cowork not in cowork.profiles and not b.sessionFiles.busy,
+                 'remove first instance and finish session cleanup')
             assert Path(builder.file).is_file() and target.is_file() and source.is_file()
             assert not cowork.saveInstance('', type_id, '另一份周报', str(base))
             second = b._view

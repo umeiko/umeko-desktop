@@ -8,6 +8,9 @@ import sys
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from weakref import WeakValueDictionary
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +22,7 @@ from shiboken6 import isValid
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
+from .batch import Batch
 
 
 def clean_blocked_tools(value):
@@ -112,6 +116,7 @@ class SessionState:
     prompt_started: float | None = None
     prompt_started_at: int = 0
     prepared_task: str = ""
+    hooks_available: bool = False
     task_attempt: int = 0
     task_record_error: bool = False
     tool_status: str = ""
@@ -129,12 +134,15 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
+    stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
+    pending_prompts: list = field(default_factory=list)
     stale: bool = False
     mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    inflight_sends: dict = field(default_factory=dict)
     recovery_pending_queue: list = field(default_factory=list)
     resume_queued_inputs: list = field(default_factory=list)
     resume_inflight_queue: dict = field(default_factory=dict)
@@ -151,8 +159,10 @@ class SessionState:
     async_compaction_notice: dict | None = None
     portrait: int = 0
     optimistic_user: bool = False
+    optimistic_composer_prompt: bool = False
     scroll_y: float = -1
     scroll_index: int = -1
+    scroll_body: tuple | None = None
     follow_tail: bool = True
     loaded: bool = True
     transcript: object = None
@@ -212,6 +222,7 @@ class SessionState:
 
 class PiSessionPool(QObject):
     event = Signal(object, object)
+    batchReply = Signal(object, object, object)
     bodyDiscarded = Signal(str)
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
@@ -228,6 +239,10 @@ class PiSessionPool(QObject):
         self.closing = False
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
+        self._batch_io = ThreadPoolExecutor(thread_name_prefix="batch-git")
+        self._batch_locks = WeakValueDictionary()
+        self._batches = {}
+        self.batchReply.connect(self._batch_reply)
         self._admission_broken = set()
         self._command_host = None
         self._command_host_directory = None
@@ -502,6 +517,21 @@ class PiSessionPool(QObject):
         record.process, record.buffer, record.ready = process, b"", False
         record.crashed = False
         payload = {**payload, "desktopSubagentAdmission": True}
+        if (payload.get("workspace") and payload.get("dataDir") and not record.global_agent
+                and not record.external_pi and not record.cowork and not record.agent_task_id
+                and not payload.get("remoteWorkspace")
+                and not payload.get("pluginSessionPolicy") and not payload.get("terminalOwned")):
+            alive = Event()
+            alive.set()
+            self._batches[process] = Batch(payload["workspace"], Path(payload["dataDir"]) / "batch-worktrees",
+                                           self._batch_locks, lambda: alive.is_set() and not self.closing)
+
+            def release_batch():
+                alive.clear()
+                self._batches.pop(process, None)
+
+            process.finished.connect(release_batch)
+            payload["desktopBatch"] = True
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if key.upper() in ("NODE_OPTIONS", "NODE_PATH") or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN")):
@@ -551,6 +581,24 @@ class PiSessionPool(QObject):
         *lines, record.buffer = (record.buffer + data).split(b"\n")
         self._dispatch(record, process, lines)
 
+    def _batch_reply(self, record, process, reply):
+        if record.process is process and not self.closing:
+            self.write(record, reply)
+
+    def _batch_request(self, record, process, event):
+        batch = self._batches.get(process)
+
+        def work():
+            reply = dict(type="batch-reply", id=event.get("id"))
+            try:
+                if batch is None:
+                    raise ValueError("Batch requires a local session")
+                reply["value"] = batch.request(event)
+            except Exception as error:
+                reply["error"] = str(error)[:1500] or "Batch operation failed"
+            self.batchReply.emit(record, process, reply)
+        self._batch_io.submit(work)
+
     def _dispatch(self, record, process, lines):
         if lines and record.process is process and record.key in self._idle_timers:
             self._schedule_idle(record)
@@ -565,6 +613,8 @@ class PiSessionPool(QObject):
                 continue
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
+            elif event.get('type') == 'batch-request':
+                self._batch_request(record, process, event)
             elif event.get('type') == 'subagent_admission':
                 if process not in self._admission_broken and process.state() != QProcess.NotRunning:
                     self.subagent_admission.event(process, event)
@@ -579,20 +629,29 @@ class PiSessionPool(QObject):
             if output is None:
                 continue
             self._spools.move_to_end(process)
-            self._read_spool(output, process)
+            self._read_spool(output, process, deadline=deadline)
             if time.monotonic() >= deadline:
                 break
         if not self._spools:
             self._spool_timer.stop()
 
-    def _read_spool(self, output, process):
+    def _read_spool(self, output, process, *, deadline=None):
         record = output.record
         if self.closing or record.process is not process:
             if output.exit_code is not None:
                 self._finish_record(record, process)
             return
         try:
-            progress = bool(output.pending) or output.fill()
+            progress = bool(output.pending)
+            if not progress:
+                # Drain large single-line payloads (e.g. multi-MB state + done)
+                # within the tick budget instead of stalling one chunk per tick.
+                while not output.pending:
+                    if not output.fill():
+                        break
+                    progress = True
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
         except OSError:
             output.read_failed = True
             if output.exit_code is None and process.state() != QProcess.NotRunning:
@@ -706,6 +765,7 @@ class PiSessionPool(QObject):
         # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
                 or bool(record.approval) or record.async_compaction_running
+                or bool(getattr(record, 'inflight_sends', None))
                 or (side and record.side_running))
 
     @staticmethod
@@ -791,6 +851,7 @@ class PiSessionPool(QObject):
         for key in tuple(self._idle_timers):
             self._cancel_idle(key)
         self.subagent_admission.close()
+        self._batch_io.shutdown(wait=False, cancel_futures=True)
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)

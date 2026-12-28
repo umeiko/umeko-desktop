@@ -145,6 +145,7 @@ smokes=(
   tests/global_group_chat_ui_smoke.py
   tests/cowork_widgets_ui_smoke.py
   tests/local_subagent_admission_ui_smoke.py
+  tests/batch_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
   tests/image_providers_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
@@ -152,6 +153,7 @@ smokes=(
   tests/pi_management_ui_smoke.py
   tests/appearance_ui_smoke.py
   tests/viewport_cache_ui_smoke.py
+  tests/recent_session_panes_ui_smoke.py
   tests/workspace_group_chat_ui_smoke.py
   tests/session_requests_ui_smoke.py
   tests/workspace_group_selection_ui_smoke.py
@@ -176,6 +178,7 @@ smokes=(
   tests/change_review_ui_smoke.py
   tests/preview_resize_ui_smoke.py
   tests/desktop_settings_ui_smoke.py
+  tests/hooks_settings_ui_smoke.py
   tests/chat_loading_ui_smoke.py
   tests/subagent_report_status_ui_smoke.py
   tests/subagent_reaction_ui_smoke.py
@@ -225,10 +228,13 @@ smokes=(
   tests/composer_running_ui_smoke.py
   tests/quotemem_settings_ui_smoke.py
   tests/local_capabilities_ui_smoke.py
+  tests/irodori_tts_ui_smoke.py
   tests/database_ui_offscreen.py
   tests/database_materials_offscreen.py
   tests/database_chips_offscreen.py
   tests/chatbox_video_ui_smoke.py
+  tests/scroll_restore_ui_smoke.py
+  tests/briefing_playback_ui_smoke.py
 )
 
 selected=()

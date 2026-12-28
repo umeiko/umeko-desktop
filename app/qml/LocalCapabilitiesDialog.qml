@@ -36,6 +36,7 @@ PidPopup {
         "presentation-video": I18n.t("演示视频"),
         "html-slides": I18n.t("HTML 演示文稿"),
         "html-preview": I18n.t("内嵌网页预览"),
+        "speech-irodori-service": I18n.t("Irodori-TTS（推荐）"),
         "speech-input": "Haidass ASR",
         "speech-output": "Umeko Local TTS · GPT-SoVITS",
         "speech-qwen3": "Haidass Qwen3-TTS",
@@ -58,6 +59,25 @@ PidPopup {
         const data = groups.get("data-qa")
         if (data && (data.required.length !== 2 || data.required.some(item => item.state === "unsupported")))
             groups.delete("data-qa")
+        // Hide superseded legacy TTS engines (GPT-SoVITS / Qwen3-TTS) on fresh installs when Irodori-TTS
+        // is registered, unless the user already has installed/legacy assets, an active account, or an active transfer.
+        if (groups.has("speech-irodori-service")) {
+            const providerMap = new Map(manager.providerRows.map(p => [p.id, p]))
+            for (const legacyId of ["speech-output", "speech-qwen3"]) {
+                const legacyGroup = groups.get(legacyId)
+                if (!legacyGroup) continue
+                const allAssets = legacyGroup.required.concat(legacyGroup.extras)
+                const hasAssets = allAssets.some(a =>
+                    a.state === "installed" || a.state === "bundled" || a.state === "incomplete"
+                    || !!a.legacyPaths || (a.partialBytes || 0) > 0
+                    || (a.previousInstalls && Object.keys(a.previousInstalls).length > 0))
+                const prov = providerMap.get(legacyId)
+                const hasAccount = !!prov && (prov.state === "enabled" || prov.state === "legacy" || prov.state === "upgrade" || prov.removable)
+                const inFlight = !!packageTransfer(legacyGroup)
+                if (!hasAssets && !hasAccount && !inFlight)
+                    groups.delete(legacyId)
+            }
+        }
         const order = Object.keys(packageNames)
         return order.filter(id => groups.has(id)).map(id => groups.get(id))
             .concat(Array.from(groups.values()).filter(group => !order.includes(group.id)))
@@ -713,10 +733,22 @@ PidPopup {
                 onClicked: root.manager.perform("download", root.packageId, "")
             }
             ActionButton {
+                objectName: "configureIrodoriFromLocalCapabilities"
+                visible: root.packageId === "speech-irodori-service"
+                primary: true
+                text: I18n.t("配置 Irodori-TTS")
+                onClicked: {
+                    const win = ApplicationWindow.window
+                    root.close()
+                    if (win && win.openSpeechSettings)
+                        win.openSpeechSettings()
+                }
+            }
+            ActionButton {
                 objectName: "installLocalCapabilityProvider"
                 text: I18n.t(root.currentProvider?.state === "upgrade" ? "升级供应商"
                     : root.currentProvider?.removable ? "启用" : "安装供应商")
-                visible: !root.canUpdate && !!root.currentProvider?.available
+                visible: root.packageId !== "speech-irodori-service" && !root.canUpdate && !!root.currentProvider?.available
                          && root.currentProvider.state !== "enabled" && root.currentProvider.state !== "legacy"
                 readonly property var decision: root.guard("installProvider", root.packageId)
                 enabled: !decision.blocked
@@ -758,12 +790,14 @@ PidPopup {
         }
         Text {
             Layout.fillWidth: true
-            visible: root.packageId === "data-qa" || root.packageId === "presentation-video"
+            visible: root.packageId === "data-qa" || root.packageId === "presentation-video" || root.packageId === "speech-irodori-service"
             color: Theme.muted
             font.pixelSize: Theme.font(12)
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: root.packageId === "presentation-video"
+            text: root.packageId === "speech-irodori-service"
+                ? I18n.t("推荐本地语音合成引擎：支持在「多模态能力 → 语音生成」中导入本地 iro 可执行文件与模型目录（本机托管 iro serve），或直接填写已有 iro serve 服务地址，支持中文 / 日文、表现力标签与 .irospk 自定义音色。")
+                : root.packageId === "presentation-video"
                 ? I18n.t("视频早报会自动准备缺少的组件。若系统已有 ffmpeg 和 ffprobe，可直接使用，无需在此重复下载。")
                 : I18n.t("没有网络时，可在其他电脑下载引擎与向量模型压缩包并拷到本机，点击「从本地文件导入」同时选中两个文件即可（改名或顺序不同均不影响）。")
         }

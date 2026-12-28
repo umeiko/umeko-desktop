@@ -539,7 +539,14 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
      if(ctx.hasUI&&policy.mode==='ask'&&policy.dataDir&&!policy.pluginApprovalRequired)
        return advertisePrefixSuggestion(payload);
    });
-   pi.on('tool_call',async(event,ctx)=>{
+   pi.on('tool_call',createToolCheck({getPolicy,classify,pi}));
+ };
+}
+
+// Reuse the identical gate for hook handlers and rewritten arguments without
+// emitting another tool_call (which would recursively trigger user hooks).
+export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
+   return async(event,ctx)=>{
      let language='en';
      const notify=message=>{try{ctx.ui?.notify?.(message,'error');}catch{/* model-visible block below remains authoritative */}};
      try{
@@ -568,6 +575,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        if(voiceConfig&&input.config?.voice===undefined)return undefined;
        // Reading the guide or setting a session seed does not contact a provider.
        if(name==='image_gen'&&Object.keys(input).every(key=>key==='seed'))return undefined;
+       if(name==='voice_gen'&&Object.keys(input).length===0)return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};
@@ -673,8 +681,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const reason=language==='zh'?`权限检查失败，工具未执行：${detail}`:`Permission check failed; tool was not executed: ${detail}`;
        notify(reason);return {block:true,reason};
      }
-   });
- };
+   };
 }
 
 // User and workspace prefix rules.

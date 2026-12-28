@@ -131,49 +131,47 @@ Column {
                     // The width lets a display formula wider than a narrow pane shrink to fit.
                     // TextEdit can replace the Markdown block formats without a document contentsChange signal.
                     onTextChanged: {
-                        if (proseSpacing) proseSpacing.refresh()
-                        if (inlineCodeBackdrop) inlineCodeBackdrop.refresh()
+                        if (spacingHelper) spacingHelper.refresh()
+                        if (backdrop) backdrop.refresh()
                     }
-                    TextSpacing {
-                        id: proseSpacing
-                        Component.onCompleted: refresh()
-                        document: proseText.textDocument
-                        factor: Theme.proseLineHeight
-                        styleInlineCode: root.markdown
-                        dark: Theme.dark
-                        lineColor: Theme.line
-                        width: 0
-                        Binding on width {
-                            value: proseText.hasFormula ? proseText.width - proseText.leftPadding - proseText.rightPadding : 0
-                            when: !proseText.hasFormula || !proseText.Window.window || !proseText.Window.window.paneResizing
-                            restoreMode: Binding.RestoreNone
-                        }
+                    Component.onCompleted: proseText.spacingHelper.refresh()
+                    readonly property QtObject spacingHelper: editorHelper("TextSpacing", {
+                        factor: () => Theme.proseLineHeight,
+                        styleInlineCode: () => root.markdown,
+                        dark: () => Theme.dark,
+                        lineColor: () => Theme.line
+                    })
+                    Binding {
+                        target: proseText.spacingHelper
+                        property: "width"
+                        value: proseText.hasFormula ? proseText.width - proseText.leftPadding - proseText.rightPadding : 0
+                        when: !proseText.hasFormula || !proseText.Window.window || !proseText.Window.window.paneResizing
+                        restoreMode: Binding.RestoreNone
                     }
-                    InlineCodeBackdrop {
-                        id: inlineCodeBackdrop
-                        objectName: "inlineCodeBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index)
-                        document: proseText.textDocument
-                        active: root.markdown && proseText.visible
-                        paused: !!(proseText.Window.window && proseText.Window.window.paneResizing)
-                        layoutWidth: 0
-                        Binding on layoutWidth {
-                            value: proseText.width
-                            when: !proseText.Window.window || !proseText.Window.window.paneResizing
-                            restoreMode: Binding.RestoreNone
-                        }
-                        dark: Theme.dark
-                        inkColor: Theme.ink
-                        pillColor: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.11 : 0.068)
-                        pillBorderColor: Theme.dark ? Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.08) : Qt.rgba(0, 0, 0, 0)
-                        lineColor: Theme.line
-                        radius: 4.5
+                    readonly property QtObject backdrop: editorHelper("InlineCodeBackdrop", {
+                        objectName: () => "inlineCodeBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index),
+                        active: () => root.markdown && proseText.visible,
+                        paused: () => !!(proseText.Window.window && proseText.Window.window.paneResizing),
+                        dark: () => Theme.dark,
+                        inkColor: () => Theme.ink,
+                        pillColor: () => Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.11 : 0.068),
+                        pillBorderColor: () => Theme.dark ? Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.08) : Qt.rgba(0, 0, 0, 0),
+                        lineColor: () => Theme.line,
+                        radius: () => 4.5
+                    })
+                    Binding {
+                        target: proseText.backdrop
+                        property: "layoutWidth"
+                        value: proseText.width
+                        when: !proseText.Window.window || !proseText.Window.window.paneResizing
+                        restoreMode: Binding.RestoreNone
                     }
                     Item {
                         z: -1
                         anchors.fill: parent
-                        visible: root.markdown && inlineCodeBackdrop.hasCode
+                        visible: root.markdown && proseText.backdrop.hasCode
                         Repeater {
-                            model: inlineCodeBackdrop.items
+                            model: proseText.backdrop.items
                             Rectangle {
                                 required property var modelData
                                 x: modelData.x; y: modelData.y
@@ -186,13 +184,19 @@ Column {
                         }
                     }
                     // Selected formulas are drawn again in the selection text colour.
-                    FormulaSelection {
-                        id: formulaSelection
-                        document: proseText.textDocument; color: proseText.selectedTextColor
-                        selectionStart: proseText.selectionStart; selectionEnd: proseText.selectionEnd
+                    // A formula may first appear during streaming. Create the
+                    // document observer at most once, only when it is needed.
+                    property QtObject formulas: null
+                    onHasFormulaChanged: {
+                        if (hasFormula && !formulas)
+                            formulas = editorHelper("FormulaSelection", {
+                                color: () => proseText.selectedTextColor,
+                                selectionStart: () => proseText.selectionStart,
+                                selectionEnd: () => proseText.selectionEnd
+                            })
                     }
                     Repeater {
-                        model: formulaSelection.rects
+                        model: proseText.formulas ? proseText.formulas.rects : []
                         Rectangle {
                             required property var modelData
                             x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h
@@ -310,25 +314,27 @@ Column {
                             SelectableText {
                                 selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                                 id: codeText; objectName: "codeBlock_" + part.index
-                                readonly property var syntaxColors: codeColors
                                 width: codeShell.wrapCode ? codeViewport.width : Math.max(codeViewport.width, implicitWidth)
                                 text: part.block.text; color: Theme.ink
                                 wrapMode: codeShell.wrapCode ? TextEdit.WrapAtWordBoundaryOrAnywhere : TextEdit.NoWrap
                                 textFormat: TextEdit.PlainText
                                 font.family: Theme.monoFont; font.pixelSize: Theme.font(12, visible, root.selectionController)
-                                DiffLineBackdrop {
-                                    id: diffBackdrop
-                                    objectName: "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index)
-                                    document: codeText.textDocument
-                                    active: (part.block.language || "").toLowerCase() === "diff"
-                                    dark: Theme.dark
+                                readonly property bool isDiff: (part.block.language || "").toLowerCase() === "diff"
+                                property QtObject diffBackdrop: null
+                                onIsDiffChanged: {
+                                    if (isDiff && !diffBackdrop)
+                                        diffBackdrop = editorHelper("DiffLineBackdrop", {
+                                            objectName: () => "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index),
+                                            active: () => codeText.isDiff,
+                                            dark: () => Theme.dark
+                                        })
                                 }
                                 Item {
                                     z: -1
                                     anchors.fill: parent
-                                    visible: diffBackdrop.active && diffBackdrop.hasBands
+                                    visible: codeText.isDiff && !!codeText.diffBackdrop?.hasBands
                                     Repeater {
-                                        model: diffBackdrop.bands
+                                        model: codeText.diffBackdrop ? codeText.diffBackdrop.bands : []
                                         Rectangle {
                                             required property var modelData
                                             x: 0; y: modelData.y
@@ -337,19 +343,19 @@ Column {
                                         }
                                     }
                                 }
-                                SyntaxHighlighter {
-                                    id: codeColors
-                                    objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)
-                                    document: codeText.textDocument; language: part.block.language || ""; dark: Theme.dark
-                                    visiblePosition: {
+                                readonly property QtObject syntaxColors: editorHelper("SyntaxHighlighter", {
+                                    objectName: () => "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index),
+                                    language: () => part.block.language || "",
+                                    dark: () => Theme.dark,
+                                    visiblePosition: () => {
                                         if (codeText.lineCount <= 1000 || !root.selectionController?.view) return 0
                                         const view = root.selectionController.view
                                         void view.contentY
                                         return codeText.positionAt(0, Math.max(0, codeText.mapFromItem(view, 0, 0).y))
-                                    }
-                                    enabled: codeText.visible && (!root.selectionController || root.selectionController.sessionActive)
-                                    renderGeneration: root.selectionController ? root.selectionController.renderGeneration : 0
-                                }
+                                    },
+                                    enabled: () => codeText.visible && (!root.selectionController || root.selectionController.sessionActive),
+                                    renderGeneration: () => root.selectionController ? root.selectionController.renderGeneration : 0
+                                })
                             }
                         }
                         ScrollBar {

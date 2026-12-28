@@ -12,24 +12,27 @@ StyledIcon {
     width: Theme.icon(16)
     height: width
     assetName: iconName
+    softTint: true
     Accessible.ignored: true
 
     Loader {
         active: root.badgeName !== ""
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: -Math.round(root.width / 8)
-        width: Math.round(root.width * 0.625)
+        anchors.margins: -Math.round(root.width * 0.16)
+        width: Math.round(root.width * 0.6875)
         height: width
-        // The plate masks the icon beneath, so the line badge stays legible.
+        // The plate masks the icon beneath so the micro badge stays legible in both modes.
         sourceComponent: Rectangle {
             radius: width / 2
-            color: Theme.lineIcons ? Theme.surface : "transparent"
-            border.color: Theme.lineIcons ? Theme.line : "transparent"
+            color: Theme.surface
+            border.color: Theme.line
             StyledIcon {
                 anchors.fill: parent
-                anchors.margins: Theme.lineIcons ? Math.max(1, Math.round(parent.width * 0.12)) : 0
+                anchors.margins: Math.max(1, Math.round(parent.width * 0.09))
                 assetName: root.badgeName
+                softTint: false
+                semanticTint: true
                 tint: root.badgeName === "tool-badge-delete" ? Theme.danger : Theme.ink
                 Accessible.ignored: true
             }

@@ -50,7 +50,7 @@ def generate():
     lines = ['# 操作与参数参考', '', '本页由 `umeko-operations.json` 生成。语义、示例和状态处理见相应分类文档。', '',
              '动态查询可用 `operations.list`，按 prefix 筛选。参数传在 arguments 中，JSON 类型直接传对象/数组。', '',
              '`pi.run` 的 `arguments.command` 可传 Pi 管理命令、斜杠命令或 `!<Bash 命令>`。`!` 后的命令使用当前会话的 Bash 工具，沿用工具审批、工作区和 Windows 沙箱设置。', '',
-             '只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`themes.catalog`、`themes.repos`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`、`system.changelog`。', '',
+             '只读及组合操作：`hooks.list`、`hooks.lastRuns`、`hooks.test`、`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`themes.catalog`、`themes.repos`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`、`system.changelog`。', '',
              '会话专用：`models.select(provider, model, sessionId?)`、`sessions.reasoning(value, sessionId?)`。缺省关联调用会话。', '',
              '| operation | arguments（类型；=默认值） | 等待空闲范围 | 启动后台工作 |',
              '| --- | --- | --- | --- |']
@@ -79,7 +79,7 @@ def generate():
                   '', '`generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。',
                   '', '`wallpaper.*` 管理聊天背景。`themes.import` 导入 ZIP 时会同时应用配色与背景图片。详见 [主题和聊天背景](themes.md)。',
                   '', '`localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。',
-                  '', '`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 、`local-capabilities`、`computer-use` 或 `database`。'])
+                  '', '`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`speech`、`settings`、`themes`、`widget`、`agents` 、`command_rules`、`hooks` 、`local-capabilities`、`computer-use` 或 `database`。'])
     lines.extend(['', SYSTEM_SNAPSHOT.rstrip()])
     return '\n'.join(lines) + '\n'
 

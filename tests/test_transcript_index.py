@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.chat_model import ChatModel, fork_entry_id
@@ -28,6 +29,69 @@ class TranscriptIndexTests(unittest.TestCase):
 
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
+
+    def test_batch_snapshots_join_their_own_tool_call_on_reopen(self):
+        entries = [self.message("launch", None, "assistant", [
+            dict(type="toolCall", id="plan", name="batch_plan", arguments={})])]
+        for i, text in enumerate(("initial snapshot", "merged | interrupted | saved branch")):
+            entries.append(dict(type="custom", id=str(i), parentId=entries[-1]["id"], customType="umeko-batch",
+                                data=dict(id="batch", toolCallId="plan", text=text)))
+        self.write(entries)
+        rows = self.rows(self.repo.open(self.file))
+        self.assertIn("merged | interrupted | saved branch", str(rows))
+        self.assertNotIn("initial snapshot", str(rows))
+
+    def append_metadata(self, snapshot):
+        entry = dict(type='thinking_level_change', id=f'meta{snapshot.revision}',
+                     parentId=snapshot.leaf, thinkingLevel='off')
+        with self.file.open('a', encoding='utf-8') as out:
+            print(json.dumps(entry), file=out)
+        return self.repo.open(self.file)
+
+    def can_restore(self, previous, current):
+        from app.controller import _can_restore_viewport
+        record = SessionState(transcript=current, scroll_index=1, scroll_y=12.5, follow_tail=False)
+        return _can_restore_viewport(record, SimpleNamespace(snapshot=previous, rows=[]))
+
+    def test_reading_anchor_survives_one_and_two_metadata_updates(self):
+        self.write([self.message(str(i), str(i-1) if i else None, 'user', str(i)) for i in range(120)])
+        original = self.repo.open(self.file)
+        first = self.append_metadata(original)
+        second = self.append_metadata(first)
+        self.assertEqual([s.revision for s in (original, first, second)], [1, 2, 3])
+        self.assertEqual(second.count, 120)
+        self.assertTrue(self.can_restore(original, first))
+        self.assertTrue(self.can_restore(original, second))
+
+    def test_reading_anchor_survives_metadata_after_fragmented_reply(self):
+        self.write([self.message('q', None, 'user', 'question'),
+                    self.message('a', 'q', 'assistant', 'x' * 60000)])
+        original = self.repo.open(self.file)
+        self.assertGreaterEqual(original.count, 4)
+        updated = self.append_metadata(original)
+        self.assertTrue(self.can_restore(original, updated))
+        self.assertEqual(updated.prefix_rows, original.count)
+
+    def test_reading_anchor_rejected_after_body_changes(self):
+        entries = [self.message(str(i), str(i-1) if i else None, 'user', str(i)) for i in range(4)]
+        self.write(entries)
+        original = self.repo.open(self.file)
+        with self.file.open('a', encoding='utf-8') as out:
+            print(json.dumps(self.message('4', '3', 'assistant', 'reply')), file=out)
+        appended = self.repo.open(self.file)
+        self.assertEqual(appended.count, original.count + 1)
+        self.assertFalse(self.can_restore(original, appended))
+        self.write(entries + [self.message('4', '3', 'assistant', 'edit')])
+        edited = self.repo.open(self.file)
+        self.assertEqual(edited.count, appended.count)
+        self.assertEqual(edited.row(4)['text'], 'edit')
+        self.assertFalse(self.can_restore(appended, edited))
+        self.assertFalse(self.can_restore(appended, self.append_metadata(edited)))
+        self.write(entries)
+        truncated = self.repo.open(self.file)
+        self.assertEqual(truncated.count, original.count)
+        self.assertFalse(self.can_restore(edited, truncated))
+        self.assertFalse(self.can_restore(original, truncated))
 
     def test_global_agent_bubbles_survive_reopening_and_indexing(self):
         tasks = [
@@ -348,6 +412,59 @@ class TranscriptIndexTests(unittest.TestCase):
         rows = self.rows(self.repo.open(self.file))
         self.assertEqual(rows, ChatModel.project(preview(self.file)[0]))
         self.assertEqual([m['text'] for m in rows], ['first', 'recovered'])
+
+    def test_dense_code_pages_preserve_stream_order_and_indexed_copy(self):
+        limit = transcript_index.FRAGMENT_FENCES
+        example = '## 中文𠮷\n\n|a|b|\n|---|---|\n|1|2|\n\n$$x^2$$\n\n~~~~python\n~~~\n~~~~\n'
+        text = example * (2 * limit) + '~~~python\nlast'
+        messages = [self.message('a', None, 'assistant', text)]
+        model = ChatModel()
+        self.addCleanup(model.close)
+        source = [messages[0]['message'].copy()]
+        source[0]['text'] = source[0].pop('content')
+        model.update(source)
+        self.assertEqual(model.rowCount(), 3)
+        first, second, tail = model.rows
+        self.assertEqual(tail['text'], '~~~python\nlast')
+        source[0]['text'] += '\n~~~'
+        model.update(source, dirty_from=0)
+        self.assertIs(model.rows[0], first)
+        self.assertIs(model.rows[1], second)
+        self.assertEqual('\n'.join(row['text'] for row in model.rows), source[0]['text'])
+
+        self.write(messages)
+        snapshot = self.repo.open(self.file)
+        self.assertEqual(snapshot.count, 3)
+        for index in range(snapshot.count):
+            row = snapshot.row(index)
+            self.assertEqual(row['continuation'], index > 0)
+            self.assertEqual(row['segmentLast'], index == 2)
+            self.assertEqual(snapshot.copy_text(index), text)
+
+    def test_stream_crossing_character_limit_keeps_code_pages_bounded(self):
+        block = '~~~js\n' + 'x' * 110 + '\n~~~\n'
+        for length in (FRAGMENT_CHARS - 1, FRAGMENT_CHARS + 1, 2 * FRAGMENT_CHARS):
+            text = (block * (length // len(block) + 1))[:length]
+            rows = list(transcript_index.display_fragments({'activity': [dict(kind='text', text=text)]}))
+            for row in rows:
+                self.assertLessEqual(row['text'].count('~~~js'), transcript_index.FRAGMENT_FENCES)
+            self.assertEqual(sum(row['text'].count('x') for row in rows), text.count('x'))
+
+    def test_code_budget_spans_tool_steps_without_splitting_nested_or_error_text(self):
+        example = '~~~js\nvalue\n~~~\n'
+        model = ChatModel()
+        self.addCleanup(model.close)
+        model.update([{'role': 'assistant', 'text': example * 3,
+                       'tools': [{'id': str(i), 'name': 'read', 'state': 'done'}]} for i in range(5)])
+        self.assertGreater(model.rowCount(), 1)
+        self.assertEqual([tool['id'] for row in model.rows for tool in row['tools']], list('01234'))
+        for row in model.rows:
+            self.assertLessEqual(row['text'].count('~~~js'), transcript_index.FRAGMENT_FENCES)
+        for prefix, error in [('> ~~~~\n', False), ('', True), ('```invalid`info\n', False)]:
+            text = prefix + example * 20
+            step = dict(kind='text', text=text, error=error)
+            row, = transcript_index.display_fragments({'activity': [step]})
+            self.assertEqual(row['activity'], [step])
 
     def test_large_single_reply_is_bounded_and_copy_recovers_original_markdown(self):
         text = '```rust\n' + 'println!("a long code line");\n' * 4000 + '```\n\n| key | value |\n| --- | --- |\n' + '| item | data |\n' * 3000

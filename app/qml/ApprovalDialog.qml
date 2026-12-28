@@ -46,11 +46,12 @@ Popup {
                 implicitWidth: Theme.control(38)
                 implicitHeight: implicitWidth
                 radius: width / 2
-                color: root.dangerous ? (Theme.dark ? "#49361f" : "#fff2dc") : Theme.accentBg
+                color: root.dangerous ? Theme.warningBg : Theme.accentBg
                 Glyph {
                     anchors.centerIn: parent
                     name: root.dangerous ? "alert-triangle" : "lock"
-                    color: root.dangerous ? (Theme.dark ? "#ffc56d" : "#b75a06") : Theme.accent
+                    color: root.dangerous ? Theme.warning : Theme.accent
+                    semanticTint: true
                     width: Theme.icon(21); height: width
                 }
             }
@@ -93,6 +94,16 @@ Popup {
                 width: detailsScroll.availableWidth
                 sections: root.view.structured ? root.view.sections
                     : root.confirming && root.request.detail ? [{text: root.request.detail, mono: false}] : []
+            }
+        }
+        RowLayout {
+            visible: !!root.request.batchLimit
+            Text { text: I18n.t("本批次并发上限"); color: Theme.ink }
+            SpinBox {
+                id: batchLimit
+                objectName: "batchLimit"
+                from: 1; to: root.request.batchTotal || 1
+                value: root.request.batchLimit || 1
             }
         }
         Picker { id: choice; Layout.fillWidth: true; visible: root.request.method === "select"; model: root.request.options || [] }
@@ -161,7 +172,8 @@ Popup {
                 text: root.request.visionSetup ? I18n.t("是") : root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
                 primary: true
                 onClicked: {
-                    if (root.confirming) root.approvalBackend.respondApproval(true)
+                    if (root.request.batchLimit) root.approvalBackend.respondPiDialog(String(batchLimit.value))
+                    else if (root.confirming) root.approvalBackend.respondApproval(true)
                     else root.approvalBackend.respondPiDialog(root.request.method === "select" ? choice.currentText : dialogInput.text)
                 }
             }

@@ -232,7 +232,7 @@ class UmekoControl(QObject):
         self._observe(identifier, ('worker', name))
 
     def _job_finished(self, name, result):
-        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:')):
+        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:', 'irodori-tts:')):
             return  # Wait until the owning controller applies the result.
         self._worker_finished(name, result)
 
@@ -437,7 +437,7 @@ class UmekoControl(QObject):
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
-                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md',
+                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md','hooks':'hooks.md',
                     'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
             topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
@@ -446,7 +446,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork','hooks'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -483,6 +483,21 @@ class UmekoControl(QObject):
                 if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
             return b.desktopPlugins.bridge.execute(operation,values,caller,self)
+        if operation.startswith('hooks.'):
+            if not getattr(caller, 'hooks_available', False) or caller.task_attempt or caller.prepared_task:
+                raise ValueError('Hooks require a local desktop session')
+            spec = self.operations.get(operation)
+            if not spec or set(args) - {field[0] for field in spec['args']}:
+                raise ValueError('Unknown hook operation or argument')
+            for name, kind, *default in spec['args']:
+                if name not in args and default:
+                    continue
+                if not isinstance(args.get(name), {'string': str, 'boolean': bool, 'json': dict}[kind]):
+                    raise ValueError('Missing or invalid hook argument: ' + name)
+            workspace = caller.workspace or b.store.default_workspace
+            if args.get('workspace') and Path(args['workspace']).resolve() != Path(workspace).resolve():
+                raise ValueError('Hooks can only target the active session workspace')
+            return b.user_hooks.operation(operation, args, workspace)
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
@@ -491,6 +506,8 @@ class UmekoControl(QObject):
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
             if any(item.get('operation') == 'batch' for item in operations if isinstance(item, dict)): raise ValueError('Nested batches are not supported')
+            if any(str(item.get('operation')).startswith('hooks.') for item in operations if isinstance(item, dict)):
+                raise ValueError('Call hook operations individually')
             results = [self.execute(item, caller, queue) for item in operations]
             return {'ok': all(item['ok'] for item in results), 'results': results}
         if operation == 'settings.get':
@@ -502,6 +519,7 @@ class UmekoControl(QObject):
             if args: raise ValueError('generation.get takes no arguments')
             from .generation import generation_config
             voice_input = b.voiceInput
+            irodori = getattr(b, 'irodoriTts', None)
             return {
                 'config': b.multimodalPreferences,
                 'providers': [{key: value for key, value in row.items() if key != 'baseUrl'}
@@ -510,6 +528,7 @@ class UmekoControl(QObject):
                 'correctionModels': b.transcriptionCorrectionModels,
                 'voiceInput': {'configured': voice_input.configured, 'enabled': voice_input.enabled,
                                'microphones': voice_input.audioInputDevices},
+                **({'irodori': redacted(irodori.snapshot())} if irodori is not None else {}),
             }
         if operation == 'generation.speechVoice':
             if set(args) - {'config', 'generationContextId'} or 'config' not in args:
@@ -610,6 +629,76 @@ class UmekoControl(QObject):
                 raise
             finally:
                 self._dispatching = previous
+        if spec.get('target') == 'irodori':
+            service = getattr(b, 'irodoriTts', None)
+            if service is None:
+                raise ValueError('Irodori-TTS service is unavailable')
+            action = operation.split('.', 1)[1]
+            if action == 'status':
+                return {'irodori': redacted(service.snapshot())}
+            if action == 'voices':
+                snap = service.snapshot()
+                return {'defaultVoice': snap['voice'], 'voices': redacted(snap['voices'])}
+            sandbox = getattr(b, 'windowsSandbox', None)
+            sandbox_enabled = bool(sandbox is not None and sandbox.state.get('enabled'))
+            if action == 'configure':
+                cfg_patch = values[0]
+                if sandbox_enabled and isinstance(cfg_patch, dict):
+                    effective_mode = cfg_patch.get('deployMode') or service.snapshot().get('deployMode', 'managed')
+                    touches_host_exec = (
+                        'binaryPath' in cfg_patch
+                        or 'modelDir' in cfg_patch
+                        or cfg_patch.get('deployMode') == 'managed'
+                        or (effective_mode == 'managed' and (cfg_patch.get('activate') is True or cfg_patch.get('toolEnabled') is True))
+                    )
+                    if touches_host_exec:
+                        raise ValueError(
+                            'Windows Sandbox 已启用，禁止通过桌面控制配置本地可执行文件/模型目录或启动宿主机 Irodori-TTS 进程；'
+                            '请在宿主机设置页面配置，或改用已有 HTTP 服务地址。'
+                        )
+                return {'status': 'applied', 'irodori': redacted(service.configure_dict(cfg_patch))}
+            if action == 'addVoice':
+                voice_cfg = values[0]
+                will_pack = service.will_spawn_pack_speaker(voice_cfg)
+                if sandbox_enabled and will_pack:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制在宿主机执行 iro pack-speaker 进程；'
+                        '请使用 voice_caption、已打包的 .irospk 文件，或在宿主机设置页面中导入 WAV。'
+                    )
+                if will_pack:
+                    identifier = job_id or self._new_job(operation, 'running')
+                    token = ('irodori', identifier)
+                    self._observe(identifier, token)
+                    try:
+                        service.start_add_voice_job(
+                            voice_cfg,
+                            lambda res: self._completed(identifier, token, redacted(res)),
+                        )
+                    except Exception as error:
+                        self._finish(identifier, {'ok': False, 'error': str(error)})
+                        raise
+                    return {'status': 'accepted', 'jobId': identifier}
+                return {'status': 'applied', **redacted(service.add_voice_dict(voice_cfg))}
+            if action == 'deleteVoice':
+                return {'status': 'applied', **redacted(service.delete_voice(values[0]))}
+            if action == 'test':
+                if sandbox_enabled:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制触发宿主机 Irodori-TTS 连通性测试或进程启动。'
+                    )
+                identifier = job_id or self._new_job(operation, 'running')
+                token = ('irodori', identifier)
+                self._observe(identifier, token)
+                try:
+                    service.start_test_job(
+                        values[0],
+                        lambda res: self._completed(identifier, token, redacted(res)),
+                    )
+                except Exception as error:
+                    self._finish(identifier, {'ok': False, 'error': str(error)})
+                    raise
+                return {'status': 'accepted', 'jobId': identifier}
+            raise ValueError('Unknown Irodori-TTS operation: ' + operation)
         if spec.get('target') == 'local-capabilities':
             manager = b.localCapabilities
             action = operation.split('.', 1)[1]

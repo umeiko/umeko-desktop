@@ -112,12 +112,16 @@ ColumnLayout {
                 id: keyLink
                 objectName: "commonProviderKeyLink"
                 readonly property string targetUrl: root.effectivePreset ? root.effectivePreset.keyUrl : ""
-                text: I18n.t("申请 API Key") + " ↗"
+                text: I18n.t("申请 API Key")
                 enabled: targetUrl.length > 0
-                padding: 0; implicitWidth: linkLabel.implicitWidth; implicitHeight: linkLabel.implicitHeight
+                padding: 0; implicitWidth: keyLinkRow.implicitWidth; implicitHeight: keyLinkRow.implicitHeight
                 Accessible.role: Accessible.Link
                 background: Rectangle { color: "transparent"; radius: 2; border.color: keyLink.activeFocus ? Theme.accent : "transparent" }
-                contentItem: Text { font.family: Theme.fontFamily; id: linkLabel; text: keyLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true }
+                contentItem: Row {
+                    id: keyLinkRow; spacing: 3
+                    Text { font.family: Theme.fontFamily; id: linkLabel; text: keyLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
+                }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 onClicked: Qt.openUrlExternally(targetUrl)
             }
@@ -126,12 +130,16 @@ ColumnLayout {
                 objectName: "commonProviderBenefitLink"
                 readonly property string targetUrl: root.effectivePreset && root.effectivePreset.benefitUrl ? root.effectivePreset.benefitUrl : ""
                 visible: targetUrl.length > 0
-                text: I18n.t(root.effectivePreset && root.effectivePreset.benefitLabel ? root.effectivePreset.benefitLabel : "领取订阅赠金") + " ↗"
+                text: I18n.t(root.effectivePreset && root.effectivePreset.benefitLabel ? root.effectivePreset.benefitLabel : "领取订阅赠金")
                 enabled: targetUrl.length > 0
-                padding: 0; implicitWidth: benefitLinkLabel.implicitWidth; implicitHeight: benefitLinkLabel.implicitHeight
+                padding: 0; implicitWidth: benefitLinkRow.implicitWidth; implicitHeight: benefitLinkRow.implicitHeight
                 Accessible.role: Accessible.Link
                 background: Rectangle { color: "transparent"; radius: 2; border.color: benefitLink.activeFocus ? Theme.accent : "transparent" }
-                contentItem: Text { font.family: Theme.fontFamily; id: benefitLinkLabel; text: benefitLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true }
+                contentItem: Row {
+                    id: benefitLinkRow; spacing: 3
+                    Text { font.family: Theme.fontFamily; id: benefitLinkLabel; text: benefitLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
+                }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 onClicked: Qt.openUrlExternally(targetUrl)
             }

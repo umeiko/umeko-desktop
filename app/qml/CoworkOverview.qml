@@ -112,13 +112,14 @@ Rectangle {
                                 Layout.preferredHeight: 48
                                 Layout.alignment: Qt.AlignTop
                                 radius: 13
-                                color: Theme.accentBg
-                                border.color: Qt.alpha(Theme.accent, Theme.dark ? 0.35 : 0.18)
-                                Image {
+                                color: Theme.lineIcons ? Theme.accentBg : Qt.alpha(Theme.tintSage, Theme.dark ? 0.16 : 0.10)
+                                border.color: Theme.lineIcons ? Qt.alpha(Theme.accent, Theme.dark ? 0.35 : 0.18) : Qt.alpha(Theme.tintSage, Theme.dark ? 0.28 : 0.16)
+                                StyledIcon {
                                     anchors.centerIn: parent
-                                    source: "../icons/cowork-mode.svg"
-                                    width: 30; height: width
-                                    sourceSize: Qt.size(width, height)
+                                    assetName: "cowork-mode"
+                                    width: 24; height: width
+                                    softTint: true
+                                    tint: Theme.accent
                                 }
                             }
 
@@ -578,7 +579,7 @@ Rectangle {
                                                 quiet: true
                                                 implicitWidth: 30
                                                 implicitHeight: 30
-                                                opacity: typeCard.cardHovered ? 1 : 0.45
+                                                opacity: typeCard.cardHovered ? 1 : 0.78
                                                 hint: root.tr("配置 Coworker", "Configure Coworker")
                                                 Accessible.name: hint
                                                 onClicked: root.editTypeRequested(typeCard.modelData.id)

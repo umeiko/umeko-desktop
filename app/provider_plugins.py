@@ -245,6 +245,7 @@ class ProviderPlugins(QObject):
         self._filtered_accounts.setFilterRole(ProviderAccountModel.SearchRole)
         self._import_error = {}
         self._client_tokens, self._pending_refresh = {}, {}
+        self._client_plugins = {}
         self._login_cancels = {}
         self.closed = False
         self.finished.connect(self._finished)
@@ -605,6 +606,7 @@ class ProviderPlugins(QObject):
             with self.lock:
                 if not self.closed:
                     self.clients[provider_id] = client
+                    self._client_plugins[provider_id] = (manifest['id'], record.get('localCapability'))
                     return client
             client.close()
             raise ProviderError("应用正在关闭")
@@ -656,9 +658,15 @@ class ProviderPlugins(QObject):
             except ProviderError as error:
                 raise ProviderError(self._public_error(provider_id, error)) from None
 
-    def generate(self, provider_id, kind, model, text, parameters, on_progress=None):
+    def generate(self, provider_id, kind, model, text, parameters, on_progress=None, *, local_speech=None):
         record = self._record(provider_id)
         _, (manifest, _, _) = self._package(record)
+        if local_speech is not None:
+            from .local_provider_deployment import PROVIDERS
+            spec = PROVIDERS.get(local_speech)
+            if (not spec or kind != 'speech' or spec.kind != kind or record.get('localCapability') != local_speech
+                    or record.get('pluginId') != spec.plugin or manifest['id'] != spec.plugin):
+                raise ProviderError('Local speech provider unavailable')
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
         if (kind == 'speech' and manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
@@ -666,6 +674,10 @@ class ProviderPlugins(QObject):
             from .irodori import bind_library
             bind_library(self, provider_id, self._managed_generation.assets)
         with self._lease(provider_id) as client:
+            # The account can change between voice selection and client creation.
+            if local_speech is not None and (self.clients.get(provider_id) is not client or
+                                             self._client_plugins.get(provider_id) != (spec.plugin, local_speech)):
+                raise ProviderError('Local speech client unavailable')
             if kind == 'video':
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
@@ -738,6 +750,7 @@ class ProviderPlugins(QObject):
 
     def _detach_client(self, provider_id, *, preserve_refresh=False):
         self._client_tokens.pop(provider_id, None)
+        self._client_plugins.pop(provider_id, None)
         if not preserve_refresh:
             self._pending_refresh.pop(provider_id, None)
         return self.clients.pop(provider_id, None)
@@ -1573,6 +1586,7 @@ class ProviderPlugins(QObject):
         with self.lock:
             self.closed = True
             self._client_tokens.clear()
+            self._client_plugins.clear()
             self._pending_refresh.clear()
             for cancel in self._login_cancels.values(): cancel.set()
             for client in self.clients.values(): client.close()

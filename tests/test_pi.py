@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.gateway import Gateway, LocalServer
 from app.integration import Completion
-from app.pi_runtime import node_executable, RELEASE_NAME, verify_runtime
+from app.pi_runtime import CREATE_NO_WINDOW, node_executable, RELEASE_NAME, verify_runtime
 from app.storage import Store
 from app.transcripts import preview
 
@@ -66,6 +66,7 @@ class PiTests(unittest.TestCase):
 
     def start(self):
         self.process = subprocess.Popen([node_executable(), *getattr(self, 'node_args', []), str(ROOT / "runtime/releases" / RELEASE_NAME / "bridge.mjs")],
+            creationflags=CREATE_NO_WINDOW,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.events, self.errors = queue.Queue(), []
         self.reader = threading.Thread(target=lambda: [self.events.put(json.loads(line)) for line in self.process.stdout if line.startswith("{")], daemon=True)
@@ -196,6 +197,43 @@ class PiTests(unittest.TestCase):
         self.assertTrue(any('native file access' in e.get('result','') for e in events if e.get('name')=='read'))
         self.assertTrue(any('Native coordinator tools verified' in e.get('text','') for e in events))
 
+    def test_read_pages_and_encoding_notes_reach_the_model(self):
+        source = json.dumps({"data": ("x" * 51189 + "中文🙂") * 6}, ensure_ascii=False)
+        (self.path / "long.json").write_bytes(source.encode())
+        text = "中文文件读取测试"
+        (self.path / "legacy.txt").write_bytes(text.encode("gbk"))
+        (self.path / "wide.txt").write_bytes(b"\xff\xfe" + text.encode("utf-16le"))
+        pages, notes = [], []
+
+        def response(_model, messages, _tools, _tokens):
+            if len(self.calls) > 12:
+                return Completion("Unexpected continuation")
+            args = {"path": "long.json"}
+            if messages[-1]["role"] == "tool":
+                output = messages[-1]["content"]
+                if output.startswith("[Encoding:"):
+                    notes.append(output)
+                    if len(notes) == 2:
+                        return Completion("Finished reading")
+                    args = {"path": "wide.txt"}
+                else:
+                    page, _, hint = output.rpartition("\n\n[Line ")
+                    pages.append(page)
+                    if "charOffset=" in hint and len(pages) < 10:
+                        args.update(offset=1, charOffset=int(hint.split("charOffset=")[1].split(".")[0]))
+                    else:
+                        args = {"path": "legacy.txt"}
+            return Completion(tool_calls=[{"id": f"page-{len(self.calls)}", "name": "read", "arguments": args}])
+
+        self.response_fn = response
+        self.command({**self.payload, "type": "prompt", "text": "Read the fixture files"})
+        self.assertGreater(len(pages), 1)
+        self.assertEqual("".join(pages).encode(), source.encode())
+        self.assertEqual(len(notes), 2)
+        for note, encoding in zip(notes, ("GB18030", "UTF-16 LE")):
+            self.assertIn(encoding, note)
+            self.assertTrue(note.endswith(text))
+
     def test_umeko_tool_round_trip_uses_desktop_protocol(self):
         requests = []
         def desktop(event):
@@ -210,6 +248,42 @@ class PiTests(unittest.TestCase):
         self.assertEqual(requests[0]['arguments'], {'scale': 1.25})
         self.assertTrue(any(e.get('name') == 'umeko_desktop' and e.get('state') == 'done' for e in events))
         self.assertTrue(any(e.get('text') == 'Desktop applied' for e in events))
+
+    def test_reviewed_hook_live_in_existing_session(self):
+        from types import SimpleNamespace
+        from app.controller_runtime import PiControllerMixin
+        from app.umeko_control import UmekoControl
+        from app.user_hooks import UserHooks
+
+        record = SimpleNamespace(workspace=str(self.path), hooks_available=True, task_attempt=0, prepared_task='')
+        backend = SimpleNamespace(store=self.store, root=ROOT)
+        manager = backend.user_hooks = UserHooks(backend)
+        context = lambda: PiControllerMixin._hook_context(backend, record)
+        backend._refresh_user_hooks = lambda: self.send({'type': 'user_hooks', 'userHooks': context()})
+        control = UmekoControl.__new__(UmekoControl)
+        control.b = backend
+        control.operations = json.loads((ROOT / 'runtime/umeko-operations.json').read_text('utf-8'))['operations']
+        self.desktop_control = lambda event: control.execute(
+            {'operation': event['operation'], 'arguments': event['arguments']}, record)
+        hook = {'id':'check', 'event':'Stop', 'type':'command', 'command':'echo approved >> ran.txt'}
+        self.response_fn = lambda _model, messages, *_: Completion('Draft ready') if messages[-1]['role'] == 'tool' else Completion(
+            tool_calls=[{'id':'draft', 'name':'umeko_desktop', 'arguments':{'operation':'hooks.add',
+                        'arguments':{'source':'workspace', 'config':hook}}}])
+        prompt = {'type':'prompt', 'text':'Draft a local check', 'desktopComposer':True}
+        self.command({**self.payload, **prompt, 'userHooks':context()})
+        row, = manager.inspect(self.path)['hooks']
+        self.assertFalse(row['enabled'])
+        self.assertFalse((self.path / 'ran.txt').exists())
+        self.assertEqual(manager.manage('enable', 'workspace', 'check', row['digest'], self.path), '')
+        self.response_fn = lambda *_: Completion('Done')
+        events = self.command(prompt)
+        for event in events:
+            if event['type'] == 'hook_runs':
+                manager.record(self.path, event['rows'])
+        self.assertEqual(manager.inspect(self.path)['hooks'][0]['lastRun']['status'], 'ok')
+        self.assertEqual(manager.manage('disableAll', '', workspace=self.path), '')
+        self.command(prompt)
+        self.assertEqual((self.path / 'ran.txt').read_text().splitlines(), ['approved'])
 
     def test_pet_assistant_has_a_private_speech_tool_with_real_desktop_round_trip(self):
         requests = []
