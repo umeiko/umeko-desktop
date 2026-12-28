@@ -137,7 +137,8 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
         db._knowledge_rows['session', key] = dict(documents=[doc], rules=[])
         table = dict(source_id='sales', name=source.name, path=str(source), state='ready',
                      tables=[dict(name='main.orders', columns=[dict(name='id'), dict(name='amount', type='REAL')])])
-        with patch.object(db, '_cold', side_effect=lambda scope, sid: [table] if scope == 'session' else []):
+        catalog = {'sessions': {key: {'sources': [table]}}}
+        with patch.object(db, '_read_catalog', return_value=catalog):
             db.changed.emit()
             db.sourcesChanged.emit()
             db.knowledgeChanged.emit()

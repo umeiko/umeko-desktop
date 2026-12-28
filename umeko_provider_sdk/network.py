@@ -22,6 +22,8 @@ _pool = ContextVar('umeko_connection_pool', default=None)
 trace = ContextVar('umeko_network_trace', default=None)
 _MACOS_CA_FILE = Path('/etc/ssl/cert.pem')
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
+_SSE_DIAGNOSTIC_LIMIT = 64 * 1024
+_SSE_TRUNCATION = '\n[... SSE truncated ...]\n'
 
 
 def _utc_now():
@@ -255,6 +257,50 @@ def proxy_handler(settings=None, environment_proxy=True):
     return _ProviderProxy()
 
 
+class _SseCapture:
+    """Keep the first half and a circular last half. Decode only at stream end."""
+    _half = _SSE_DIAGNOSTIC_LIMIT // 2
+
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.position = 0
+
+    def append(self, data):
+        room = self._half - len(self.head)
+        if room:
+            self.head.extend(data[:room])
+            if len(data) <= room:
+                return
+            data = memoryview(data)[room:]
+        if len(data) >= self._half:
+            self.tail[:] = data[-self._half:]
+            self.position = 0
+            return
+        end = self.position + len(data)
+        if end <= self._half:
+            self.tail[self.position:end] = data
+        else:
+            split = self._half - self.position
+            self.tail[self.position:] = data[:split]
+            self.tail[:end - self._half] = data[split:]
+        self.position = end % self._half
+
+    def text(self, truncated):
+        if not truncated:
+            # Invalid bytes must not expand into three-byte replacement characters.
+            return (self.head + self.tail).decode('utf-8', 'ignore')
+        tail = self.tail[self.position:] + self.tail[:self.position]
+        return _sse_excerpt(self.head, tail)
+
+
+def _sse_excerpt(head, tail):
+    # Decode each side separately so neither cut can split a visible character.
+    half = _SSE_DIAGNOSTIC_LIMIT // 2
+    return (head[:half - len(_SSE_TRUNCATION)].decode('utf-8', 'ignore')
+            + _SSE_TRUNCATION + tail[-half:].decode('utf-8', 'ignore'))
+
+
 class TracedResponse:
     def __init__(self, response, record, *, started_mono=None, started_at=None, headers_mono=None, headers_at=None):
         self.response, self.record = response, record
@@ -267,12 +313,14 @@ class TracedResponse:
         self._bytes_received = 0
         self._sse_events = 0
         self._heartbeat_count = 0
-        self._sse_line_tail = ''
+        self._line_start = True
+        self._heartbeat_line = False
         self._completed_normally = False
         content_type = ''
         if getattr(response, 'headers', None) is not None:
             content_type = str(response.headers.get('Content-Type', '') or '').lower()
         self._is_sse = 'event-stream' in content_type
+        self._capture = _SseCapture() if self._is_sse else None
         self.record['timing'] = {
             'phase': 'waiting_first_sse' if self._is_sse else 'waiting_body',
             'requestStartedAt': started_at or now_iso,
@@ -299,15 +347,20 @@ class TracedResponse:
         now_iso = _utc_now()
         self._bytes_received += len(data)
         self._last_data_mono = now_mono
-        decoded = data.decode('utf-8', 'replace')
-        self.record['response']['body'] += decoded
-        if self._is_sse:
-            combined = self._sse_line_tail + decoded
-            lines = combined.split('\n')
-            self._sse_line_tail = lines.pop()
-            for line in lines:
-                if line.rstrip('\r').startswith(':'):
-                    self._heartbeat_count += 1
+        if self._capture is not None:
+            self._capture.append(data)
+            # Only the first byte matters for comments, even on very long lines.
+            if self._line_start:
+                self._heartbeat_line = data.startswith(b':')
+            last = data.rfind(b'\n')
+            if last >= 0:
+                # Count comment starts, deferring the unfinished last line.
+                pending = data.startswith(b':', last + 1)
+                self._heartbeat_count += self._heartbeat_line + data.count(b'\n:') - pending
+                self._heartbeat_line = pending
+            self._line_start = last == len(data) - 1
+        elif not self._is_sse:
+            self.record['response']['body'] += data.decode('utf-8', 'replace')
         timing = self.record['timing']
         timing['lastDataAt'] = now_iso
         timing['bytesReceived'] = self._bytes_received
@@ -324,7 +377,20 @@ class TracedResponse:
         self._sse_events += 1
         timing['sseEvents'] = self._sse_events
 
+    def _finish_capture(self):
+        if self._capture is None:
+            return
+        response = self.record['response']
+        truncated = self._bytes_received > _SSE_DIAGNOSTIC_LIMIT
+        # Gateway may already have replaced body with a structured SSE error.
+        key = 'streamBody' if 'streamBody' in response else 'body'
+        response[key] = self._capture.text(truncated)
+        if truncated:
+            response['truncated'] = True
+        self._capture = None
+
     def mark_completed(self):
+        self._finish_capture()
         now_mono = time.monotonic()
         self._completed_normally = True
         timing = self.record['timing']
@@ -333,6 +399,7 @@ class TracedResponse:
         timing['totalMs'] = max(0, round((now_mono - self._started_mono) * 1000))
 
     def mark_failed(self, error):
+        self._finish_capture()
         timing = self.record['timing']
         if timing['lastDataToErrorMs'] is not None:
             return
@@ -356,10 +423,16 @@ class TracedResponse:
         try:
             data = getattr(self.response, method)(*args)
         except (OSError, http.client.HTTPException) as error:
+            if self._is_sse and isinstance(error, http.client.IncompleteRead) and error.partial:
+                self._observe_chunk(error.partial)
             if not current_request_cancelled().is_set():
                 self.mark_failed(error)
+            else:
+                self._finish_capture()
             raise
         self._observe_chunk(data)
+        if (not data and args != (0,)) or (method == 'read' and (not args or args[0] in (None, -1))):
+            self._finish_capture()
         return data
 
     def read(self, *args):
@@ -374,8 +447,12 @@ class TracedResponse:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
+    def close(self):
+        self._finish_capture()
         self.response.close()
+
+    def __exit__(self, *args):
+        self.close()
 
     def __iter__(self):
         return iter(self.readline, b'')
@@ -402,10 +479,62 @@ def secret_values(value):
     return found
 
 
+def _redact_sse_part(text, secrets, *, head):
+    # Match on the original text. Replacing a short header value first can
+    # obscure part of a longer credential and leave its other bytes visible.
+    mask = bytearray(len(text))
+
+    def hide(start, end):
+        mask[start:end] = b'\x01' * (end - start)
+
+    for secret in secrets:
+        if not isinstance(secret, str) or len(secret) < 3:
+            continue
+        start = text.find(secret)
+        while start >= 0:
+            hide(start, start + len(secret))
+            start = text.find(secret, start + 1)
+        for size in range(min(len(secret) - 1, len(text)), 0, -1):
+            if head and text.endswith(secret[:size]):
+                hide(len(text) - size, len(text))
+                break
+            if not head and text.startswith(secret[-size:]):
+                hide(0, size)
+                break
+    for match in re.finditer(r'https?://([^\s/@]+:[^\s/@]+)@', text, re.I):
+        hide(*match.span(1))
+    edge = r'https?://([^\s/@]+)$' if head else r'^([^\s/@]+)@'
+    if match := re.search(edge, text, re.I):
+        hide(*match.span(1))
+    parts, offset = [], 0
+    for run in re.finditer(b'\x01+', mask):
+        parts.extend((text[offset:run.start()], '[REDACTED]'))
+        offset = run.end()
+    parts.append(text[offset:])
+    return ''.join(parts).encode()
+
+
+def _redact_sse_edges(text, secrets):
+    # A clipped credential no longer matches the full value used by redact().
+    # If the upstream also sent the marker, keep only the outermost fragments.
+    head, _, rest = text.partition(_SSE_TRUNCATION)
+    tail = rest.rpartition(_SSE_TRUNCATION)[2]
+    return _sse_excerpt(_redact_sse_part(head, secrets, head=True),
+                        _redact_sse_part(tail, secrets, head=False))
+
+
 def redact(value, secrets=()):
     if isinstance(value, dict):
-        return {k: '[REDACTED]' if re.search(r'authorization|api_?key|cookie|password|token$|client_secret', k.lower().replace('-', '_'))
-                else redact(v, secrets) for k, v in value.items()}
+        stream = 'streamBody' if 'streamBody' in value else 'body'
+        result = {}
+        for k, v in value.items():
+            if re.search(r'authorization|api_?key|cookie|password|token$|client_secret', k.lower().replace('-', '_')):
+                result[k] = '[REDACTED]'
+            elif k == stream and value.get('truncated') is True and isinstance(v, str) and _SSE_TRUNCATION in v:
+                result[k] = _redact_sse_edges(v, secrets)
+            else:
+                result[k] = redact(v, secrets)
+        return result
     if isinstance(value, list):
         return [redact(v, secrets) for v in value]
     if isinstance(value, str):

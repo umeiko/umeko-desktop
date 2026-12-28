@@ -25,7 +25,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabas
 from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
-from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
+from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, install_kernel_update, installed_version, is_runtime_verified, node_executable, npm_command, verify_runtime
 from .startup_scheduler import StartupScheduler, record_startup_phase
 from .npm_config import npm_environment
 from .storage import Store
@@ -97,6 +97,46 @@ GREETINGS = (
     "工作可以认真，休息和好吃的也不能少。",
     "好啦，开工吧。今天也请多关照。",
 )
+
+
+def _stable_display_prefix(previous, snapshot):
+    if (previous is not None and snapshot is not None
+            and snapshot.database == previous.database
+            and snapshot.row_offset == previous.row_offset
+            and snapshot.active_compactions == previous.active_compactions):
+        # Several metadata refreshes may have occurred while the pane was hidden.
+        if snapshot.body_revision >= 0 and snapshot.body_revision == previous.body_revision:
+            return min(previous.count, snapshot.count)
+        if snapshot.prefix_revision == previous.revision:
+            return snapshot.prefix_rows
+    return 0
+
+
+def _indexed_viewport_body(snapshot, index):
+    # A session can outlive its model. Keep only the identity of the displayed
+    # index, never the snapshot, decoded pages or unindexed live rows.
+    if snapshot is None or snapshot.body_revision < 0 or not 0 <= index < snapshot.count:
+        return None
+    return (snapshot.database, snapshot.row_offset, snapshot.active_compactions,
+            snapshot.count, snapshot.body_revision)
+
+
+def _can_restore_viewport(record, cached):
+    snapshot = record.transcript
+    if (record.follow_tail or record.scroll_index < 0 or snapshot is None
+            or record.projection_dirty_from is not None):
+        return False
+    if cached is None:
+        return (record.scroll_body is not None
+                and record.scroll_body == _indexed_viewport_body(snapshot, record.scroll_index))
+    previous = cached.snapshot
+    if previous is snapshot:
+        return True
+    # Pi warmup can append metadata without changing any displayed row.
+    # A refreshed index only proves stability for indexed rows, not live ones.
+    return (previous is not None and not cached.rows and not record.messages
+            and record.scroll_index < snapshot.count and snapshot.count == previous.count
+            and _stable_display_prefix(previous, snapshot) == snapshot.count)
 
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
@@ -186,6 +226,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             from .voice_cloning import VoiceCloning
             self._voice_cloning = VoiceCloning(self)
         return self._voice_cloning
+
+    @Property(QObject, constant=True)
+    def irodoriTts(self):
+        return self._irodori_tts
 
     @Property(QObject, constant=True)
     def voiceInput(self):
@@ -586,6 +630,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._provider_compatibility = {}
         self.gateway.diagnostics.changed.connect(self._refresh_provider_compatibility)
         self.appearanceChanged.connect(self._refresh_provider_compatibility)
+        from .irodori_tts import IrodoriTtsService
+        self._irodori_tts = IrodoriTtsService(self)
+        self.gateway.irodori_tts = self._irodori_tts
         from .quotemem import QuoteMem
         self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
@@ -1097,6 +1144,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
+        cached = self._conversation_views.models.get(record.key)
+        if not _can_restore_viewport(record, cached):
+            record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
+            record.scroll_body = None
         self._view_open_generation += 1
         model = self._conversation_views.select(record.key, self._view_open_generation,
                                                 staged=self._stage_first_frame and record.follow_tail)
@@ -1267,13 +1318,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._view.transcript and self._view.transcript.active_compactions != active:
             self._view.transcript = replace(self._view.transcript, active_compactions=active)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
-        if not (snapshot is not None and old_snapshot is not None
-                and snapshot.database == old_snapshot.database
-                and snapshot.prefix_revision == old_snapshot.revision
-                and snapshot.active_compactions == old_snapshot.active_compactions
-                and snapshot.prefix_rows
-                and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows,
-                                                        consume_live=not self._view.messages)):
+        stable = _stable_display_prefix(old_snapshot, snapshot)
+        if not stable or not self._chat_model.reconcile_snapshot(
+                snapshot, stable, consume_live=not self._view.messages):
             self._chat_model.set_snapshot(snapshot)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
@@ -1303,9 +1350,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def saveViewport(self, index, position, follow):
         if index < 0:
             return
-        # Keep a reading anchor for this live record across view eviction.
-        # Freshly loaded records still start at the latest message.
+        # Keep a row and its offset, since estimated heights can change offscreen.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
+        self._view.scroll_body = None if follow else _indexed_viewport_body(self._chat_model.snapshot, index)
 
     @Slot(str, float)
     def recordConversationImages(self, key, size):
@@ -2283,6 +2330,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._project_drafts[record.workspace] = record
         self._activate(record)
 
+    def _discard_inactive_conversation(self, record):
+        # A running kernel can outlive its cached pane. Keep its session state
+        # and never detach the model currently displayed by the controller.
+        if record is not self._view:
+            self._conversation_views.discard(record.key)
+
     @Slot(str, bool)
     def archiveSession(self, session_id, archived):
         if session_id in self._session_files.pending:
@@ -2301,8 +2354,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
-        if archived and record and not self._pool.protected(record):
-            self._pool._clear_body(record)
+        if archived and record:
+            self._discard_inactive_conversation(record)
+            if not self._pool.protected(record):
+                self._pool._clear_body(record)
         self.store.save()
         self.chatChanged.emit()
 
@@ -2325,8 +2380,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._clear_current()
         if archived:
             for record in tuple(self._pool.records.values()):
-                if record.id in ids and not self._pool.protected(record):
-                    self._pool._clear_body(record)
+                if record.id in ids:
+                    self._discard_inactive_conversation(record)
+                    if not self._pool.protected(record):
+                        self._pool._clear_body(record)
         self.store.save()
         self.chatChanged.emit()
 
@@ -5109,7 +5166,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:', 'briefing-video:', 'irodori-tts:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -5241,6 +5298,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     meta.pop("titleFallback", None)
                 cached = self._pool.find(old_id)
                 if cached:
+                    if value["action"] == "rename":
+                        self._discard_inactive_conversation(cached)
                     cached.id, cached.file, cached.title = session["id"], session.get("file", ""), session["title"]
                 self.store.save()
                 self._save_session()
@@ -5313,30 +5372,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._kernel_busy, self._kernel_status = True, "下载并验证内核，完成后切换…"
         self.changed.emit()
         def update():
-            npm = npm_command()
-            kernels = self.store.directory / "kernels"
-            kernels.mkdir(exist_ok=True)
-            stage = kernels / ("staging-" + uuid.uuid4().hex)
-            stage.mkdir()
-            (stage / "package.json").write_text(json.dumps({"private": True, "dependencies": {PACKAGE: version}}))
-            from .windows_job import run_managed
-            result = run_managed([*npm, "install", "--prefix", str(stage), "--ignore-scripts", "--no-audit", "--no-fund"],
-                                 env=npm_environment(self.store.data["agent"]), cwd=self._view.workspace or self.store.directory,
-                                 capture_output=True, timeout=180, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("内核下载失败；原有版本未改变")
-            release = kernels / ("candidate-" + uuid.uuid4().hex)
-            project_runtime(stage, release)
-            verify_runtime(release, self.root / "runtime/bridge.mjs")
-            final = kernels / ("coding-" + version)
-            if final.exists():
-                verify_runtime(final, self.root / "runtime/bridge.mjs")
-            else:
-                release.rename(final)
-            pointer = kernels / "active.tmp"
-            pointer.write_text(json.dumps({"version": version}))
-            pointer.replace(kernels / "active.json")
-            return str(final)
+            return str(install_kernel_update(self.root / "runtime", self.store.directory / "kernels",
+                                             version, npm_environment(self.store.data["agent"])))
         self._job("update", update)
 
     def _is_plugin_session_entry(self, sid: str, session_file: str) -> bool:
@@ -5718,6 +5755,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._titles.close()
         if self._voice_cloning is not None:
             self._voice_cloning.close()
+        if getattr(self, '_irodori_tts', None) is not None:
+            self._irodori_tts.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()

@@ -152,6 +152,7 @@ smokes=(
   tests/pi_management_ui_smoke.py
   tests/appearance_ui_smoke.py
   tests/viewport_cache_ui_smoke.py
+  tests/recent_session_panes_ui_smoke.py
   tests/workspace_group_chat_ui_smoke.py
   tests/session_requests_ui_smoke.py
   tests/workspace_group_selection_ui_smoke.py
@@ -225,10 +226,12 @@ smokes=(
   tests/composer_running_ui_smoke.py
   tests/quotemem_settings_ui_smoke.py
   tests/local_capabilities_ui_smoke.py
+  tests/irodori_tts_ui_smoke.py
   tests/database_ui_offscreen.py
   tests/database_materials_offscreen.py
   tests/database_chips_offscreen.py
   tests/chatbox_video_ui_smoke.py
+  tests/scroll_restore_ui_smoke.py
   tests/briefing_playback_ui_smoke.py
 )
 

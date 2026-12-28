@@ -75,7 +75,7 @@ def runtime_bridge_resources(source):
         if not matches:
             raise RuntimeError(f'No runtime resources found by the {pattern} pattern in app/pi_runtime.py')
 
-    required = {Path('bridge.mjs')}.union(*patterns.values())
+    required = {Path('bridge.mjs'), Path('package.json')}.union(*patterns.values())
     pending = deque(sorted(path for path in required if path.suffix == '.mjs'))
     relative_module = r'''(["'])(\.\.?/[^"'\r\n]+\.mjs)\1'''
     imports = re.compile(r'(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)' + relative_module)

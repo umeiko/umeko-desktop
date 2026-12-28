@@ -115,9 +115,7 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        // A warm switch always shows the latest message. Only a rebuilt
-        // pane needs the saved reading position after idle eviction.
-        if (openAtBottom && (initialized || pane.controller.followTail)) {
+        if (openAtBottom && pane.controller.followTail) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();

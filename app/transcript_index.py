@@ -489,6 +489,7 @@ class Snapshot:
     extends: object = None
     prefix_revision: int = -1
     prefix_rows: int = 0
+    body_revision: int = -1
 
     def __post_init__(self):
         repo = self.repository
@@ -1290,6 +1291,7 @@ class TranscriptRepository:
                 db.executescript(_SCHEMA_SQL)
             meta = dict(db.execute('SELECT key,value FROM meta'))
             previous_revision = int(meta.get('revision', 0))
+            body_revision = int(meta.get('body_revision', previous_revision))
             offset = int(meta.get('offset', 0))
             reset = meta.get('schema') != schema or meta.get('identity') != signature or stat.st_size < offset
             # If on-disk meta diverged from our pre-write read-only snapshot, rescan cleanly.
@@ -1419,23 +1421,26 @@ class TranscriptRepository:
             stable_rows = db.execute('SELECT COUNT(*) FROM display WHERE last_native<?', (rebuild,)).fetchone()[0] if append else 0
             # The index projects the last assistant group again even on a
             # simple append. Preserve its delegates if the new rows match.
-            old_tail = db.execute('SELECT * FROM display WHERE seq>=? ORDER BY seq LIMIT 2', (stable_rows,)).fetchall() if append else ()
+            tail_sql = 'SELECT * FROM display WHERE seq>=? ORDER BY seq'
+            old_tail = db.execute(tail_sql, (stable_rows,)).fetchall() if append else ()
             db.execute('DELETE FROM display WHERE last_native>=?', (rebuild,))
             db.execute('DELETE FROM questions WHERE row >= (SELECT COUNT(*) FROM display)')
             t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
             _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
-            for old in old_tail:
-                new_row = db.execute('SELECT * FROM display WHERE seq=?', (stable_rows,)).fetchone()
-                if new_row is None or tuple(old) != tuple(new_row):
-                    break
-                stable_rows += 1
+            if old_tail:
+                for old, current in zip(old_tail, db.execute(tail_sql, (stable_rows,))):
+                    if old != current:
+                        break
+                    stable_rows += 1
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
+            if not append or stable_rows != count or count != int(meta['count']):
+                body_revision += 1
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
             values = {'schema': schema, 'identity': signature, 'offset': offset, 'size': persisted_size, 'mtime': persisted_mtime,
                       'tail': tail, 'latest': latest, 'leaf': leaf, 'cwd': cwd, 'count': count, 'native_count': native_count,
-                      'question_count': question_count, 'revision': previous_revision + 1,
+                      'question_count': question_count, 'revision': previous_revision + 1, 'body_revision': body_revision,
                       'prefix_revision': previous_revision if append else -1, 'prefix_rows': stable_rows}
             db.executemany('INSERT OR REPLACE INTO meta VALUES(?,?)', ((k, str(v)) for k, v in values.items()))
             t_commit = time.monotonic()
@@ -1456,7 +1461,8 @@ class TranscriptRepository:
     def _snapshot_from_db(self, file, database, meta, parsed, db):
         metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
-                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
+                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)),
+                        body_revision=int(meta.get('body_revision', meta['revision'])))
 
     def _snapshot(self, file, database, meta, parsed):
         with _open_connection(database, readonly=True) as db:
