@@ -25,7 +25,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabas
 from .credentials import StoredSecret, cached_provider_key, provider_key
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
-from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, is_runtime_verified, node_executable, npm_command, project_runtime, verify_runtime
+from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, install_kernel_update, installed_version, is_runtime_verified, node_executable, npm_command, verify_runtime
 from .startup_scheduler import StartupScheduler, record_startup_phase
 from .npm_config import npm_environment
 from .storage import Store
@@ -5319,30 +5319,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._kernel_busy, self._kernel_status = True, "下载并验证内核，完成后切换…"
         self.changed.emit()
         def update():
-            npm = npm_command()
-            kernels = self.store.directory / "kernels"
-            kernels.mkdir(exist_ok=True)
-            stage = kernels / ("staging-" + uuid.uuid4().hex)
-            stage.mkdir()
-            (stage / "package.json").write_text(json.dumps({"private": True, "dependencies": {PACKAGE: version}}))
-            from .windows_job import run_managed
-            result = run_managed([*npm, "install", "--prefix", str(stage), "--ignore-scripts", "--no-audit", "--no-fund"],
-                                 env=npm_environment(self.store.data["agent"]), cwd=self._view.workspace or self.store.directory,
-                                 capture_output=True, timeout=180, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("内核下载失败；原有版本未改变")
-            release = kernels / ("candidate-" + uuid.uuid4().hex)
-            project_runtime(stage, release)
-            verify_runtime(release, self.root / "runtime/bridge.mjs")
-            final = kernels / ("coding-" + version)
-            if final.exists():
-                verify_runtime(final, self.root / "runtime/bridge.mjs")
-            else:
-                release.rename(final)
-            pointer = kernels / "active.tmp"
-            pointer.write_text(json.dumps({"version": version}))
-            pointer.replace(kernels / "active.json")
-            return str(final)
+            return str(install_kernel_update(self.root / "runtime", self.store.directory / "kernels",
+                                             version, npm_environment(self.store.data["agent"])))
         self._job("update", update)
 
     def _is_plugin_session_entry(self, sid: str, session_file: str) -> bool:

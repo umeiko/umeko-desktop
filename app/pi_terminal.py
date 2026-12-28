@@ -8,6 +8,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from .filesystem_paths import filesystem_path, ordinary_path
 from .pi_runtime import PACKAGE, node_executable, verify_runtime
 from .npm_config import npm_overrides
 
@@ -15,22 +16,22 @@ from .npm_config import npm_overrides
 def console_runtime(release, directory, agent_dir, bridge_source):
     # Native `pi update` must never modify the application's factory baseline.
     key = hashlib.sha256((str(release.resolve()) + str(agent_dir)).encode()).hexdigest()[:20]
-    base = directory / "pi-console" / key
+    base = filesystem_path(directory) / "pi-console" / key
     base.mkdir(parents=True, exist_ok=True)
     runtime = base / "runtime"
     if runtime.exists():
         try:
             verify_runtime(runtime, bridge_source)
-            return runtime
+            return ordinary_path(runtime)
         except (OSError, RuntimeError, ValueError):
             if runtime.resolve().parent != base.resolve():
                 raise RuntimeError("Pi 终端副本路径无效")
             runtime.rename(base / ("previous-" + uuid.uuid4().hex))
     stage = base / ("preparing-" + uuid.uuid4().hex)
-    shutil.copytree(release, stage)
+    shutil.copytree(filesystem_path(release), stage)
     verify_runtime(stage, bridge_source)
     stage.rename(runtime)
-    return runtime
+    return ordinary_path(runtime)
 
 
 def powershell_literal(value):
