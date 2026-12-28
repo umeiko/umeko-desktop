@@ -3550,6 +3550,8 @@ var strings = {
   "先添加一台可通过 SSH 访问的 Linux 或 Windows 服务器，之后即可直接浏览并选择远程工作目录。": "Add a Linux or Windows server reachable over SSH to browse and choose remote folders.",
   "支持 ~/.ssh/config 主机别名，或 user@host / IP 地址": "Supports ~/.ssh/config aliases, user@host, or IP addresses",
   "端口": "Port",
+  "发现新版本，点击查看 MSI 安装包": "Update available. Click to view the MSI installer",
+  "此版本由 Windows Installer 管理。发现新版本后，请退出 Umeko 并运行新版 MSI 安装包。": "Windows Installer manages this installation. To update, quit Umeko and run the new MSI.",
   "主机别名、IP 或 user@host": "Host alias, IP, or user@host",
   "SSH 端口": "SSH port",
   "主机地址与端口栏的端口号不一致": "The ports in the host address and port field do not match",

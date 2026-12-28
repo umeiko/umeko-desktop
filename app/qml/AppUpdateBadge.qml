@@ -28,7 +28,7 @@ Row {
                  : I18n.t("正在后台下载更新") + " " + (about.download.progress || 0) + "%")
               : ready
                 ? I18n.t("新版本已就绪，重启即可更新") + (about.release.version ? " (" + about.release.version + ")" : "")
-                : I18n.t("发现新版本，点击下载") + " " + (about.release.version || "")
+                : (about.msiManaged ? I18n.t("发现新版本，点击查看 MSI 安装包") : I18n.t("发现新版本，点击下载")) + " " + (about.release.version || "")
         Accessible.name: hint
         background: Rectangle {
             radius: updateButton.ready ? height / 2 : 8
