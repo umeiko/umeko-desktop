@@ -3964,6 +3964,8 @@ var strings = {
   "无法解析自定义 Widget 仓库域名": "Could not resolve custom Widget repository hostname",
   "界面已热重载": "UI hot-reloaded",
   "已热重载": "Hot-reloaded",
+  "非视觉模型看图指引": "Vision model priority",
+  "非视觉模型状态": "Non-vision model status",
   "会话数据正在处理中，暂时无法创建分支，请稍后再试": "Conversation files are being updated. Cannot branch right now; please try again shortly.",
   "当前会话正在执行管理操作，请等待完成后再创建分支": "A management action is in progress for this conversation. Wait for it to finish before branching.",
   "外部 Pi 会话暂不支持创建分支": "External Pi conversations do not support branching yet.",
