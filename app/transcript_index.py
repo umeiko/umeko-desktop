@@ -1455,15 +1455,14 @@ class TranscriptRepository:
             native_slices = [(int(v['offset']), int(v['length'])) for v in rows]
             compact_native = worker.read_compact(str(file), native_slices, cancelled=cancelled)
             if compact_native is not None and len(compact_native) == len(native_slices):
-                for key_slice, entry in zip(native_slices, compact_native):
-                    prefetched[key_slice] = entry
+                prefetched.update(zip(native_slices, compact_native))
                 dep_slices = []
                 dep_seen = set(prefetched)
                 for entry in compact_native:
                     if not isinstance(entry, dict):
                         continue
                     msg = entry.get('message')
-                    content = msg.get('content', []) if isinstance(msg, dict) else []
+                    content = msg.get('content') if isinstance(msg, dict) else None
                     if isinstance(content, list):
                         for c in content:
                             if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str):
@@ -1488,8 +1487,7 @@ class TranscriptRepository:
                 if dep_slices:
                     compact_deps = worker.read_compact(str(file), dep_slices, cancelled=cancelled)
                     if compact_deps is not None and len(compact_deps) == len(dep_slices):
-                        for key_slice, entry in zip(dep_slices, compact_deps):
-                            prefetched[key_slice] = entry
+                        prefetched.update(zip(dep_slices, compact_deps))
         def read(source, value):
             key_slice = (int(value['offset']), int(value['length']))
             cached = prefetched.get(key_slice)
@@ -1497,21 +1495,21 @@ class TranscriptRepository:
                 return cached
             source.seek(value['offset'])
             return json.loads(source.read(value['length']))
+        # Only display paths survive a group flush, never a projection pass.
+        path_cache = {}
         with file.open('rb') as source:
             def flush():
                 nonlocal seq, question, group, weight
                 if not group:
                     return
-                calls = []
+                calls, dependencies = [], []
                 for entry in group:
                     if not isinstance(entry, dict):
                         continue
                     msg = entry.get('message')
-                    content = msg.get('content', []) if isinstance(msg, dict) else []
+                    content = msg.get('content') if isinstance(msg, dict) else None
                     if isinstance(content, list):
                         calls.extend(c['id'] for c in content if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str))
-                dependencies = []
-                for entry in group:
                     receipt = compaction_view(entry)
                     if receipt and receipt['compaction'].get('version') == 2:
                         transitions = db.execute('''SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id
@@ -1524,7 +1522,8 @@ class TranscriptRepository:
                     prefix = call + '/'
                     deliveries = db.execute("SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id WHERE ((e.tool>=? AND e.tool<?) OR e.tool=?) AND e.kind='custom' ORDER BY e.num", (prefix, prefix + chr(0x10ffff), call))
                     dependencies.extend(read(source, value) for value in deliveries)
-                messages, _ = present(group + dependencies, cwd, active_compactions=None)
+                group.extend(dependencies)
+                messages, _ = present(group, cwd, active_compactions=None, _path_cache=path_cache)
                 if workspace is not None:
                     messages = display_rows(messages, workspace)
                 for row in ChatModel.project(messages):

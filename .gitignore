@@ -1,6 +1,9 @@
 .venv/
 __pycache__/
 *.pyc
+*.qmlc
+*.jsc
+*.mjsc
 *.egg-info/
 runtime/node_modules/
 runtime/math-service.mjs

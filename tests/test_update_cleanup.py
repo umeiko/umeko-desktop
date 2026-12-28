@@ -26,6 +26,17 @@ class StartupCleanupTests(unittest.TestCase):
         with patch('app.update.sys.frozen', False, create=True):
             self.assertIsNone(start_update_cleanup(Path('.'), Path('.')))
 
+    def test_msi_start_leaves_portable_downloads_and_backups_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'umeko-msi.txt').write_text('Managed by Windows Installer')
+            with patch('app.update.sys.frozen', True, create=True), \
+                    patch('app.update.sys.platform', 'win32'), \
+                    patch('app.update.sys.executable', str(root / 'Umeko.exe')), \
+                    patch('app.update.QStandardPaths.writableLocation') as location:
+                self.assertIsNone(start_update_cleanup(root, root / 'profile'))
+                location.assert_not_called()
+
     def _run_cleanup_case(self, settings_payload):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

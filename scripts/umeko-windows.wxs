@@ -1,0 +1,31 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Keep the UpgradeCode stable across all Windows x64 releases. -->
+  <Package Name="Umeko" Manufacturer="umeiko" Version="$(Version)"
+           UpgradeCode="B00023FF-4A16-4C9D-8755-40E607B14E5B"
+           Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Umeko is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" MaximumUncompressedMediaSize="64" />
+    <Icon Id="UmekoIcon.exe" SourceFile="$(AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="UmekoIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/umeiko/umeko-desktop" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Umeko" />
+    </StandardDirectory>
+    <Feature Id="Application" Title="Umeko" Level="1">
+      <Component Directory="INSTALLFOLDER">
+        <File Id="UmekoExe" Source="$(Bundle)\Umeko.exe" KeyPath="yes">
+          <Shortcut Id="StartMenu" Name="Umeko" Directory="ProgramMenuFolder"
+                    WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="UmekoIcon.exe" />
+        </File>
+      </Component>
+      <Component Directory="INSTALLFOLDER">
+        <File Source="$(Marker)" KeyPath="yes" />
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(Bundle)\**">
+        <Exclude Files="$(Bundle)\Umeko.exe" />
+      </Files>
+    </Feature>
+  </Package>
+</Wix>

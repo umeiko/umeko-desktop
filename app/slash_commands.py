@@ -10,22 +10,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 
+from .phonetics import pinyin_parts
 from .skill_management import skill_command
-
-
-_lazy_pinyin_fn = None
-
-
-def _title_pinyin(text: str) -> list[str]:
-    if not text:
-        return []
-    if text.isascii():
-        return [text]
-    global _lazy_pinyin_fn
-    if _lazy_pinyin_fn is None:
-        from pypinyin import lazy_pinyin
-        _lazy_pinyin_fn = lazy_pinyin
-    return _lazy_pinyin_fn(text)
 
 
 _DESCRIPTION_SPACING = re.compile(r'[\s\x00-\x1f\x7f-\x9f]+')
@@ -55,6 +41,7 @@ class SlashCommands(QObject):
         self._pending_release_unset = False
         self._loaded_at = 0
         self._entries = None
+        self._pronunciations = {}
         backend.viewChanged.connect(self.invalidate)
         backend.viewChanged.connect(self._prefetch_remote_project)
         backend.desktopPlugins.changed.connect(self._widgets_changed)
@@ -98,6 +85,7 @@ class SlashCommands(QObject):
         rows = self._build_entries()
         if rows != self._entries:
             self._entries = rows
+            self._pronunciations.clear()
             self.changed.emit()
 
     @Property('QVariantList', notify=changed)
@@ -130,7 +118,14 @@ class SlashCommands(QObject):
             rows.extend({**row, 'description': row.get('descriptions', {}).get(self.b.language, row['description']),
                          'scope': labels.get(row['scopeKey'], labels['global'])[english]}
                         for row in self._skills)
-        return [{**row, 'titlePinyin': _title_pinyin(row['title'])} for row in rows]
+        return rows
+
+    @Slot(str, result='QStringList')
+    def titlePinyin(self, title):
+        """Cache only titles considered by a phonetic query in the current menu."""
+        if title not in self._pronunciations:
+            self._pronunciations[title] = pinyin_parts(title)
+        return self._pronunciations[title]
 
     @Slot()
     def refresh(self):

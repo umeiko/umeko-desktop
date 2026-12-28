@@ -280,3 +280,17 @@ test('diagnostics bound untrusted events by kind, count and UTF-8 size, rejectin
   assert.ok(result.untrusted && result.truncated && result.entries.length > 0);
   assert.deepEqual(result.entries, entries.slice(-result.entries.length));
 });
+
+test('bounded page text and screenshot modes cannot inject scripts or output paths', async () => {
+  const {use,events} = setup();
+  for (const args of [
+    {action:'screenshot',selector:'#item-15'}, {action:'screenshot',fullPage:true},
+    {action:'screenshot',region:{x:0,y:12,width:40,height:31}}, {action:'text',selector:'article',offset:42}
+  ]) {
+    await use({...args,tabId:'t1'});
+    assert.deepEqual(events.at(-1).params,{...args,tabId:'t1'});
+  }
+  for (const extra of [{selector:'#item',fullPage:true}, {path:'test.png'}, {fullPage:'yes'},
+      {region:{x:-1,y:0,width:20,height:10}}, {region:{x:0,y:0,width:0,height:2}}, {selector:' '}])
+    await assert.rejects(use({action:'screenshot',tabId:'t1',...extra}));
+});

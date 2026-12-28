@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 os.environ['QT_QPA_PLATFORM'] = 'windows'
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
-from PySide6.QtGui import QBackingStore
+from PySide6.QtGui import QBackingStore, QWindow
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -62,6 +62,10 @@ user32 = ctypes.windll.user32
 CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumChildWindows.argtypes = [wintypes.HWND, CALLBACK, wintypes.LPARAM]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.GetFocus.restype = wintypes.HWND
+user32.SetFocus.argtypes = [wintypes.HWND]
+user32.SetFocus.restype = wintypes.HWND
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
 def browser_children(window):
@@ -148,6 +152,31 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
         QTest.qWait(60)
 
+    def check_composer_return(other, *, margin=False, drag=False):
+        # Qt focus alone can be true while Windows still routes typing to a
+        # WebView2 child. Exercise one press from each state, without global input.
+        prompt = find('promptInput')
+        draft = 'Hello world'
+        prompt.setProperty('text', draft)
+        prompt.setFocus(False)
+        user32.SetFocus(int(other.winId()))
+        wait(lambda: app.focusWindow() == other and not prompt.hasActiveFocus())
+        point = (find('composer').mapToScene(QPoint(8, 8)) if margin
+                 else prompt.mapToScene(QPoint(28, 8))).toPoint()
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+        if drag:
+            point += QPoint(80, 0)
+            QTest.mouseMove(window, point)
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point)
+        wait(lambda: app.focusWindow() == window and prompt.hasActiveFocus())
+        hwnd = int(window.winId())
+        assert user32.GetFocus() == hwnd
+        start, end = prompt.property('selectionStart'), prompt.property('selectionEnd')
+        assert (end > start) == drag and (not drag or start > 0)
+        user32.SendMessageW(hwnd, 0x0102, ord('中'), 1)  # WM_CHAR to our window only
+        wait(lambda: prompt.property('text') == draft[:start] + '中' + draft[end:])
+        prompt.setProperty('text', '')
+
     try:
         assert controller.webviewAvailable
         controller.dismissProviderWelcome()
@@ -185,6 +214,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         area = window.geometry().translated(-screen.geometry().topLeft())
         ratio = pixmap.devicePixelRatio()
         pixmap.copy(round(area.x() * ratio), round(area.y() * ratio), round(area.width() * ratio), round(area.height() * ratio)).save(str(output / 'windows-webview-rendered.png'))
+        check_composer_return(view.property('window'))
+        check_composer_return(view.property('window'), margin=True)
+        check_composer_return(view.property('window'), drag=True)
         count = Handler.counts['/preview']
         controller.webRequested.emit(url + '/preview', 'Preview')
         wait(lambda: Handler.counts['/preview'] > count and not view.property('loading'))
@@ -208,6 +240,15 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         invoke(find('closeWebPaneButton'), 'clicked')
         wait(lambda: loader.property('item') is None and not pane.property('moving'))
         assert not browser_children(window)
+        # A separate top-level window models returning from desktop automation
+        # when the embedded browser is no longer present.
+        other = QWindow()
+        other.resize(180, 60)
+        other.show()
+        try:
+            check_composer_return(other)
+        finally:
+            other.close()
         controller.webRequested.emit(url + '/preview', 'Preview')
         wait(lambda: loader.property('item') is not None and not pane.property('moving'))
         view = loader.property('item')
@@ -289,7 +330,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         wait(lambda: not pane.property('opened') and not browser_children(window))
         assert not controller.desktopPlugins.page and browser.property('count') == 0
         assert not warnings, warnings
-        print('WINDOWS_WEBVIEW_OK: native rendering, reload, navigation, resize, overlay, icons, per-tab errors, drafts, scroll, switching, close and session isolation')
+        print('WINDOWS_WEBVIEW_OK: native rendering, composer focus, selection, typing, reload, navigation, resize, overlay, icons, per-tab errors, drafts, scroll, switching, close and session isolation')
     finally:
         controller.close()
         import shiboken6

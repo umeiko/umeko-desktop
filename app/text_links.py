@@ -1,15 +1,18 @@
-"""Decorate explicit web links in the unchanged rendered document."""
+"""Decorate web links and reply file references in the rendered document."""
 import queue
 import threading
+from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
 from .conversation_links import fenced_ranges, recognize_links, web_url
+from .reply_files import file_spans, inline_file, local_stat, workspace_file
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
+_MAX_SCAN_STATS = 128
 
 
 def utf16_offsets(text):
@@ -23,7 +26,23 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
-def _resolve_native_spans(plain, fragments, previous, cancelled):
+def _anchor(href, generated, previous, files):
+    source = previous.get(href, {}).get('_source', href) if generated else href
+    target = web_url(source)
+    if target:
+        return {'kind': 'url', 'target': target, '_source': source}
+    if files:
+        target = source
+        if source.startswith('#reply-file-'):
+            target = unquote(source.removeprefix('#reply-file-'))
+            if not target.lower().startswith('file:///'):
+                target = unquote(target)
+        if files(target):
+            return {'kind': 'file', 'target': target, '_source': source}
+    return {}
+
+
+def _resolve_native_spans(plain, fragments, previous, cancelled, files):
     from . import native_core
     raw_fences = native_core.fenced_ranges(plain)
     if raw_fences is None:
@@ -36,9 +55,7 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
         if any(start < b and end > a for a, b in fences):
             continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind': 'url', 'target': target, '_source': original} if target else {}
+            info = _anchor(href, generated, previous, files)
             spans.append((start, end, info))
             occupied.append((start, end))
         elif inline:
@@ -71,11 +88,67 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
     return spans
 
 
-def resolve_spans(plain, fragments, previous, cancelled):
+def resolve_spans(plain, fragments, previous, cancelled, workspace=""):
     """Only plain Python values enter the scanner; no Qt object crosses threads."""
     if cancelled():
         return []
-    native = _resolve_native_spans(plain, fragments, previous, cancelled)
+    if not workspace:
+        return _web_spans(plain, fragments, previous, cancelled, None)
+
+    # Scope both successful and failed lookups to this background scan. A click
+    # always walks the path again, even when the document hasn't changed.
+    stats = {}
+
+    def lookup(path):
+        if path not in stats:
+            if len(stats) >= _MAX_SCAN_STATS or cancelled():
+                return None
+            stats[path] = local_stat(path)
+        return stats[path]
+
+    resolved = {}
+
+    def files(raw):
+        # Once the I/O budget is spent, reuse earlier hits without constructing
+        # Path objects for the rest of a long list of unfamiliar filenames.
+        if raw not in resolved and len(stats) < _MAX_SCAN_STATS:
+            resolved[raw] = workspace_file(workspace, raw, lookup=lookup)
+        return resolved.get(raw)
+
+    spans = _web_spans(plain, fragments, previous, cancelled, files)
+    if cancelled():
+        return spans
+    # Fragments and their file matches are disjoint and in document order.
+    occupied = iter(sorted((a, b) for a, b, _ in spans))
+    current = next(occupied, None)
+    for start, end, text, href, generated, inline in fragments:
+        if cancelled():
+            return []
+        if href:
+            continue
+        if inline and inline_file(text):
+            matches = [(0, len(text))]
+        else:
+            matches = file_spans(text)
+        offsets = None
+        for left, right in matches:
+            if cancelled():
+                return []
+            if offsets is None:
+                offsets = utf16_offsets(text)
+            a, b = start + offsets[left], start + offsets[right]
+            while current and current[1] <= a:
+                current = next(occupied, None)
+            if current and current[0] < b:
+                continue
+            raw = text[left:right]
+            if files(raw):
+                spans.append((a, b, {'kind': 'file', 'target': raw, '_source': raw}))
+    return spans
+
+
+def _web_spans(plain, fragments, previous, cancelled, files):
+    native = _resolve_native_spans(plain, fragments, previous, cancelled, files)
     if native is not None:
         return native
     units = utf16_offsets(plain)
@@ -85,9 +158,7 @@ def resolve_spans(plain, fragments, previous, cancelled):
         if cancelled(): return []
         if any(start < b and end > a for a,b in fences): continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind':'url','target':target,'_source':original} if target else {}
+            info = _anchor(href, generated, previous, files)
             spans.append((start, end, info));occupied.append((start,end))
         elif inline:
             offsets = utf16_offsets(text)
@@ -109,6 +180,7 @@ class TextLinks(QObject):
         super().__init__(parent)
         self._quick = self._document = None
         self._enabled, self._active = False, True
+        self._workspace = ""
         self._color = QColor('#387756')
         self._applying, self._reading = False, False
         self._links, self._generation, self._pending = {}, 0, None
@@ -142,6 +214,12 @@ class TextLinks(QObject):
         if value != self._enabled:
             self._enabled = value;self.refresh()
     enabled = Property(bool, get_enabled, set_enabled, notify=changed)
+
+    def set_workspace(self, value):
+        if self._workspace != value:
+            self._workspace = value
+            self.refresh()
+    workspace = Property(str, lambda self: self._workspace, set_workspace, notify=changed)
 
     def get_active(self): return self._active
     def set_active(self, value):
@@ -210,7 +288,7 @@ class TextLinks(QObject):
         if self._reading or self._pending is None: return
         generation, plain, fragments, previous = self._pending
         self._pending, self._reading = None, True
-        lifetime, results = self._lifetime, self._results
+        lifetime, results, workspace = self._lifetime, self._results, self._workspace
         def cancelled():
             return not lifetime['alive'] or lifetime['generation'] != generation
         def read():
@@ -219,7 +297,7 @@ class TextLinks(QObject):
                 while not cancelled():
                     acquired = _SCANNERS.acquire(timeout=.05)
                     if acquired: break
-                result = resolve_spans(plain, fragments, previous, cancelled) if acquired and not cancelled() else []
+                result = resolve_spans(plain, fragments, previous, cancelled, workspace) if acquired and not cancelled() else []
             except Exception:
                 result = []
             finally:
