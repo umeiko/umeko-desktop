@@ -479,6 +479,7 @@ class LiveForkControllerAndDefenseTests(unittest.TestCase):
         backend._management_jobs = set()
         backend._session_files = SimpleNamespace(busy=False, pending=set(), deleted=set(), deleteSession=Mock())
         backend._closing = False
+        backend._vision_setup = SimpleNamespace(waiting={})
         backend._stream_projection = False
         backend._streaming_timer = SimpleNamespace(isActive=lambda: False, start=Mock(), stop=Mock())
         backend._subagents = SimpleNamespace(process_ready=Mock(), sync=Mock(), handle=Mock())
