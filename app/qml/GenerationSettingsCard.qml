@@ -153,6 +153,7 @@ SectionCard {
             visible: root.kind === "speech"
             quiet: true
             text: I18n.t("本地引擎") + " · Haidass / GPT-SoVITS / Qwen3-TTS"
+            objectName: root.kind === "speech" ? "toggleSpeechPluginEngines" : ""
             onClicked: pluginEngines.active = !pluginEngines.active
         }
         Loader {
