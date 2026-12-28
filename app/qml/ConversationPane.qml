@@ -157,6 +157,8 @@ Item {
     }
     function release() {
         deactivate();
+        // released also disables the body loaders synchronously.
+        chatSelection.releaseControls();
         released = true;
         conversation.model = null;
     }
@@ -1867,6 +1869,10 @@ Item {
         sessionActive: pane.current
         renderGeneration: pane.renderGeneration
         onDecodedImageBytesChanged: if (pane.openAtBottom && !pane.released) imageBudget.restart()
+        Connections {
+            target: pane.messageModel
+            function onModelAboutToBeReset() { chatSelection.releaseControls() }
+        }
     }
     HoverScrollBar {
         id: internalScrollBar
