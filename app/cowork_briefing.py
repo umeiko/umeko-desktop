@@ -581,9 +581,10 @@ def briefing_task_prompt(
             'For Chinese, follow the Skill’s broadcast guidance. Keep original numbers and technical names in '
             'caption; write spoken as a natural 50–85 character thought with unambiguous Chinese readings for '
             'quantities, dates, identifiers and symbols. Use no Arabic digits or raw slashes in spoken. '
-            'Keep both scripts factually equivalent. If speech review fails after automatic retries, rewrite '
-            'only that segment’s spoken text and render the same request again. Check speechCheck.mode; '
-            'rate-only means no ASR verification. '
+            'Keep both scripts factually equivalent. ASR and pace warnings are advisory only. '
+            'Never rewrite, shorten, merge or drop stories, retry synthesis or re-render to clear a warning. '
+            'Deliver the completed video with its original coverage. If useful, mention segment numbers '
+            'from speechCheck.warnings for optional listening. Only speechCheck.asrSegments had ASR review. '
             if lang_code == 'zh' else ''
         )
         delivery = (
@@ -610,7 +611,7 @@ def briefing_task_prompt(
             'Choose whether music suits this edition. Follow the Skill for sourcing and optional top-level '
             'music metadata. Respect local-only requests and any user preferences.\n'
             f"5. Run `node '{script}' render {request}` in the same session. Wait for HyperFrames and track "
-            "verification. Omit a shell timeout. Correct script errors in place and retry. On timeout or disconnect, "
+            "verification. Omit a shell timeout. Only correct actual script errors on failed jobs. On timeout or disconnect, "
             f"run `node '{script}' status {request}` then `node '{script}' resume {request}` for an unfinished job. "
             "Reuse the edition ID for retries, including after cancellation. No extra click is needed.\n"
             f'6. Only report success on verified completion at `{output_path}`. Link the MP4 and include a short summary '

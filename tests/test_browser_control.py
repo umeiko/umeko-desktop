@@ -34,6 +34,16 @@ class BrowserControlTests(TestCase):
     def request(self, key='one', turn='first', record=None, action='tabs'):
         self.bridge.handle(record or self.record, {'id': key, 'turn': turn, 'params': {'action': action}})
 
+    def test_recover_json_only_when_lossless_and_reject_a_claimed_capture_path(self):
+        text = '{"name":"上海"}'
+        self.request(action="text")
+        self.bridge.reply("one", json.dumps(dict(ok=True, charset="GBK", contentType="application/json",
+                                                  text=text.encode("utf-8").decode("gbk"))))
+        self.assertEqual(self.backend._write_pi.call_args.args[0]["result"]["text"], text)
+        self.request("two", action="screenshot")
+        self.bridge.reply("two", json.dumps(dict(ok=True, path="/fake.png")))
+        self.assertFalse(self.backend._write_pi.call_args.args[0]["result"]["ok"])
+
     def test_background_and_restricted_sessions(self):
         self.request(record=SessionState(phase='running'))
         for attr in ('terminal_owned', 'external_pi', 'cowork', 'global_agent', 'im_channel', '_plugin_policy', 'cancelled'):

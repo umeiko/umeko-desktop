@@ -41,7 +41,6 @@ from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_qui
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
 from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
-from .voice_cloning import QWEN_LANGUAGES
 from .webview import configuration
 
 
@@ -151,6 +150,8 @@ def valid_options(kind, options):
 
 class CoworkStudy(QObject):
     changed = Signal()
+    refreshingChanged = Signal()
+    briefingChanged = Signal()
     imageRequest = Signal(object)
     briefingPhaseChanged = Signal(str, str)
     videoSessionRequested = Signal(str, object)
@@ -173,6 +174,9 @@ class CoworkStudy(QObject):
         self._imports = {}
         self._refreshes = {}
         self._refresh_again = set()
+        self._briefing_revision = None
+        self.changed.connect(self.refreshingChanged)
+        self.changed.connect(self.briefingChanged)
         self._scopes = OrderedDict()
         self._scope_lock = Lock()
         self._skill_library = shared_app_directory().resolve() / 'study-skills'
@@ -252,7 +256,7 @@ class CoworkStudy(QObject):
     def translationReady(self):
         return translation_ready(translation_paths(assets=self.b.localCapabilities))
 
-    @Property('QVariantList', notify=changed)
+    @Property('QVariantList', notify=briefingChanged)
     def briefingSources(self):
         if self.workspaceType != 'briefing':
             return []
@@ -316,7 +320,7 @@ class CoworkStudy(QObject):
             return False
         return True
 
-    @Property('QVariantMap', notify=changed)
+    @Property('QVariantMap', notify=briefingChanged)
     def briefingSchedule(self):
         if self.workspaceType != 'briefing':
             return {}
@@ -731,10 +735,12 @@ class CoworkStudy(QObject):
                         if self.workspaceType == 'briefing':
                             ensure_sources_file(workspace, self.b.root)
                             self._ensure_default_briefing_schedule(workspace)
+                            self._briefing_revision = self._briefing_file_revision(workspace)
                         return
                 if self.workspaceType == 'briefing':
                     ensure_sources_file(workspace, self.b.root)
                     self._ensure_default_briefing_schedule(workspace)
+                    self._briefing_revision = self._briefing_file_revision(workspace)
             except (OSError, ValueError, RuntimeError):
                 pass
         self.changed.emit()
@@ -827,7 +833,7 @@ class CoworkStudy(QObject):
     def importing(self):
         return any(identifier == self.instanceId for identifier, _ in self._imports.values())
 
-    @Property(str, notify=changed)
+    @Property(str, notify=refreshingChanged)
     def refreshing(self):
         workspace = self.workspacePath
         return next((name for root, name, _ in self._refreshes.values() if str(root) == workspace), '')
@@ -995,6 +1001,14 @@ class CoworkStudy(QObject):
 
         self._current(lambda workspace: self._refresh_files(workspace, (name,)))
 
+    @staticmethod
+    def _briefing_file_revision(workspace):
+        try:
+            stat = (workspace / 'sources.json').stat()
+            return workspace, stat.st_ino, stat.st_mtime_ns, stat.st_size
+        except OSError:
+            return workspace, None
+
     def _refresh_files(self, workspace, names):
         if any(root == workspace for root, _, _ in self._refreshes.values()):
             self._refresh_again.add(workspace)
@@ -1003,7 +1017,10 @@ class CoworkStudy(QObject):
         existing = {name: {row['path'] for row in state[FILE_GROUPS[name]]} for name in names}
         job = 'study-refresh:' + uuid4().hex
         self._refreshes[job] = (workspace, names[0], existing)
-        self.changed.emit()
+        # Only the busy indicator changes here. Publishing all properties
+        # re-materializes both file lists in QML before the scan even starts.
+        self.refreshingChanged.emit()
+        briefing = self.workspaceType == 'briefing' and str(workspace) == self.workspacePath
 
         def work():
             results = {}
@@ -1042,7 +1059,7 @@ class CoworkStudy(QObject):
                                 pass
                         found[relative] = row
                 results[name] = found
-            return results
+            return results, self._briefing_file_revision(workspace) if briefing else None
 
         self.b._job(job, work)
 
@@ -1051,21 +1068,30 @@ class CoworkStudy(QObject):
         if scope is None or self.b._closing:
             return
         workspace, _, original = scope
+        revision = None
+        published = False
         if not result['ok']:
-            self.changed.emit()
             self._notify('无法刷新工作目录', 'Could not refresh the workspace folder')
         else:
             state = self._state(workspace)
             updated = dict(state)
-            for name, found in result['value'].items():
+            results, revision = result['value']
+            for name, found in results.items():
                 group = FILE_GROUPS[name]
                 retained = [row for row in state[group]
                             if row['path'] in found or row['path'] not in original[name]]
                 paths = {row['path'] for row in retained}
                 updated[group] = retained + [row for path, row in found.items() if row and path not in paths]
-            if updated == state or not self._save(workspace, updated):
-                self.changed.emit()
-            self._images.refresh(workspace)
+            published = updated != state and self._save(workspace, updated)
+        # A successful save already notified every binding. A failed scan or a
+        # switch into this workspace during the scan leaves the revision unknown.
+        if not published:
+            self.refreshingChanged.emit()
+        if self.workspaceType == 'briefing' and str(workspace) == self.workspacePath:
+            if not published and (revision is None or revision != self._briefing_revision):
+                self.briefingChanged.emit()
+            self._briefing_revision = revision
+        self._images.refresh(workspace)
         if workspace in self._refresh_again:
             self._refresh_again.discard(workspace)
             self._refresh_files(workspace, tuple(FILE_GROUPS))
@@ -1682,6 +1708,7 @@ class CoworkStudy(QObject):
         voice = run['voice']
         parameters = {'voice': voice['id'], 'format': 'wav'}
         if voice['capability'] == 'speech-qwen3':
+            from .voice_cloning import QWEN_LANGUAGES
             parameters['language'] = QWEN_LANGUAGES[task.language]
 
         def synthesize(text, *, seed=None):

@@ -106,7 +106,18 @@ Column {
                 }
             }
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line; opacity: 0.7 }
+            Text {
+                objectName: "msiUpdateHint"
+                visible: root.about.msiManaged === true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: I18n.t("此版本由 Windows Installer 管理。发现新版本后，请退出 Umeko 并运行新版 MSI 安装包。")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(13, visible)
+                color: Theme.ink
+            }
             RowLayout {
+                visible: root.about.msiManaged !== true
                 Layout.fillWidth: true; spacing: 12
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 3
@@ -125,6 +136,7 @@ Column {
                 }
             }
             RowLayout {
+                visible: root.about.msiManaged !== true
                 Layout.fillWidth: true; spacing: 12
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 3

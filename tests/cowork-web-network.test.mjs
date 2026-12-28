@@ -49,6 +49,10 @@ test("Pi web access shares live DNS, authentication and CA settings without chan
   const authorization = "Basic " + Buffer.from("TEST\\web-user:fixture-secret").toString("base64");
   const target = https.createServer({key, cert}, async (req, res) => {
     assert.equal(req.headers["proxy-authorization"], undefined);
+    if (req.url === "/orders.json") {
+      res.writeHead(200, {"Content-Type":"application/json; charset=gbk"});
+      return res.end(JSON.stringify({city:"杭州",total:100}));
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     res.end(req.method === "POST" ? Buffer.concat(chunks) : "Web fixture");
@@ -93,6 +97,15 @@ test("Pi web access shares live DNS, authentication and CA settings without chan
   const response = await network.fetch(url, {method:"POST", body:"Network POST fixture"});
   assert.equal(await response.text(), "Network POST fixture");
   assert.equal(tunnels.at(-1), "wiki.cowork.test:443");
+  let config;
+  coworkTools({on(){}, registerTool(t){config=t;}}, ["web_tools_config"], {gateway:base,scope:"test",token:"test"});
+  const query = {readUrl:new URL("orders.json",url).href};
+  const receipt = JSON.parse((await config.execute("read",query)).content[0].text);
+  assert.deepEqual(JSON.parse(receipt.text),{city:"杭州",total:100});
+  assert.equal(receipt.status,200);
+  assert.equal(receipt.persisted,false);
+  assert.equal(tunnels.at(-1),"wiki.cowork.test:443");
+  await assert.rejects(config.execute("mixed",{...query,mode:"direct"}),/alone/);
   preferences = {...preferences, proxyDns:"local"};
   assert.equal(await network.proxyDns(url), false);
   assert.equal(await (await network.fetch(url)).text(), "Web fixture");
