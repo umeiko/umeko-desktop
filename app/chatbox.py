@@ -2,7 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QImageReader
+from PySide6.QtGui import QImageIOHandler, QImageReader
 from .document_preview import document_kind
 
 AUDIO_SUFFIXES = frozenset(('.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac'))
@@ -84,9 +84,15 @@ def _media_item(path, kind, title, caption, modified, stamp=None):
     elif kind == "image":
         reader = QImageReader(path)
         dimensions = reader.size()
+        if reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90:
+            # Layout uses the upright size. Qt scales the stored pixels before autoTransform.
+            dimensions.transpose()
+            row["transposed"] = True
         row.update(pixelWidth=dimensions.width(), pixelHeight=dimensions.height())
         image_format = bytes(reader.format()).decode('ascii', errors='ignore')
         row['mime'] = 'image/' + ('jpeg' if image_format == 'jpg' else image_format)
         row["preview"] = exists and 0 < size <= 20 * 1024 * 1024 and dimensions.width() > 0 and dimensions.height() > 0 and dimensions.width() * dimensions.height() <= 16_000_000
+        if row["preview"] and reader.supportsAnimation():
+            row["animated"] = True
         row["previewNote"] = "" if row["preview"] else "图片过大或暂不可预览，可打开原文件查看"
     return row
