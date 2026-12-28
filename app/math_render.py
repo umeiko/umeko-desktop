@@ -964,10 +964,12 @@ class FormulaSelection(QObject):
     color = Property(QColor, get_color, set_color, notify=changed)
     rects = Property('QVariantList', lambda self: self._rects, notify=changed)
 
+    @Slot()
     def _schedule(self, *_args):
         if self._rects or self._start != self._end:
             self._timer.start()
 
+    @Slot()
     def _update(self):
         rects = []
         document = self._document

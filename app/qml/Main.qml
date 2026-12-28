@@ -2255,6 +2255,7 @@ ApplicationWindow {
                 objectName: "conversationHost"
                 property var panes: ({})
                 property var paneOrder: []
+                readonly property int paneLimit: 3
                 property var currentPane: null
                 property int retainedCount: 0
                 property string parkedTailKey: ""
@@ -2297,11 +2298,12 @@ ApplicationWindow {
                         releaseBodies(pane)
                         return
                     }
-                    // Preserve the last tail for a quick return. More idle
-                    // views retain their models and measured layouts, while
-                    // Qt releases the native text nodes and textures.
+                    // All paged tails inside the pane LRU can stay attached.
+                    // Only the most recently parked tail may keep a potentially
+                    // much larger, non-paged live transcript.
                     const previous = panes[parkedTailKey]
-                    if (previous && previous !== pane && !previous.current)
+                    if (previous && previous !== pane && !previous.current
+                            && !previous.messageModel?.paged)
                         releaseBodies(previous)
                     parkedTailKey = pane.viewKey
                 }
@@ -2320,9 +2322,6 @@ ApplicationWindow {
                         fillGeneration = currentPane.renderGeneration
                     }
                     release()
-                    // Keep recent native controls for quick reversals. The
-                    // longer-lived cache owns the models and measured heights.
-                    for (const key of paneOrder.slice(0, -3)) evict(key)
                 }
                 function stage() {
                     const key = backend.conversationToken
@@ -2331,6 +2330,9 @@ ApplicationWindow {
                     let pane = panes[key]
                     const wasCached = !!pane && pane.initialized && pane.renderReady
                     if (!pane) {
+                        // Bound native controls even if rapid switches interrupt
+                        // staging before reveal(). Models have a separate budget.
+                        if (paneOrder.length >= paneLimit) evict(paneOrder[0])
                         pane = conversationComponent.createObject(conversationHost, {
                             viewKey:key, messageModel:backend.messageModel, renderReady:false, officeMode:backend.cowork.active
                         })

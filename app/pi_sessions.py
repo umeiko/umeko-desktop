@@ -155,6 +155,7 @@ class SessionState:
     optimistic_composer_prompt: bool = False
     scroll_y: float = -1
     scroll_index: int = -1
+    scroll_body: tuple | None = None
     follow_tail: bool = True
     loaded: bool = True
     transcript: object = None
