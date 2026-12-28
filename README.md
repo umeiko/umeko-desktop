@@ -21,9 +21,9 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.18/Umeko-0.9.18-windows-x64-810378c.zip)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.0/Umeko-0.10.0-windows-x64-0d57e4c.zip)
 [![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.18/Umeko-0.9.18-macos-arm64-810378c.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.9.18/Umeko-0.9.18-linux-x64-810378c.tar.gz)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.0/Umeko-0.10.0-linux-x64-0d57e4c.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -77,16 +77,16 @@ Background task completion uses [native desktop notifications](docs/notification
 
 ## Get started
 
-Use the [download buttons above](#downloads) for your platform, extract the package and open Umeko. Keep the complete application bundle together.
+Use the [download buttons above](#downloads) for your platform. For a portable Windows copy, download the ZIP from [Releases](https://github.com/umeiko/umeko-desktop/releases/latest), extract the entire folder and run `Umeko.exe`.
 
 | Platform | Package | Launch |
 | --- | --- | --- |
-| Windows x64 | `windows-x64.zip` | `Umeko/Umeko.exe` |
+| Windows x64 | `windows-x64-*.msi` | Run the installer, then open Umeko from the Start menu |
 | macOS Apple Silicon | `macos-arm64-*.dmg` or `.zip` | Drag `Umeko.app` to Applications |
 | macOS Intel | `macos-x64-*.dmg` or `.zip` | Drag `Umeko.app` to Applications |
 | Linux x64 | `linux-x64.tar.gz` | `Umeko/Umeko` |
 
-Package names include the version and source commit. **Node.js, npm, Python, Qt, Pi and file-search binaries are bundled**, so Umeko runs right after you extract it. Linux needs a graphical desktop and the Qt runtime libraries. macOS packages are ad-hoc signed and not notarized; install from the [drag-to-Applications DMG](docs/macos-dmg.md), while automatic updates use the ZIP. See the [platform notes](docs/user-guide.md#requirements).
+Package names include the version and source commit. **Node.js, npm, Python, Qt, Pi and file-search binaries are bundled**. Linux needs a graphical desktop and the Qt runtime libraries. macOS packages are ad-hoc signed and not notarized; install from the [drag-to-Applications DMG](docs/macos-dmg.md), while automatic updates use the ZIP. See the [platform notes](docs/user-guide.md#requirements).
 
 1. In **Settings → Accounts & Providers**, add a model API, or use **+** to import a trusted provider ZIP.
 2. Open a project folder from the sidebar, or drag one into it.
@@ -100,7 +100,7 @@ Providers and imported plugins stay in your home directory across upgrades. Set 
 
 Pi web extensions use the network. Set an npm mirror, an optional `.npmrc` and a CA file under **Settings → Agent → Pi**; see [npm and extension networking](docs/npm-and-network.md).
 
-After an update downloads and passes verification, the separate Yanami installer stops all agents, installs the new version and restarts Umeko. See [Updates and recovery](docs/updating.md).
+To update a Windows MSI installation, quit Umeko and run the new MSI. For in-app updates, the separate Yanami installer stops all agents, installs the verified update and restarts Umeko. See [Updates and recovery](docs/updating.md).
 
 ## Multimodal models
 

@@ -49,6 +49,33 @@ class DesktopPreferencesTests(unittest.TestCase):
             finally:
                 controller.close()
 
+    def test_browser_control_can_only_be_relaxed_by_the_user(self):
+        defaults = {'browserUseEnabled': True, 'browserUseReadOnly': False}
+        restricted = {'browserUseEnabled': False, 'browserUseReadOnly': True}
+        for key, default in defaults.items():
+            self.assertIs(normalize({})[key], default)
+            for invalid in (1, 'true', None):
+                with self.assertRaises(ValueError):
+                    validate_patch({key: invalid})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                def configure(config):
+                    return controller._umeko_control.execute({'operation': 'desktop.configure',
+                                                              'arguments': {'config': config}})
+
+                self.assertTrue(configure(restricted)['ok'])
+                self.assertTrue(controller.saveDesktopSettings('{"computerUseAutoApprove": true}'))
+                for key, value in defaults.items():
+                    self.assertFalse(configure({key: value})['ok'])
+                    self.assertIs(controller.desktopSettings[key], restricted[key])
+                    self.assertIs(Store().data['desktop'][key], restricted[key])
+                self.assertTrue(controller.saveDesktopSettings(json.dumps(defaults)))
+                for key, value in defaults.items():
+                    self.assertIs(Store().data['desktop'][key], value)
+            finally:
+                controller.close()
+
     def test_custom_completion_sound_persists_a_local_copy(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
             profile = Path(temp)

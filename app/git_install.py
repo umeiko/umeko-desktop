@@ -425,13 +425,14 @@ def _environment(source_url: str, global_config: Path, template_dir: Path) -> di
     return env
 
 
-def _command(git: str, hooks: Path, args: list[str], *, follow_redirects: str = "initial") -> list[str]:
+def _command(git: str, hooks: Path, args: list[str], *, follow_redirects: bool | str = "initial") -> list[str]:
+    redirect_policy = ("initial" if follow_redirects else "false") if isinstance(follow_redirects, bool) else str(follow_redirects)
     config = [
         ("core.hooksPath", str(hooks)),
         ("core.fsmonitor", "false"),
         ("core.symlinks", "false"),
         ("protocol.allow", "never"),
-        ("http.followRedirects", follow_redirects),
+        ("http.followRedirects", redirect_policy),
         ("credential.helper", ""),
         ("protocol.https.allow", "always"),
         ("protocol.ssh.allow", "always"),
@@ -555,7 +556,7 @@ def _close_process_pipes(process, reader):
 
 def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: Path,
              cancel, timeout: float, progress: Callable[[str], None],
-             progress_detail=None, *, follow_redirects: str = "initial") -> str:
+             progress_detail=None, *, follow_redirects: bool | str = "initial") -> str:
     if _cancelled(cancel):
         raise GitInstallCancelled("Git 安装已取消。")
     streaming = bool(args and args[0] in {"fetch", "checkout"})
@@ -857,14 +858,35 @@ _SKIN_PATH_RE = re.compile(
     re.ASCII,
 )
 
+_THEME_REPO_PATH_RE = re.compile(
+    r"^(?:catalog\.json|theme-catalog\.json"
+    r"|preview/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:png|jpg|jpeg|webp)"
+    r"|(?:dist|themes)/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:json|zip))$",
+    re.ASCII,
+)
 
-def _validate_skin_repo_path(path: str) -> str:
-    if not isinstance(path, str) or not _SKIN_PATH_RE.fullmatch(path):
+
+def _validate_repo_relative_path(path: str, pattern: re.Pattern[str]) -> str:
+    if not isinstance(path, str) or not pattern.fullmatch(path):
         raise ValueError("Invalid catalog path")
     parts = path.split("/")
-    if any(part in ("", ".", "..") or part.endswith((" ", ".")) or part.casefold() == ".git" for part in parts):
+    if any(
+        part in ("", ".", "..")
+        or part.endswith((" ", "."))
+        or part.casefold() == ".git"
+        or part.split(".", 1)[0].upper() in _RESERVED_NAMES
+        for part in parts
+    ):
         raise ValueError("Invalid catalog path")
     return path
+
+
+def _validate_skin_repo_path(path: str) -> str:
+    return _validate_repo_relative_path(path, _SKIN_PATH_RE)
+
+
+def _validate_theme_repo_path(path: str) -> str:
+    return _validate_repo_relative_path(path, _THEME_REPO_PATH_RE)
 
 
 def _check_sparse_index(output: str, expected_limits: dict[str, int]) -> set[str]:
@@ -889,22 +911,18 @@ def _check_sparse_index(output: str, expected_limits: dict[str, int]) -> set[str
     return found
 
 
-def fetch_skin_repo_files(
+def _fetch_sparse_repo_files(
     source: str | GitSource,
     requests: dict[str, tuple[Path, int]],
     *,
+    validator: Callable[[str], str],
+    follow_redirects: bool = True,
     cancel=None,
     progress: Optional[Callable[[str], None]] = None,
     progress_detail=None,
     parent: str | os.PathLike | None = None,
     timeout: float = 180,
 ) -> tuple[str, set[str]]:
-    """Fetch specific skin-repo files via blobless sparse checkout (zero hooks, no full clone).
-
-    ``requests`` maps repository-relative POSIX paths (e.g. ``catalog.json``,
-    ``preview/foo.png``, ``dist/foo.zip``) to ``(destination_path, byte_limit)``.
-    Returns ``(resolved_commit, fetched_relative_paths)``.
-    """
     if not requests:
         raise ValueError("Invalid path")
     parsed = parse_git_source(source)
@@ -913,7 +931,7 @@ def fetch_skin_repo_files(
     repo_to_rel: dict[str, str] = {}
     expected_limits: dict[str, int] = {}
     for rel_path, (dest, limit) in requests.items():
-        clean = _validate_skin_repo_path(rel_path)
+        clean = validator(rel_path)
         if not isinstance(limit, int) or limit < 1 or limit > MAX_WORKTREE_BYTES:
             raise ValueError("Invalid limit")
         repo_path = repo_prefix + clean
@@ -949,6 +967,7 @@ def fetch_skin_repo_files(
                 git, hooks,
                 ["fetch", "--depth", "1", "--filter=blob:none", "--no-tags", "--", parsed.url, wanted],
                 env, repo, cancel, deadline, progress, progress_detail,
+                follow_redirects=follow_redirects,
             )
         except GitInstallError:
             if _cancelled(cancel):
@@ -958,6 +977,7 @@ def fetch_skin_repo_files(
                 git, hooks,
                 ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
                 env, repo, cancel, deadline, progress, progress_detail,
+                follow_redirects=follow_redirects,
             )
         resolved = _run_git(
             git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
@@ -1012,9 +1032,46 @@ def fetch_skin_repo_files(
         cleanup(staging)
 
 
+def fetch_skin_repo_files(
+    source: str | GitSource,
+    requests: dict[str, tuple[Path, int]],
+    *,
+    cancel=None,
+    progress: Optional[Callable[[str], None]] = None,
+    progress_detail=None,
+    parent: str | os.PathLike | None = None,
+    timeout: float = 180,
+) -> tuple[str, set[str]]:
+    """Fetch specific pet/character skin-repo files via blobless sparse checkout."""
+    return _fetch_sparse_repo_files(
+        source, requests, validator=_validate_skin_repo_path,
+        cancel=cancel, progress=progress, progress_detail=progress_detail,
+        parent=parent, timeout=timeout,
+    )
+
+
+def fetch_theme_repo_files(
+    source: str | GitSource,
+    requests: dict[str, tuple[Path, int]],
+    *,
+    cancel=None,
+    progress: Optional[Callable[[str], None]] = None,
+    progress_detail=None,
+    parent: str | os.PathLike | None = None,
+    timeout: float = 180,
+) -> tuple[str, set[str]]:
+    """Fetch pure-data frontend theme-repo files via blobless sparse checkout (no HTTP redirects)."""
+    return _fetch_sparse_repo_files(
+        source, requests, validator=_validate_theme_repo_path,
+        follow_redirects=False,
+        cancel=cancel, progress=progress, progress_detail=progress_detail,
+        parent=parent, timeout=timeout,
+    )
+
+
 __all__ = [
     "GitSource", "GitInstallError", "GitInstallCancelled", "GitInstallTimeout",
     "parse_git_source", "sanitize_git_url", "find_git", "clone_git_source",
-    "fetch_skin_repo_files", "cleanup",
+    "fetch_skin_repo_files", "fetch_theme_repo_files", "cleanup",
     "_is_link_or_junction",
 ]

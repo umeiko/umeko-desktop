@@ -13,6 +13,10 @@ temporary = tempfile.TemporaryDirectory(prefix="umeko-danger-ui-")
 base = Path(temporary.name)
 os.environ["UMEKO_DATA_DIR"] = str(base / "profile")
 
+# These fixtures load Main.qml directly, bypassing main.py's Qt setup.
+from app.platform_support import configure_qml_gc
+configure_qml_gc()
+
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QKeyEvent
 from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression

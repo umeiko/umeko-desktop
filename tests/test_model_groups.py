@@ -65,6 +65,16 @@ class ModelGroupTests(unittest.TestCase):
                                            **params}).encode())
         return urlopen(request, timeout=10)
 
+    def test_plain_chat_recovers_after_background_group_request(self):
+        diagnostics = self.gateway.diagnostics
+        report = diagnostics.compatibility({'id': 'primary'}, {}, [{'parameterRetry': True}])
+        with self.request(_umeko_auxiliary=True) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(diagnostics.latest_compatibility('primary')['compatibilityReportId'], report)
+        with self.request() as response:
+            self.assertEqual(response.status, 200)
+        self.assertFalse(diagnostics.latest_compatibility('primary')['compatibilityReportId'])
+
     def test_quota_uses_each_provider_once_with_its_own_effort_and_key(self):
         self.replies["primary"] = (429, b'{"error":{"code":"insufficient_quota"}}')
         with self.request(_umeko_reasoning_effort="off") as response:

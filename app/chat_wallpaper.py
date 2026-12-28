@@ -223,7 +223,8 @@ class ChatWallpaper(QObject):
             if self._cancel_pending:
                 raise ValueError('聊天背景导入已取消')
             config = theme_config(theme) if theme_config is not None else {}
-            if not self._apply(False, options, config):
+            effective_options = self._stored() if options is None else options
+            if not self._apply(False, effective_options, config):
                 raise ValueError(self._error or SAVE_ERROR)
         except (OSError, RuntimeError, ValueError) as failure:
             error = str(failure)

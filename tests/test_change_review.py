@@ -103,6 +103,114 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(rows['image.bin']['binary'])
         self.assertIn('+two', self.snap.diff('new')['text'])
 
+    def test_turn_shares_only_unchanged_bytes_and_still_charges_the_budget(self):
+        large = self.work / 'a.dat'
+        large.write_bytes(b'x' * engine.MAX_FILE)
+        (self.work / 'b.bin').write_bytes(b'\0unchanged')
+        self.snap = engine.TurnSnapshot(self.work, self.state)
+        self.snap.begin()
+        base = self.snap.base['files']
+        (self.work / 'c.txt').write_bytes(b'over budget')
+        with patch.object(engine, 'MAX_TOTAL', engine.MAX_FILE + len(b'\0unchanged')):
+            capture = self.snap.capture()
+        self.assertTrue(capture['limited'])
+        current = capture['files']
+        self.assertTrue(current['c.txt']['omitted'])
+        for name in base:
+            self.assertIsInstance(base[name]['content'], bytes)
+            self.assertIs(current[name]['content'], base[name]['content'])
+            self.assertIsNot(current[name], base[name])
+            self.assertIsNot(current[name]['stamp'], base[name]['stamp'])
+        current['a.dat'].pop('content')
+        large.write_bytes(b'y' * engine.MAX_FILE)
+        self.assertEqual(base['a.dat']['content'], b'x' * engine.MAX_FILE)
+
+    def test_turn_mixed_batch_matches_full_git_diffs_and_keeps_unrelated_data_private(self):
+        unchanged = 'unrelated-canary'
+        (self.work / 'private.txt').write_bytes(unchanged.encode())
+        (self.work / 'empty').touch()
+        (self.work / 'deleted').write_bytes(b'gone\n')
+        (self.work / 'old-name').write_bytes(b'renamed\n')
+        (self.work / 'image').write_bytes(b'\0old')
+        (self.work / 'long').write_bytes(b'a' * 60000)
+        text = self.work / '中文.txt'
+        prefix = b'1\n2\n3\n4\n5\n'
+        text.write_bytes(prefix + '原文\n'.encode())
+        stamp = text.stat()
+        full = engine.Snapshot(self.work, self.state)
+        self.addCleanup(full.close)
+        self.snap = engine.TurnSnapshot(self.work, self.state, prefix='checkpoint-')
+        full.begin()
+        self.snap.begin()
+        self.snap.save()
+        marker = self.snap.folder / 'checkpoint.json'
+        self.assertNotIn(unchanged, marker.read_text('utf-8'))
+        (self.work / 'deleted').unlink()
+        (self.work / 'old-name').rename(self.work / 'new-name')
+        (self.work / 'new-empty').touch()
+        (self.work / 'added').write_bytes(b'hello\n')
+        (self.work / 'image').write_bytes(b'\0binary-canary')
+        (self.work / 'long').write_bytes(b'b' * 60000)
+        text.write_bytes(prefix + '修改\n'.encode())
+        os.utime(text, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        expected = full.finish()
+        actual = self.snap.finish()
+        self.assertFalse(actual['limited'])
+        self.assertEqual(actual['entries'], expected['entries'])
+        self.assertEqual({r['path']: r['status'] for r in actual['entries']}, {
+            'added': 'A', 'deleted': 'D', 'new-empty': 'A', 'old-name': 'D',
+            'new-name': 'A', 'image': 'M', 'long': 'M', '中文.txt': 'M'})
+        text.write_bytes(b'later edit\n')
+        previews = {r['path']: self.snap.diff(r['path']) for r in actual['entries']}
+        for path, preview in previews.items():
+            self.assertEqual(preview, full.diff(path), path)
+        self.assertIn('@@ -3,4 +3,4 @@', previews[text.name]['text'])
+        self.assertIn('-原文\n+修改', previews[text.name]['text'])
+        self.assertTrue(previews['long']['truncated'])
+        self.snap.save()
+        public = json.dumps([actual, previews]) + marker.read_text('utf-8')
+        for value in (unchanged, 'private.txt', 'binary-canary'):
+            self.assertNotIn(value, public)
+
+    def test_turn_mode_only_change_keeps_separate_records(self):
+        (self.work / 'script').write_bytes(b'echo ok\n')
+        self.snap = engine.TurnSnapshot(self.work, self.state)
+        self.snap.begin()
+        # Simulate a previous executable bit even on Windows.
+        record = self.snap.base['files']['script']
+        record['mode'] = '100755' if record['mode'] == '100644' else '100644'
+        rows = self.snap.finish()['entries']
+        self.assertEqual([(r['path'], r['status']) for r in rows], [('script', 'M')])
+        self.assertIn('old mode ' + record['mode'], self.snap.diff('script')['text'])
+
+    def test_turn_replacing_file_with_symlink_never_reads_target(self):
+        path = self.work / 'file'
+        path.write_bytes(b'original\n')
+        target = self.work / 'target'
+        target.write_bytes(b'link-canary\n')
+        self.snap = engine.TurnSnapshot(self.work, self.state)
+        self.snap.begin()
+        path.unlink()
+        try:
+            path.symlink_to(target)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Creating symlinks requires Windows Developer Mode or privilege')
+            raise
+        rows = self.snap.finish()['entries']
+        self.assertEqual([(r['path'], r['status']) for r in rows], [('file', 'D')])
+        self.assertNotIn('link-canary', self.snap.diff('file')['text'])
+
+    def test_turn_cancelled_before_finish_preserves_baseline(self):
+        (self.work / 'file').write_bytes(b'original\n')
+        self.snap = engine.TurnSnapshot(self.work, self.state)
+        self.snap.begin()
+        self.snap.cancelled.set()
+        with self.assertRaises(engine.SnapshotError):
+            self.snap.finish()
+        self.assertIsNone(self.snap.end)
+        self.assertEqual(self.snap.base['files']['file']['content'], b'original\n')
+
     def test_explicit_opt_out_keeps_temporary_turns_immutable_isolated_and_quiet(self):
         m,defaults,_=validate(ROOT/'umeko-plugins/change-review')
         self.assertEqual(m['lifecycle'],'application');self.assertNotIn('git.write',m['permissions'])
