@@ -241,6 +241,7 @@ class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
     bodyDiscarded = Signal(str)
+    recordRetiring = Signal(str)
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
     STANDBY_TIMEOUT_MS = 75_000
@@ -442,6 +443,9 @@ class PiSessionPool(QObject):
 
     def write(self, record, payload):
         if record.process:
+            if isinstance(record.process, QProcess) and record.process in self._spools:
+                if not self.closing and self._spool_timer.interval() > 25:
+                    self._spool_timer.start(25)
             if record.key in self._idle_timers:
                 self._schedule_idle(record)
             data = (json.dumps(payload, ensure_ascii=False) + "\n").encode()
@@ -549,7 +553,7 @@ class PiSessionPool(QObject):
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
-                                "UMEKO_PI_OUTPUT_DIR", "PI_SESSION_ID", "PI_SESSION_FILE")
+                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "PI_SESSION_ID", "PI_SESSION_FILE")
                     or key.upper().startswith("UMEKO_COMMAND_HOST")
                     or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
                 environment.remove(key)
@@ -577,7 +581,7 @@ class PiSessionPool(QObject):
             environment.insert("NODE_COMPILE_CACHE", str(cache))
         if output:
             environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
-            process.setStandardOutputFile(QProcess.nullDevice())
+            environment.insert("UMEKO_PI_OUTPUT_WAKE", "1")
         process.setStandardErrorFile(QProcess.nullDevice())
         process.setProcessEnvironment(environment)
         process.setProgram(program)
@@ -725,6 +729,7 @@ class PiSessionPool(QObject):
             payload["desktopBatch"] = True
         if output:
             self._spools[process] = output
+            process.readyReadStandardOutput.connect(lambda: self._spool_signal(process))
         else:
             process.readyReadStandardOutput.connect(lambda: self._read(record, process))
 
@@ -753,8 +758,8 @@ class PiSessionPool(QObject):
             process.started.connect(initialize)
             if not blank:
                 process.start()
-        if self._spools and not self._spool_timer.isActive():
-            self._spool_timer.start()
+        if output and (not self._spool_timer.isActive() or self._spool_timer.interval() > 25):
+            self._spool_timer.start(25)
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
@@ -810,6 +815,17 @@ class PiSessionPool(QObject):
             else:
                 self.event.emit(record, event)
 
+    def _spool_signal(self, process):
+        # stdout is only a doorbell. Never parse it as a second event stream.
+        data = bytes(process.readAllStandardOutput())
+        output = self._spools.get(process)
+        if output is not None and output.wake_received(data):
+            self._wake_spools()
+
+    def _wake_spools(self):
+        if not self.closing and (not self._spool_timer.isActive() or self._spool_timer.interval() != 0):
+            self._spool_timer.start(0)
+
     def _pump_spools(self):
         # Rotate through live workers so a busy session cannot starve the others.
         deadline = time.monotonic() + .008
@@ -823,6 +839,16 @@ class PiSessionPool(QObject):
                 break
         if not self._spools:
             self._spool_timer.stop()
+        elif not self.closing:
+            # Old runtimes never signal. Preserve their polling cadence and
+            # always drain backlog, partial lines and exit tails promptly.
+            active = time.monotonic() >= deadline or any(
+                not out.notifies or out.pending or out.partial or out.may_have_more
+                or out.exit_code is not None or out.record.busy
+                for out in self._spools.values())
+            interval = 25 if active else 250
+            if self._spool_timer.interval() != interval:
+                self._spool_timer.setInterval(interval)
 
     def _read_spool(self, output, process, *, deadline=None):
         record = output.record
@@ -894,6 +920,7 @@ class PiSessionPool(QObject):
             # The OS child has exited. Deliver the tail across timer ticks
             # before emitting the session's exit event.
             output.exit_code = code
+            self._wake_spools()
             return
         if not output:
             self._read(record, process)
@@ -920,6 +947,7 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        self.recordRetiring.emit(record.key)
         if record is self.current and not record.process and not record.file:
             self.discard_standby()
         from .database import release

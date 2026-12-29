@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import random
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,6 +20,54 @@ spec.loader.exec_module(payload)
 
 
 class PackagePayloadTest(unittest.TestCase):
+    def test_preview_rejects_webengine_before_running_the_frozen_app(self):
+        smoke = runpy.run_path(str(ROOT / 'scripts/ci-smoke.py'))
+        layouts = {
+            'win32': ('Umeko/Umeko.exe', 'Umeko/_internal', 'PySide6/Qt6WebEngineCore.dll'),
+            'linux': ('Umeko/Umeko', 'Umeko/_internal', 'PySide6/Qt/lib/libQt6WebEngineCore.so.6'),
+            'darwin': ('Umeko.app/Contents/MacOS/Umeko', 'Umeko.app/Contents/Frameworks',
+                       'PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/QtWebEngineCore'),
+        }
+        for platform, (binary, folder, leak) in layouts.items():
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / binary).parent.mkdir(parents=True)
+                (root / binary).touch()
+                resources = root / folder
+                with patch.object(sys, 'platform', platform), \
+                        patch.object(sys, 'argv', ['ci-smoke.py', '--preview', '--dist', temporary]):
+                    with self.assertRaisesRegex(RuntimeError, 'Missing Qt runtime file'):
+                        smoke['verify_qt_payload'](resources)
+                    frontend = {
+                        'win32': ['PySide6/QtMultimedia.pyd', 'PySide6/Qt6Multimedia.dll',
+                                  'webview-support/bin/Qt6WebView.dll',
+                                  'webview-support/plugins/webview/qtwebview_webview2.dll'],
+                        'linux': ['PySide6/Qt/lib/libQt6Multimedia.so.6', 'runtime/webview-component.json',
+                                  'webview-support/lib/libQt6WebView.so.6',
+                                  'webview-support/lib/libQt6WebViewQuick.so.6'],
+                        'darwin': ['PySide6/Qt/lib/QtMultimedia.framework/Versions/A/QtMultimedia',
+                                   'webview-support/lib/QtWebView.framework/Versions/A/QtWebView',
+                                   'webview-support/plugins/webview/libqtwebview_darwin.dylib'],
+                    }
+                    qml = 'PySide6/qml' if platform == 'win32' else 'PySide6/Qt/qml'
+                    for name in ['webview-support/qml/QtWebView/qmldir', qml + '/QtMultimedia/qmldir',
+                                 *frontend[platform]]:
+                        file = resources / name
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.touch()
+                    smoke['verify_qt_payload'](resources)
+                    paths = [resources / 'webview-support/plugins/webview/libqtwebview_webengine.so']
+                    if platform == 'darwin':
+                        paths.append(resources.with_name('Resources') / 'PySide6/Qt/resources/qtwebengine_resources.pak')
+                    if platform == 'linux':
+                        paths.append(resources / 'libQt6WebEngineQuick.so.6')
+                    for path in [*paths, resources / leak]:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.touch()
+                        with self.assertRaisesRegex(RuntimeError, 'unexpectedly contains Qt WebEngine'):
+                            smoke['main']()
+                        path.unlink()
+
     def test_staged_cache_loads_projected_qml_and_js_after_relocation(self):
         if not payload.qmlcachegen():
             self.skipTest('Requires the PySide6 build tools')

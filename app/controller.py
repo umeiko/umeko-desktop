@@ -38,7 +38,7 @@ from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
 from .legacy_history import is_history_only
-from .transcripts import preview
+from .transcripts import apply_child_counts, counted_child, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel, fork_entry_id
 from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
@@ -830,6 +830,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._umeko_control = UmekoControl(self)
         from .desktop_plugins import DesktopPlugins
         self._desktop_plugins = DesktopPlugins(self)
+        self._pool.recordRetiring.connect(self._desktop_plugins.bridge.discard_call_replies)
         self._desktop_plugins.changed.connect(self._side_chat.changed)
         self.reasoningChanged.connect(self._side_chat.changed)
         self.reasoningDetectionChanged.connect(self._side_chat.changed)
@@ -1354,6 +1355,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _update_chat_model(self):
         count = self._chat_model.rowCount()
         active = frozenset({self._view.compaction_event_id}) if self._view.process and self._view.compaction_running else frozenset()
+        live = frozenset(identifier for identifier, row in self._view.subagents.items()
+                         if row.get("status") in ("queued", "running")) if self._view.process else frozenset()
         if self._view.transcript and self._view.transcript.active_compactions != active:
             self._view.transcript = replace(self._view.transcript, active_compactions=active)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
@@ -1361,6 +1364,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not stable or not self._chat_model.reconcile_snapshot(
                 snapshot, stable, consume_live=not self._view.messages):
             self._chat_model.set_snapshot(snapshot)
+        # Live children are view state: only the rows of the current snapshot
+        # that store them are re-read.
+        self._chat_model.set_live_subagents(live)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
@@ -1911,7 +1917,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if preserve_loaded and snapshot:
             first, last = sorted((selection['anchor']['row'], selection['cursor']['row']))
             for row in range(max(0, first), min(last + 1, snapshot.count)):
-                message = model._prepared.get(row) or snapshot.cached(row)
+                message = model._prepared.get(row) or snapshot.cached(row, None)
                 if message:
                     loaded[row] = message
         script_path = self.root / 'app/qml/markdown.js'
@@ -2625,6 +2631,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.history = [] if target_file else copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
+        self._apply_session_settings(record, meta)
         record.fork_source_id = session_id
         self._activate(record)
         target = {"targetFile": target_file}
@@ -5037,6 +5044,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._active_open_trace = trace
         self._activate(record)
 
+    @staticmethod
+    def _apply_session_settings(record, metadata, *, fresh=True):
+        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
+        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
+        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
+        record.pi_capabilities = copy.deepcopy(metadata.get("piCapabilities") or {})
+        if fresh:
+            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
+
     def _apply_saved_session_meta(self, record, session, *, fresh=True):
         session_id = session["id"]
         metadata = self.store.data["sessionMeta"].get(session_id, {})
@@ -5049,16 +5065,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
-        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
-        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
-        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
-        record.pi_capabilities = metadata.get("piCapabilities") or {}
+        self._apply_session_settings(record, metadata, fresh=fresh)
         if type(metadata.get("databaseEnabled")) is bool:
             record.database_enabled = metadata["databaseEnabled"]
         if isinstance(metadata.get("dataQaId"), str):
             record.data_qa_id = metadata["dataQaId"]
-        if fresh:
-            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
         record.history = copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
@@ -5069,12 +5080,52 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.messages = copy.deepcopy(session.get("messages", []))
         if record.file and read_transcript:
             try:
-                record.messages, record.tree = preview(record.file)
+                raw, record.tree = preview(record.file, live_subagents=None)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+            else:
+                record.messages = self._resolve_children(record, raw, lambda row, counts: subagent_status(row, (), counts))
         elif record.file and not read_transcript:
             record.loaded = False
         return record
+
+    def _resolve_children(self, record, rows, resolve):
+        """Resolve unfinished children without reading their transcripts on this thread.
+
+        Missing counts are read on a worker thread and then applied to the
+        record's rows as they are at that time.
+        """
+        messages, files = resolve_cached(rows, resolve)
+        if not files or self._closing:
+            return messages
+        if getattr(self, '_child_counts', None) is None:
+            from .child_counts import ChildCounts
+            self._child_counts = ChildCounts(self, self._children_counted)
+        self._child_counts.read(files, record)
+        return messages
+
+    def _children_counted(self, record, counts):
+        if self._closing:
+            return
+        # Tool and message events change rows in place and a state event
+        # replaces the list, so the counts go to the rows as they are now.
+        live = {identifier for identifier, row in record.subagents.items()
+                if row.get("status") in ("queued", "running")} if record.process else set()
+        first = None
+        for index, row in enumerate(record.messages):
+            value = apply_child_counts(row, counts, live)
+            if value is not row:
+                record.messages[index] = value
+                first = index if first is None else first
+        for child in record.subagents.values():
+            updated = counted_child(child, counts, live)
+            if updated is not None:
+                self._subagents.merge(record, updated)
+        if first is None:
+            return
+        record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
+        if record is self._view:
+            self.chatChanged.emit()
 
     @Slot(str)
     def deleteSession(self, session_id):
@@ -5115,20 +5166,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             paused=lambda: self._session_preview.foreground_busy or self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
-        directory = self.store.directory / "pi/sessions"
-        if not directory.is_dir():
-            return
-        def load():
-            self._wait_for_startup_kernel_verification()
-            if self._closing:
-                return []
-            from .windows_job import run_managed
-            result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
-                capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("原生会话索引暂时无法读取")
-            return json.loads(result.stdout)["sessions"]
-        self._job("index", load)
+        self._session_files.load_native_index()
 
     @Slot(str, result=bool)
     def send(self, text):
@@ -5439,13 +5477,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit(str(result["value"]))
             self.chatChanged.emit()
         elif name == "index":
-            if result["ok"]:
-                native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-                self._merge_native_sessions(native)
-                self.store.save()
-                self._save_session()
+            projects_before = len(self.store.data["projects"])
+            if self._session_files.complete_native_index(result):
                 self.chatChanged.emit()
+            if len(self.store.data["projects"]) != projects_before:
+                self.changed.emit()
             self._schedule_transcript_warmup()
+            return
         elif name == "check":
             self._kernel_busy = False
             if result["ok"]:
@@ -5909,6 +5947,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
+        if (child_counts := getattr(self, '_child_counts', None)) is not None:
+            child_counts.close()
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Controller(QObject):
+    searchVisibleChanged = Signal()
     ready = Signal(int, bool)
     toast = Signal(str)
 
@@ -97,6 +98,51 @@ class IdleSearchTest(unittest.TestCase):
         self.assertEqual(exits, [(0, QProcess.NormalExit)])
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.assertFalse(m.findChildren(QProcess))
+
+    def show_panel(self, visible):
+        self.controller.setProperty('searchVisible', visible)
+        self.controller.searchVisibleChanged.emit()
+
+    def test_closed_panel_releases_worker_and_search_restarts_with_same_hits(self):
+        m = self.model
+        self.show_panel(True)
+        m.observe_panel(self.controller)
+        old = self.query()
+        self.assertEqual(m._idle.interval(), 60_000)
+        rows = [m.item(i) for i in range(m.rowCount())]
+        self.show_panel(False)
+        self.assertEqual(m._idle.interval(), 8_000)
+        self.until(lambda: m._worker is None, old.finished)
+        self.assertEqual([m.item(i) for i in range(m.rowCount())], rows)
+        self.show_panel(True)
+        self.assertIsNot(self.query(), old)
+        self.assertEqual([m.item(i) for i in range(m.rowCount())], rows)
+
+    def test_immediate_reopen_keeps_warm_process(self):
+        m = self.model
+        self.show_panel(True)
+        m.observe_panel(self.controller)
+        worker = self.query()
+        self.show_panel(False)
+        self.show_panel(True)
+        self.assertGreater(m._idle.remainingTime(), m.CLOSED_IDLE_MS)
+        self.assertIs(self.query('last'), worker)
+
+    def test_close_during_search_waits_for_completion_or_cancel_ack(self):
+        m = self.model
+        m.observe_panel(self.controller)
+        for cancel in (False, True):
+            self.show_panel(True)
+            m.search('marker', {})
+            worker = m._worker
+            if cancel:
+                m.cancel()
+            self.show_panel(False)
+            self.assertFalse(m._idle.isActive())
+            self.until(m._idle.isActive, m._pump.timeout)
+            self.assertIs(m._worker, worker)
+            self.assertEqual(m._idle.interval(), m.CLOSED_IDLE_MS)
+            self.assertEqual(m.count, 0 if cancel else 3)
 
     def test_reap_keeps_filtered_results_jump_and_cache(self):
         m = self.model

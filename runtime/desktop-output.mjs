@@ -1,6 +1,6 @@
 // One writer. The desktop removes a segment only after its successor exists
 // and the previous segment has been read to EOF.
-import { closeSync, existsSync, openSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, write, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const SEGMENT_BYTES = 1024 * 1024;
@@ -49,6 +49,8 @@ function deltaScope(source) {
 export function desktopEventWriter() {
   if (writeEvent) return writeEvent;
   const directory = process.env.UMEKO_PI_OUTPUT_DIR;
+  const notify = process.env.UMEKO_PI_OUTPUT_WAKE === "1";
+  delete process.env.UMEKO_PI_OUTPUT_WAKE;
   delete process.env.UMEKO_PI_OUTPUT_DIR;
   if (!directory) {
     writeEvent = (event, flushed) => { process.stdout.write(JSON.stringify(event) + "\n", flushed); };
@@ -56,6 +58,23 @@ export function desktopEventWriter() {
   }
 
   const spool = createDesktopOutput(directory);
+  // Only the first wake advertises support. Keep one write outstanding and
+  // repeat once for events that raced consumption of that write.
+  const header = Buffer.from("\0umeko-wake-v1\0");
+  const signal = Buffer.from([0]);
+  let writing = false, dirty = false, announced = false;
+  function wake() {
+    if (writing) { dirty = true; return; }
+    writing = true;
+    write(1, announced ? signal : header, (error, count) => {
+      writing = false;
+      if (!error && count === header.length) announced = true;
+      if (!error && dirty) {
+        dirty = false;
+        wake();
+      }
+    });
+  }
   function send(event) {
     const line = JSON.stringify(event) + "\n";
     try {
@@ -63,6 +82,7 @@ export function desktopEventWriter() {
     } catch {
       process.exit(DESKTOP_OUTPUT_FAILURE);
     }
+    if (notify) wake();
   }
 
   let pending = [], drain, scope;

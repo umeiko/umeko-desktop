@@ -10,8 +10,10 @@ const delta = text => ({ type: "delta", text });
 const lines = data => data.trimEnd().split("\n").map(line => JSON.parse(line));
 
 // A child owns the singleton and its open spool descriptor, just like a Pi worker.
-function run(t, body, { stdout = false, status = 0 } = {}) {
+function run(t, body, { stdout = false, status = 0, wake = false } = {}) {
   const env = { ...process.env };
+  if (wake) env.UMEKO_PI_OUTPUT_WAKE = "1";
+  else delete env.UMEKO_PI_OUTPUT_WAKE;
   const dir = mkdtempSync(join(tmpdir(), "umeko-writer-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   if (stdout) delete env.UMEKO_PI_OUTPUT_DIR;
@@ -40,7 +42,8 @@ function run(t, body, { stdout = false, status = 0 } = {}) {
     { env, encoding: "utf8", windowsHide: true, timeout: 10000 });
   assert.equal(result.status, status, result.stderr);
   assert.equal(result.stderr, "");
-  if (!stdout) assert.equal(result.stdout, "");
+  if (wake) assert.equal(result.stdout, "\0umeko-wake-v1\0\0");
+  else if (!stdout) assert.equal(result.stdout, "");
   if (status !== 74) return lines(stdout ? result.stdout : readFileSync(join(dir, "0"), "utf8"));
 }
 
@@ -267,6 +270,14 @@ test("metadata, non-strings, unpaired surrogates, large chunks and custom serial
     }
     assert.ok(!readFileSync(path, "utf8").includes("private"));
   });
+});
+
+test("wakeup bytes are coalesced and never contain event data", t => {
+  const events = run(t, () => {
+    assert.equal(process.env.UMEKO_PI_OUTPUT_WAKE, undefined);
+    for (let i = 0; i < 512; ++i) emit({ type: "tool", i });
+  }, { wake: true });
+  assert.deepEqual(events.map(e => e.i), Array.from({length: 512}, (_, i) => i));
 });
 
 test("stdout remains one event per call", t => {

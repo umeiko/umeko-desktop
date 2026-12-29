@@ -100,6 +100,7 @@ class StandbyTests(unittest.TestCase):
         self.assertIs(self.pool._spools[actual.process], blank.output)
         self.assertIs(blank.output.record, actual)
         self.assertTrue(self.ready(actual)["standbyReused"])
+        self.assertTrue(blank.output.notifies)
         self.pool.retire(actual)
         self.pool.close()
         self.assertFalse(blank.output.path.exists())
