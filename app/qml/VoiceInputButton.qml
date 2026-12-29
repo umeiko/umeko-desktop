@@ -99,7 +99,8 @@ Rectangle {
     }
     Accessible.role: Accessible.Button
     Accessible.name: !available ? I18n.t("语音输入引擎当前不可用")
-        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
+        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…")
+        : I18n.t("语音输入（点击开始或停止，也可按住 %1 说话）").arg(voice.shortcutLabel)
     Accessible.onPressAction: activate()
     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
     color: listening ? Theme.danger : voiceArea.containsMouse ? Theme.hover : Theme.accentBg

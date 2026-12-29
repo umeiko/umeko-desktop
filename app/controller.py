@@ -839,6 +839,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .workbench import Workbenches
+        self._workbenches = Workbenches(self)
         self._local_occupancy = None
         self._voice_input.stateChanged.connect(self._local_activity_changed)
         for source in (self._side_chat, self._database, self._quote_mem, self._cowork.study):
@@ -1115,6 +1117,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def sessionGroup(self):
         return self._session_group
+
+    @Property(QObject, constant=True)
+    def workbenches(self):
+        return self._workbenches
 
     def _new_view(self, workspace=None):
         if not self._welcome_greetings:
@@ -2613,6 +2619,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         record = self._new_view(session.get("workspace") or self.store.data["workspace"])
         record.cowork = session.get("cowork", "")
+        if "workbench" in meta:
+            record.workbench = self._workbenches.restore(meta)
         record.history = [] if target_file else copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
@@ -3576,8 +3584,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def saveAgent(self, raw):
-        if self._view.busy:
-            return self.toast.emit("请先停止当前任务")
         try:
             values = json.loads(raw)
             for key, low, high in (("maxTokens", 256, 32768),):
@@ -3595,15 +3601,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             previous = dict(self.store.data['agent'])
             self.store.data["agent"].update({k: values[k] for k in ("maxTokens", "instructions", "autoCompaction", "agentDir", "skillPaths", "extensionPaths")})
             self.store.data['agent']['maxContextImages'] = images
+            if self.store.data['agent'] == previous:
+                return self.toast.emit("Pi 设置已保存，下次加载生效")
             try:
                 self.store.save()
             except (OSError, RuntimeError):
                 self.store.data['agent'].clear()
                 self.store.data['agent'].update(previous)
                 raise
-            self._restart_pi()
+            # Each Pi instance keeps its startup settings until its own work is done.
+            deferred = self._restart_pi()
             self.changed.emit()
-            self.toast.emit("Pi 设置已保存，下次加载生效")
+            if deferred:
+                self._notify_deferred_apply(deferred)
+            else:
+                self.toast.emit("Pi 设置已保存，下次加载生效")
         except (ValueError, KeyError, TypeError) as exc:
             self.toast.emit(str(exc))
 
@@ -3666,10 +3678,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except ValueError:
             return "请先打开项目"
 
+    @Property(bool, notify=chatChanged)
+    def mcpSaving(self):
+        return self._view.operation or bool(self._mcp_jobs)
+
     @Slot(str, str)
     def saveMcp(self, scope, raw):
-        if self._view.busy:
-            return self.toast.emit("请等待当前任务结束")
+        if self.mcpSaving:
+            return self.toast.emit("正在保存 MCP 配置")
         try:
             path = self._mcp_path(scope)
             data = json.loads(raw)
@@ -3685,7 +3701,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.chatChanged.emit()
             self._remote_project_config_service().save_mcp(record, data)
             return
-        record.operation = True
+        # Validation has its own job. Do not take over an active turn's status.
+        record.operation = not record.busy
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
         self.chatChanged.emit()
@@ -3727,6 +3744,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _reload_mcp_scope(self, scope, workspace, loading=(), *, removed=''):
         record = self._view
+        deferred = 0
         records = list(self._pool.records.values())
         if all(current is not record for current in records):
             records.append(record)
@@ -3735,6 +3753,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 continue
             if self._pool.protected(record):
                 record.stale = record.mcp_reload_pending = True
+                deferred += 1
             else:
                 self._pool.retire(record)
             if removed and not record.cowork:
@@ -3750,6 +3769,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
         self.chatChanged.emit()
+        return deferred
 
     @Slot()
     def pollCapabilities(self):
@@ -5020,6 +5040,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session_id = session["id"]
         metadata = self.store.data["sessionMeta"].get(session_id, {})
         record.cowork = session.get("cowork", "")
+        if "workbench" in metadata:
+            record.workbench = self._workbenches.restore(metadata)
         record.external_pi = (
             session.get("runtime") == "external-pi"
             or metadata.get("runtime") == "external-pi"
@@ -5375,8 +5397,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record, scope, workspace = self._mcp_jobs.pop(name)
             record.operation = False
             if result["ok"]:
-                self._reload_mcp_scope(scope, workspace)
-                self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
+                deferred = self._reload_mcp_scope(scope, workspace)
+                if deferred:
+                    self._notify_deferred_apply(deferred)
+                else:
+                    self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
             if not record.busy and getattr(record, "pending_prompts", None):

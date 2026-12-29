@@ -15,6 +15,8 @@
     "shell.refreshEnvironment": {"target":"runtime","args":[],"description":"重新读取本会话后续 Bash、PowerShell 和后台命令使用的环境。返回采集状态。"},
     "pi.run": {"target":"bridge","description":"在调用会话的内嵌 Pi 中运行包管理、MCP 和已注册的斜杠命令。以 ! 开头时调用本会话的 Bash 工具，沿用命令审批和沙箱。管理操作可指定 global 或 project 范围。用 /help 查询可用命令。queued 只表示已排队。","args":[["command","string"],["scope","string",""]]},
   "vision.configure": {"target":"backend","method":"saveAuxiliaryVision","args":[["config","json"]]},
+    "workbenches.list": {"target":"workbenches","read":true,"editions":["python"],"description":"仅搭建工作台会话可用。列出工作台和可选 Widget。","args":[]},
+    "workbenches.preview": {"target":"workbenches","editions":["python"],"description":"仅搭建工作台会话可用。检查当前项目下指定 ID 的工作台目录，提交用户审核安装。","args":[["id","string"]]},
     "cowork.list": {"target":"cowork","read":true,"editions":["python"],"description":"列出工作台的 Coworker 类型，custom 表示用户自建。","args":[]},
     "cowork.get": {"target":"cowork","read":true,"editions":["python"],"description":"读取角色、工具、技能和侧栏动作卡片。","args":[["id","string"]]},
     "cowork.create": {"target":"cowork","editions":["python"],"description":"从普通主会话创建自定义 Coworker。详见 help topic cowork。","args":[["config","json"]]},

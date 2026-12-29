@@ -38,6 +38,9 @@ try:
     about = backend.appAbout
     window.setProperty("page", "settings")
     window.setProperty("settingsTab", 6)
+    # Open the settings-only sidebar before checking its update badge.
+    assert window.property("sidebarLayoutCollapsed") is True
+    window.toggleSidebar()
     notes = "# Release overview\n\n**Stable selection** with [release details](https://example.invalid/release).\n\n"
     notes += "| Feature | Result |\n| --- | --- |\n| Download | Stable<br>progress |\n\n"
     notes += "```python\nprint('release notes')\n```\n\n"

@@ -454,6 +454,36 @@ ApplicationWindow {
         welcomeOverlay.finished = true
         if (focusChat) composer.focusInput()
     }
+    function openWorkbenches() {
+        if (!backend.desktopSettings.workbenchEnabled) return
+        closeConversationSearch(false)
+        cancelSidebarSelection()
+        modelPopup.close()
+        subagentMatrix.close()
+        if (backend.cowork.active) backend.cowork.leave()
+        page = "workbench"
+    }
+    Connections {
+        target: backend.workbenches
+        function onLaunched() {
+            window.page = "chat"
+            Qt.callLater(window.focusWorkArea)
+        }
+        function onReviewRequested() { workbenchReview.active = true }
+        function onChanged() {
+            if (window.page === "workbench" && !backend.desktopSettings.workbenchEnabled)
+                window.page = "chat"
+        }
+    }
+    Loader {
+        id: workbenchReview
+        active: false
+        source: "WorkbenchReview.qml"
+        onLoaded: {
+            item.closed.connect(() => { workbenchReview.active = false })
+            item.open()
+        }
+    }
     function openCowork() {
         closeConversationSearch(false)
         cancelSidebarSelection()
@@ -728,6 +758,8 @@ ApplicationWindow {
             else if (window.draggedSession) window.cancelSessionDrag()
             else if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
+            else if (workbenchReview.active) workbenchReview.item.close()
+            else if (window.page === "workbench") workbenchLoader.item.back()
             else if (window.page === "settings") window.page = "chat"
             else if (composer.contextMenu.menuOpen) composer.contextMenu.back()
             else if (modelPopup.visible) modelPopup.close()
@@ -969,7 +1001,8 @@ ApplicationWindow {
             Text {
                 id: headerSectionTitle
                 font.family: Theme.fontFamily
-                text: window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
+                text: window.page === "workbench" ? (backend.language === "en" ? "Workbenches" : "工作台") :
+                      window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
                 color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
                 font.pixelSize: Theme.font(11, visible)
                 anchors.verticalCenter: parent.verticalCenter
@@ -1019,6 +1052,7 @@ ApplicationWindow {
                     if (window.groupPageOpen)
                         return (backend.language === "en" ? "Group chat" : "群聊")
                             + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
+                    if (window.page === "workbench") return workbenchLoader.item?.title || ""
                     if (window.page !== "chat")
                         return [
                             I18n.t("模型与供应商"),
@@ -2109,11 +2143,41 @@ ApplicationWindow {
             }
             Item {
                 id: apiStatus; objectName: "apiProxySidebarStatus"; visible: backend.serverRunning
-                x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: visible ? 9 : 0; width: parent.width - 52; height: visible ? 29 : 0
+                x: 26; anchors.bottom: workbenchButton.visible ? workbenchButton.top : coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: visible ? 9 : 0; width: parent.width - 52; height: visible ? 29 : 0
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
                 Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: window.settings(1) }
+            }
+            ActionButton {
+                id: workbenchButton; objectName: "openWorkbenchButton"
+                x: settingsButton.x; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 4
+                width: settingsButton.width; height: Math.max(Theme.control(40), workbenchLabel.implicitHeight + 12); quiet: true
+                visible: backend.desktopSettings.workbenchEnabled === true
+                text: backend.language === "en" ? "Workbenches" : "工作台"
+                Accessible.name: text
+                hint: text
+                onClicked: window.page === "workbench" ? window.page = "chat" : window.openWorkbenches()
+                background: Rectangle {
+                    radius: 8
+                    color: window.page === "workbench" ? Theme.accentBg : workbenchButton.interactionHovered ? Theme.hover : "transparent"
+                }
+                contentItem: Item {
+                    StyledIcon {
+                        id: workbenchGlyph
+                        objectName: "workbenchModeIcon"
+                        anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.icon(18); height: width
+                        assetName: "cowork-workspace"
+                        selected: window.page === "workbench"
+                        tint: selected || workbenchButton.interactionHovered ? Theme.accent : Theme.iconMuted
+                    }
+                    Text {
+                        id: workbenchLabel
+                        anchors.left: workbenchGlyph.right; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                        text: workbenchButton.text; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
+                    }
+                }
             }
             ActionButton {
                 id: coworkButton; objectName: "openCoworkButton"
@@ -2234,6 +2298,13 @@ ApplicationWindow {
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
 
+        Loader {
+            id: workbenchLoader
+            anchors.fill: parent
+            active: window.page === "workbench" && backend.desktopSettings.workbenchEnabled === true
+            visible: active
+            source: "WorkbenchPage.qml"
+        }
         Loader {
             id: coworkHomeLoader
             anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
