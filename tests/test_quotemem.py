@@ -45,6 +45,7 @@ class MemorySettingsTests(unittest.TestCase):
                                      'QUOTEMEM_CHAT_API_KEY': 'other', 'OPENAI_API_KEY': 'other'}):
             config = dict(DEFAULTS, chatProviderId='chat', chatModelId='memory')
             env = environment(config, {}, 'store', 'http://127.0.0.1:8080/v1', 'ephemeral')
+        self.assertEqual(env['QUOTEMEM_AUTO_UPDATE'], 'off')
         self.assertEqual(env['QUOTEMEM_HOST_MODEL'], CHAT_ID)
         self.assertEqual(env['QUOTEMEM_EMBED_MODEL'], EMBED_ID)
         self.assertEqual(env['QUOTEMEM_HOST_BASE_URL'], env['QUOTEMEM_EMBED_BASE_URL'])
@@ -367,6 +368,18 @@ class MemoryWorkspaceTests(unittest.TestCase):
         for code, expected in quotemem_service.START_ERRORS.items():
             self.assertEqual(self.supervise_failure(code)[1], expected)
         self.assertIn('已退出', self.supervise_failure('unknown')[1])
+
+    def test_incompatible_upgrade_preserves_store_and_reports_the_actual_issue(self):
+        self.data.mkdir(parents=True)
+        marker = self.data / 'agent.json'
+        marker.write_bytes(b'original')
+        for code, expected in [('schema_mismatch', '兼容更新'), ('storage_full', '磁盘空间')]:
+            with self.subTest(code=code):
+                attempts, message = self.supervise_failure(code)
+                self.assertEqual(attempts, [True])
+                self.assertIn(expected, message)
+                self.assertNotIn('API', message)
+                self.assertEqual(marker.read_bytes(), b'original')
 
     def test_reuse_store_port_and_retry_once_on_conflict(self):
         self.data.mkdir(parents=True)
