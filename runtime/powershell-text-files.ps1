@@ -101,16 +101,36 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
         }
 '@
             if ($PSVersionTable.PSVersion.Major -eq 5) {
-                # Expression redirection skips End in 5.1. Open/truncate once, then use
+                # 5.1 uses BindForExpression for "$values > file" and skips End there.
+                # Command pipelines use Bind and the normal Out-File proxy below.
+                # For expressions, open/truncate once, then use
                 # one streaming formatter for the entire pipeline. Each completed line
                 # is written without retaining a file handle that can block the next >>.
                 $pipeline = @'
-        if ($redirect) {
+        if ($redirect -and [Diagnostics.StackTrace]::new().GetFrames().GetMethod().Name -contains 'BindForExpression') {
             @() | & $wrappedCmd @PSBoundParameters
             $destination = $PSBoundParameters['LiteralPath']
             $fileEncoding = $PSBoundParameters['Encoding']
             $scriptCmd = {
-                Microsoft.PowerShell.Utility\Out-String -Stream |
+                ForEach-Object -Begin { $view = $null } -Process {
+                    # The default custom-object table waits for End to size its columns.
+                    # A fixed-width view streams even a short array of objects immediately.
+                    $custom = $_.PSObject.BaseObject -is [System.Management.Automation.PSCustomObject]
+                    if ($view -and !$custom) {
+                        try { $view.End() } finally { $view.Dispose(); $view = $null }
+                    }
+                    if (!$view -and $custom) {
+                        $names = @($_.PSObject.Properties.Name)
+                        # PowerShell defaults to a list above four properties.
+                        if ($names.Count -in 1..4) {
+                            $width = [Math]::Max(1, [int][Math]::Floor($Host.UI.RawUI.BufferSize.Width / $names.Count) - 1)
+                            $columns = foreach ($key in $names) { @{Expression=$key; Width=$width} }
+                            $view = { Format-Table -Property $columns -Wrap }.GetSteppablePipeline()
+                            $view.Begin($true)
+                        }
+                    }
+                    if ($view) { $view.Process($_) } else { $_ }
+                } | Microsoft.PowerShell.Utility\Out-String -Stream |
                     ForEach-Object {
                         Microsoft.PowerShell.Management\Add-Content -LiteralPath $destination -Encoding $fileEncoding -Value $_
                     }

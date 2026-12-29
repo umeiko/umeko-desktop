@@ -158,6 +158,7 @@ $rows | Format-Table > table.txt
 $rows | Format-List >> table.txt
 $rows | Microsoft.PowerShell.Utility\\Out-File -Encoding UTF8 implicit.ref
 $rows | Write-Output > implicit.txt
+$rows > array.txt
 '甲' > 'foo[1].txt'
 if ([IO.File]::ReadAllText((Join-Path $PWD 'foo[1].txt')) -cne ('甲' + [Environment]::NewLine)) {
     throw 'Redirection did not release the literal file'
@@ -186,6 +187,10 @@ try {
   assert.deepEqual(read("implicit.txt"), read("implicit.ref"));
   assert.equal(read("table.txt").toString().match(/Name\s+Value/g)?.length, 1);
   assert.equal(read("implicit.txt").toString().match(/Name\s+Value/g)?.length, 1);
+  const array = read("array.txt").toString();
+  assert.equal(array.match(/Name\s+Value/g)?.length, 1);
+  assert.deepEqual(array.match(/item\d/g), ["item1", "item2", "item3"]);
+  assert.match(array, /item1\s+1\s+item2\s+2\s+item3\s+3/);
   assert.deepEqual(read("foo[1].txt"), encodings.utf8("甲\r\n乙\r\n丙\r\n"));
   assert.equal(read("foo1.txt").toString(), "untouched");
   for (const {name, expected} of matrix) assert.deepEqual(read(name), expected, name);
