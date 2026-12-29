@@ -320,7 +320,7 @@ var strings = {
   "请填写第三方 API Key": "Enter the external API key.",
   "请重新填写该地址的 API Key": "Enter the API key for this address again.",
   "Haidass 向量引擎已退出，请重新启动": "The Haidass embedding engine stopped. Restart it to continue.",
-  "长期记忆（QuoteMem）": "Long-term memory (QuoteMem)",
+  "长期记忆": "Long-term memory",
   "QuoteMem 长期记忆服务": "QuoteMem memory service",
   "Haidass 本地向量": "Haidass local embeddings",
   "未开启": "Off",
