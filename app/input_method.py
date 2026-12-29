@@ -30,9 +30,13 @@ class DraftComposition(QObject):
         # Observe window presses only during composition. Keep the editor
         # filter across focus changes, including a focus-out before clicked.
         if self.window is None:
-            self.window = self.editor.window()
-            if self.window:
-                self.window.installEventFilter(self)
+            # PySide can parent the window wrapper to the editor on
+            # item.window(), invalidating it when a pane unloads the editor.
+            for window in QGuiApplication.allWindows():
+                if isinstance(window, QQuickWindow) and window.contentItem().isAncestorOf(self.editor):
+                    self.window = window
+                    window.installEventFilter(self)
+                    break
 
     def _stop_watching(self):
         if self.window is not None and isValid(self.window):
