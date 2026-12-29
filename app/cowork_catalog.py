@@ -156,10 +156,12 @@ def recipe(identifier, icon, tone, name, description, prompt, starters, tools=()
 
 LEGACY_DATA_PROMPT = 'Inspect the schema and summarize missing values, duplicates and units before computing. Use reproducible calculations and verify totals. Use the available file tools or Python standard library for CSV. For Excel, follow the bundled Office Skill’s format-specific preflight. Explain assumptions, include relevant charts or a workbook when requested, and deliver output files with submit_to_chatbox.'
 DATA_PROMPT = (
-    'Analyze tables and reference material with the local Database when enabled. Use widget_database for the '
-    'library and query history. Follow the Database Skill: list existing data, add new spreadsheets to this '
-    'session, wait for data_status, then use ask for audited results. Respect ordinary-file choices and disabled '
-    'features. Check units, missing values, duplicates and totals. Explain assumptions, cite sources, and use '
+    'Use the Database Skill only when the Rubik database tools are available on this turn. Otherwise treat '
+    'spreadsheets as ordinary attachments and use file or Office tools. Never enable or install Rubik on your '
+    'own. Respect per-file ordinary attachment choices even when Rubik is enabled. For database work use '
+    'widget_database for the library and query history, list existing data, add new spreadsheets to this '
+    'session, wait for data_status, then use ask for audited results. '
+    'Check units, missing values, duplicates and totals. Explain assumptions, cite sources, and use '
     'the Office Skill for workbooks or charts. Deliver requested files with submit_to_chatbox.'
 )
 

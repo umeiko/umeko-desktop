@@ -818,19 +818,23 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     @Slot(bool)
     def setSessionEnabled(self, enabled):
         record = self._current()
-        if not self._session_supported(record) or not self.installed:
+        # Data Analysis exposes the same per-chat preference before the first download.
+        if not self._session_supported(record) or not (self.installed or self.analysis_panel(record)):
             return
         previous = self.enabled_for(record)
         record.database_enabled = enabled
         if record.id:
             self.b.store.data['sessionMeta'].setdefault(record.id, {})['databaseEnabled'] = enabled
             self.b.store.save()
-        if not self.enabled_for(record):
+        active = self.enabled_for(record)
+        if not active:
+            record.staged_starter = None
             release(record)
-        self._send(record, 'database_set_enabled', enabled=self.enabled_for(record))
-        plugins = getattr(self.b, '_desktop_plugins', None)
-        if previous != self.enabled_for(record) and getattr(plugins, 'widget_tools', None):
-            plugins.widget_tools.session_tools_changed(record)
+        if previous != active:
+            self._send(record, 'database_set_enabled', enabled=active)
+            plugins = getattr(self.b, '_desktop_plugins', None)
+            if getattr(plugins, 'widget_tools', None):
+                plugins.widget_tools.session_tools_changed(record)
         self.changed.emit()
 
     @property

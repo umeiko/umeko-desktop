@@ -706,6 +706,8 @@ const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1
 let mcpEntries = [], mcpStatus = "", pollingResources = false;
 const databaseTransports = new Map();
 const databaseControls = new Map();
+// A worker can receive switch events while createAgentSessionRuntime is still pending.
+let pendingDatabaseSwitch;
 let activeDatabaseOrdinaryFiles = new Set();
 let activeDatabaseIndexedDocuments = new Set();
 let activeDatabaseIndexedPaths = new Set();
@@ -1521,6 +1523,17 @@ async function reloadSession(session, signal) {
 // Database enablement changes only the skill catalog and native tool list.
 // Refreshing these resource objects directly preserves every other extension
 // and MCP connection in the active session.
+function applyDatabaseSwitch(session, input) {
+  const id = session.sessionManager.getSessionId();
+  const controls = databaseControls.get(id);
+  if (!controls || (input.sessionId && input.sessionId !== id)) return;
+  const enabled = input.enabled === true;
+  config.databaseSkill.enabled = enabled;
+  if (enabled) controls.enable();
+  else controls.disable();
+  refreshDatabaseSkills(session);
+}
+
 function refreshDatabaseSkills(session) {
   if (!session?.resourceLoader) return;
   const loader = session.resourceLoader;
@@ -1657,6 +1670,7 @@ async function init(input, testExtensions = []) {
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
+  pendingDatabaseSwitch = undefined;
   const isRemoteWorkspace = !!(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath);
   const databaseSupported = !isRemoteWorkspace && !input.externalPi;
   input.databaseSkill = !databaseSupported ? { enabled: false } : input.databaseSkill && typeof input.databaseSkill === "object"
@@ -2090,6 +2104,10 @@ async function init(input, testExtensions = []) {
     runtime = undefined;
     await staleRuntime.dispose().catch(() => {});
     return discardFork();
+  }
+  if (pendingDatabaseSwitch) {
+    applyDatabaseSwitch(runtime.session, pendingDatabaseSwitch);
+    pendingDatabaseSwitch = undefined;
   }
   // A new conversation identity never reuses this process's previous grants.
   // Wrap the native lifecycle so extension commands and desktop commands agree.
@@ -2783,10 +2801,8 @@ async function executeInContext(input) {
     const transport = databaseTransports.get(sessionId);
     if (input.type === "database_set_enabled") {
       if (config?.externalPi || (config?.remoteWorkspace?.environment && config.remoteWorkspace.remotePath)) return;
-      if (config?.databaseSkill) config.databaseSkill.enabled = input.enabled === true;
-      if (input.enabled === true) databaseControls.get(sessionId)?.enable();
-      else databaseControls.get(sessionId)?.disable();
-      if (runtime?.session?.sessionManager?.getSessionId() === sessionId) refreshDatabaseSkills(runtime.session);
+      if (runtime?.session) applyDatabaseSwitch(runtime.session, input);
+      else pendingDatabaseSwitch = input;
     } else if (transport) {
       if (input.type === "database_activate_response") transport.handleHostMessage(input);
       else transport.handleControl(input);

@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import "DatabaseStatus.js" as Status
 
 Item {
     id: root
@@ -79,14 +78,7 @@ Item {
         Rectangle { id: headerRect; width: parent.width; height: Theme.control(52); color: Theme.surface; border.color: Theme.line
             RowLayout { anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                 Text { text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                Label {
-                    text: Status.engineText(root.manager?.status, I18n)
-                    color: manager?.status === "error" ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
-                    background: Rectangle { color: Theme.accentBg; radius: 8 }
-                    HoverHandler { id: statusHover }
-                    HoverTip { active: statusHover.hovered; text: manager?.status === "error" ? I18n.t("启动失败 · 查看原因") + (manager?.lastError ? "\n" + I18n.t(manager.lastError) : "") : manager?.status === "ready" ? I18n.t("已就绪 · 使用时自动启动") : parent.text }
-                }
-                Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: manager.sessionSupported && !UiSettings.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
+                DatabaseEngineSwitch { manager: root.manager; active: root.enabledForSession }
                 ActionButton { objectName: "databasePaneSettingsButton"; glyph: "settings"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("设置"); onClicked: root.openSettingsRequested() }
                 ActionButton { objectName: "closeDatabasePaneButton"; glyph: "x"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("关闭"); onClicked: root.closed() }
             }

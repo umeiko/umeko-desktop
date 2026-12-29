@@ -24,6 +24,7 @@ Item {
             font.pixelSize: Theme.font(14)
             font.weight: Font.DemiBold
         }
+        DatabaseEngineSwitch { manager: backend.database; active: backend.database.analysisAutoSetup }
         ActionButton {
             objectName: "closeDatabasePaneButton"
             glyph: "x"; quiet: true; hint: I18n.t("关闭")
@@ -42,7 +43,7 @@ Item {
         DatabaseSettings {
             id: setup
             x: 16; y: 16; width: Math.max(0, parent.width - 32)
-            firstUse: backend.database.analysisAutoSetup
+            analysisSession: true
         }
     }
 }

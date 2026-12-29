@@ -79,8 +79,10 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         menu = (ROOT / "app/qml/DesktopPluginMenu.qml").read_text(encoding="utf-8")
         self.assertNotIn("setSessionEnabled", menu)
         pane = (ROOT / "app/qml/DatabasePane.qml").read_text(encoding="utf-8")
-        self.assertIn("databasePaneSessionSwitch", pane)
-        self.assertIn("!UiSettings.agent.safeMode", pane)
+        self.assertIn("DatabaseEngineSwitch", pane)
+        switch = (ROOT / "app/qml/DatabaseEngineSwitch.qml").read_text(encoding="utf-8")
+        self.assertIn("databasePaneSessionSwitch", switch)
+        self.assertIn("!UiSettings.agent.safeMode", switch)
 
     def test_database_mode_is_wired_into_web_pane(self):
         pane = (ROOT / "app/qml/WebPane.qml").read_text(encoding="utf-8")
@@ -327,6 +329,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertTrue(b.database.sessionEnabled)
         self._wait(lambda: self._find("databasePaneSessionSwitch"), "pane")
         QTest.qWait(450)
+        self.assertEqual(self._find("databaseEngineLabel").property("text"), "启用Rubik引擎")
         self._click(self._find("databasePaneSessionSwitch"))
         self.assertFalse(b.database.sessionEnabled)
         self.assertEqual(b.desktopPlugins.page.get("id"), "database")

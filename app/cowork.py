@@ -2422,16 +2422,8 @@ class Cowork(QObject):
                          'workflow, then enable it for the desired role or subagent in Cowork → Tools → User uploads.')
         data_analysis = self.is_data_analysis(record)
         database = getattr(self.b, 'database', None)
-        if data_analysis:
-            if agent.get('instructions'):
-                guidance = agent['instructions'] + '\n\n' + guidance
-            if database and database.enabled_for(record):
-                guidance += ('\n\nThe local Database is ready. Use mcp__umeko_database__list_data, '
-                             'mcp__umeko_database__add_data_file, mcp__umeko_database__data_status and '
-                             'mcp__umeko_database__ask for data analysis. Do not install a separate database.')
-            else:
-                guidance += ('\n\nDatabase is unavailable or disabled here. Respect that setting and use ordinary '
-                             'file tools for files the user supplies. Do not install an alternative engine.')
+        if data_analysis and agent.get('instructions'):
+            guidance = agent['instructions'] + '\n\n' + guidance
         database_sidebar = data_analysis and database and database.analysis_panel(record)
         workspace = None if database_sidebar else self._study.file_workspace(record)
         if study_reference:
