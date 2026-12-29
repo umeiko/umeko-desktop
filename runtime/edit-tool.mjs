@@ -16,8 +16,6 @@ const defaultOperations = {
   writeFile,
 };
 const indentation = line => /^[ \t]*/u.exec(line)[0];
-const hintLines = 12;
-const hintLineLength = 200;
 const segmenter = new Intl.Segmenter();
 
 function occurrences(text, search) {
@@ -183,10 +181,9 @@ function missHint(text, lines, oldText, newText) {
     length = 1;
   }
   if (first < 0) return '';
-  const excerpt = lines.slice(first, first + Math.min(length, hintLines))
-    .map(({line}, i) => (first + i + 1) + ': ' +
-      (line.length > hintLineLength ? line.slice(0, hintLineLength) + '…' : line)).join('\n');
-  return '\nClosest region (line numbers):\n' + excerpt;
+  const last = Math.min(first + length, lines.length);
+  const location = last === first + 1 ? 'line ' + last : 'lines ' + (first + 1) + '-' + last;
+  return '\nClosest region: ' + location + '. Check the text and indentation there.';
 }
 
 export function planEdits(text, edits, file) {
@@ -201,6 +198,10 @@ export function planEdits(text, edits, file) {
     const label = 'Edit ' + (i + 1) + ' in ' + file + ': ';
     if (!oldText) throw new Error(label + 'oldText must be non-empty.');
     let matches = occurrences(text, oldText).map(start => ({start, length: oldText.length}));
+    const exact = matches.length > 0;
+    if (spec.replaceAll && !exact) {
+      throw new Error(label + 'could not find an exact match for oldText. Check whitespace or omit replaceAll.');
+    }
     if (!matches.length) {
       const normalized = normalizeForFuzzyMatch(oldText);
       folded ??= normalizeForFuzzyMatch(text);
@@ -215,11 +216,13 @@ export function planEdits(text, edits, file) {
     }
     if (!matches.length) matches = flexibleMatches(lines, oldText);
     if (!matches.length) throw new Error(label + 'could not find oldText.' + missHint(text, lines, oldText, newText));
-    if (matches.length > 1 && (!spec.replaceAll || matches[0].reindent)) {
+    if (matches.length > 1 && !spec.replaceAll) {
       const listing = matches.map(match => lineIndex(lines, match.start) + 1).join(', ');
       const advice = matches[0].reindent
         ? ' Indentation-tolerant edits require one match. Include more surrounding text.'
-        : ' Include more surrounding text or set replaceAll to true.';
+        : exact
+          ? ' Include more surrounding text or set replaceAll to true.'
+          : ' Include more surrounding text or use exact text.';
       throw new Error(label + 'found ' + matches.length + ' matches at lines ' + listing + '.' + advice);
     }
     for (const match of matches) {

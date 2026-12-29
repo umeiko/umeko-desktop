@@ -30,6 +30,26 @@ test('replaces every exact match or returns all matching line numbers', () => {
   assert.equal(planEdits(original, [replace('one', 'two', true)], 'x').result, 'two\nkeep\ntwo\ntwo');
 });
 
+test('replaceAll refuses fuzzy and indentation-only matches without writing', async t => {
+  const original = Buffer.from('name = 11\r\nname = 1\r\n\talpha\r\n');
+  const fixture = await workspace(t, original);
+  for (const oldText of ['name = 1 ', 'name = １', '   alpha']) {
+    await assert.rejects(fixture.run([replace(oldText, 'name = 2', true)]), /exact match.*replaceAll/);
+    assert.deepEqual(await fixture.read(), original);
+  }
+});
+
+test('mismatch reports only the closest line range without exposing adjacent content', async t => {
+  const original = Buffer.from('before\nprivate_value = dummy-token-739\nsize = 12\nafter\n');
+  const fixture = await workspace(t, original);
+  await assert.rejects(fixture.run([replace('missing\nsize = 12', 'updated')]), error => {
+    assert.doesNotMatch(error.message, /private_value|dummy-token-739|size = 12|before|after/);
+    assert.match(error.message, /Closest region: lines 2-3\b/);
+    return true;
+  });
+  assert.deepEqual(await fixture.read(), original);
+});
+
 test('preserves Makefile tabs, Python nesting and YAML indentation', async t => {
   const original = '\ufefftarget:\r\n\t@echo old  \nif ok:\r\n    if good:\n        value = 1\r\nouter:\r\n  inner:\n    value: 1';
   const fixture = await workspace(t, Buffer.from(original));
@@ -54,15 +74,16 @@ test('misses identify an already applied edit or the closest numbered line', () 
   const source = 'alpha\nname = the_expected_word\nsize = 12\nomega\n';
   assert.throws(() => planEdits(source, [replace('missing', 'size = 12')], 'x'), /already in the file/);
   assert.throws(() => planEdits(source, [replace('name = the_expectd_word', 'name = fixed')], 'x'),
-    /2: name = the_expected_word/);
+    /Closest region: line 2\. Check the text and indentation there\.$/);
   assert.throws(() => planEdits(source, [replace('name = the_expectd_word\nsize = 12', 'name = fixed')], 'x'),
-    /2: name = the_expected_word\n3: size = 12/);
+    /Closest region: lines 2-3\. Check the text and indentation there\.$/);
 });
 
 test('ambiguous region, overlapping inputs and cancellation leave the entire file unchanged', async t => {
   const original = Buffer.from('\talpha\r\n  beta\n\talpha\r\n');
   const fixture = await workspace(t, original);
-  await assert.rejects(fixture.run([replace('   alpha', '   changed', true)]), /lines 1, 3.*one match/);
+  await assert.rejects(fixture.run([replace('   alpha', '   changed', true)]), /exact match.*replaceAll/);
+  await assert.rejects(fixture.run([replace('   alpha', '   changed')]), /lines 1, 3.*one match/);
   await assert.rejects(fixture.run([replace('beta', 'yes'), replace('  beta', 'anything')]), /overlap/);
   await assert.rejects(fixture.run([replace('beta', 'after')], AbortSignal.abort()), /abort/i);
   assert.deepEqual(await fixture.read(), original);
