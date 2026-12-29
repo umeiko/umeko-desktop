@@ -69,7 +69,7 @@ ColumnLayout {
         ActionButton { objectName: "mcpProjectTab"; text: I18n.t("当前项目"); quiet: root.scope !== "project"; enabled: backend.workspacePath !== ""; onClicked: root.changeScope("project") }
         HelpButton { help: I18n.t('直接粘贴 Pi 原生 JSON，例如 {"mcpServers":{"tools":{"command":"node","args":["server.mjs"]}}}。支持 stdio 与 Streamable HTTP；同名项目配置优先于全局配置。保存后由 Pi 原生校验并重新连接。环境变量使用 ${NAME}。') }
         Item { Layout.fillWidth: true }
-        ActionButton { objectName: "mcpSaveButton"; text: root.scope === "project" && root.remoteProject ? I18n.t("保存到服务器") : I18n.t("保存并连接"); primary: true; enabled: !backend.busy && !root.projectBlocked; onClicked: backend.saveMcp(root.scope, editor.text) }
+        ActionButton { objectName: "mcpSaveButton"; text: root.scope === "project" && root.remoteProject ? I18n.t("保存到服务器") : I18n.t("保存并连接"); primary: true; enabled: !backend.mcpSaving && !root.projectBlocked; onClicked: backend.saveMcp(root.scope, editor.text) }
     }
     Text { objectName: "mcpConfigPathLabel"; font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope, backend.workspacePath); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
     Text {

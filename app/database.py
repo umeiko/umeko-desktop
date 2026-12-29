@@ -8,6 +8,7 @@ processes or model memory.
 import os
 import hashlib
 from .database_sources import SourceOperations
+from .workbench import allowed_widget
 from .database_knowledge import KnowledgeOperations
 import json
 import secrets
@@ -769,6 +770,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self.changed.emit()
 
     def enabled_for(self, record):
+        if not allowed_widget(record, 'database'):
+            return False
         if not self._session_supported(record):
             return False
         plugins = getattr(self.b, '_desktop_plugins', None)
