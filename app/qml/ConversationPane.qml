@@ -867,7 +867,7 @@ Item {
             urgentLast = last;
         }
         acceptedButtons: Qt.NoButton
-        visible: count > 0
+        visible: count > 0 || !!footerItem?.hasTurnStatus
         anchors.fill: parent
         clip: true
         spacing: 27
@@ -1187,6 +1187,7 @@ Item {
         }
         footer: Item {
             width: conversation.width
+            readonly property bool hasTurnStatus: turnStatus.showState
             height: turnStatus.visible ? turnStatus.implicitHeight + 20 : 0
             TaskStatus {
                 id: turnStatus

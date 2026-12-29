@@ -2565,9 +2565,9 @@ ApplicationWindow {
                     }
                 }
                 property bool initialDraft: false
-                function stage(startup = false) {
+                function stage(immediate = false) {
                     const blank = backend.blankConversation()
-                    if (!startup && blank) {
+                    if (!immediate && blank && !backend.turnStatus.state) {
                         release()
                         if (currentPane) park(currentPane)
                         currentPane = null
@@ -2637,7 +2637,7 @@ ApplicationWindow {
                     // A changed viewport needs positioning. The initial blank
                     // pane has no rows to position, so waiting a frame would
                     // unnecessarily block the welcome screen and first input.
-                    if (wasCached || blank) {
+                    if (wasCached || blank || immediate) {
                         pendingKey = ""
                         pendingGeneration = -1
                         activate(key, pane.renderGeneration)
@@ -2682,7 +2682,10 @@ ApplicationWindow {
                     }
                 }
                 function promote() {
-                    if (!currentPane && !changingView && !backend.blankConversation()) stage()
+                    // First input can arrive while the deferred factory is still loading.
+                    // Attach the model and refresh the footer in the same turn.
+                    if (!currentPane && !changingView && (!backend.blankConversation() || backend.turnStatus.state))
+                        stage(true)
                 }
                 function evict(key) {
                     const pane = panes[key]
@@ -2701,7 +2704,7 @@ ApplicationWindow {
                 Component.onCompleted: {
                     backend.enableFirstFrameStaging()
                     initialDraft = backend.blankConversation()
-                    if (!initialDraft) stage(true)
+                    if (!initialDraft) stage()
                 }
                 Connections { target: backend
                     function onViewAboutToChange() {
@@ -2712,6 +2715,10 @@ ApplicationWindow {
                     function onViewChanged() {
                         conversationHost.stage()
                         conversationHost.changingView = false
+                    }
+                    function onChatChanged() {
+                        if (!conversationHost.currentPane && backend.turnStatus.state)
+                            conversationHost.promote()
                     }
                     function onMessageCountChanged() {
                         if (!conversationHost.currentPane && backend.messageCount > 0)
