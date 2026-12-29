@@ -36,11 +36,11 @@ PidPopup {
         "presentation-video": I18n.t("演示视频"),
         "html-slides": I18n.t("HTML 演示文稿"),
         "html-preview": I18n.t("内嵌网页预览"),
-        "speech-irodori-service": I18n.t("Irodori-TTS（推荐）"),
+        "speech-irodori": I18n.t("Haidass Irodori-TTS v5（推荐）"),
         "speech-input": "Haidass ASR",
         "speech-output": "Umeko Local TTS · GPT-SoVITS",
         "speech-qwen3": "Haidass Qwen3-TTS",
-        "speech-irodori": "Haidass Irodori-TTS v5",
+        "speech-irodori-service": I18n.t("Irodori-TTS 外部服务"),
         "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
         "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16"),
         "remote-engine": I18n.t("远程工作区引擎")
@@ -61,7 +61,7 @@ PidPopup {
             groups.delete("data-qa")
         // Hide superseded legacy TTS engines (GPT-SoVITS / Qwen3-TTS) on fresh installs when Irodori-TTS
         // is registered, unless the user already has installed/legacy assets, an active account, or an active transfer.
-        if (groups.has("speech-irodori-service")) {
+        if (groups.has("speech-irodori") && manager.providerRows.some(p => p.id === "speech-irodori" && p.available)) {
             const providerMap = new Map(manager.providerRows.map(p => [p.id, p]))
             for (const legacyId of ["speech-output", "speech-qwen3"]) {
                 const legacyGroup = groups.get(legacyId)
@@ -741,7 +741,7 @@ PidPopup {
                     const win = ApplicationWindow.window
                     root.close()
                     if (win && win.openSpeechSettings)
-                        win.openSpeechSettings()
+                        win.openSpeechSettings(true)
                 }
             }
             ActionButton {
@@ -796,7 +796,7 @@ PidPopup {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: root.packageId === "speech-irodori-service"
-                ? I18n.t("推荐本地语音合成引擎：支持在「多模态能力 → 语音生成」中导入本地 iro 可执行文件与模型目录（本机托管 iro serve），或直接填写已有 iro serve 服务地址，支持中文 / 日文、表现力标签与 .irospk 自定义音色。")
+                ? I18n.t("外部服务需填写正在运行的 iro serve 地址，或手动导入本机 iro 可执行文件与模型目录。一键本地安装请选择 Haidass Irodori-TTS v5。")
                 : root.packageId === "presentation-video"
                 ? I18n.t("视频早报会自动准备缺少的组件。若系统已有 ffmpeg 和 ffprobe，可直接使用，无需在此重复下载。")
                 : I18n.t("没有网络时，可在其他电脑下载引擎与向量模型压缩包并拷到本机，点击「从本地文件导入」同时选中两个文件即可（改名或顺序不同均不影响）。")

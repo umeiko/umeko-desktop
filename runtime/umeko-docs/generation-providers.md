@@ -75,9 +75,13 @@
 
 查询和切换只操作本机设置。询问模式下，切换默认音色前会请求确认。
 
-## 推荐本地语音引擎：Irodori-TTS v5（`speech-irodori-service`）
+## 推荐本地语音引擎 Haidass Irodori-TTS v5（`speech-irodori`）
 
-`Irodori-TTS` 是 Umeko 的首选推荐本地语音合成引擎（纯 Rust 运行时，支持本机托管 `iro serve` 或直连已有 `iro serve` 服务地址，无需 Python 依赖），取代了原先的 GPT-SoVITS 与 Qwen3-TTS 新建推荐入口（已配置旧引擎的历史配置仍向后兼容）。
+在本地能力管理中一键安装引擎、中文权重、分词器和编解码器，日文权重可按需下载。已配置的 GPT-SoVITS 与 Qwen3-TTS 仍可使用。
+
+## Irodori-TTS 外部服务（`speech-irodori-service`）
+
+在语音生成设置中展开「外部 Irodori-TTS 服务」，手动导入本机 `iro` 可执行文件与模型目录，或填写正在运行的 `iro serve` 地址。旧配置中的默认地址需重新填写并保存。保存、检测连通性和试听都不会切换供应商。确认服务可用后再点「启用 Irodori-TTS」。
 
 ### 语言、模型与表现力模式
 
@@ -98,7 +102,7 @@
 Agent 可在活跃会话回合内通过 `umeko_desktop` 连续完成 `configure` → `addVoice` → `test` 全部配置、音色注册、持久化与连通性/合成验收（启用 Windows Sandbox 时，禁止通过桌面控制配置宿主机本地可执行文件/模型目录或启动宿主机 `iro` 进程）：
 
 - `irodoriTts.status`：查询部署模式、本地发现的 `iro`/权重/解码器路径、语言、模型、步数、表现力开关与音色列表。
-- `irodoriTts.configure`：传入 `config` 即时持久化并启用 Irodori-TTS（若在活跃会话中改变工具暴露，则于回合空闲后自动刷新 Pi），例如：
+- `irodoriTts.configure` 保存外部服务配置。仅显式传入 `activate: true` 才会切换供应商。以下示例假设本机已有服务监听 7865 端口。
 
 ```json
 {
@@ -141,7 +145,7 @@ Agent 可在活跃会话回合内通过 `umeko_desktop` 连续完成 `configure`
 
 收到 `MODEL_NOT_READY` 时，先检查本地能力管理显示的旧版路径及 Provider 账号中的自定义路径，再按需下载或导入缺少的资产。已有 Haidass ASR All-in-One 包的用户可以用同批发布的 `umeko-asr.zip.sha256` 校验原包，继续使用原来的引擎和权重目录。
 
-- `speech-irodori-service` 对应 **Irodori-TTS v5（推荐）**，支持本机托管 `iro serve` 或连接已有服务地址，详见上文 `irodoriTts.*` 操作。
+- `speech-irodori` 对应推荐的一键本地引擎 **Haidass Irodori-TTS v5**。`speech-irodori-service` 用于自备引擎或外部服务，详见上文 `irodoriTts.*` 操作。
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output`（GPT-SoVITS）与 `speech-qwen3`（Qwen3-TTS）为历史本地引擎，已退出新建推荐列表并停止首次启动自动下载；已有旧配置仍可继续正常使用。
 - Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。

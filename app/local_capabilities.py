@@ -680,10 +680,10 @@ class LocalCapabilities(QObject):
                 'capability': IRODORI_CAPABILITY,
                 'kind': 'engines',
                 'version': '5.0.0',
-                'names': ['Irodori-TTS 引擎（推荐 · 纯 Rust）', 'Irodori-TTS engine (Recommended · Pure Rust)'],
+                'names': ['外部服务 / 手动导入的 iro 引擎', 'External service / manual iro binary'],
                 'state': 'installed' if engine_ready else 'missing',
                 'paths': engine_paths,
-                'recommended': True,
+                'recommended': False,
                 'removable': False,
             },
             'irodori-tts-weights': {
@@ -691,10 +691,10 @@ class LocalCapabilities(QObject):
                 'capability': IRODORI_CAPABILITY,
                 'kind': 'weights',
                 'version': '5.0.0',
-                'names': ['Irodori-TTS v5 模型与解码器（中文 / 日文）', 'Irodori-TTS v5 weights & decoder (ZH / JA)'],
+                'names': ['外部服务 / 自备模型目录', 'External service / manual model directory'],
                 'state': 'installed' if weights_ready else 'missing',
                 'paths': weight_paths,
-                'recommended': True,
+                'recommended': False,
                 'removable': False,
             },
         }
@@ -710,7 +710,8 @@ class LocalCapabilities(QObject):
         if updated != self._rows:
             self._rows = updated
             self.assetsChanged.emit()
-            self.changed.emit()
+        # Selection affects providerRows even when the engine and weights are unchanged.
+        self.changed.emit()
 
     def snapshot(self, selector=''):
         if selector == IRODORI_CAPABILITY or (selector and selector.startswith('irodori-tts-')):
@@ -1199,6 +1200,9 @@ class LocalCapabilities(QObject):
                 iro = getattr(self.b, 'irodoriTts', None)
                 if iro is None:
                     raise ValueError('Irodori-TTS 服务不可用')
+                if not iro.is_ready():
+                    from .irodori_tts import IRODORI_NOT_READY
+                    raise ValueError(IRODORI_NOT_READY)
                 iro.configure_dict({'activate': True, 'toolEnabled': True})
                 return self._start(identifier, lambda root: {'irodoriActivated': True}, operation=operation)
             provider = next((row for row in self.providerRows if row['id'] == capability), {})

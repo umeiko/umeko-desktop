@@ -72,14 +72,14 @@ def selection(data, kind):
     if not irodori and (provider.get('api') in MULTIMODAL_APIS or reused_chat) and not provider.get('key'):
         raise ValueError('请先配置供应商 API Key')
     if irodori:
-        from .irodori_tts import inspect_model_dir, normalize_irodori_config, validate_server_url
+        from .irodori_tts import is_irodori_config_ready, normalize_irodori_config, validate_server_url
         iro_cfg = normalize_irodori_config(provider.get('irodori'))
+        if not is_irodori_config_ready(iro_cfg):
+            if iro_cfg['deployMode'] == 'url':
+                raise ValueError('Irodori-TTS 外部服务地址尚未配置完成')
+            raise ValueError('Irodori-TTS 本地引擎、模型权重、DACVAE 或 tokenizer 尚未配置完成')
         if iro_cfg['deployMode'] == 'url':
             validate_server_url(iro_cfg['serverUrl'])
-        else:
-            discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''))
-            if not discovered.get('ready'):
-                raise ValueError('Irodori-TTS 本地引擎、模型权重、DACVAE 或 tokenizer 尚未配置完成')
     elif provider.get('api') in MULTIMODAL_APIS or reused_chat:
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))

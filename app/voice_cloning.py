@@ -13,7 +13,9 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, Qt
 from umeko_provider_sdk import request_scope
 
 from . import irodori
-from .multimodal_settings import IRODORI_CAPABILITY, IRODORI_LANGUAGES, QWEN_BASE, provider_models, speech_voices
+from .multimodal_settings import (
+    IRODORI_CAPABILITY, IRODORI_LANGUAGES, IRODORI_PROVIDER_ID, QWEN_BASE, provider_models, speech_voices,
+)
 from .voice_input import _QtMicCapture, pcm16_rms, wav_bytes_from_pcm16, convert_audio_to_pcm16_16k
 from .voice_models import CLONE_ASSETS, qwen_engine, speech_engine, voices_dir
 
@@ -495,9 +497,16 @@ class VoiceCloning(QObject):
         self._error = ''
         token = self._job = threading.Event()
         temp = self._temp
+        with self._workers_lock:
+            self._active_workers[token] = {
+                'capability': IRODORI_CAPABILITY,
+                'asset_id': CLONE_ASSETS[IRODORI_CAPABILITY],
+                'account_id': (iro.account() or {}).get('id') or IRODORI_PROVIDER_ID,
+                'model': speech_cfg.get('model'),
+            }
         self.changed.emit()
 
-        def run():
+        def generate_preview():
             draft = dict(name=name, language=lang, irodori=True, wav_src=wav_src, pack=Path(temp.name) / '_unused', packed=False)
             try:
                 from .irodori_tts import _run_cancellable_pack_speaker
@@ -552,7 +561,28 @@ class VoiceCloning(QObject):
             if not token.is_set():
                 self.finished.emit(token, draft, error)
 
-        threading.Thread(target=run, daemon=True, name='voice-clone-irodori').start()
+        def run():
+            try:
+                generate_preview()
+            finally:
+                with self._workers_lock:
+                    self._active_workers.pop(token, None)
+                try:
+                    if token.is_set() and temp:
+                        temp.cleanup()
+                finally:
+                    self._workerExited.emit(token)
+
+        try:
+            threading.Thread(target=run, daemon=True, name='voice-clone-irodori').start()
+        except Exception as exc:
+            with self._workers_lock:
+                self._active_workers.pop(token, None)
+            token.set()
+            self._job = None
+            self._error = str(exc)[:400] or '无法启动克隆任务'
+            self.changed.emit()
+            self._workerExited.emit(token)
 
     @Slot(object, object, str)
     def _complete(self, token, draft, error):
