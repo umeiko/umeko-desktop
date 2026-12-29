@@ -218,7 +218,10 @@ def child_environment():
 
 def environment(settings, credentials, data, base='', token=''):
     env = child_environment()
-    env.update(QUOTEMEM_DATA_DIR=str(data), QUOTEMEM_CHAT_STRUCTURED_OUTPUT='json_object',
+    # The desktop owns versioned installs, verification and retirement. QuoteMem
+    # 0.7+ must not independently replace this service or its matching hooks.
+    env.update(QUOTEMEM_AUTO_UPDATE='off', QUOTEMEM_DATA_DIR=str(data),
+               QUOTEMEM_CHAT_STRUCTURED_OUTPUT='json_object',
                QUOTEMEM_CHAT_REASONING='none', QUOTEMEM_EMBED_PROVIDER='custom')
     if settings['chatSource'] == 'provider':
         env.update(QUOTEMEM_HOST_BASE_URL=base, QUOTEMEM_HOST_MODEL=CHAT_ID, QUOTEMEM_HOST_TOKEN=token)
@@ -268,6 +271,8 @@ def launch(stack, args, env, pipe=False, *, stderr=subprocess.DEVNULL):
 
 
 START_ERRORS = {
+    'schema_mismatch': '当前 QuoteMem 无法打开此版本的记忆库。请保留原目录，在下方下载兼容更新。若已是最新版，请检查记忆库版本或备份。',
+    'storage_full': '记忆库所在磁盘空间不足，无法升级。请释放空间后重新启动 QuoteMem。',
     'provider_unavailable': '模型服务不可用，请检查服务地址、模型 ID 和 API Key',
     'schema_invalid': 'QuoteMem 配置无效，请检查模型地址和向量维度',
     'port_in_use': 'QuoteMem 端口已被占用，请重新启动记忆服务',
