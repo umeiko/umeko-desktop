@@ -2438,7 +2438,8 @@ ApplicationWindow {
                 property string pendingKey: ""
                 property int fillGeneration: -1
                 property string fillKey: ""
-                readonly property bool revealPending: !!currentPane && currentPane.concealed
+                // A draft can receive its transcript one event before promote().
+                readonly property bool revealPending: currentPane ? currentPane.concealed : backend.messageCount > 0
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
@@ -2501,6 +2502,7 @@ ApplicationWindow {
                         if (currentPane.view.followTail)
                             currentPane.view.pinTail()
                         currentPane.positionedGeneration = stagedGeneration
+                        currentPane.openingRows = currentPane.firstFrameRows ? currentPane.view.count : 0
                         currentPane.firstPaintReady = !currentPane.restoreTimedOut
                         currentPane.concealed = false
                         fillKey = currentPane.viewKey
@@ -2596,7 +2598,7 @@ ApplicationWindow {
                             const generation = host.pendingGeneration
                             host.pendingGeneration = -1
                             host.activate(host.pendingKey, generation)
-                        } else if (host.revealPending && (!host.currentPane.view.restoring || host.currentPane.view.firstScreenPositioned)) {
+                        } else if (host.currentPane && host.revealPending && (!host.currentPane.view.restoring || host.currentPane.view.firstScreenPositioned)) {
                             conversationHost.reveal()
                         } else if (host.fillGeneration >= 0) {
                             const generation = host.fillGeneration
@@ -2650,6 +2652,42 @@ ApplicationWindow {
                 Component {
                     id: conversationComponent
                     ConversationPane {
+                        id: sessionPane
+                        property int openingRows: 0
+                        readonly property bool warmingTail: openingRows > 0 && openingRows === view.count
+                            && current && firstPaintReady && messageModel?.paged && view.followTail
+                            && !view.restoring && !view.moving
+                        // Give the existing cache extent to the leading margin
+                        // so ListView creates the shells before the bodies settle.
+                        Binding {
+                            target: sessionPane.view
+                            property: "displayMarginBeginning"
+                            when: sessionPane.warmingTail
+                            value: sessionPane.view.reach
+                        }
+                        Binding {
+                            target: sessionPane.view
+                            property: "cacheBuffer"
+                            when: sessionPane.warmingTail
+                            value: 0
+                        }
+                        // Finish the retained tail after first paint. Otherwise
+                        // idle incubation can spill into the next warm switch.
+                        // Once live rows arrive, leave streaming to the view.
+                        FrameAnimation {
+                            running: sessionPane.warmingTail
+                                && Array.prototype.some.call(sessionPane.view.contentItem.children,
+                                    row => row.messageSlot && row.bodyIncubating)
+                            onTriggered: {
+                                const view = sessionPane.view
+                                const deadline = Date.now() + 6
+                                for (const row of view.contentItem.children) {
+                                    if (row.messageSlot && row.bodyIncubating)
+                                        row.finishIncubation()
+                                    if (Date.now() >= deadline) break
+                                }
+                            }
+                        }
                         x: 0; anchors.top: parent.top; anchors.bottom: parent.bottom
                         Component.onCompleted: width = conversationHost.width
                         Binding on width {
