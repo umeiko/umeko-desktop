@@ -58,6 +58,7 @@ class GlobalAgents(QObject):
         # the agent scope.  Keep a small fallback for older hosts that do not
         # expose the shared draft repository yet.
         self._draft_memory = {}
+        self._draft_checks = {}
         self.skill_jobs = {}
         self.busy_since = {}
         self.pending_models = {}
@@ -171,6 +172,7 @@ class GlobalAgents(QObject):
         pet = getattr(self.m, '_pet', None)
         if pet and getattr(pet, 'assistant', None): pet.assistant.reconcile()
     def close(self):
+        self._draft_checks.clear()
         self.weixin.select('')
         self.stop()
         self.save_timer.stop()
@@ -403,6 +405,7 @@ class GlobalAgents(QObject):
         voice = getattr(self.b, 'voiceInput', None)
         if voice is not None:
             voice.cancelDestination('global')
+        self._draft_checks.pop(self.selected_conversation, None)
         self.selected_conversation = identifier
         self.weixin.select(identifier)
         self.presentation.switch_to('global/' + identifier if identifier else '',
@@ -443,7 +446,8 @@ class GlobalAgents(QObject):
             if not isinstance(item, dict):
                 continue
             row = {}
-            for name in ('id', 'kind', 'source', 'path', 'url', 'name', 'mime', 'size', 'mtimeNs', 'sha256', 'remotePath'):
+            for name in ('id', 'kind', 'source', 'path', 'url', 'name', 'mime', 'size', 'mtimeNs', 'sha256', 'remotePath',
+                         'unavailable', 'uploadError'):
                 if name in item and isinstance(item[name], (str, int, float, bool)):
                     row[name] = item[name]
             # Image bytes are generated only for the active request.  They
@@ -451,12 +455,6 @@ class GlobalAgents(QObject):
             row.pop('data', None)
             source = row.get('source', 'local')
             path = row.get('path', '')
-            if source == 'local' and path:
-                try:
-                    if not Path(path).exists():
-                        continue
-                except (OSError, ValueError):
-                    continue
             if row.get('url') is None and path:
                 from PySide6.QtCore import QUrl
                 row['url'] = QUrl.fromLocalFile(path).toString() if source == 'local' else path
@@ -476,10 +474,17 @@ class GlobalAgents(QObject):
         text = value.get('text', '')
         if not isinstance(text, str):
             text = ''
-        result = {
-            'text': text,
-            'attachments': self._draft_attachments(value.get('attachments', [])),
-        }
+        from .draft_attachments import report_removed, restore_attachments
+        files, missing = restore_attachments(value.get('attachments', []))
+        host = self._draft_host()
+        if missing and hasattr(host, 'toast'):
+            report_removed(host, missing)
+        if missing and cache is None:
+            self._draft_memory[scope.encode()] = {**value, 'attachments': files}
+        if cache is not None and (missing or any(item.get('unavailable') for item in files)):
+            value['revision'] = cache.update(scope, attachments=files, immediate=True)
+        self._verify_draft_files(identifier, scope, files, cache)
+        result = {'text': text, 'attachments': self._draft_attachments(files)}
         for name in ('cursorPosition', 'selectionStart', 'selectionEnd'):
             number = value.get(name)
             if type(number) is int and 0 <= number <= 1_000_000:
@@ -490,6 +495,36 @@ class GlobalAgents(QObject):
         if type(value.get('revision')) is int:
             result['revision'] = value['revision']
         return result
+
+    def _verify_draft_files(self, identifier, scope, files, cache):
+        # Snapshot reads also occur on cursor movement. Reuse in-flight
+        # verification while the same references remain in this editor.
+        refs = [item for item in files if item.get('restoredLocal') and item.get('sha256')
+                and not item.get('unavailable')]
+        if not refs or cache is None:
+            self._draft_checks.pop(identifier, None)
+            return
+        if self._draft_checks.get(identifier) == refs:
+            return
+        self._draft_checks[identifier] = refs
+
+        def changed():
+            if self._draft_checks.get(identifier) is not refs:
+                return
+            current = (cache.get(scope) or {}).get('attachments', [])
+            failed = {(row['id'], row['path'], row['sha256']): row['uploadError']
+                      for row in refs if row.get('unavailable')}
+            for item in current:
+                error = failed.get((item['id'], item['path'], item.get('sha256')))
+                if error:
+                    item.update(unavailable=True, uploadError=error)
+            if not any(item.get('unavailable') for item in current):
+                return
+            cache.update(scope, attachments=current, immediate=True)
+            self.m.event.emit('globalAgentDraftRestored', {'id': identifier})
+
+        from .remote_attachments import service
+        service(self._draft_host()).verify_restored(lambda: self._draft_checks.get(identifier, []), changed)
 
     def save_draft(self, identifier, payload):
         scope = self._draft_scope(identifier)
@@ -535,6 +570,7 @@ class GlobalAgents(QObject):
         scope = self._draft_scope(identifier)
         if scope is None:
             return
+        self._draft_checks.pop(identifier, None)
         self._draft_memory.pop(scope.encode(), None)
         cache = getattr(self._draft_host(), '_draft_cache', None)
         if cache is not None:
@@ -1031,6 +1067,12 @@ class GlobalAgents(QObject):
             submitted_text = self.text(args, 'text', 16000, required=not attachments)
             submitted = self.draft_snapshot(identifier) if not input_from_pet else {}
             submitted_revision = args.get('draftRevision', submitted.get('revision'))
+            if urls and not input_from_pet:
+                from .remote_attachments import fingerprints_ready
+                if (not fingerprints_ready(self._draft_host(), self._draft_checks.get(identifier, []))
+                        or any(item.get('unavailable') and item.get('url') in urls
+                               for item in submitted.get('attachments', []))):
+                    raise ValueError('草稿附件不可用，请移除或重新添加')
 
             def consume():
                 if not submitted or submitted.get('text', '').strip() != submitted_text.strip():

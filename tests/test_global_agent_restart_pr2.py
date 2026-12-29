@@ -44,6 +44,31 @@ class GlobalAgentRestartTests(unittest.TestCase):
             'creationRequests': [],
         }), encoding='utf-8')
 
+    def test_changed_restored_file_is_blocked_in_global_chat(self):
+        from app.remote_attachments import service
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}):
+            identifier = uuid.uuid4().hex
+            path = Path(directory) / 'document.txt'
+            path.write_bytes(b'initial')
+            self._write_agent_state(Path(directory), identifier)
+            controller = Controller(ROOT)
+            try:
+                agents = controller.desktopPlugins.global_agents
+                self.assertTrue(controller.addAttachments(json.dumps([path.as_uri()])))
+                files = controller._view.attachments
+                self.assertTrue(service(controller).wait_for_local(files))
+                self.assertTrue(agents.save_draft(identifier, dict(text='keep', attachments=files)))
+                stamp = path.stat().st_mtime_ns
+                path.write_bytes(b'changed')
+                os.utime(path, ns=(stamp, stamp))
+                saved = agents.draft_snapshot(identifier)
+                with self.assertRaisesRegex(ValueError, '附件不可用'):
+                    agents.handle('send', dict(id=identifier, text='keep',
+                                               attachments=[saved['attachments'][0]['url']]))
+                self.assertTrue(agents.draft_snapshot(identifier)['attachments'][0]['unavailable'])
+            finally:
+                controller.close()
+
     def test_local_attachment_event_latency(self):
         from PySide6.QtCore import QEventLoop, QTimer
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}):
@@ -227,6 +252,17 @@ class GlobalAgentRestartTests(unittest.TestCase):
                 self.assertEqual(restored['cursorPosition'], payload['cursorPosition'])
                 self.assertEqual(restored['composerScrollY'], payload['composerScrollY'])
                 self.assertEqual(restored['attachments'][0]['path'], str(attachment))
+                notices = []
+                second.toast.connect(notices.append)
+                attachment.unlink()
+                agents = second.desktopPlugins.global_agents
+                self.assertEqual(agents.draft_snapshot(identifier)['attachments'], [])
+                self.app.processEvents()
+                self.assertTrue(any(attachment.name in text for text in notices))
+                second._draft_cache.repository.flush()
+                saved = second._draft_cache.repository.get_draft(agents._draft_scope(identifier))
+                self.assertEqual(saved['text'], payload['text'])
+                self.assertEqual(saved['attachments'], [])
             finally:
                 second.close()
 

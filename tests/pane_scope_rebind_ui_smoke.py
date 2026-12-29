@@ -80,6 +80,13 @@ with tempfile.TemporaryDirectory(prefix="umeko-pane-scope-") as folder, patch.di
         QCoreApplication.sendEvent(side_editor, commit)
         assert side_editor.property("text") == "draft中"
 
+        QCoreApplication.sendEvent(side_editor, QInputMethodEvent("ni'hao", []))
+        assert controller.deferPaneDismiss()
+        echo = QInputMethodEvent()
+        echo.setCommitString("ni'hao")
+        QCoreApplication.sendEvent(side_editor, echo)
+        wait(lambda: not controller._composing, "side composition did not end")
+        assert controller.sideChat._state(record).draft == "draft中"
         controller.sideChat.closeView()
         controller.newSession()
         record = controller._view

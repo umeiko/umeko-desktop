@@ -302,6 +302,7 @@ ApplicationWindow {
             else window.page = "chat"
             return
         }
+        backend.cancelDraftComposition()
         sidebarToken++
         pendingSidebarKind = row.kind; pendingSidebarTitle = row.title; pendingSidebarId = row.id
         pendingSidebarProject = row.kind === "project" ? row : null

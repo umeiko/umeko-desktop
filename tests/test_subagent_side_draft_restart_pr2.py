@@ -69,6 +69,8 @@ class SubagentSideDraftRestartTests(unittest.TestCase):
             restarted = self.controller(folder)
             try:
                 record = self.setup_record(restarted)
+                notices = []
+                restarted.toast.connect(notices.append)
                 side = restarted.sideChat
                 state = side._state(record)
                 self.assertEqual(state.draft, "旁问草稿 甲🙂乙𠮷")
@@ -76,8 +78,12 @@ class SubagentSideDraftRestartTests(unittest.TestCase):
                 self.assertEqual(state.selectionStart, 6)
                 self.assertEqual(state.selectionEnd, 1)
                 self.assertEqual(state.composerScrollY, 27.5)
-                self.assertEqual([item["path"] for item in state.attachments], [str(attachment), str(missing)])
-                self.assertTrue(state.attachments[1]["unavailable"])
+                self.assertEqual([item["path"] for item in state.attachments], [str(attachment)])
+                QCoreApplication.processEvents()
+                self.assertTrue(any("gone.txt" in message for message in notices), notices)
+                restarted._draft_cache.repository.flush()
+                saved = restarted._draft_cache.repository.get_draft(side_scope)
+                self.assertEqual([item["id"] for item in saved["attachments"]], ["side-kept"])
 
                 restarted.subagents.open("agent-a")
                 snapshot = restarted.subagents.context

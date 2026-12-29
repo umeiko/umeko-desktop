@@ -1,7 +1,86 @@
 """Publish the current editor's caret when keyboard focus changes."""
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QInputMethodEvent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from shiboken6 import isValid
+
+
+class DraftComposition(QObject):
+    """Keep a focus-loss echo provisional until the click has been dispatched."""
+
+    def __init__(self, editor, controller):
+        super().__init__(editor)
+        self.editor = editor
+        self.window = None
+        self.echo = ""
+        self.leaving = self.outside = self.cancelling = False
+        self.finish = QTimer(self)
+        self.finish.setSingleShot(True)
+        self.finish.timeout.connect(self._finish)
+        controller.cancelComposerRequested.connect(self.cancel)
+        editor.installEventFilter(self)
+
+    def watch(self):
+        # Observe window presses only during composition. Keep the editor
+        # filter across focus changes, including a focus-out before clicked.
+        if self.window is None:
+            self.window = self.editor.window()
+            if self.window:
+                self.window.installEventFilter(self)
+
+    def _stop_watching(self):
+        if self.window is not None and isValid(self.window):
+            self.window.removeEventFilter(self)
+        self.window = None
+
+    def cancel(self):
+        if not self.editor.property("preeditText") and not self.echo:
+            return
+        self.cancelling = True
+        if self.editor.hasActiveFocus():
+            QGuiApplication.inputMethod().reset()
+        # Some platform contexts don't send an empty event after reset.
+        # Allow an already dispatched candidate to land before clearing.
+        self.finish.start(0)
+
+    def _finish(self):
+        editor = self.editor
+        echo = self.echo
+        cancel = self.cancelling
+        self.echo = ""
+        self.leaving = self.outside = self.cancelling = False
+        if cancel or echo or not editor.property("preeditText"):
+            self._stop_watching()
+        if (cancel and editor.property("preeditText")) or (echo and not cancel):
+            event = QInputMethodEvent()
+            if not cancel:
+                event.setCommitString(echo)
+            QGuiApplication.sendEvent(editor, event)
+
+    def eventFilter(self, receiver, event):
+        kind = event.type()
+        if receiver == self.window:
+            if kind == QEvent.MouseButtonPress and self.editor.property("preeditText"):
+                self.outside = not self.editor.contains(self.editor.mapFromScene(event.position()))
+            elif kind in (QEvent.MouseButtonRelease, QEvent.WindowDeactivate) and self.outside:
+                self.finish.start(0)
+        elif kind == QEvent.FocusOut and self.editor.property("preeditText"):
+            self.leaving = True
+            if not self.outside:
+                self.finish.start(0)
+        elif kind == QEvent.InputMethod:
+            raw = self.editor.property("preeditText")
+            if (raw and (self.cancelling or self.leaving or self.outside)
+                    and event.commitString() == raw and not event.preeditString()
+                    and not event.replacementLength() and not event.replacementStart()):
+                self.echo = raw
+                event.accept()
+                return True
+            if not event.preeditString() and not self.outside:
+                self._stop_watching()
+            if event.commitString() or event.preeditString():
+                self.echo = ""
+        return False
 
 
 class InputMethodUpdates(QObject):

@@ -164,11 +164,8 @@ TextArea {
 
     function prepareForNavigation() {
         navigationPending = true
-        // A commit is requested only while this editor still owns focus.  On
-        // Windows it may be asynchronous, so we capture formal text only after
-        // composition ends and never reset a different target editor.
-        if (activeFocus && inputMethodComposing) {
-            try { Qt.inputMethod.commit() } catch (error) {}
+        if (inputMethodComposing || preeditText.length) {
+            cancelComposition()
             navigationDeferred()
         }
         const value = snapshot()
@@ -180,10 +177,11 @@ TextArea {
         navigationPending = false
     }
 
-    function commitComposition() {
-        if (!activeFocus || !inputMethodComposing) return false
-        try { Qt.inputMethod.commit() } catch (error) { return false }
-        return true
+    function cancelComposition() {
+        if (typeof backend !== "undefined" && backend && typeof backend.cancelDraftComposition === "function")
+            backend.cancelDraftComposition()
+        else if (activeFocus && inputMethodComposing)
+            Qt.inputMethod.reset()
     }
 
     function notifyComposition() {
@@ -219,16 +217,18 @@ TextArea {
         draftEdited()
     }
     onInputMethodComposingChanged: notifyComposition()
-    onPreeditTextChanged: notifyComposition()
+    onPreeditTextChanged: {
+        if (preeditText.length && typeof backend !== "undefined" && backend
+                && typeof backend.watchDraftComposition === "function")
+            backend.watchDraftComposition(editor)
+        notifyComposition()
+    }
     onVisibleChanged: if (!visible) notifyComposition()
 
     Connections {
         target: (typeof backend !== "undefined" && backend) ? backend : null
         function onComposerChanged() { if (editor.bindControllerSignals) editor.restoreFromBackend() }
         function onViewAboutToChange() { if (editor.bindControllerSignals) editor.prepareForNavigation() }
-        function onCommitComposerRequested() {
-            if (editor.bindControllerSignals) editor.commitComposition()
-        }
     }
     Connections {
         target: editor.scrollView && editor.scrollView.contentItem ? editor.scrollView.contentItem : null

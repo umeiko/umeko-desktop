@@ -110,14 +110,15 @@ def fingerprints_ready(controller, items, *, current=None, scope=None):
     owner = scope()
     cache = getattr(controller, '_draft_cache', None)
     revision = (cache.get(owner) or {}).get('revision') if cache and owner else None
+    # Existing fingerprints are compared without writing a new revision.
+    writes = sum(not item.get('sha256') for item in pending)
     identity = [(id(item), item.get('id')) for item in items]
     if not service.wait_for_local(items) or scope() != owner:
         return False
     live = current()
     if identity != [(id(item), item.get('id')) for item in live]:
         return False
-    # Each completed fingerprint publishes one metadata-only draft revision.
-    return revision is None or (cache.get(owner) or {}).get('revision') == revision + len(pending)
+    return revision is None or (cache.get(owner) or {}).get('revision') == revision + writes
 
 
 class RemoteAttachments(QObject):
@@ -171,6 +172,19 @@ class RemoteAttachments(QObject):
                 item['unavailable'] = True
                 continue
 
+    def verify_restored(self, holder, notify):
+        """Compare persisted fingerprints off the GUI thread, retaining the original."""
+        for item in holder():
+            if (not item.get('restoredLocal') or not item.get('localFile') or not item.get('sha256')
+                    or item.get('unavailable') or id(item) in self._local):
+                continue
+            try:
+                if not 0 <= item.get('size', -1) <= UPLOAD_LIMIT_BYTES:
+                    raise ValueError
+                self._start_fingerprint(item, holder, notify, None)
+            except (OSError, ValueError):
+                item.update(unavailable=True, uploadError=UNVERIFIED_TEXT)
+
     def _finish_local(self, result):
         key, future = result
         job = self._local.get(key)
@@ -187,6 +201,11 @@ class RemoteAttachments(QObject):
             digest = None
         if not digest and item.get('uploading'):
             return  # The upload callback reports the failure.
+        if item.get('sha256'):
+            if digest != item['sha256']:
+                item.update(unavailable=True, uploadError=FILE_CHANGED_TEXT)
+                notify()
+            return
         if digest:
             item['sha256'] = digest
             # Save the draft revision without rebuilding the composer's chip model.
@@ -395,6 +414,7 @@ class RemoteAttachments(QObject):
                 item['sha256'] = result['sha256']
             item.pop('uploading', None)
             item.pop('localFile', None)
+            item.pop('restoredLocal', None)
             item.pop('url', None)
             item.update(path=server, localPath=item.get('localPath', ''), **remote_paths.source_fields(remote, server))
         else:

@@ -47,6 +47,24 @@ class DraftAttachmentTests(unittest.TestCase):
             self.assertTrue(item["mtimeNs"].isdigit())
             self.assertNotIn("digest", item)
 
+    def test_removed_names_are_localized(self):
+        from PySide6.QtCore import QCoreApplication, QObject, Signal
+        from app.draft_attachments import report_removed
+
+        class Host(QObject):
+            toast = Signal(str)
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        host = Host()
+        notices = []
+        host.toast.connect(notices.append)
+        for language in ("zh", "en"):
+            host.language = language
+            report_removed(host, [{"path": "临时草稿.txt"}, {"path": "old.txt"}])
+        app.processEvents()
+        self.assertEqual(notices, ["已移除不存在的草稿附件：临时草稿.txt、old.txt",
+                                   "Removed missing draft attachments: 临时草稿.txt, old.txt"])
+
     def test_send_rejects_unavailable_reference(self):
         items, images, error = prepare_attachments_for_send([
             {"kind": "file", "path": "deleted.txt", "unavailable": True}

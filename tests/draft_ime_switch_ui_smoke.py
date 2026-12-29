@@ -10,8 +10,8 @@ os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                   UMEKO_PET_TEST_MUTE="1", PI_OFFLINE="1")
 
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QObject
-from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtCore import QCoreApplication, QObject, QEvent
+from PySide6.QtGui import QFocusEvent, QInputMethodEvent
 from PySide6.QtQml import QQmlExpression, QQmlEngine
 from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
@@ -23,11 +23,73 @@ def evaluate(item, source):
     assert not expression.hasError(), expression.error().toString()
 
 
+def commit_text(editor, value):
+    event = QInputMethodEvent()
+    event.setCommitString(value)
+    QCoreApplication.sendEvent(editor, event)
+
+
+def exercise_navigation(editor, controller):
+    raw = "ni'hao"
+    for focus_first in (False, True):
+        editor.forceActiveFocus()
+        editor.setProperty("text", "订单对账草稿。")
+        evaluate(editor, "cursorPosition = length")
+        source = controller._view
+        QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+        if focus_first:
+            QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
+            commit_text(editor, raw)
+            controller.newSession()
+        else:
+            controller.newSession()
+            commit_text(editor, raw)
+        QTest.qWait(60)
+        assert controller._view is not source and editor.property("text") == ""
+        controller._draft_cache.repository.flush()
+        saved = controller._draft_cache.repository.get_draft(source.draft_scope)
+        assert source.draft == saved["text"] == "订单对账草稿。", (source.draft, saved)
+        editor.forceActiveFocus()
+        editor.setProperty("text", "B")
+        evaluate(editor, "cursorPosition = length")
+        QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+        commit_text(editor, "你好")
+        target = controller._view
+        assert editor.property("text") == target.draft == "B你好"
+        controller.newSession()
+        controller._draft_cache.repository.flush()
+        assert controller._draft_cache.repository.get_draft(target.draft_scope)["text"] == "B你好"
+
+    # Reset must also unblock navigation if the platform sends nothing.
+    editor.forceActiveFocus()
+    editor.setProperty("text", "原文")
+    source = controller._view
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    controller.newSession()
+    QTest.qWait(60)
+    assert controller._view is not source and source.draft == "原文"
+    assert not editor.property("inputMethodComposing") and not editor.property("text")
+
+    # An explicit literal commit and an unrelated focus change must survive.
+    editor.forceActiveFocus()
+    editor.setProperty("text", "")
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    commit_text(editor, raw)
+    assert controller._view.draft == raw
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
+    commit_text(editor, raw)
+    QTest.qWait(50)
+    assert controller._view.draft == raw * 2
+    controller.newSession()
+
+
 def exercise(window, controller):
     window.setProperty("page", "chat")
     QTest.qWait(100)
     editor = window.findChild(QObject, "promptInput")
     assert editor and editor.property("boundScopeKey")
+    exercise_navigation(editor, controller)
     editor.forceActiveFocus()
     editor.setProperty("text", "甲🙂乙𠮷")
     evaluate(editor, "cursorPosition = length")
@@ -119,8 +181,11 @@ if __name__ == "__main__":
         "PI_CODING_AGENT_DIR": str(Path(folder) / "agent"),
     }), patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
         app, engine, controller = create_application()
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
         try:
             exercise(engine.rootObjects()[0], controller)
+            assert not warnings, warnings
         finally:
             controller.close()
             shiboken6.delete(engine)

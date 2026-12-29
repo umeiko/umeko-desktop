@@ -108,18 +108,20 @@ class SideChat(QObject):
         if isinstance(value.get("text"), str):
             state.draft = value["text"]
         if isinstance(value.get("attachments"), list):
-            from .draft_attachments import restore_attachments
+            from .draft_attachments import report_removed, restore_attachments
             valid, missing = restore_attachments(value["attachments"])
-            state.attachments = list(valid + [dict(item, unavailable=True) for item in missing])
+            state.attachments = valid
+            if missing or any(item.get("unavailable") for item in valid):
+                self._persist_draft(record, attachments=valid, immediate=True)
             if missing:
-                self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+                report_removed(self.controller, missing)
             if not any(item.get("retryable") for item in state.attachments):
-                self._restore_remote_attachments(record, state)
+                self._restore_remote_attachments(record, state, verify_local=True)
         for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
             if name in value:
                 setattr(state, name, value[name])
 
-    def _restore_remote_attachments(self, record, state):
+    def _restore_remote_attachments(self, record, state, *, verify_local=False):
         """Re-upload local references restored into a remote side composer."""
         if not state.attachments:
             return
@@ -130,7 +132,10 @@ class SideChat(QObject):
                 self._persist_draft(record, attachments=list(state.attachments))
                 self.changed.emit()
 
-        remote_attachments(self.controller).restore(record, lambda: state.attachments, changed)
+        service = remote_attachments(self.controller)
+        holder = lambda: state.attachments
+        if not service.restore(record, holder, changed) and verify_local:
+            service.verify_restored(holder, changed)
 
     def _persist_draft(self, record, **fields):
         scope = self._scope(record)

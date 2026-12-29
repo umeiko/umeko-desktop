@@ -103,9 +103,7 @@ Rectangle {
     }
     function prepareForNavigation() {
         root.navigationPending = true
-        if (input.activeFocus && input.inputMethodComposing) {
-            try { Qt.inputMethod.commit() } catch (error) {}
-        }
+        input.cancelComposition()
         if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
     }
     function submit(priority) {
@@ -172,13 +170,6 @@ Rectangle {
         function onContentYChanged() {
             if (!root.restoringDraft && !input.applyingScroll && input.visible)
                 root.draftSnapshotEdited(root.captureDraft())
-        }
-    }
-    Connections {
-        target: (typeof backend !== "undefined" && backend) ? backend : null
-        function onCommitComposerRequested() {
-            if ((root.imeToken || root.voiceDestination === "global") && input.activeFocus && input.inputMethodComposing)
-                try { Qt.inputMethod.commit() } catch (error) {}
         }
     }
     Connections {

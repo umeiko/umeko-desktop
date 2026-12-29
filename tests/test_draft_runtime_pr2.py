@@ -324,6 +324,58 @@ class DraftRuntimeControllerTests(unittest.TestCase):
                         self.assertEqual(restored["source"], "remote")
                 reopened.close()
 
+    def test_prune_missing_and_block_changed_on_restart(self):
+        from app.draft_attachments import capture_attachment_metadata
+        c = self._workspace()
+        files = [capture_attachment_metadata(self._file(n)) for n in range(3)]
+        c._view.attachments = files
+        c.setDraft("keep")
+        scope = c._draft_scope(c._view)
+        c.close()
+        Path(files[1]["path"]).unlink()
+        Path(files[2]["path"]).write_text("changed", encoding="utf8")
+        reopened = self._controller(self.directory)
+        self.addCleanup(reopened.close)
+        notices = []
+        reopened.toast.connect(notices.append)
+        self.assertTrue(reopened.openWorkspaceConversation(self.directory, "builtin", False))
+        items = reopened._view.attachments
+        self.assertEqual([item["id"] for item in items], ["0", "2"])
+        self.assertFalse(items[0].get("unavailable"))
+        self.assertTrue(items[1]["unavailable"])
+        from PySide6.QtCore import QCoreApplication
+        QCoreApplication.processEvents()
+        self.assertTrue(any("1.txt" in text for text in notices), notices)
+        self.assertFalse(reopened.send("keep"))
+        reopened._draft_cache.repository.flush()
+        saved = reopened._draft_cache.repository.get_draft(scope)
+        self.assertEqual(saved["text"], "keep")
+        self.assertEqual([item["id"] for item in saved["attachments"]], ["0", "2"])
+        self.assertTrue(saved["attachments"][1]["unavailable"])
+
+    def test_local_restore_compares_original_fingerprint_before_send(self):
+        import json
+        from PySide6.QtCore import QUrl
+        from app.remote_attachments import service
+        c = self._workspace()
+        paths = [Path(self._file(n)["path"]) for n in range(2)]
+        self.assertTrue(c.addAttachments(json.dumps([QUrl.fromLocalFile(str(p)).toString() for p in paths])))
+        self.assertTrue(service(c).wait_for_local(c._view.attachments))
+        original = c._view.attachments[1]["sha256"]
+        c.setDraft("keep")
+        c.close()
+        stamp = paths[1].stat().st_mtime_ns
+        paths[1].write_bytes(b"edit")
+        os.utime(paths[1], ns=(stamp, stamp))
+        reopened = self._controller(self.directory)
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.openWorkspaceConversation(self.directory, "builtin", False))
+        self.assertFalse(reopened.send("keep"))
+        valid, changed = reopened._view.attachments
+        self.assertFalse(valid.get("unavailable"))
+        self.assertTrue(changed["unavailable"])
+        self.assertEqual(changed["sha256"], original)
+
     def test_same_size_replacement_blocks_main_dispatch(self):
         from app.remote_attachments import service, FILE_CHANGED_TEXT
         c = self._workspace()

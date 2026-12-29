@@ -376,15 +376,17 @@ class Subagents(QObject):
         if isinstance(value.get("text"), str):
             self._drafts[key] = value["text"]
         if isinstance(value.get("attachments"), list):
-            from .draft_attachments import restore_attachments
+            from .draft_attachments import report_removed, restore_attachments
             valid, missing = restore_attachments(value["attachments"])
-            self._attachments[key] = copy.deepcopy(valid + [dict(item, unavailable=True) for item in missing])
+            self._attachments[key] = valid
+            if missing or any(item.get("unavailable") for item in valid):
+                self._persist_draft(key, attachments=valid, immediate=True)
             if missing:
-                self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+                report_removed(self.controller, missing)
             if not any(item.get("retryable") for item in self._attachments[key]):
-                self._restore_remote_attachments(key)
+                self._restore_remote_attachments(key, verify_local=True)
 
-    def _restore_remote_attachments(self, key):
+    def _restore_remote_attachments(self, key, *, verify_local=False):
         """Re-upload local references restored into a remote sub-agent composer."""
         items = self._attachments.get(key, [])
         if not items or not self.owner:
@@ -395,7 +397,10 @@ class Subagents(QObject):
             self._persist_draft(key, attachments=copy.deepcopy(self._attachments.get(key, [])))
             self.contextChanged.emit()
 
-        remote_attachments(self.controller).restore(self.owner, lambda: self._attachments.get(key, []), changed)
+        service = remote_attachments(self.controller)
+        holder = lambda: self._attachments.get(key, [])
+        if not service.restore(self.owner, holder, changed) and verify_local:
+            service.verify_restored(holder, changed)
 
     def _persist_draft(self, key, **fields):
         scope = self._scope(key)

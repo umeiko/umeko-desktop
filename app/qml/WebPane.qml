@@ -108,6 +108,7 @@ Rectangle {
     }
     function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
     function showPlugin() {
+        if (backend.desktopPlugins.page.id === "global-agents") backend.cancelDraftComposition()
         if (backend.desktopPlugins.page.id === "database" && backend.desktopPlugins.page.builtin) {
             previewWidget = ""; previewConversation = null
             if (mode === "subagent") backend.subagents.closeView()
@@ -136,7 +137,14 @@ Rectangle {
     // Side questions replace any other pane content; a subagent keeps running
     // and can be opened again from its usual entry.
     function focusSideInput() { if (mode === "side" && opened && sideSurface.item) sideSurface.item.focusInput() }
-    function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
+    function showSide() {
+        backend.cancelDraftComposition()
+        previewWidget = ""; previewConversation = null
+        backend.desktopPlugins.closePage()
+        backend.documentPreview.cancel()
+        if (mode === "subagent") backend.subagents.closeView()
+        mode = "side"; opened = true
+    }
     Connections {
         target: backend
         function onPaneDismissReady() { pane.dismiss() }

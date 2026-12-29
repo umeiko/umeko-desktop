@@ -594,7 +594,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     editorText = Signal(str)
     composerChanged = Signal()
     childDraftScopeChanged = Signal()
-    commitComposerRequested = Signal()
+    cancelComposerRequested = Signal()
+
     _draftImagesReady = Signal(object, object, object)
     _startupKernelVerifyFinished = Signal(object)
 
@@ -1514,6 +1515,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.save()
             self.chatChanged.emit()
 
+    @Slot(QObject)
+    def watchDraftComposition(self, editor):
+        from .input_method import DraftComposition
+        guard = editor.findChild(DraftComposition)
+        if guard is None:
+            guard = DraftComposition(editor, self)
+        guard.watch()
+
+    @Slot()
+    def cancelDraftComposition(self):
+        self.cancelComposerRequested.emit()
+
     @Slot(str, int, bool)
     def setComposerComposing(self, scope, generation, composing):
         if generation == self._composer_generation and scope in (
@@ -1548,7 +1561,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pending_navigation = None
             return False
         self._pending_navigation = navigate
-        self.commitComposerRequested.emit()
+        self.cancelDraftComposition()
         return True
 
     def _draft_save_failed(self, reason):
@@ -1622,18 +1635,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                         status='stopped', recoveredDraft=True))
         state = self._draft_cache.get(scope)
         if state:
-            from .draft_attachments import restore_attachments
+            from .draft_attachments import report_removed, restore_attachments
             record.draft = state['text']
             valid, missing = restore_attachments(state['attachments'])
-            record.attachments = valid + missing
+            record.attachments = valid
             for item in valid:
                 if item.get('source') == 'local' and item.get('localFile'):
                     item.pop('source', None)
             for item in valid:
                 if item.get('kind') == 'image' and item.get('localFile'):
                     item['preview'] = QUrl.fromLocalFile(item['path']).toString()
+            if missing or any(item.get("unavailable") for item in valid):
+                self._draft_cache.update(scope, attachments=valid, immediate=True)
             if missing:
-                self.toast.emit('草稿附件不可用，请移除或重新添加')
+                report_removed(self, missing)
+            if any(item.get('restoredLocal') and item.get('sha256') for item in valid):
+                from .remote_attachments import service
+                service(self).verify_restored(lambda: record.attachments,
+                                              lambda: self._attachment_upload_changed(record))
 
     def _save_draft(self, record, **positions):
         if record.cowork or record.draft_deleted or not record.draft_loaded:

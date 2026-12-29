@@ -213,19 +213,32 @@ def restore_attachments(items, *, limit=MAX_ATTACHMENTS):
             valid.append(item)
         else:
             try:
-                exists = Path(path).exists()
-            except (OSError, ValueError, TypeError):
-                exists = False
-            if exists:
-                item["localFile"] = True
-                item["restoredLocal"] = True
-                valid.append(item)
-            else:
+                stat = Path(path).stat()
+            except (FileNotFoundError, NotADirectoryError):
                 item["unavailable"] = True
                 missing.append(item)
+                continue
+            except (OSError, ValueError, TypeError):
+                # Access errors are not proof of deletion.
+                item.update(unavailable=True, uploadError=UNVERIFIED_TEXT)
+            else:
+                if local_file_changed(item, stat):
+                    item.update(unavailable=True, uploadError=FILE_CHANGED_TEXT)
+            item.update(localFile=True, restoredLocal=True)
+            valid.append(item)
         if len(valid) >= limit:
             break
     return valid, missing
+
+
+def report_removed(controller, missing):
+    names = [Path(item["path"]).name or item["name"] for item in missing]
+    from PySide6.QtCore import QTimer
+    message = ("Removed missing draft attachments: " + ", ".join(names)
+               if getattr(controller, "language", "") == "en"
+               else "已移除不存在的草稿附件：" + "、".join(names))
+    # Startup hydration precedes the QML toast connection.
+    QTimer.singleShot(0, controller, lambda: controller.toast.emit(message))
 
 
 def _local_image_bytes(path):
