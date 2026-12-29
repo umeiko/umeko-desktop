@@ -153,7 +153,11 @@ Rectangle {
             if (id !== root.agent.id) return
             Qt.callLater(root.restoreComposer)
         }
-        function onDraftRestored(id) { if (id === root.agent.id) root.restoreComposer() }
+        function onDraftRestored(id) {
+            if (id !== root.agent.id) return
+            root.restoreComposer()
+            root.focusInput()
+        }
         function onRequested() { selection.clear(); root.restoreComposer() }
     }
     ChatFileDrop {

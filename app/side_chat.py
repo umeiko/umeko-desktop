@@ -491,6 +491,7 @@ class SideChat(QObject):
             self.controller.toast.emit("一次最多添加 20 个附件")
             return False
         attachments.append({**item, "id": uuid.uuid4().hex})
+        self._persist_draft(record, attachments=list(attachments))
         if self.viewing == record.key:
             self.changed.emit()
             self.focusRequested.emit()

@@ -150,9 +150,22 @@ class RemoteAttachments(QObject):
             name = Path(local).name
             session_id = _session_folder_id(record)
 
-            def upload(remote=remote, local=local, name=name, size=size, session_id=session_id):
+            def upload(remote=remote, local=local, name=name, size=size, session_id=session_id,
+                       mtime=stat.st_mtime_ns):
+                def matches(handle):
+                    current = os.fstat(handle.fileno())
+                    return current.st_size == size and current.st_mtime_ns == mtime
+
+                with open(local, 'rb') as handle:
+                    if not matches(handle):
+                        return {'ok': False, 'changed': True}
+                    data = handle.read(size + 1)
+                    if not matches(handle) or len(data) != size:
+                        return {'ok': False, 'changed': True}
+
                 target = self._target(remote, session_id, name)
-                result = self._service_call(remote, 'upload', timeout=_upload_timeout(size), path=target, localPath=local)
+                result = self._service_call(remote, 'upload', timeout=_upload_timeout(size),
+                                            path=target, localPath=local, verifiedData=data)
                 return {**result, 'serverPath': target} if result.get('ok') else result
 
             request = self._requests.submit('attachment-upload:' + item['id'], record.key, upload)
@@ -199,7 +212,11 @@ class RemoteAttachments(QObject):
         current_revision = self._draft_revision(record)
         if source_revision and current_revision and current_revision < source_revision:
             return
-        if result.get('ok'):
+        if result.get('changed'):
+            item.pop('uploading', None)
+            item.update(uploadError=FILE_CHANGED_TEXT, retryable=False, unavailable=True)
+            self.b.toast.emit(FILE_CHANGED_TEXT)
+        elif result.get('ok'):
             server = result['serverPath']
             item.pop('uploading', None)
             item.pop('localFile', None)

@@ -21,7 +21,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
 from PySide6.QtCore import QObject, Signal  # noqa: E402
-from unittest.mock import Mock  # noqa: E402
+from unittest.mock import Mock, patch  # noqa: E402
 
 from app import remote_attachments, remote_open, remote_previews  # noqa: E402
 from app.desktop_plugins import DesktopPlugins  # noqa: E402
@@ -56,7 +56,7 @@ class FakeService:
             return {'ok': True, 'exists': True, 'isFile': True, 'path': params['path'],
                     **({'size': len(data)} if self.stat_size else {})}
         if op == 'upload':
-            self.files[params['path']] = Path(params['localPath']).read_bytes()
+            self.files[params['path']] = params['verifiedData']
             return {'ok': True, 'path': params['path'], 'bytes': len(self.files[params['path']])}
         if op == 'writeFile':
             self.files[params['path']] = params['content'].encode('utf-8')
@@ -394,6 +394,42 @@ class LocalFileUploadTests(Base):
                     if call.args[0].get('action') == 'send')
         self.assertIn('/home/umeko-dev/.local/share/umeko/attachments/', sent['text'])
         self.assertNotIn(str(local), sent['text'])
+
+    def test_change_between_staging_and_worker_blocks_upload(self):
+        controller = self.controller()
+        record = controller._view
+        local = self.local_file('pending.txt')
+        service = remote_attachments.service(controller)
+        with patch.object(service._requests, 'submit', return_value='pending') as submit:
+            self.add(controller, record, local)
+        kind, key, worker = submit.call_args.args
+        local.write_bytes(b'changed after staging')
+        service._finished(kind, 'pending', key, worker())
+        self.assertFalse(controller._remote_service.files)
+        self.assertFalse(any(call['op'] == 'upload' for call in controller._remote_service.calls))
+        item, = record.attachments
+        self.assertTrue(item['unavailable'])
+        self.assertFalse(item.get('uploading'))
+        self.assertEqual(item['uploadError'], remote_attachments.FILE_CHANGED_TEXT)
+
+    def test_verified_upload_rpc_reads_private_snapshot(self):
+        from app.remote_service import RemoteServiceClient
+        controller = self.controller()
+        client = RemoteServiceClient(controller)
+        local = self.local_file('original.txt', b'changed')
+        paths = []
+
+        def transfer(method, params, *, timeout):
+            self.assertNotIn('verifiedData', params)
+            snapshot = Path(params['localPath'])
+            self.assertNotEqual(snapshot, local)
+            self.assertEqual(snapshot.read_bytes(), b'original')
+            paths.append(snapshot)
+            return {'ok': True}
+
+        with patch.object(client, '_call', side_effect=transfer):
+            client.call('workspaceOp', dict(op='upload', localPath=str(local), verifiedData=b'original'))
+        self.assertFalse(paths[0].exists())
 
     def test_local_file_becomes_a_server_path_after_upload(self):
         controller = self.controller()

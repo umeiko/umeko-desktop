@@ -309,7 +309,15 @@ class ChatStateRepository(QObject):
                         and sum(s.kind == scope.kind and s.owner == scope.owner
                                 and not s.child.startswith(RECOVERY_PREFIX) for s in index) >= 20):
                     return False
-            if size > MAX_DRAFT_ROW_BYTES or size + sum(v[0] for s, v in index.items() if s != scope) > 16 * 1024 * 1024:
+            # Overflow submissions retain the row and count limits, but must
+            # neither compete with nor exhaust the editable draft budget.
+            def recovery(row):
+                return row.kind == 'workspace_draft' and row.child.startswith(RECOVERY_PREFIX)
+
+            if size > MAX_DRAFT_ROW_BYTES:
+                return False
+            if not recovery(scope) and size + sum(
+                    v[0] for s, v in index.items() if s != scope and not recovery(s)) > 16 * 1024 * 1024:
                 return False
             index.pop(scope, None)
             index[scope] = (size, state['updatedAt'])

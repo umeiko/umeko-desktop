@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,6 +138,43 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         self.assertEqual(older, {f"older {i}" for i in range(existing)})
         self.assertEqual(recovered.pop(("0",)), "first")
         return recovered
+
+    def test_recover_near_total_budget_across_processes(self):
+        c = self._deferred()
+        for i in range(19):
+            scope = ScopeKey.for_workspace(c, self.directory, str(i))
+            c._draft_cache.update(scope, text='"' * 420000)
+        c._draft_cache.flush(wait=True)
+        message = '"' * 524288
+        c.setDraft(message)
+        c._view.attachments = [self._file(1)]
+        self.assertTrue(c.send(message))
+        c.newSession()
+        self._fail(c)
+        c.close()
+        subprocess.run([
+            sys.executable, "-c",
+            "from tests.test_draft_runtime_pr2 import DraftRuntimeControllerTests as Case; "
+            "Case.setUpClass(); Case()._check_recovered_workspace()",
+        ], cwd=ROOT, check=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _check_recovered_workspace(self):
+        directory = os.environ["UMEKO_DATA_DIR"]
+        with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            c = self._controller(directory)
+        try:
+            rows = c.workspaceDrafts(directory)
+            self.assertEqual(len(rows), 21)
+            for row in rows:
+                self.assertTrue(c.openDraft(directory, row["id"], row["runtime"]))
+                if row["id"].isdigit():
+                    self.assertEqual(c._view.draft, '"' * 420000)
+                else:
+                    item, = c._view.attachments
+                    self.assertEqual(c._view.draft, {"0": "first", "1": '"' * 524288}[item["id"]])
+                    self.assertEqual(Path(item["path"]), Path(directory) / (item["id"] + ".txt"))
+        finally:
+            c.close()
 
     def test_recover_exact_text_budget(self):
         message = '"' * 524288

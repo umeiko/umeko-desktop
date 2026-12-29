@@ -48,6 +48,28 @@ def exercise(window, controller, identifier):
     editor = open_editor()
     assert editor.property('text') == '甲🙂乙𠮷'
     assert (editor.property('cursorPosition'), editor.property('selectionEnd')) == (1, 6)
+    page = find(window, 'globalAgentsPage')
+    agents = controller.desktopPlugins.global_agents
+    record = agents.ensure(identifier)
+    for newer in ('', 'next edit'):
+        record.stop_token = 'stopping'
+        editor.setProperty('text', 'repeat')
+        assert QMetaObject.invokeMethod(page, 'send', Q_ARG('QVariant', 'repeat'),
+                                        Q_ARG('QVariant', False))
+        if newer:
+            editor.setProperty('text', newer)
+        assert QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', ''),
+                                        Q_ARG('QVariant', 'agents'))
+        QTest.qWait(100)
+        assert agents.after_stop[identifier][0]['text'] == 'repeat'
+        record.stop_token = ''
+        with patch.object(controller, '_command_pi', return_value=True) as dispatch:
+            agents.tick()
+            dispatch.assert_called_once_with('prompt', record, text='repeat')
+        assert identifier not in agents.after_stop
+        assert QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', identifier),
+                                        Q_ARG('QVariant', 'agents'))
+        assert editor.property('text') == newer
     print('GLOBAL_DRAFT_UI_OK')
 
 

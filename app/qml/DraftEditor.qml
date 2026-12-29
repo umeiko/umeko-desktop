@@ -97,11 +97,20 @@ TextArea {
             select(anchor, cursor)
         }
         restoringDraft = false
-        const token = ++scrollRestoreToken
-        Qt.callLater(function() {
-            if (token !== scrollRestoreToken || restoringDraft) return
-            _setScrollY(value.scrollY)
-        })
+        scrollRestore.token = ++scrollRestoreToken
+        scrollRestore.position = value.scrollY
+        scrollRestore.restart()
+    }
+
+    // A pane can unload before the next layout. Own the deferred restore
+    // here so destroying the editor also cancels the callback.
+    Timer {
+        id: scrollRestore
+        property int token
+        property var position
+        interval: 0
+        onTriggered: if (token === editor.scrollRestoreToken && !editor.restoringDraft)
+            editor._setScrollY(position)
     }
 
     function rebindScopeKey(newKey) {
@@ -163,7 +172,10 @@ TextArea {
             navigationDeferred()
         }
         const value = snapshot()
-        if (typeof backend !== "undefined" && backend && typeof backend.updateComposer === "function")
+        // Text edits publish synchronously. A backend edit may have replaced
+        // the draft since the last editor signal, so never replay stale text.
+        const current = backendSnapshot()
+        if (current && current.text === value.text && typeof backend.updateComposer === "function")
             backend.updateComposer(value.scopeKey, value.generation, value.text, value.cursor, value.anchor, value.scrollY)
         navigationPending = false
     }

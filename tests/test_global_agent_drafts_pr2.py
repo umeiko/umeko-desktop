@@ -108,6 +108,19 @@ class GlobalAgentDraftTests(unittest.TestCase):
         self.agents.handle('send', {'id': self.identifier, 'text': 'sent'})
         self.assertEqual(self.agents.draft_snapshot(self.identifier)['text'], '')
 
+    def test_stopping_queue_does_not_consume_retyped_text(self):
+        self.record.stop_token = 'stopping'
+        self.agents.save_draft(self.identifier, {'text': 'repeat'})
+        revision = self.agents.draft_snapshot(self.identifier)['revision']
+        self.agents.save_draft(self.identifier, {'text': ''})
+        self.agents.save_draft(self.identifier, {'text': 'repeat'})
+        result = self.agents.handle('send', dict(id=self.identifier, text='repeat', draftRevision=revision))
+        self.assertEqual(result['status'], 'queued')
+        self.record.stop_token = ''
+        self.agents.tick()
+        self.assertEqual(self.record.messages[-2]['text'], 'repeat')
+        self.assertEqual(self.agents.draft_snapshot(self.identifier)['text'], 'repeat')
+
     def test_failed_send_keeps_editor_snapshot(self):
         self.agents.save_draft(self.identifier, {'text': 'retry me', 'attachments': []})
         self.backend._command_pi = lambda *args, **kwargs: False

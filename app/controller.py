@@ -2718,6 +2718,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         else:
             occupied = self._draft_cache.occupied_workspaces()
             record = next((r for r in candidates if not r.id and not r.messages
+                           and r.transcript is None and not r.extension_modes and not r.pi_capabilities
                            and r.workspace == path and not r.draft and not r.attachments
                            and r.draft_scope not in occupied and not self._pool.protected(r)), None)
         if record is None:

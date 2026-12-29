@@ -1022,12 +1022,12 @@ class GlobalAgents(QObject):
             attachments = self.stage_attachments(urls, encode_image=True)
             if len(attachments) != len(urls):
                 raise ValueError('草稿附件不可用，请移除或重新添加')
-            text = self.text(args, 'text', 16000, required=not attachments)
+            submitted_text = self.text(args, 'text', 16000, required=not attachments)
             submitted = self.draft_snapshot(identifier) if not input_from_pet else {}
-            submitted_revision = submitted.get('revision')
+            submitted_revision = args.get('draftRevision', submitted.get('revision'))
 
             def consume():
-                if not submitted or submitted.get('text', '').strip() != text.strip():
+                if not submitted or submitted.get('text', '').strip() != submitted_text.strip():
                     return
                 if submitted_revision != self.draft_snapshot(identifier).get('revision'):
                     return
@@ -1046,12 +1046,13 @@ class GlobalAgents(QObject):
                 route = select_route(self.b.gateway, record.model, include_hidden=True)
                 if 'image' not in route.get('input', ()):
                     images = []
-            text = attachment_prompt(text, attachments)
+            text = attachment_prompt(submitted_text, attachments)
             pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
             if pet_helper and identifier == self.pet_assistant_id and pet_helper.soul_enabled:
                 pet_helper.on_user_message(text)
             if is_stopping(record) or identifier in self.after_stop:
                 self.after_stop.setdefault(identifier, []).append(dict(text=text, images=images, from_pet=input_from_pet))
+                consume()
                 return {'status': 'queued'}
             if record.agent_task_id and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
             if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局智能体')

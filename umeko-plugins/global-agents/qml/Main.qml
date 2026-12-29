@@ -246,7 +246,7 @@ Rectangle {
         if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
         const files = currentAttachments
         const revision = captureDraft(selected) ? sdk.globalAgentDraft(selected).revision : undefined
-        const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
+        const request = call("send", {id:selected, text:value, draftRevision:revision, priority:priority, attachments:files.map(item => item.url)})
         if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {
             agent:selected, value:value, revision:revision, editorRevision:editorRevision, files:files.map(item => item.id)
         }})
