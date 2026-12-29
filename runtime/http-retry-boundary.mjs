@@ -34,14 +34,87 @@ export function bindHttpRetryBoundary(session) {
     },
   };
 }
-import { GATEWAY_CONTINUATION_DELAYS, GATEWAY_TIMEOUT_MARKER, buildStagedContinuation } from "./network-retry.mjs";
+import {
+  GATEWAY_CONTINUATION_DELAYS,
+  GATEWAY_TIMEOUT_MARKER,
+  LARGE_WRITE_STREAM_BYTES,
+  MAX_LARGE_WRITE_RECOVERIES,
+  buildLargeWriteRecoveryMessage,
+  buildStagedContinuation,
+  extractWritePath,
+  formatWriteInterruptedToolResult,
+  isNonRecoverableWriteError,
+  isPayloadSizeWriteError,
+  isWriteToolCall,
+} from "./network-retry.mjs";
+
+function compactWriteArgs(name, path) {
+  const args = {};
+  if (name === "remote_files") args.action = "write";
+  if (path) args.path = path;
+  return args;
+}
+
+function detectInterruptedWrite(streamedTools, message, errorMessage) {
+  if (isNonRecoverableWriteError(errorMessage)) return null;
+  const sizeError = isPayloadSizeWriteError(errorMessage);
+  const candidates = [];
+  for (const entry of streamedTools.values()) {
+    if (!entry?.name) continue;
+    if (!isWriteToolCall(entry.name, entry.args, entry.rawPrefix)) continue;
+    candidates.push(entry);
+  }
+  if (!candidates.length && Array.isArray(message?.content)) {
+    for (const block of message.content) {
+      if (block?.type !== "toolCall" || !block.name) continue;
+      if (!isWriteToolCall(block.name, block.arguments, "")) continue;
+      let rawBytes = 0;
+      try {
+        rawBytes = Buffer.byteLength(JSON.stringify(block.arguments ?? {}), "utf8");
+      } catch {}
+      candidates.push({
+        id: typeof block.id === "string" ? block.id : "",
+        name: block.name,
+        rawBytes,
+        rawPrefix: "",
+        args: block.arguments,
+        path: extractWritePath(block.name, block.arguments, ""),
+        finished: false,
+      });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.rawBytes || 0) - (a.rawBytes || 0));
+  const best = candidates[0];
+  if (!sizeError && (best.rawBytes || 0) < LARGE_WRITE_STREAM_BYTES) return null;
+  const path = best.path || extractWritePath(best.name, best.args, best.rawPrefix);
+  const id = best.id || `write-interrupted-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    id,
+    name: best.name,
+    path,
+    args: compactWriteArgs(best.name, path),
+    rawBytes: best.rawBytes || 0,
+  };
+}
 
 
 export function createGatewayRecovery(isClosed) {
   const states = new WeakMap();
   function bind(session, { emit, retry, publishMessage, blocked = () => false }) {
     const boundary = bindHttpRetryBoundary(session);
-    const state = {attempts: 0, inFlight: false, pending: null, drafts: null, emit, retry, publishMessage};
+    const state = {
+      attempts: 0,
+      writeAttempts: 0,
+      inFlight: false,
+      pending: null,
+      pendingWrite: null,
+      drafts: null,
+      streamedTools: new Map(),
+      emit,
+      retry,
+      publishMessage,
+    };
     states.set(session.sessionManager, state);
     return {
       get inFlight() { return state.inFlight; },
@@ -49,10 +122,81 @@ export function createGatewayRecovery(isClosed) {
         const message = event.message;
         if (event.type === "agent_settled") {
           state.attempts = 0;
+          state.writeAttempts = 0;
           state.inFlight = false;
-          state.pending = state.drafts = null;
+          state.pending = state.pendingWrite = state.drafts = null;
+          state.streamedTools.clear();
+        }
+        if (event.type === "message_start") {
+          if (message?.role === "user") {
+            state.writeAttempts = 0;
+            state.streamedTools.clear();
+          } else if (message?.role === "assistant") {
+            state.streamedTools.clear();
+          }
+        }
+        if (event.type === "turn_start") {
+          state.streamedTools.clear();
+        }
+        if (event.type === "message_update") {
+          const update = event.assistantMessageEvent ?? {};
+          const { type, contentIndex, partial, toolCall, delta } = update;
+          if (["toolcall_start", "toolcall_delta", "toolcall_end"].includes(type) &&
+              Number.isSafeInteger(contentIndex) && contentIndex >= 0 &&
+              (state.streamedTools.size < 32 || state.streamedTools.has(contentIndex))) {
+            const block = toolCall ?? partial?.content?.[contentIndex];
+            const entry = state.streamedTools.get(contentIndex) || {
+              id: "", name: "", rawBytes: 0, rawPrefix: "", args: null, path: "", finished: false,
+            };
+            if (typeof block?.id === "string" && block.id) entry.id = block.id.slice(0, 256);
+            if (typeof block?.name === "string" && block.name) entry.name = block.name.slice(0, 128);
+            if (block?.arguments && typeof block.arguments === "object") entry.args = block.arguments;
+            if (typeof delta === "string" && delta) {
+              entry.rawBytes += Buffer.byteLength(delta, "utf8");
+              if (entry.rawPrefix.length < 4096) {
+                entry.rawPrefix += delta.slice(0, 4096 - entry.rawPrefix.length);
+              }
+            }
+            if (!entry.path && entry.name) {
+              entry.path = extractWritePath(entry.name, entry.args, entry.rawPrefix);
+            }
+            if (type === "toolcall_end") {
+              entry.finished = true;
+              if (!entry.rawBytes && block?.arguments) {
+                try {
+                  entry.rawBytes = Buffer.byteLength(JSON.stringify(block.arguments), "utf8");
+                } catch {}
+              }
+            }
+            state.streamedTools.set(contentIndex, entry);
+          }
         }
         const ended = event.type === "message_end" && message?.role === "assistant";
+        const interruptedWrite = ended && message.stopReason === "error" &&
+          state.writeAttempts < MAX_LARGE_WRITE_RECOVERIES && !isClosed() && !blocked()
+          ? detectInterruptedWrite(state.streamedTools, message, message.errorMessage || "")
+          : null;
+        if (interruptedWrite) {
+          state.inFlight = false;
+          state.streamedTools.clear();
+          boundary.observe(event, true);
+          const toolErrorText = formatWriteInterruptedToolResult({
+            name: interruptedWrite.name,
+            path: interruptedWrite.path,
+            bytes: interruptedWrite.rawBytes,
+          });
+          state.pendingWrite = { message, call: interruptedWrite, toolErrorText };
+          state.emit({
+            type: "tool",
+            id: interruptedWrite.id,
+            name: interruptedWrite.name,
+            args: interruptedWrite.args,
+            state: "error",
+            result: toolErrorText,
+          });
+          return true;
+        }
+        if (ended) state.streamedTools.clear();
         const recoverable = ended && message.stopReason === "error" &&
           (state.inFlight || message.errorMessage?.includes(GATEWAY_TIMEOUT_MARKER));
         if (ended) state.inFlight = false;
@@ -72,6 +216,59 @@ export function createGatewayRecovery(isClosed) {
   function extension(pi) {
     pi.on("turn_end", async (event, ctx) => {
       const state = states.get(ctx.sessionManager);
+      if (state?.pendingWrite && state.pendingWrite.message === event.message) {
+        const { call, toolErrorText } = state.pendingWrite;
+        state.pendingWrite = null;
+        const signal = ctx.signal;
+        if (signal?.aborted || isClosed()) return;
+        if (ctx.hasPendingMessages()) return;
+        const nextAttempt = state.writeAttempts + 1;
+        const recoveryPrompt = buildLargeWriteRecoveryMessage({
+          name: call.name,
+          path: call.path,
+          bytes: call.rawBytes,
+          reason: "gateway",
+          attempt: nextAttempt,
+          maxAttempts: MAX_LARGE_WRITE_RECOVERIES,
+        });
+        state.drafts = {
+          kind: "write-too-large",
+          targetId: event.messageEntryId,
+          timestamp: event.message.timestamp,
+          entries: [
+            { type: "context_edit", targetId: event.messageEntryId, replacement: null },
+            {
+              type: "custom",
+              customType: "umeko-write-interrupted",
+              data: {
+                version: 1,
+                id: call.id,
+                name: call.name,
+                args: call.args,
+                path: call.path,
+                bytes: call.rawBytes,
+                result: toolErrorText,
+                timestamp: event.message.timestamp,
+              },
+            },
+            {
+              type: "custom_message",
+              customType: "umeko-write-too-large-recovery",
+              display: false,
+              content: recoveryPrompt,
+              details: {
+                version: 1,
+                tool: call.name,
+                path: call.path,
+                bytes: call.rawBytes,
+                attempt: nextAttempt,
+                maxAttempts: MAX_LARGE_WRITE_RECOVERIES,
+              },
+            },
+          ],
+        };
+        return;
+      }
       if (!state?.pending || state.pending !== event.message) return;
       state.pending = null;
       const signal = ctx.signal;
@@ -99,7 +296,7 @@ export function createGatewayRecovery(isClosed) {
         return;
       }
       const staged = buildStagedContinuation(ctx.sessionManager.getBranch());
-      state.drafts = {targetId: event.messageEntryId, timestamp: event.message.timestamp, entries: [
+      state.drafts = {kind: "gateway-timeout", targetId: event.messageEntryId, timestamp: event.message.timestamp, entries: [
         {type: "context_edit", targetId: event.messageEntryId, replacement: null},
         {type: "custom_message", customType: "umeko-gateway-continue-context", display: false, content: staged.content},
         {type: "custom_message", customType: "umeko-gateway-continue", display: false, content: "continue"},
@@ -108,9 +305,13 @@ export function createGatewayRecovery(isClosed) {
     pi.on("agent_before_settle", (event, ctx) => {
       const state = states.get(ctx.sessionManager);
       if (event.outcome !== "error" || !state?.drafts) return;
-      const {targetId, timestamp, entries} = state.drafts;
+      const { kind, targetId, timestamp, entries } = state.drafts;
       state.drafts = null;
       if (isClosed() || ctx.signal?.aborted) return;
+      if (kind === "write-too-large") {
+        state.writeAttempts++;
+        return { continue: true, entries };
+      }
       state.attempts++;
       state.inFlight = true;
       state.emit({type: "gateway_continuation", targetId, timestamp});

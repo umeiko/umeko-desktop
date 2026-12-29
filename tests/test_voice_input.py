@@ -7,12 +7,14 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QKeyEvent
@@ -128,6 +130,35 @@ def spin_until(predicate, timeout=5.0):
 
 
 class VoiceInputTests(unittest.TestCase):
+    def test_chunked_recording_keeps_start_selection_when_live_asr_changes(self):
+        """Every chunk uses the recording-start snapshot, even after a save."""
+        voice = VoiceInputController.__new__(VoiceInputController)
+        calls = []
+        live = {"providerId": "asr-a", "model": "model-a"}
+        voice.c = SimpleNamespace(gateway=SimpleNamespace(store=SimpleNamespace(data={"multimodal": {
+            "transcription": live,
+        }})))
+        voice._workerPartial = SimpleNamespace(emit=lambda *_: None)
+
+        selected = ({"id": "asr-a", "name": "A", "api": "plugin"}, "model-a", {"toolEnabled": True})
+        audio = queue.Queue()
+        audio.put(tone_pcm16(0.20))
+        audio.put(bytes(32000))
+        audio.put(tone_pcm16(0.20))
+        audio.put(None)
+
+        def fake_transcribe(_gateway, _audio, *, selected=None, **_kwargs):
+            calls.append((selected[0]["id"], selected[1]))
+            # Simulate a settings save while this recording is being processed.
+            live.update(providerId="asr-b", model="model-b")
+            return {"text": "固定供应商", "provider": "A", "model": "model-a"}
+
+        with patch("app.voice_input.transcribe", side_effect=fake_transcribe):
+            result = voice._run_chunked_session("session", audio, threading.Event(), selected)
+
+        self.assertEqual(result.count("固定供应商"), 2)
+        self.assertEqual(calls, [("asr-a", "model-a")] * 2)
+
     def test_audio_helpers_and_resampling(self):
         # 48 kHz stereo float32 -> 16 kHz mono int16
         frames = 480

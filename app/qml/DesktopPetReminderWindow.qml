@@ -21,9 +21,9 @@ Window {
         TitleBarDrag {anchors.fill:parent;targetWindow:root}
         Text {anchors.left:parent.left;anchors.leftMargin:24*Theme.fontScale;anchors.verticalCenter:parent.verticalCenter;text:"Umeko";font.family:Theme.fontFamily;font.pixelSize:Theme.font(11,true);color:Theme.muted}
         Row {
-            anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;spacing:2
-            WindowControlButton {objectName:"desktopPetReminderWindowMinimize";operation:"minimize";hint:I18n.t("最小化");onClicked:root.showMinimized()}
-            WindowControlButton {objectName:"desktopPetReminderWindowClose";operation:"close";hint:I18n.t("关闭");onClicked:root.close()}
+            anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;spacing:0
+            WindowControlButton {objectName:"desktopPetReminderWindowMinimize";operation:"minimize";width:42;height:parent.height;hint:I18n.t("最小化");onClicked:root.showMinimized()}
+            WindowControlButton {objectName:"desktopPetReminderWindowClose";operation:"close";width:42;height:parent.height;hint:I18n.t("关闭");onClicked:root.close()}
         }
     }
     DesktopPetReminders {id:panel;anchors.left:parent.left;anchors.right:parent.right;anchors.top:chrome.bottom;anchors.bottom:parent.bottom;pet:root.pet}

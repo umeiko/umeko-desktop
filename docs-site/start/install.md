@@ -8,7 +8,8 @@
 
 | 平台 | 操作 |
 | --- | --- |
-| Windows x64 | 把完整 ZIP 解压到可写目录，运行其中的 `Umeko.exe`。程序需要同目录的其他文件。 |
+| Windows x64 安装版 | 运行 MSI 并确认管理员权限，从开始菜单打开 Umeko。更新时退出 Umeko 并运行新版 MSI。卸载请使用 Windows 的「已安装的应用」。 |
+| Windows x64 便携版 | 把完整 ZIP 解压到可写目录，运行其中的 `Umeko.exe`。程序需要同目录的其他文件。支持应用内更新。 |
 | macOS Apple Silicon / Intel | 选择匹配架构的 DMG，打开后拖入「应用程序」；也可使用完整 ZIP。安装包未经公证，首次打开时可能需要在系统的「隐私与安全性」中确认。 |
 | Linux x64 | 解压完整 `tar.gz`，在图形桌面中运行 `Umeko`。保留同目录的库、插件与运行时。 |
 
@@ -19,6 +20,8 @@ Linux 需要桌面的 Qt 平台依赖与可用的密钥环。中文输入问题�
 打开 **设置 → Agent → Umeko Desktop**，在 **命令行与 ACP** 卡片点击 **配置 CLI 到 PATH**，然后重新打开终端。Windows 安装包内的启动器是 `Umeko-cli.exe`，macOS 和 Linux 使用 `umeko`。见[一键配置截图与各平台命令](../guide/cli-acp#add-cli-to-path)。
 
 ## 在应用中更新 {#update-inside-the-app}
+
+Windows MSI 版会提示新版本。请从发布页下载新的 MSI，退出 Umeko 后运行安装包。原有设置和会话保存在安装目录之外。以下步骤适用于 Windows 便携版、macOS 和 Linux。
 
 1. 在 **设置 → 关于** 检查稳定版本并下载。下载器使用系统代理，并校验包大小与 SHA-256。
 2. 校验成功后点击 **安装新版本**，确认 **停止并安装**。此时所有 Agent 停止，主窗口关闭，由独立安装器接手。

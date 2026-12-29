@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 
@@ -16,20 +15,50 @@ def _git_bash(path):
     return None
 
 
-def find_git_bash(explicit="", environment=None):
-    if explicit:
-        return _git_bash(Path(os.path.expandvars(explicit.strip().strip('"'))))
-    environment = os.environ if environment is None else environment
-    search_path = environment.get("PATH", "")
-    git = shutil.which("git.exe", path=search_path)
-    directories = [Path(part.strip('"')) for part in search_path.split(os.pathsep) if part]
-    if git:
-        directories.append(Path(git).parent.parent / "bin")
+def _registered_git_roots():
+    if os.name != "nt":
+        return
+    import winreg
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\GitForWindows", 0, winreg.KEY_READ | view) as key:
+                    path, kind = winreg.QueryValueEx(key, "InstallPath")
+            except OSError:
+                continue
+            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and path:
+                yield Path(os.path.expandvars(path))
+
+
+def _bash_directories(environment):
+    # The default Git installer puts only <install>\cmd on PATH. Ignore
+    # relative entries so the current workspace cannot select the shell.
+    for part in environment.get("PATH", "").split(os.pathsep):
+        directory = Path(part.strip().strip('"'))
+        if not directory.is_absolute():
+            continue
+        if directory.name.lower() == "cmd":
+            yield directory.parent / "bin"
+        elif directory.name.lower() == "bin":
+            yield directory
+            if directory.parent.name.lower() in ("mingw64", "mingw32", "ucrt64"):
+                yield directory.parent.parent / "bin"
+    for root in _registered_git_roots():
+        yield root / "bin"
     for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
         if environment.get(key):
             parent = Path(environment[key])
-            directories.append(parent / ("Programs/Git/bin" if key == "LOCALAPPDATA" else "Git/bin"))
-    for directory in directories:
+            yield parent / ("Programs/Git/bin" if key == "LOCALAPPDATA" else "Git/bin")
+
+
+def find_git_bash(explicit="", environment=None):
+    if explicit:
+        return _git_bash(Path(os.path.expandvars(explicit.strip().strip('"'))))
+    seen = set()
+    for directory in _bash_directories(os.environ if environment is None else environment):
+        if directory in seen:
+            continue
+        seen.add(directory)
         if result := _git_bash(directory / "bash.exe"):
             return result
     return None

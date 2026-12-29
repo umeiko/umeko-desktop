@@ -1,6 +1,12 @@
 """Real PTY sharing, Unicode/VT output, chat grants and process cleanup."""
 import importlib.util, json, os, signal, subprocess, sys, tempfile, time, types, unittest
 from pathlib import Path
+
+if __package__:
+    from .process_fixture import ProcessDirectory
+else:
+    from process_fixture import ProcessDirectory
+
 ROOT=Path(__file__).resolve().parents[1];PACKAGE=ROOT/'umeko-plugins/terminal'
 sys.path.insert(0,str(ROOT/'plugin-runtime'));sys.path.insert(0,str(PACKAGE/'vendor'))
 from umeko_plugin_sdk import Context, PluginError
@@ -11,7 +17,7 @@ spec=importlib.util.spec_from_file_location(namespace.__name__+'.plugin',PACKAGE
 
 class TerminalTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.path=Path(self.temp.name);workspace=self.path/'中文工作区';workspace.mkdir()
+        self.temp=ProcessDirectory();self.addCleanup(self.temp.cleanup);self.path=Path(self.temp.name);workspace=self.path/'中文工作区';workspace.mkdir()
         self.a={'token':'chat-a','id':'session-a','workspace':str(workspace),'language':'zh'}
         self.b={'token':'chat-b','id':'session-b','workspace':str(workspace),'language':'en'}
         self.events=[];manifest,config,_=validate(PACKAGE);config['useShellProfile']=False
@@ -50,17 +56,23 @@ class TerminalTests(unittest.TestCase):
         self.wait_text(identifier,'AGENT_same-process');self.assertEqual(terminal.backend.pid,pid)
         text=self.call('read',{'terminalId':identifier},source='agent')['text'];self.assertNotIn('\x1b',text)
 
-    def test_attach_is_localized_and_required_for_each_chat_and_split_terminal(self):
+    def test_attachment_metadata_and_grants_are_scoped_to_each_chat_and_split_terminal(self):
         identifier=self.create()
         self.assertEqual(self.call('list',source='agent')['terminals'],[])
         with self.assertRaisesRegex(PluginError,'没有关联'):self.call('read',{'terminalId':identifier},source='agent')
         attached=self.call('attach',{'terminalId':identifier})
-        self.assertEqual(attached['text'],'用户附带了来自widget：'+identifier+'的终端')
-        self.assertEqual(self.events[-1]['event'],'session.draft');self.assertEqual(self.events[-1]['arguments']['session']['token'],'chat-a')
+        self.assertEqual(attached, {'terminalId':identifier,'attached':True})
+        self.assertEqual(self.events[-1]['event'], 'session.attach')
+        chip = self.events[-1]['arguments']
+        self.assertEqual(chip['session']['token'], 'chat-a')
+        self.assertEqual(chip['kind'], 'terminal')
+        self.assertEqual(chip['name'], self.plugin.terminals[identifier].name)
+        self.assertEqual(chip['initialFolder'], '中文工作区')
         self.assertTrue(self.call('read',{'terminalId':identifier},source='agent')['changed'])
         with self.assertRaises(PluginError):self.call('run',{'terminalId':identifier,'command':'echo denied'},source='agent',session=self.b)
         english=self.call('attach',{'terminalId':identifier},session=self.b)
-        self.assertEqual(english['text'],'The user attached a terminal from widget: '+identifier+'.')
+        self.assertEqual(english, attached)
+        self.assertEqual(self.events[-1]['arguments']['session']['token'], 'chat-b')
         split=self.create(splitFrom=identifier)
         self.assertEqual(self.plugin.terminals[split].group,self.plugin.terminals[identifier].group)
         with self.assertRaises(PluginError):self.call('read',{'terminalId':split},source='agent')

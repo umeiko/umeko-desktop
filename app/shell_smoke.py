@@ -76,9 +76,9 @@ def attach(app, controller, directory, window=None):
         elif action == "new":
             controller.newSession()
             controller.setWorkspace(workspace_url)
-        elif action == "agent_bus":
+        elif action == "super_agent":
             service = controller.desktopPlugins.global_agents
-            allowed = {"setAutomaticCreation", "snapshot", "send", "setModel"}
+            allowed = {"snapshot", "send", "setModel"}
             method = request["method"]
             if method in allowed:
                 try:

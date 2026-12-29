@@ -50,6 +50,34 @@ class ProjectOrderTests(unittest.TestCase):
         self.assertEqual(self.stored(controller), ["Alpha", "Beta", "Gamma"])
         return controller
 
+    def test_session_order_is_local_to_the_project_and_pin_group(self):
+        controller = self.controller()
+        alpha, beta = controller.store.data["projects"][:2]
+
+        def session(identifier, project):
+            return {"id": identifier, "title": identifier, "workspace": project["path"]}
+
+        controller._sessions = [session(identifier, alpha) for identifier in ("a", "b", "c", "pinned")]
+        controller._sessions.append(session("other", beta))
+        controller.store.data["sessionMeta"]["pinned"] = {"pinned": True}
+        controller.chatChanged.emit()
+
+        def visible():
+            return [row["id"] for row in controller.projectRows
+                    if row["kind"] == "session" and row["projectId"] == alpha["id"]]
+
+        with patch.object(controller.store, "save", wraps=controller.store.save) as save:
+            for target in ("other", "pinned", "a", "missing", alpha["id"]):
+                self.assertFalse(controller.reorderProjectSession(alpha["id"], "a", target, True))
+            self.assertFalse(controller.reorderProjectSession(alpha["id"], "a", "b", False))
+            save.assert_not_called()
+            self.assertTrue(controller.reorderProjectSession(alpha["id"], "a", "c", True))
+            save.assert_called_once()
+        self.assertEqual(visible(), ["pinned", "b", "c", "a"])
+        controller._sessions.insert(0, session("new", alpha))
+        controller.chatChanged.emit()
+        self.assertEqual(visible(), ["pinned", "new", "b", "c", "a"])
+
     def test_drop_before_target_moves_folder_and_persists(self):
         controller = self.controller()
         with patch.object(controller.store, "save", wraps=controller.store.save) as save:

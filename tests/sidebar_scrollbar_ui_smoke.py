@@ -1,8 +1,10 @@
 """The sidebar list shows a draggable scroll bar only when its rows overflow."""
 import hashlib
+import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,7 +13,7 @@ os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-sidebar-scrollbar-
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QCoreApplication, QPoint, QPointF, Qt
+from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from app.storage import Store
@@ -60,7 +62,8 @@ def wait_for(predicate, message):
     for _ in range(400):
         if predicate():
             return
-        QTest.qWait(10)
+        QCoreApplication.processEvents()
+        time.sleep(0.01)  # Let the Python transcript reader run between UI events.
     raise AssertionError(message)
 
 
@@ -91,6 +94,16 @@ try:
     window.resize(1360, 860)
     QTest.qWait(400)
     listing, bar = find("projectList"), find("sidebarScrollBar")
+    divider, more = find("sidebarFooterDivider"), find("sidebarMoreBelow")
+    header = find("sidebarHeaderDivider")
+    assert header.isVisible() and header.width() == divider.width()
+    assert scene(find("sidebarSectionLabel"), 0, find("sidebarSectionLabel").height()).y() <= scene(header, 0, 0).y()
+    assert header.y() + header.height() < listing.y()
+    api = find("apiProxySidebarStatus")
+    footer = find("openCoworkButton") if find("openCoworkButton").isVisible() else find("settingsButton")
+    assert not api.isVisible() and api.height() == 0
+    assert divider.y() == listing.y() + listing.height() and 0 < footer.y() - divider.y() <= 10
+    assert not more.isVisible()
     assert listing.property("contentHeight") <= listing.height(), "short fixture overflowed the sidebar"
     assert not bar.isVisible(), "A scroll bar showed for a list that fits"
     capture("sidebar-scrollbar-short")
@@ -101,6 +114,7 @@ try:
     QTest.qWait(120)
 
     assert bar.isVisible(), "No scroll bar for an overflowing sidebar"
+    assert more.isVisible(), "Missing cue for rows below the viewport"
     assert not warnings, "\n".join(warnings)
     # The bar stays invisible until the pointer is inside the panel.
     QTest.mouseMove(window, QPoint(900, 400))
@@ -129,6 +143,8 @@ try:
     assert abs(bar.property("position") - (1 - bar.property("size"))) < .01, bar.property("position")
     assert thumb.y() + thumb.height() >= bar.height() - 2, (thumb.y(), thumb.height())
     assert thumb.isVisible(), "Handle disappeared while scrolled to the bottom"
+    assert not more.isVisible(), "The last project must not be shaded"
+    assert header.isVisible() and header.y() + header.height() < listing.y()
     capture("sidebar-scrollbar-dragged")
 
     # Wheel scrolling keeps the handle in sync with the list.
@@ -139,6 +155,7 @@ try:
     QCoreApplication.sendEvent(window, wheel)
     QTest.qWait(200)
     assert listing.property("contentY") < bottom - 1, "Wheel did not scroll the sidebar"
+    assert more.isVisible()
     assert bar.property("position") < position, (bar.property("position"), position)
 
     # The bar must not block the row it sits next to.
@@ -149,6 +166,56 @@ try:
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, click)
     QTest.qWait(150)
     assert backend._view.workspace == last["path"], backend._view.workspace
+
+    # Populate one expanded project with native histories and switch among
+    # visible rows well below the top, including a return to a cached chat.
+    histories = PROFILE / "sidebar-history"
+    histories.mkdir()
+    for index in range(240):
+        identifier = f"scroll-chat-{index:03}"
+        path = histories / (identifier + ".jsonl")
+        entries = [{"type": "session", "version": 3, "id": identifier, "cwd": last["path"]}]
+        parent = None
+        for turn in range(12):
+            for role, text in (("user", f"查看第 {turn} 项记录"), ("assistant", f"## 第 {turn} 项\n\n| 状态 |\n| --- |\n| 完成 |")):
+                entry = f"{identifier}-{turn}-{role}"
+                entries.append({"type": "message", "id": entry, "parentId": parent,
+                                "message": {"role": role, "content": [{"type": "text", "text": text}]}})
+                parent = entry
+        path.write_text("\n".join(json.dumps(entry, ensure_ascii=False) for entry in entries) + "\n", encoding="utf-8")
+        backend._sessions.append({"id": identifier, "title": f"会话 {index:03}", "workspace": last["path"],
+                                  "file": str(path), "backend": "pi"})
+    backend.chatChanged.emit()
+    wait_for(lambda: listing.property("count") >= 270, "session fixture did not populate")
+    assert QMetaObject.invokeMethod(listing, "positionViewAtIndex", Q_ARG(int, 195), Q_ARG(int, 0))
+    QTest.qWait(250)
+    rows = sorted((child for child in listing.property("contentItem").childItems()
+                   if child.objectName().startswith("sidebarRow_scroll-chat-")
+                   and 1 < child.mapToItem(listing, QPointF()).y() < listing.height() - child.height()),
+                  key=lambda child: child.mapToItem(listing, QPointF()).y())
+    assert len(rows) >= 4, (listing.property("contentY"), listing.property("contentHeight"), warnings)
+    chosen = (rows[2].objectName(), rows[3].objectName(), rows[2].objectName())
+    for name in chosen:
+        row = find(name)
+        before = listing.property("contentY")
+        row_y = row.mapToItem(listing, QPointF()).y()
+        offsets = [before]
+
+        def record_offset():
+            offsets.append(listing.property("contentY"))
+
+        listing.contentYChanged.connect(record_offset)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, scene(row, row.width() / 2, row.height() / 2))
+        target_id = name.removeprefix("sidebarRow_")
+        wait_for(lambda: backend.activeSession == target_id and not window.property("sidebarSwitching"),
+                 "deep sidebar row did not open")
+        QTest.qWait(180)
+        listing.contentYChanged.disconnect(record_offset)
+        print(f"SIDEBAR_SWITCH {target_id} start={before:.2f} minimum={min(offsets):.2f} "
+              f"end={listing.property('contentY'):.2f}", flush=True)
+        assert max(abs(value - before) for value in offsets) < 1, (name, before, min(offsets), max(offsets))
+        assert abs(find(name).mapToItem(listing, QPointF()).y() - row_y) < 1
+    capture("sidebar-scrollbar-session-switch")
 
     # Searching replaces the list, so the bar must hide with it.
     search_button = find("searchChatsButton")

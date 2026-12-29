@@ -76,7 +76,7 @@ Rectangle {
             } else if(request.kind==="create") {root.pendingSelection=result.id;root.refresh(false)}
             else if(request.kind==="unsplit") {root.pendingSelection=result.terminalId;root.refresh(false)}
             else if(request.kind==="clear") {const item=root.pane(request.terminalId);if(item)item.snapshot(result.frame)}
-            else if(["kill","rename","attach"].includes(request.kind))root.refresh(false)
+            else if(["kill","rename"].includes(request.kind))root.refresh(false)
         }
     }
     Shortcut { sequence:"Ctrl+Shift+5"; enabled:root.sdk.active && root.canSplit(root.activeId); onActivated:root.call("create",{splitFrom:root.activeId}) }

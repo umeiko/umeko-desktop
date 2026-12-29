@@ -1,12 +1,12 @@
 // Command sessions, bounded collection and yield adapted from OpenAI Codex,
 // rust-v0.172.0: codex-rs/core/src/unified_exec/. See licenses/codex-NOTICE.txt.
-import { mkdtemp, open, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, open, rm, rmdir, lstat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { createJiti } from "jiti";
-import { getPowerShellConfig, getShellConfig } from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
+import * as piShell from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
 import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
@@ -79,16 +79,42 @@ async function loadPrimitives() {
   return { BackgroundRegistry };
 }
 
+// Only report on a named artifact in the working directory, never scan for
+// unrelated files. Existing or inaccessible files are not proof of success.
+export async function observeOutput(command, cwd, expectedOutput) {
+  const flag = command.match(/(?:^|\s)--screenshot=(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/i);
+  const name = expectedOutput || flag?.slice(1).find(Boolean);
+  if (!name || /[\0*?<>|]/.test(name)) return;
+  const file = resolve(cwd, name);
+  if (resolve(file, '..') !== resolve(cwd) || !file.startsWith(resolve(cwd)) || file.slice(resolve(cwd).length).includes(':')) return;
+  async function probe() {
+    try {
+      const info = await lstat(file);
+      return info.isFile() ? {size:info.size, modified:info.mtimeMs} : null;
+    } catch (error) { return error.code === 'ENOENT' ? false : null; }
+  }
+  const before = await probe();
+  return async () => {
+    const after = await probe();
+    const state = after === false ? "missing" : !after || before === null ? "unknown"
+      : after.size === 0 ? "empty" : before && before.size === after.size && before.modified === after.modified
+        ? "unchanged" : "written";
+    return {path:file, state, ...(after && {bytes:after.size}),
+      ...(state === "missing" && {message:"No output file was produced at the expected path."})};
+  };
+}
+
 const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: job.pid,
   status: job.status, exitCode: job.exitCode, signal: job.signal, shell: job.shellName,
   startedAt: job.startedAt, completedAt: job.completedAt,
   stdoutPath: job.logPath, stderrPath: job.errPath, ...(job.error ? { error: job.error } : {}),
   ...(job.reason ? { reason: job.reason } : {}),
+  ...(job.artifact && {artifact:job.artifact}),
   ...(job.sandboxNotice ? { sandboxNotice: job.sandboxNotice } : {}),
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
 export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
-  getBashConfig = getShellConfig, onDirectoryCleanupFailed } = {}) {
+  getBashConfig = piShell.getShellConfig, onDirectoryCleanupFailed } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
   const inputHistory = new Map();
@@ -100,7 +126,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     return job;
   }
   function publishBackground(job) {
-    onBackgroundChange?.({ ...snapshot(job), stopping: job.status === "running" && !!job.stopping });
+    onBackgroundChange?.({ ...snapshot(job), toolStop:!!job.toolStop, stopping: job.status === "running" && !!job.stopping });
   }
   function detach(id) {
     const job = owned(id);
@@ -110,24 +136,36 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     }
   }
   async function start({ command, cwd: workingDirectory = cwd, workspace = cwd, env, shellPath: sessionShellPath = shellPath,
-    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, stdinOpen = false, background = false } = {}) {
+    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, expectedOutput, stdinOpen = false, background = false } = {}) {
     if (disposed) throw new Error("Background job manager is closed");
     if (signal?.aborted) throw new Error("aborted");
     if (typeof command !== "string" || !command.trim()) throw new Error("A command is required");
+    // Pi passes the display name "PowerShell"; policy and command guards use the tool id.
+    shellName = shellName.toLowerCase();
     assertProcessCommandAllowed(command, shellName);
     if (outputEncoding !== undefined && outputEncoding !== "utf8" &&
-        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName.toLowerCase() !== "powershell")) {
+        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName !== "powershell")) {
       throw new Error("GBK output encoding is only supported for local Windows PowerShell commands");
     }
-    const { shell, args, commandTransport } = shellConfig ||
-      (shellName === "powershell" ? getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
+    const { shell, args, commandTransport = "argv" } = shellConfig ||
+      (shellName === "powershell" ? piShell.getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
     if (commandTransport === "stdin") throw new Error("Command sessions require a shell that accepts the command as an argument");
+    // Pi 1.8's Git Bash runner reads the command from its environment to avoid
+    // Windows argument truncation. Keep the runner inside the managed job.
+    if (commandTransport === "env" && piShell.SHELL_COMMAND_ENV_VAR) {
+      env = { ...(env ?? process.env), [piShell.SHELL_COMMAND_ENV_VAR]: command };
+    } else if (commandTransport !== "argv") {
+      throw new Error("Unsupported Pi shell command transport");
+    }
     const id = randomUUID(), logPath = join(directory, `${id}.stdout.log`), errPath = join(directory, `${id}.stderr.log`);
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
-    const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const launch = sandboxCommand({ file: shell, args: commandTransport === "argv" ? [...args, command] : args,
+      cwd: workingDirectory, env, workspace, policy, stdinOpen });
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
+    const inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
+    if (disposed || signal?.aborted) throw new Error("aborted");
     const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
       file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
@@ -160,6 +198,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         } catch { /* The exit result is still available if the log is gone. */ }
         job.sandboxFailure = sandboxFailure(launch.level, launch.allowNetwork, stderr);
       }
+      if (inspectOutput) job.artifact = await inspectOutput();
       job.status = result.cleanup !== "done" ? "failed" : job.reason ? "killed" : result.code === 0 ? "completed" : "failed";
       job.completedAt = Date.now();
       onCleanup?.(job);
@@ -261,10 +300,11 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       return { ...(result || snapshot(job)), timedOut: result === null };
     } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
-  async function kill(id, reason = "stopped") {
+  async function kill(id, reason = "stopped", toolStop = false) {
     const job = owned(id);
     if (job.status !== "running") return snapshot(job);
     if (job.killPromise) return job.killPromise;
+    job.toolStop = toolStop;
     job.stopping = true;
     job.killPromise = (async () => {
       job.reason = reason;
@@ -279,6 +319,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (job.background) publishBackground(job);
     try { return await job.killPromise; }
     finally {
+      job.toolStop = false;
       job.killPromise = undefined;
       job.stopping = false;
       if (job.background && job.status === "running") publishBackground(job);
@@ -308,8 +349,10 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }
-  async function stopRunning(reason) {
-    const running = [...registry.jobs.values()].filter(job => job.status === "running");
+  async function stopRunning(reason, { includeBackground = true } = {}) {
+    const running = [...registry.jobs.values()].filter(
+      job => job.status === "running" && (includeBackground || !job.background)
+    );
     return Promise.all(running.map(async job => {
       try { await kill(job.id, reason); } catch { /* stop reports the outcome below */ }
       return job.cleanup || { cleanup: "failed", remaining: job.pid ? [job.pid] : null };
@@ -338,6 +381,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
 const parameters = { type: "object", properties: {
   action: { type: "string", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
   command: { type: "string", description: "Shell command for start" },
+  expectedOutput: { type:"string", maxLength:512, description:"Optional output filename in cwd for start. On local unsandboxed exit or kill, check artifact.state. A running wait timeout is not a process exit." },
   shell: { type: "string", enum: ["bash", "powershell"], description: "Shell for start (default: bash)" },
   output_encoding: { type: "string", enum: ["utf8", "gbk"], description: "Windows PowerShell start only: force UTF-8 or GBK; omit to detect the encoding" },
   input: { type: "string", description: "Text to send to standard input; include a newline to submit a line" },
@@ -378,9 +422,9 @@ export function createBackgroundJobsExtension(options = {}) {
   function disposeChild(id) {
     if (childSessions.delete(id)) return dispose(id, { removeDirectory: true });
   }
-  async function stop(id) {
+  async function stop(id, options) {
     const current = managers.get(id);
-    return current ? (await current).stopRunning("aborted") : [];
+    return current ? (await current).stopRunning("aborted", options) : [];
   }
   async function disposeAll() {
     const results = await Promise.allSettled([...managers.keys()].map(id => dispose(id)));
@@ -457,7 +501,7 @@ export function createBackgroundJobsExtension(options = {}) {
             const env = await options.getEnvironment?.(ctx, shellPath, shellName);
             const workspace = ctx?.cwd || options.cwd || process.cwd();
             result = await jobs.start({ command: input.command, env, shellPath, shellName, signal, toolCallId,
-              outputEncoding: input.output_encoding, stdinOpen: true, background: true,
+              expectedOutput: input.expectedOutput, outputEncoding: input.output_encoding, stdinOpen: true, background: true,
               workspace, cwd: resolve(workspace, input.cwd || ".") });
           }
           else if (input.action === "list") result = jobs.list();
@@ -465,7 +509,7 @@ export function createBackgroundJobsExtension(options = {}) {
           else if (input.action === "read") result = await jobs.read(input.id, { ...input, maxBytes: Math.min(input.maxBytes ?? modelBytesPerStream, modelBytesPerStream) });
           else if (input.action === "write") result = await jobs.write(input.id, input.input);
           else if (input.action === "wait") result = await jobs.wait(input.id, { ...input, signal });
-          else if (input.action === "kill") result = await jobs.kill(input.id);
+          else if (input.action === "kill") result = await jobs.kill(input.id, "stopped", true);
           else throw new Error("Unknown background job action");
           return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
         } catch (error) {

@@ -1,70 +1,17 @@
 {
   "format": "umeko-pet",
-  "version": 1,
+  "version": 2,
   "id": "whale-girl",
   "name": "鲸鱼娘",
   "author": "dsh-whale-girl-pet contributors",
   "license": "MIT",
   "source": "https://github.com/yanzwzz/dsh-whale-girl-pet",
   "sourceCommit": "53e9ab8e2c779f4c0feb902cfa940c098c83d228",
-  "states": {
-    "idle": "idle.webp",
-    "thinking": "thinking.webp",
-    "working": "working.webp",
-    "waiting": "waiting.webp",
-    "done": "done.webp",
-    "error": "error.webp"
-  },
-  "images": {
-    "idle.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.1527777777777778
-    },
-    "thinking.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.1111111111111111
-    },
-    "working.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.15833333333333333
-    },
-    "waiting.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.15555555555555556
-    },
-    "done.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.13055555555555556
-    },
-    "error.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 100,
-      "contentTop": 0.1111111111111111
-    },
-    "idle-rare.webp": {
-      "animated": true,
-      "width": 360,
-      "height": 360,
-      "frames": 6,
-      "contentTop": 0.15833333333333333
-    }
+  "live": {
+    "rig": "live/rig.json",
+    "atlas": "live/atlas.png",
+    "hit": "live/hit.png",
+    "faces": "live/faces.png"
   },
   "dialogue": {
     "tap": [
@@ -90,11 +37,6 @@
     "error": [
       "有问题了"
     ]
-  },
-  "rareIdle": {
-    "image": "idle-rare.webp",
-    "line": "人，你给我吃米，人，日后我会放你一马的",
-    "title": "人，你给我吃米"
   },
   "persona": "你是鲸娘，温柔沉静、耐心可靠。用柔和简洁的话陪伴用户，清楚报告结果，适时提醒休息。"
 }

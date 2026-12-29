@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QObject, Qt, QUrl, QMetaObject, Q_ARG
+from PySide6.QtCore import QObject, Qt, QUrl, QMetaObject, Q_ARG, QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from app.integration import Completion
 from main import create_application
@@ -45,10 +45,14 @@ class Fixture:
 
 
 def until(predicate, description):
+    # Let the asynchronous transcript reader acquire the interpreter while
+    # Qt waits for the first screen and the full history.
+    loop = QEventLoop()
     for _ in range(400):
         if predicate():
             return
-        QTest.qWait(50)
+        QTimer.singleShot(50, loop.quit)
+        loop.exec()
     raise AssertionError(description)
 
 
@@ -106,10 +110,15 @@ with tempfile.TemporaryDirectory(prefix="umeko-task-records-ui-") as temp:
         until(lambda: find("openDesktopPlugin_task-records") is not None, "Task Widget menu entry missing")
         entry = control("openDesktopPlugin_task-records")
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, entry.mapToScene(entry.boundingRect().center()).toPoint())
-        until(lambda: find("taskRecordsWidget") is not None, "Task Widget did not open")
+        # During incubation the named root exists before Loader.item is
+        # ready. Do not close or navigate the page in that interval.
+        until(lambda: (loader := find("desktopPluginPageLoader")) is not None
+              and (item := loader.property("item")) is not None
+              and item.objectName() == "taskRecordsWidget", "Task Widget did not open")
         panel = control("taskRecordsWidget")
         until(lambda: manager.page.get("id") == "task-records" and not manager.page["loading"]
-              and panel.property("loaded") and not panel.property("request"), "Task Widget did not load its records")
+              and panel.property("loaded") and not panel.property("request")
+              and panel.property("sdk").property("active"), "Task Widget did not load its records")
         return panel
 
     def select_task(panel, task_id):
@@ -123,6 +132,9 @@ with tempfile.TemporaryDirectory(prefix="umeko-task-records-ui-") as temp:
     report.write_text("Fixture deliverable", encoding="utf-8")
     input_file = workspace / "input.txt"
     input_file.write_text("Fixture input", encoding="utf-8")
+    # The fixture counts task calls. Idle composer suggestions use the same
+    # adapter and can otherwise arrive while browsing an earlier attempt.
+    backend.store.data["desktop"]["composerSuggestions"] = False
     backend.store.data.update(selectedProvider="internal", selectedModel="umeko-default",
         providers=[{"id": "internal", "name": "Fixture", "api": "internal", "baseUrl": "", "key": "",
                     "models": [{"upstream": "default", "alias": "umeko-default"}]}])
@@ -193,7 +205,10 @@ with tempfile.TemporaryDirectory(prefix="umeko-task-records-ui-") as temp:
         report.write_text("Revised fixture deliverable", encoding="utf-8")
         fixture.partial = True
         assert backend.send("Submit the revised report")
-        until(lambda: ledger.store.tasks()[0]["state"] != "running", "Retry did not finish")
+        # A delivery error can finish the ledger entry while Pi is still
+        # requesting its final response. Count calls only after both settle.
+        until(lambda: not backend.busy and ledger.store.tasks()[0]["state"] != "running",
+              "Retry did not finish")
         attempts = ledger.store.attempts(task_id)
         assert len(attempts) == 2 and attempts[0]["session_id"] != attempts[1]["session_id"], attempts
         assert attempts[1]["accepted"] and attempts[0]["state"] == "failed", attempts
@@ -224,8 +239,11 @@ with tempfile.TemporaryDirectory(prefix="umeko-task-records-ui-") as temp:
         assert QMetaObject.invokeMethod(panel,"jump",Qt.DirectConnection,Q_ARG("QVariant",2))
         assert panel.property("selectedNode")==2
         panel.setProperty("navigationOpen",True)
+        # Let the preview's ListView finish incubating its delegates even
+        # when no capture was requested before tearing down the Widget.
+        QTest.qWait(100)
+        assert control("taskTimelinePreview").isVisible()
         if len(sys.argv)>1:
-            QTest.qWait(100)
             assert window.grabWindow().save(str(Path(sys.argv[1]).with_stem('task-timeline')))
         manager.closePage()
         for label,state in [('整理客户素材','running'),('生成产品文案','pending'),('检查测试结果','failed'),('归档项目资料','finished'),('准备发布说明','draft')]:
@@ -299,6 +317,7 @@ with tempfile.TemporaryDirectory(prefix="umeko-task-records-ui-") as temp:
         fixture.release.set()
         until(lambda:not backend._view.busy,'Live fixture did not finish')
         manager.closePage()
+        assert not warnings, warnings[:5]
         print('LIVE_TASK_RECORDS_UI_OK: new delivery visible before the Pi turn ended; scroll retained on refresh')
         print("TASK_RECORDS_UI_OK: isolated browsing, real Pi delivery, retry, partial failure, and changed artifact")
     except AssertionError:

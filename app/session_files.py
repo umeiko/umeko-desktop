@@ -67,6 +67,13 @@ class SessionFiles(QObject):
         if result.returncode or not value.get('ok'): raise RuntimeError(value.get('error', '会话文件操作失败'))
         return value
 
+    def _database_workspace_changed(self, identifier, workspace, *, operation='move'):
+        """Rebind Database project scope after a session filesystem move."""
+        b = self.b
+        database = getattr(b, 'database', None)
+        if database is not None:
+            database.workspace_changed(identifier, workspace)
+
     def _start(self, payload, context):
         self._busy = True
         self._job = (payload, context)
@@ -135,7 +142,8 @@ class SessionFiles(QObject):
         metadata = b.store.data['sessionMeta']
         if operation == 'clone':
             copied = {key: item for key, item in metadata.get(identifier, {}).items()
-                      if key in ('reasoningEffort', 'extensionModes', 'skillModes', 'blockedTools')}
+                      if key in ('reasoningEffort', 'extensionModes', 'skillModes', 'blockedTools',
+                                 'databaseEnabled')}
             if project and project.get('archived'):
                 copied['archived'] = True
             metadata[updated['id']] = copied
@@ -147,20 +155,108 @@ class SessionFiles(QObject):
                 meta['archived'] = True
             else:
                 meta.pop('archived', None)
-            b._clear_dangerous_approval(identifier)
             row = next(row for row in b._sessions if row['id'] == identifier)
-            row.update(updated)
-            record = b._pool.find(identifier)
-            if record:
-                record.workspace = updated['workspace']
-                if record is b._view:
-                    b.store.data.update(workspace=record.workspace, activeProject=context['project'])
+            self._apply_move(row, updated, context['project'])
         if project:
             b._collapsed_projects.discard(project['id'])
         b.store.save()
         b.store.save_sessions(b._sessions)
         b.sessionGroup.refreshMembers()
         b.toast.emit('会话已克隆' if operation == 'clone' else '会话已移动')
+
+    def _apply_move(self, row, updated, project_id):
+        b = self.b
+        b._clear_dangerous_approval(row['id'])
+        invalidate = getattr(b, '_invalidate_session_run_time', None)
+        row.update(updated)
+        if callable(invalidate) and row.get('file'):
+            invalidate(row['id'], row['file'])
+        record = b._pool.find(row['id'])
+        if record:
+            record.workspace = updated['workspace']
+            if record is b._view:
+                b.store.data.update(workspace=record.workspace, activeProject=project_id)
+        self._database_workspace_changed(row['id'], updated['workspace'], operation='move')
+
+    @Slot(str, str)
+    def moveProjectSessions(self, project_id, destination):
+        if self.busy:
+            return
+        b = self.b
+        projects = b.store.data['projects']
+        source = next((p for p in projects if p['id'] == project_id), None)
+        url = QUrl(destination)
+        if not source or source.get('remotePath') or not url.isLocalFile():
+            return
+        try:
+            path = Path(url.toLocalFile()).resolve(strict=True)
+            cwd = str(path)
+            if not path.is_dir() or self._workspace(cwd) == self._workspace(source['path']):
+                raise ValueError('请选择另一个已有的本机目录')
+            if any(p.get('remotePath') and self._workspace(p['path']) == self._workspace(cwd) for p in projects):
+                raise ValueError('请选择本机项目目录')
+        except (OSError, RuntimeError, ValueError) as error:
+            self.fail('无法迁移项目会话', [{'error': str(error)}])
+            return
+
+        sessions = self._sessions(source)
+        identifiers = {row['id'] for row in sessions}
+        if not identifiers:
+            return
+        records = [r for r in b._pool.records.values() if r.id in identifiers]
+        if identifiers & b._management_jobs or any(b._pool.protected(r) or r.terminal_owned for r in records):
+            b.toast.emit('请等待会话任务结束后再迁移')
+            return
+        self._busy = True
+        self.pending = identifiers
+        self._job = ({'operation': 'move-project'}, {'cwd': cwd, 'archived': source.get('archived', False)})
+        b._session_preview.cancel()
+        processes = [r.process for r in records if r.process]
+        for record in records:
+            b._pool.retire(record)
+        self.changed.emit()
+        b.chatChanged.emit()
+
+        def work():
+            moved, errors = [], []
+            for session in sessions:
+                try:
+                    if session.get('file') and session.get('backend', 'pi') in ('pi', ''):
+                        payload = {'operation': 'move', 'profile': str(b.store.directory),
+                                   'session': {'id': session['id'], 'file': session['file']}, 'cwd': cwd}
+                        moved.append(self._execute(payload)['session'])
+                    else:
+                        # Legacy transcripts and stored snapshots have no Pi header to rewrite.
+                        if not path.is_dir():
+                            raise OSError('目标工作目录不存在')
+                        moved.append({'id': session['id'], 'workspace': cwd})
+                except Exception as error:
+                    errors.append({'name': session.get('title') or session['id'], 'error': str(error)})
+            return {'sessions': moved, 'errors': errors}
+
+        self._after_processes_exit(processes, work, '会话进程尚未退出，未迁移会话')
+
+    def _complete_project_move(self, context, value):
+        b = self.b
+        moved = {session['id']: session for session in value['sessions']}
+        if moved:
+            target = b._ensure_project(context['cwd'], reopen=True)
+            metadata = b.store.data['sessionMeta']
+            for row in b._sessions:
+                if row['id'] in moved:
+                    meta = metadata.setdefault(row['id'], {})
+                    meta.pop('ungroupedImport', None)
+                    if context['archived'] or target.get('archived'):
+                        meta['archived'] = True
+                    self._apply_move(row, moved[row['id']], target['id'])
+            b._collapsed_projects.discard(target['id'])
+            b.store.save()
+            b.store.save_sessions(b._sessions)
+            b.sessionGroup.refreshMembers()
+        if value['errors']:
+            self.fail('部分会话未能迁移' if moved else '无法迁移项目会话', value['errors'])
+        else:
+            b.toast.emit('项目会话已迁移')
 
     def _after_processes_exit(self, processes, work, failure, before_start=None):
         started = time.monotonic()
@@ -195,9 +291,14 @@ class SessionFiles(QObject):
             finished(None)
 
     @Slot(str)
-    def deleteProject(self, identifier):
+    def deleteProject(self, identifier, *, clear_only=False):
         project = next((p for p in self.b.store.data['projects'] if p['id'] == identifier), None)
-        if project: self._delete(self._sessions(project), identifier)
+        if project:
+            self._delete(self._sessions(project), identifier, clear_only=clear_only)
+
+    @Slot(str)
+    def clearProjectSessions(self, identifier):
+        self.deleteProject(identifier, clear_only=True)
 
     @Slot(str, result='QVariantMap')
     def coworkSummary(self, identifier):
@@ -211,7 +312,7 @@ class SessionFiles(QObject):
             sessions = [dict(row) for row in self.b._sessions if row.get('cowork') == identifier]
             self._delete(sessions, '', identifier)
 
-    def _delete(self, sessions, project_id, cowork_id='', *, finished=None, replace_current=None):
+    def _delete(self, sessions, project_id, cowork_id='', *, finished=None, replace_current=None, clear_only=False):
         reject = finished if finished is not None else self.b.toast.emit
         if self.busy:
             reject('请等待当前会话文件操作完成'); return
@@ -220,8 +321,12 @@ class SessionFiles(QObject):
         project = next((p for p in b.store.data['projects'] if p['id'] == project_id), None)
         key = self._workspace(project['path']) if project else None
         records = [r for r in b._pool.records.values() if r.id in ids or
-                   (cowork_id and r.cowork == cowork_id) or
+                   (cowork_id and r.cowork == cowork_id and not getattr(r, 'cowork_builder', '')) or
                    key is not None and not r.cowork and self._workspace(r.workspace) == key]
+        # The shared builder belongs to the role. Keep its history and draft when an instance is removed.
+        if cowork_id and any(getattr(r, 'cowork_builder', '') and r.cowork == cowork_id and b._pool.protected(r)
+                             for r in b._pool.records.values()):
+            reject('此实例或搭建会话仍有任务运行，请先停止任务'); return
         if any(b._pool.protected(r, side=False) for r in records) or ids & b._management_jobs:
             reject('此会话或项目仍有任务运行，请先停止任务'); return
         self._busy = True
@@ -235,7 +340,9 @@ class SessionFiles(QObject):
         if search: processes.append(search)
         b._subagents.forget(records)
         b._side_chat.forget(records)
-        for record in records: b._pool.retire(record)
+        for record in records:
+            b._titles.cancel(record)
+            b._pool.retire(record)
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
         if cowork_id:
             payload['cowork'] = cowork_id
@@ -248,15 +355,37 @@ class SessionFiles(QObject):
                 excluded.update(row['id'] for row in b._sessions
                                 if b._ungrouped_import(row['id'], default_workspace, row.get('workspace')))
                 payload['excludedSessionIds'] = sorted(excluded)
-        self._job = (payload, {'project': project_id, 'cowork': cowork_id,
+        self._job = (payload, {'project': project_id, 'cowork': cowork_id, 'clear_only': clear_only,
                                'records': records, 'finished': finished, 'replace_current': replace_current})
         def work():
             from .side_chat import side_chat_file
+            database = getattr(b, 'database', None)
+            database_keys = {
+                session.get('id'): b.store.data.get('sessionMeta', {}).get(session.get('id'), {}).get('dataQaId', '')
+                for session in sessions
+            }
             for session in sessions:
                 if session.get('file') and not is_history_only(session):
-                    b.transcripts.discard(session['file'])
                     side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
+            # Runtime cleanup covers Pi-owned files. Keep the per-session trace
+            # sidecar in the same lifecycle even when deleting an old project
+            # or a session whose transcript was already missing.
+            deleted_ids = {row.get('id') for row in result.get('deleted', []) if isinstance(row, dict)}
+            for session in sessions:
+                if session.get('id') not in deleted_ids:
+                    continue
+                file_name = session.get('file')
+                if file_name:
+                    try:
+                        transcript = Path(file_name)
+                        if transcript.name:
+                            transcript.with_name(transcript.stem + '.database-traces.json').unlink(missing_ok=True)
+                    except (OSError, ValueError):
+                        pass
+                purge_session = getattr(database, 'purge_session', None) if database is not None else None
+                if purge_session is not None:
+                    purge_session(session.get('id'), database_keys.get(session.get('id'), ''))
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore
                 TaskStore(b.store.directory/'tasks.sqlite3').erase_sessions({row['id'] for row in result['deleted']})
@@ -271,15 +400,19 @@ class SessionFiles(QObject):
     def complete(self, result):
         if not self._job: return
         payload, context = self._job
-        self._job = None
         b = self.b
-        self._busy = False
-        self.pending.clear()
-        self.changed.emit()
         operation = payload['operation']
         finished = context.get('finished')
+        if operation == 'purge-index':
+            value = context['result']
+            if not result['ok']:
+                value['errors'].append({'error': str(result['value'])})
+            self._finish_delete(context, value)
+            return
+        if operation != 'delete' or not result['ok']:
+            self._end_job()
         if not result['ok']:
-            title = {'move': '无法移动会话', 'clone': '无法克隆会话',
+            title = {'move': '无法移动会话', 'clone': '无法克隆会话', 'move-project': '无法迁移项目会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
             if operation == 'delete':
                 b._subagents.restore_forgotten_view(context['records'])
@@ -291,6 +424,11 @@ class SessionFiles(QObject):
         value = result['value']
         if operation in ('move', 'clone'):
             self._complete_transfer(operation, context, value)
+            b.changed.emit()
+            b.chatChanged.emit()
+            return
+        if operation == 'move-project':
+            self._complete_project_move(context, value)
             b.changed.emit()
             b.chatChanged.emit()
             return
@@ -311,16 +449,22 @@ class SessionFiles(QObject):
             ids = {row['id'] for row in value['deleted']}
             clear_current = b._view.id in ids or bool(context['project'] and not value['errors'] and b.store.data['activeProject'] == context['project'])
             self.deleted.update(ids)
+            b.quoteMem.clear_injections(ids)
+            if getattr(b, '_task_recovery', None) is not None:
+                b._task_recovery.clear_sessions(ids)
             b._desktop_plugins.global_agents.forget_sessions(ids, [record.key for record in context['records']])
             b._sessions = [row for row in b._sessions if row['id'] not in ids]
             if getattr(b, '_session_group', None):
                 b._session_group.remove_deleted(ids)
-            for identifier in ids: b.store.data['sessionMeta'].pop(identifier, None)
+            for identifier in ids:
+                b.store.data['sessionMeta'].pop(identifier, None)
+                invalidate = getattr(b, '_invalidate_session_run_time', None)
+                if callable(invalidate):
+                    invalidate(identifier, drop_cached=True)
             for record in context['records']:
                 if record.id in ids or not value['errors'] and (not record.id or context['cowork']):
                     b._conversation_views.discard(record.key)
                     b._pool._clear_body(record)
-                    b._conversation_views.discard(record.key)
                     record.messages, record.history, record.tree = [], [], []
                     record.attachments, record.queue, record.subagents = [], [], {}
                     record.draft, record.transcript = '', None
@@ -329,7 +473,7 @@ class SessionFiles(QObject):
                     for workspace, draft in list(b._project_drafts.items()):
                         if draft is record: b._project_drafts.pop(workspace, None)
             project_id = context['project']
-            if project_id and not value['errors']:
+            if project_id and not context['clear_only'] and not value['errors']:
                 b.store.data['projects'] = [p for p in b.store.data['projects'] if p['id'] != project_id]
                 if project_id not in b.store.data['removedProjects']: b.store.data['removedProjects'].append(project_id)
             cowork = context['cowork']
@@ -347,10 +491,40 @@ class SessionFiles(QObject):
             b.store.save()
             b.store.save_sessions(b._sessions)
             b._task_records.changed.emit()
-            if not value['errors']:
-                b.toast.emit('Coworker 实例及会话已删除' if cowork else '项目及会话数据已删除' if project_id else '会话及数据已删除')
+            # The navigator and live delegates can still read SQLite until the
+            # old model is detached. Only purge successful deletions, off-thread.
+            files = [s['file'] for s in payload['sessions']
+                     if s['id'] in ids and s.get('file') and not is_history_only(s)]
+            if files:
+                def purge():
+                    for file in files:
+                        b.transcripts.discard(file)
+                self._job = ({'operation': 'purge-index'}, {**context, 'result': value})
+                b._job('session-files', purge)
+            else:
+                self._finish_delete(context, value)
+            return
         if value['errors']:
-            self.fail('无法导入会话' if payload['operation'] == 'import' else '会话未能完全删除', value['errors'])
+            self.fail('无法导入会话', value['errors'])
+        b.changed.emit()
+        b.chatChanged.emit()
+
+    def _end_job(self):
+        self._job = None
+        self._busy = False
+        self.pending.clear()
+        self.changed.emit()
+
+    def _finish_delete(self, context, value):
+        self._end_job()
+        b = self.b
+        finished = context.get('finished')
+        if value['errors']:
+            self.fail('会话未能完全删除', value['errors'])
+        elif context['clear_only']:
+            b.toast.emit('项目会话已清空')
+        else:
+            b.toast.emit('Coworker 实例及会话已删除' if context['cowork'] else '项目及会话数据已删除' if context['project'] else '会话及数据已删除')
         b.changed.emit()
         b.chatChanged.emit()
         if finished is not None:

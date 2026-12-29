@@ -18,13 +18,16 @@ test("completed child retention uses short defaults and preserves saved override
     assert.equal(settings.consumedSessionRetentionMinutes, 1);
     assert.equal(settings.unconsumedSessionRetentionMinutes, 1);
     assert.equal(settings.maxConcurrent, Number.MAX_SAFE_INTEGER);
+    assert.equal(settings.abortAllOnInterrupt, false);
 
     const file = join(agentDir, "subagents.json");
-    const saved = JSON.stringify({ consumedSessionRetentionMinutes: 7, unconsumedSessionRetentionMinutes: 12, maxConcurrent: 2 });
+    const saved = JSON.stringify({ consumedSessionRetentionMinutes: 7, unconsumedSessionRetentionMinutes: 12,
+      maxConcurrent: 2, abortAllOnInterrupt: true });
     writeFileSync(file, saved);
     settings.load();
     assert.equal(settings.consumedSessionRetentionMinutes, 7);
     assert.equal(settings.unconsumedSessionRetentionMinutes, 12);
+    assert.equal(settings.abortAllOnInterrupt, false, "Desktop Stop belongs to the main agent");
     assert.equal(settings.maxConcurrent, 2);
     assert.equal(readFileSync(file, "utf8"), saved);
 

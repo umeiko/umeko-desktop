@@ -26,7 +26,18 @@ class StartupCleanupTests(unittest.TestCase):
         with patch('app.update.sys.frozen', False, create=True):
             self.assertIsNone(start_update_cleanup(Path('.'), Path('.')))
 
-    def test_packaged_start_cleans_legacy_files_and_preserves_profile(self):
+    def test_msi_start_leaves_portable_downloads_and_backups_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'umeko-msi.txt').write_text('Managed by Windows Installer')
+            with patch('app.update.sys.frozen', True, create=True), \
+                    patch('app.update.sys.platform', 'win32'), \
+                    patch('app.update.sys.executable', str(root / 'Umeko.exe')), \
+                    patch('app.update.QStandardPaths.writableLocation') as location:
+                self.assertIsNone(start_update_cleanup(root, root / 'profile'))
+                location.assert_not_called()
+
+    def _run_cleanup_case(self, settings_payload):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             install, profile, cache = base / 'Umeko', base / 'profile', base / 'cache'
@@ -39,7 +50,8 @@ class StartupCleanupTests(unittest.TestCase):
                 (directory / 'build-info.json').write_text(json.dumps(metadata))
                 (directory / executable).parent.mkdir(parents=True, exist_ok=True)
                 (directory / executable).write_text('program')
-            (profile / 'settings.json').write_text('settings')
+            settings_text = json.dumps(settings_payload) if isinstance(settings_payload, dict) else settings_payload
+            (profile / 'settings.json').write_text(settings_text, encoding='utf-8')
             target = {'win32': 'windows', 'darwin': 'macos', 'linux': 'linux'}[sys.platform]
             architecture = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
             package = downloads / f'Umeko-1.2.3-{target}-{architecture}-123abcd.zip'
@@ -64,10 +76,20 @@ class StartupCleanupTests(unittest.TestCase):
             log = cache / 'update-cleanup.log'
             diagnostic = log.read_text(encoding='utf-8', errors='replace') if log.exists() else 'No cleanup worker log'
             self.assertFalse(backup.exists(), diagnostic)
-            self.assertFalse(package.exists())
-            self.assertEqual((profile / 'settings.json').read_text(), 'settings')
+            self.assertEqual((profile / 'settings.json').read_text(encoding='utf-8'), settings_text)
             self.assertTrue((install / executable).exists())
             self.assertFalse(list(cache.glob('cleanup-*.json')))
+            return package.exists(), diagnostic
+
+    def test_packaged_start_deletes_download_by_default_and_respects_false_preference(self):
+        # Default (missing key) and explicit True both delete the downloaded installer archive
+        for payload in ({'update': {'channel': 'release'}}, {'update': {'deletePackageAfterInstall': True}}):
+            with self.subTest(payload=payload):
+                exists, diagnostic = self._run_cleanup_case(payload)
+                self.assertFalse(exists, diagnostic)
+        # Explicit False retains the downloaded installer archive
+        exists, diagnostic = self._run_cleanup_case({'update': {'deletePackageAfterInstall': False}})
+        self.assertTrue(exists, diagnostic)
 
     def test_missing_runtime_is_logged_without_a_startup_exception(self):
         with tempfile.TemporaryDirectory() as temp:

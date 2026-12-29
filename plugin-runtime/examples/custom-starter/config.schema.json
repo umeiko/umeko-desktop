@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "greeting": {
+      "type": "string",
+      "maxLength": 200
+    }
+  },
+  "additionalProperties": false
+}

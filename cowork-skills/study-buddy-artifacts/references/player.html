@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="{lang}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file: data:; media-src 'self' file:; base-uri 'none'; form-action 'none'">
+    <title>{title}</title>
+    <link rel="stylesheet" href="player.css">
+    <link rel="stylesheet" href="theme.css">
+    <script src="player.js" defer></script>
+</head>
+<body>
+    <main id="presentation" aria-label="{title}" tabindex="-1">
+{slides}
+    </main>
+    <nav id="controls" hidden>
+        <button id="previous" type="button" aria-label="{previous}" title="{previous}">←</button>
+        <output id="position" aria-live="polite">1 / {pages}</output>
+        <button id="next" type="button" aria-label="{following}" title="{following}">→</button>
+        <button id="fullscreen" type="button" aria-label="{fullscreen}" title="{fullscreen}">⛶</button>
+    </nav>
+</body>
+</html>

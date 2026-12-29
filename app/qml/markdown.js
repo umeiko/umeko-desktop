@@ -1,10 +1,11 @@
 .pragma library
 
 // Formulas: $$..$$, \[..\], \(..\) and $..$. A delimiter may only touch space,
-// punctuation or CJK text, "$" followed by a digit is money, code spans are
+// punctuation or CJK text. Numeric formulas need a paired closing $, code spans are
 // skipped and backslash escapes are respected. Compiled once.
 const MATH_EDGE = /[\s!-\/:-@\[-`{-~ -⁯⺀-鿿　-〿豈-﫿︰-﹏＀-￯]/
 const MATH_DIGIT = /[0-9]/
+const NUMERIC_MATH = /^\d+(?:\.\d+)?(?:$|\s*(?:[-=+!^_*/<>\\(]|[A-Za-z](?![A-Za-z])))/
 const MATH_SPACE = /\s/
 const MATH_TOKEN = /\\\\|\\\$|\\\[|\\\(|`+|\$\$|\$/g
 const MATH_ESCAPE = /[!-\/:-@\[-`{-~]/g
@@ -34,11 +35,11 @@ function mathSpans(text) {
         else if (token === "\\(") { closer = "\\)"; display = false }
         else {
             const next = text[from], prev = at > 0 ? text[at - 1] : ""
-            if (next === undefined || MATH_SPACE.test(next) || MATH_DIGIT.test(next) || !mathEdge(prev)) continue
+            if (next === undefined || MATH_SPACE.test(next) || !mathEdge(prev)) continue
             let close = -1
             for (let i = from + 1; i < text.length; i++) {
                 const ch = text[i]
-                if (ch === "\n") break
+                if (ch === "\n" || ch === "`") break
                 if (ch === "\\") { i++; continue }
                 if (ch !== "$") continue
                 if (MATH_SPACE.test(text[i - 1]) || text[i + 1] === "$") break
@@ -48,7 +49,11 @@ function mathSpans(text) {
                 break
             }
             if (close < 0) continue
-            spans.push({start: at, end: close + 1, tex: text.slice(from, close), display: false, closed: true})
+            const tex = text.slice(from, close)
+            // Do not pair a currency amount with the start of a later formula
+            // such as "cost $15, then evaluate $\frac{1}{2}$".
+            if (MATH_DIGIT.test(next) && !NUMERIC_MATH.test(tex)) continue
+            spans.push({start: at, end: close + 1, tex, display: false, closed: true})
             MATH_TOKEN.lastIndex = close + 1
             continue
         }
@@ -214,10 +219,10 @@ function mathMarkup(text, table, held) {
 // Qt 6.10's Markdown importer loses following table text after an unclosed
 // HTML br fragment. Close real breaks, preserving escaped text and code spans.
 // With a formula `table` (from the math renderer), formulas become images.
-function forQt(text, table, held) {
+function forQt(text, table, held, replyFiles) {
     if (table) text = mathMarkup(text, table, held)
-    if (!/<br\s*>/i.test(text)) return text
-    const tokens = /\\[\\`<]|`+|<br\s*>/gi
+    if (!/<br\s*>/i.test(text) && !(replyFiles && text.includes("]("))) return text
+    const tokens = /\\[\\`<\[]|`+|<br\s*>|\[([^\[\]\r\n]*)\]\(([^()\r\n]+)\)/gi
     const ticks = /`+/g, runs = {}, cursors = {}
     let run
     while ((run = ticks.exec(text)) !== null) {
@@ -236,9 +241,32 @@ function forQt(text, table, held) {
         } else if (match[0][0] === "<") {
             result += text.slice(copied, match.index) + "<br/>"
             copied = tokens.lastIndex
+        } else if (replyFiles && match[2] && text[match.index - 1] !== "!") {
+            // Both renderers preserve fragment anchors. The native renderer drops
+            // relative destinations, and Qt rejects unescaped spaces in them.
+            const target = match[2].trim()
+            if (/^(?:www\.|#|https?:)/i.test(target)) continue
+            result += text.slice(copied, match.index) + "[" + match[1] + "](#reply-file-" + encodeURIComponent(target) + ")"
+            copied = tokens.lastIndex
         }
     }
     return result + text.slice(copied)
+}
+
+function stripCodePrefix(line, quoteDepth, spaceCols) {
+    let text = line.replace(/\r$/, "")
+    for (let i = 0; i < quoteDepth; i++) {
+        const m = /^[ \t]*>[ \t]?/.exec(text)
+        if (!m) break
+        text = text.slice(m[0].length)
+    }
+    let removed = 0
+    while (removed < spaceCols && text.length > 0) {
+        if (text[0] === " ") { text = text.slice(1); removed += 1 }
+        else if (text[0] === "\t") { text = text.slice(1); removed += 4 }
+        else break
+    }
+    return text
 }
 
 function blocks(text, markdown, compact) {
@@ -248,22 +276,37 @@ function blocks(text, markdown, compact) {
     }
     if (!markdown) return [{code:false, text:text}]
     const lines = text.split("\n"), result = []
-    let prose = [], code = [], fence = "", language = ""
+    let prose = [], code = [], fence = "", language = "", indent = 0, quoteDepth = 0, spaceCols = 0
     function flush() { if (prose.length) { result.push({code:false,text:prose.join("\n")}); prose=[] } }
     for (let line of lines) {
         if (!fence) {
-            const match = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/.exec(line)
-            if (match && !(match[1][0] === "`" && match[2].indexOf("`") >= 0)) {
-                flush(); fence=match[1]; language=match[2].trim().split(/\s+/)[0]; code=[]
+            const match = /^((?:[ \t]*>[ \t]*)*)([ \t]*)(`{3,}|~{3,})([^\r]*)\r?$/.exec(line)
+            if (match && !(match[3][0] === "`" && match[4].indexOf("`") >= 0)) {
+                flush()
+                quoteDepth = (match[1].match(/>/g) || []).length
+                spaceCols = match[2].replace(/\t/g, "    ").length
+                // Standard top-level fences with 0..3 leading spaces keep indent=0;
+                // nested fences inside lists (>=2 spaces after list item) or quotes indent cleanly.
+                indent = quoteDepth + (spaceCols >= 4 ? Math.min(2, Math.floor(spaceCols / 2)) : (quoteDepth === 0 && spaceCols >= 2 && prose.length === 0 && result.length > 0 ? 1 : 0))
+                if (quoteDepth === 0 && spaceCols >= 2 && spaceCols < 4 && result.length === 0) indent = 0
+                fence = match[3]
+                language = match[4].trim().split(/\s+/)[0]
+                code = []
             } else prose.push(line)
         } else {
-            const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+            const stripped = stripCodePrefix(line, quoteDepth, spaceCols)
+            const close = /^[ \t]*(`{3,}|~{3,})\s*$/.exec(stripped)
             if (close && close[1][0] === fence[0] && close[1].length >= fence.length) {
-                result.push({code:true,text:code.join("\n"),language:language}); fence=""; code=[]
-            } else code.push(line.replace(/\r$/, ""))
+                result.push({code:true, text:code.join("\n"), language:language, indent:indent})
+                fence = ""; code = []; indent = 0; quoteDepth = 0; spaceCols = 0
+            } else code.push(stripped)
         }
     }
-    if (fence) result.push({code:true,text:code.join("\n"),language:language})
+    if (fence) {
+        const block = {code:true, text:code.join("\n"), language:language, indent:indent}
+        if (language.toLowerCase() === "mermaid") block.incomplete = true
+        result.push(block)
+    }
     flush()
     return result
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import base64
+import copy
 import ctypes
 import io
 import math
@@ -14,7 +15,7 @@ import time
 import uuid
 import wave
 
-from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from umeko_provider_sdk import request_scope
@@ -381,11 +382,11 @@ class VoiceInputController(QObject):
         self._level = 0.0
         self._capture = None
         self._session_id = ""
+        self._session_provider = ""
         self._audio_queue: queue.Queue[bytes | None] | None = None
         self._cancel_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
         self._closed = False
-        self._importing = False
         self._permission_token = None
         self._permission_callback = None
         self._devices_cache: list[dict[str, str]] | None = None
@@ -406,7 +407,7 @@ class VoiceInputController(QObject):
         self._workerNotice.connect(self._on_worker_notice)
         self.c.changed.connect(self.settings_changed)
         self.c.viewAboutToChange.connect(self.cancel)
-        self.c.jobDone.connect(self._asset_imported)
+        self.c.localCapabilities.changed.connect(self.stateChanged)
 
     def _transcription_settings(self):
         return normalize_multimodal(self.c.store.data.get("multimodal"))["transcription"]
@@ -437,6 +438,10 @@ class VoiceInputController(QObject):
     @Property(bool, notify=stateChanged)
     def active(self):
         return self._listening or self._processing
+
+    @property
+    def active_provider(self):
+        return self._session_provider if self.active else ""
 
     @Property(str, notify=stateChanged)
     def mode(self):
@@ -614,8 +619,10 @@ class VoiceInputController(QObject):
     @Property('QVariantMap', notify=stateChanged)
     def assets(self):
         profile = self.c.store.directory
-        result = {kind: haidass_assets.installed(profile, kind) for kind in ('engine', 'weights')} | {
-            'importing': self._importing}
+        manager = self.c.localCapabilities
+        result = {kind: bool(manager.paths('asr-' + kind) or haidass_assets.installed(profile, kind))
+                  for kind in ('engine', 'weights')}
+        result['importing'] = manager.busy
         try:
             provider, _, _ = transcription_selection(self.c.store.data)
             if provider.get('pluginId') == 'haidass-asr':
@@ -631,24 +638,8 @@ class VoiceInputController(QObject):
 
     @Slot(str, str)
     def importAssets(self, kind, url):
-        file = QUrl(url).toLocalFile()
-        if self._importing or kind not in ('engine', 'weights') or not file:
-            return
-        self._importing = True
-        self.stateChanged.emit()
-        profile = self.c.store.directory
-        self.c._job('haidass-asr-assets', lambda: haidass_assets.install(profile, kind, Path(file)))
-
-    def _asset_imported(self, name, result):
-        if name != 'haidass-asr-assets':
-            return
-        self._importing = False
-        self.stateChanged.emit()
-        if result['ok']:
-            message = 'Haidass assets imported' if self.c.language == 'en' else 'Haidass 资产已导入'
-            self.c.toast.emit(message)
-        else:
-            self.c.toast.emit(str(result['value']))
+        if kind in ('engine', 'weights'):
+            self.c.localCapabilities.perform('import', 'asr-' + kind, url)
 
     def settings_changed(self):
         if not self.enabled and (self._listening or self._processing):
@@ -718,7 +709,7 @@ class VoiceInputController(QObject):
         if self._permission_token is not None:
             return
         if not self.enabled:
-            message = "请先在「多模态模型选项 → 语音转写」中选择模型并开启语音输入"
+            message = "请先在「多模态能力 → 语音转写」中选择模型并开启语音输入"
             self._error = message
             self.stateChanged.emit()
             self.c.toast.emit(message)
@@ -732,7 +723,12 @@ class VoiceInputController(QObject):
             return
         self.stopMicTest()
         self._destination = destination
-        self._ensure_mic_permission(lambda: self._start_session(mode, provider, model, dict(settings)))
+        # Freeze the provider identity, model and ASR options before the
+        # microphone starts.  Settings edits during this recording must only
+        # affect the next recording.
+        frozen_provider = {key: provider.get(key) for key in ("id", "api", "baseUrl", "pluginId", "name")}
+        frozen_settings = copy.deepcopy(settings)
+        self._ensure_mic_permission(lambda: self._start_session(mode, frozen_provider, model, frozen_settings))
 
     def _start_session(self, mode: str, provider: dict, model: str, settings: dict):
         if self._closed or self._listening or self._processing:
@@ -768,6 +764,7 @@ class VoiceInputController(QObject):
 
         self._capture = capture
         self._session_id = session_id
+        self._session_provider = provider["id"]
         self._audio_queue = audio_queue
         self._cancel_event = cancel_event
         self._listening = True
@@ -784,7 +781,7 @@ class VoiceInputController(QObject):
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(session_id, provider, model, settings, audio_queue, cancel_event),
+            args=(session_id, (provider, model, settings), audio_queue, cancel_event),
             daemon=True,
         )
         self._worker_thread = worker
@@ -815,8 +812,8 @@ class VoiceInputController(QObject):
             except Exception:
                 pass
 
-    def _run_worker(self, session_id: str, provider: dict, model: str, settings: dict,
-                    audio_queue: queue.Queue, cancel_event: threading.Event):
+    def _run_worker(self, session_id: str, selected, audio_queue: queue.Queue, cancel_event: threading.Event):
+        provider, model, settings = selected
         try:
             with request_scope(cancel_event):
                 if provider.get("api") == "plugin" and self.c.gateway.plugins is not None:
@@ -824,9 +821,9 @@ class VoiceInputController(QObject):
                         if stream is not None:
                             final_text = self._run_streaming_session(session_id, stream, audio_queue, cancel_event)
                         else:
-                            final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+                            final_text = self._run_chunked_session(session_id, audio_queue, cancel_event, selected)
                 else:
-                    final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+                    final_text = self._run_chunked_session(session_id, audio_queue, cancel_event, selected)
             if cancel_event.is_set() or self._closed:
                 return
             final_text = (final_text or "").strip()
@@ -873,7 +870,8 @@ class VoiceInputController(QObject):
                     pass
             raise
 
-    def _run_chunked_session(self, session_id: str, audio_queue: queue.Queue, cancel_event: threading.Event) -> str:
+    def _run_chunked_session(self, session_id: str, audio_queue: queue.Queue,
+                             cancel_event: threading.Event, selected) -> str:
         committed: list[str] = []
         segment = bytearray()
         voiced = False
@@ -889,7 +887,7 @@ class VoiceInputController(QObject):
             nonlocal partial_in_flight, partial_text
             try:
                 with request_scope(cancel_event):
-                    res = transcribe(self.c.gateway, wav_data)
+                    res = transcribe(self.c.gateway, wav_data, selected=selected)
                 text = res.get("text", "").strip()
                 with partial_lock:
                     if gen == partial_generation and text and not cancel_event.is_set():
@@ -916,7 +914,7 @@ class VoiceInputController(QObject):
             with partial_lock:
                 partial_generation += 1
                 partial_text = ""
-            res = transcribe(self.c.gateway, wav_data)
+            res = transcribe(self.c.gateway, wav_data, selected=selected)
             text = res.get("text", "").strip()
             if text:
                 committed.append(text)
@@ -959,7 +957,7 @@ class VoiceInputController(QObject):
         # Flush remaining audio tail (even if quiet, as long as >150 ms captured)
         if len(segment) >= int(TARGET_SAMPLE_RATE * 0.15) * 2 and (voiced or not committed):
             wav_data = wav_bytes_from_pcm16(bytes(segment), TARGET_SAMPLE_RATE)
-            res = transcribe(self.c.gateway, wav_data)
+            res = transcribe(self.c.gateway, wav_data, selected=selected)
             tail = res.get("text", "").strip()
             if tail:
                 committed.append(tail)
@@ -981,7 +979,7 @@ class VoiceInputController(QObject):
                 completion = self.c.gateway.complete(
                     model, messages, max_tokens=max(2048, min(4096, len(raw_text) * 4 + 1536)),
                     provider_id=provider_id,
-                    parameters={"_umeko_reasoning_effort": "off"},
+                    parameters={"_umeko_reasoning_effort": "off"}, auxiliary=True,
                 )
             finish_reason = getattr(completion, "finish_reason", "stop")
             corrected = (completion.text or "").strip()
@@ -1081,7 +1079,10 @@ class VoiceHotkeyFilter(QObject):
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(120)
         self._watchdog.timeout.connect(self._check_windows_release)
-        app.installEventFilter(self)
+        # Attach to the main window (not QApplication) so unrelated timers, paints,
+        # and animation events across the whole process do not cross into Python/Shiboken.
+        self._filter_target = window if window is not None and hasattr(window, "installEventFilter") else app
+        self._filter_target.installEventFilter(self)
         if hasattr(app, "applicationStateChanged"):
             app.applicationStateChanged.connect(self._on_app_state)
         if hasattr(app, "focusWindowChanged"):
@@ -1096,7 +1097,7 @@ class VoiceHotkeyFilter(QObject):
             return False
         if self._window is not None:
             try:
-                if self._window.property("page") != "chat":
+                if self._window.property("page") != "chat" or self._window.property("localCapabilitiesVisible"):
                     return False
             except RuntimeError:
                 return False
@@ -1139,6 +1140,8 @@ class VoiceHotkeyFilter(QObject):
 
         if not is_right_alt:
             if etype == QEvent.Type.KeyPress and key == int(Qt.Key.Key_Escape) and self._voice.active:
+                if self._window is not None and self._window.property("localCapabilitiesVisible"):
+                    return False
                 self._holding = False
                 self._watchdog.stop()
                 self._voice.cancel()
