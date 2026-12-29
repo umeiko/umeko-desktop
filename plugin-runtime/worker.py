@@ -15,6 +15,17 @@ def emit(value):
     if len(raw)>MAX:raise PluginError('插件返回内容过大')
     with LOCK:OUTPUT.write(raw+'\n');OUTPUT.flush()
 
+def idle(plugin, identifier):
+    """Only acknowledge known resources on the serialized command thread."""
+    if identifier == 'terminal':
+        with plugin.lock:
+            return not plugin.visible and not plugin.terminals
+    if identifier == 'change-review':
+        # A turn can retain unpersisted diffs even after capture finishes.
+        return not (plugin.active or plugin.temporary or plugin.latest or plugin.restore_plans)
+    return False
+
+
 def main():
     plugin=None;context=None;m={};schema={}
     inbox: queue.Queue = queue.Queue()
@@ -78,6 +89,8 @@ def main():
                 plugin=getattr(module,factory)(context)
                 if not isinstance(plugin,Plugin):raise PluginError('插件必须继承 umeko_plugin_sdk.Plugin')
                 result={'ready':True}
+            elif op=='idle':
+                result=idle(plugin,m.get('id'))
             elif op=='configure':
                 if plugin is None or m.get('liveConfig') is not True:raise PluginError('插件不支持动态配置')
                 config=args.get('config');validate_config(config,schema)

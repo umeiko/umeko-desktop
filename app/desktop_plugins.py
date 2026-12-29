@@ -12,6 +12,7 @@ from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 from .widget_hot_reload import WidgetHotReloadWatcher, WidgetWebServer
 
 LIMIT=2*1024*1024
+IDLE_MS = 60_000
 
 def read(path, default=None):
     try:
@@ -85,8 +86,7 @@ class DesktopPlugins(QObject):
             database.installedChanged.connect(self.changed.emit)
         from .widget_channel import WidgetChannel
         self.bridge=WidgetChannel(self)
-        from .widget_host import WidgetHost
-        self._host_services=WidgetHost(self)
+        self._host = None
         tasks = getattr(backend, '_task_records', None)
         if tasks is not None:
             tasks.changed.connect(self._task_records_changed)
@@ -106,6 +106,9 @@ class DesktopPlugins(QObject):
         self._git_progress_pending={}
         self._git_progress_queued=set()
         scheduler = getattr(backend, '_startup_scheduler', None)
+        # Standalone hosts without startup phases expect synchronous registration
+        # of all application services, including ownership of the scheduler lock.
+        self._on_demand = scheduler is not None
         self._defer_subprocess_autostart = scheduler is not None
         if scheduler is not None:
             scheduler.schedule(2, 'desktop_plugins_git_cleanup', self._cleanup_git_staging)
@@ -128,13 +131,48 @@ class DesktopPlugins(QObject):
         if scheduler is not None:
             scheduler.schedule(1, 'desktop_plugin_workers', self._start_deferred_workers)
 
+    @property
+    def _host_services(self):
+        # Observation only applies to ready workers. Initialization requests
+        # capabilities before a worker can become ready.
+        if self._host is None:
+            from .widget_host import WidgetHost
+            self._host = WidgetHost(self)
+        return self._host
+
+    def _needs_scheduler(self):
+        import sqlite3
+        from contextlib import closing
+        path = self.worker_state('scheduled-tasks') / 'schedules.sqlite3'
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        try:
+            # Paused timers also publish badges and may have an expiry.
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0)) as db:
+                return bool(db.execute("SELECT 1 FROM schedules LIMIT 1").fetchone()
+                            or db.execute("SELECT 1 FROM runs WHERE state='running' LIMIT 1").fetchone())
+        except (sqlite3.Error, ValueError):
+            return True  # Let the scheduler handle migration or recovery.
+
+    def _autostart(self, identifier, *, startup=False):
+        if self._on_demand and self.is_builtin(identifier):
+            if identifier in ('terminal', 'change-review'):
+                return
+            if identifier == 'scheduled-tasks' and (not startup or not self._needs_scheduler()):
+                return
+        self.start(identifier)
+
     def _start_deferred_workers(self):
         if self.closed:
             return
         self._defer_subprocess_autostart = False
         for identifier, e in self.entries.items():
             if self.enabled(identifier) and (self.application(identifier) or not e.get('page') and self.session_enabled(identifier)):
-                self.start(identifier)
+                self._autostart(identifier, startup=True)
 
     def is_builtin(self, identifier):
         return identifier in getattr(self, '_builtin_ids', ()) or bool(self.entries.get(identifier, {}).get('builtin'))
@@ -711,6 +749,16 @@ class DesktopPlugins(QObject):
 
     def _load_review_cards(self):
         if not self.closed and self.enabled('change-review') and self._session.get('workspace'):
+            if self._on_demand and 'change-review' not in self.workers:
+                # Without saved checkpoints there are no historical cards.
+                try:
+                    with os.scandir(self.worker_state('change-review')) as entries:
+                        if not any(entry.name.startswith('checkpoint-') for entry in entries):
+                            return
+                except FileNotFoundError:
+                    return
+                except OSError:
+                    pass
             self._cards_request = self.call_for('change-review', 'cards', '{}')
 
     @Slot(str, str)
@@ -1083,7 +1131,7 @@ class DesktopPlugins(QObject):
             if self.enabled(identifier) and (self.application(identifier) or not e.get('page') and self.session_enabled(identifier)):
                 if self._defer_subprocess_autostart and not (identifier in ('desktop-pet', 'global-agents') and e.get('builtin')):
                     continue
-                self.start(identifier)
+                self._autostart(identifier)
     @Slot(str,bool)
     def setEnabled(self,identifier,value):
         if identifier not in self.entries:return
@@ -1109,7 +1157,8 @@ class DesktopPlugins(QObject):
             self.stop(identifier)
             if identifier == 'task-records':
                 self._clear_prepared_tasks(self.b._pool.records.values())
-        elif self.session_enabled(identifier) and (self.application(identifier) or not self.entries[identifier].get('page')):self.start(identifier)
+        elif self.session_enabled(identifier) and (self.application(identifier) or not self.entries[identifier].get('page')):
+            self._autostart(identifier, startup=True)
         if identifier == 'change-review' and value:
             self._cards_refresh.start(0)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
@@ -1274,19 +1323,48 @@ class DesktopPlugins(QObject):
         timeout_timer.setSingleShot(True)
         timeout_timer.timeout.connect(timeout)
         timeout_timer.start(20000)
+        if self._on_demand and self.is_builtin(identifier) and identifier in ('terminal', 'change-review'):
+            timer = QTimer(p)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.PreciseTimer)
+            timer.setInterval(IDLE_MS)
+            timer.timeout.connect(lambda: self._probe_idle(identifier, w))
+            w['idle_timer'] = timer
+
+    def _can_reclaim(self, identifier, w):
+        return (not self.closed and self.workers.get(identifier) is w
+                and self._page != identifier and w['ready'] and not w['pending'] and not w['queue']
+                and not any(key[0] == identifier for key in self._host_services.requests)
+                and not any(lock['widget'] == identifier for lock in self._host_services.checkpoint_locks.values())
+                and not (identifier == 'change-review' and self._review_loops))
+
+    def _probe_idle(self, identifier, w):
+        if not self._can_reclaim(identifier, w):
+            return
+        # This barrier runs behind every earlier command on the worker thread.
+        # Any later write invalidates the answer, even a visibility event.
+        w['probe'] = uuid.uuid4().hex
+        w['process'].write(self.frame({'operation': 'idle', 'id': w['probe']}))
+
     def frame(self,request):return (json.dumps(request,ensure_ascii=True)+'\n').encode()
     def send(self,identifier,request):
         w=self.workers.get(identifier)
         if not w:return
         if 'service' in w:return
+        if 'idle_timer' in w:
+            w.pop('probe', None)
+            if self._page == identifier:
+                w['idle_timer'].stop()
+            else:
+                w['idle_timer'].start()
         if not w['ready']:
             if request.get('operation')=='session':w['queue']=[item for item in w['queue'] if item.get('operation')!='session']
             if len(w['queue'])<16:w['queue'].append(request)
             return
         w['process'].write(self.frame(request))
-    def stop(self,identifier):
+    def stop(self,identifier, *, idle=False):
         if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set(), clear_details=True)
-        if identifier == 'change-review':
+        if identifier == 'change-review' and not idle:
             self._cards_refresh.stop()
             self._cards_request = ''
             self._set_review_cards({})
@@ -1426,6 +1504,8 @@ class DesktopPlugins(QObject):
                     if self.application(identifier):self._failed_services.add(identifier)
                     self.stop(identifier);self.pageChanged.emit();return
                 w['ready']=True
+                if 'idle_timer' in w and self._page != identifier:
+                    w['idle_timer'].start()
                 if not self.is_builtin(identifier):
                     self._reload_state(identifier)['workerError']=''
                     if self._page==identifier and not self._reload_state(identifier).get('manifestError'):
@@ -1439,7 +1519,16 @@ class DesktopPlugins(QObject):
                     self._timer_targets_signature = None
                     self.scheduled_targets_changed()
                 self.pageChanged.emit();self.changed.emit()
-            elif request in w['pending']:w['pending'].remove(request);self.response.emit(request,value)
+            elif request and request == w.get('probe'):
+                w.pop('probe')
+                if value.get('ok') and value.get('result') is True and self._can_reclaim(identifier, w):
+                    self.stop(identifier, idle=True)
+                    return
+            elif request in w['pending']:
+                w['pending'].remove(request)
+                if 'idle_timer' in w and self._page != identifier:
+                    w['idle_timer'].start()
+                self.response.emit(request,value)
     def host_event(self,identifier,event):
         kind=event.get('event');args=event.get('arguments',{});perms=self.entries[identifier].get('permissions',[])
         if not isinstance(args,dict):return
