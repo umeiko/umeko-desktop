@@ -167,6 +167,7 @@ test("background_job can read live output and reports when the Rust host expires
     await writeFile(join(root, "settings.json"), JSON.stringify({ desktop: { backgroundJobLogRetentionHours: 1 } }));
     const next = await execute({ action: "start", command: "console.log('next job')" });
     assert.equal(next.isError, undefined, JSON.stringify(next.content));
+    assert.equal((await execute({ action: "wait", id: next.details.id })).details.status, "completed");
     await until(() => access(directory).then(() => false, error => error.code === "ENOENT"), "Old output was not swept");
     const expired = await execute({ action: "read", id });
     assert.equal(expired.isError, true);
@@ -178,7 +179,7 @@ test("background_job can read live output and reports when the Rust host expires
       await background.disposeAll();
     } finally {
       await closeCommandHost();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     }
   }
 });

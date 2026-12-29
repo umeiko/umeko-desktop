@@ -127,7 +127,9 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
-    ('background-jobs', 'Windows disposal waits for exit after a nonzero taskkill result and rejects a live target'),
+    ('background-jobs', 'Windows disposal after root exit accepts an empty tree'),
+    ('background-jobs', 'Windows disposal after root exit reaps an orphaned writer'),
+    ('background-jobs', 'Windows standalone disposal keeps logs if the host misses its three-second stop deadline'),
     ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
     ('subagent-ui',
