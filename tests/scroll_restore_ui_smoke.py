@@ -153,6 +153,18 @@ def exercise():
     _, other = select("B")
     assert c.messageCount == 120 and "replacement answer" in c.displayMessage(119)["text"]
     assert c.followTail and other.property("atYEnd")
+    # Live rows have no transcript index. Check the rendered offset after
+    # switching away and appending a background message.
+    from app.pi_sessions import SessionState
+    live = SessionState(id="live", messages=[dict(role="user", text=f"Question {i}") for i in range(120)])
+    c._sessions.append(dict(id="live", title="Live", file="", workspace=str(base)))
+    c._pool.touch(live)
+    _, view = select("live")
+    anchor = read(view, 6)
+    select("C")
+    live.messages.append(dict(role="user", text="Later"))
+    _, view = select("live")
+    restored(view, anchor)
     assert not warnings, warnings[:5]
     print("SCROLL_RESTORE_UI_OK")
 

@@ -11,6 +11,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from .chat_state import ScopeKey
 from .legacy_history import is_history_only, read_history
 from .session_diagnostics import SessionOpenTrace, diagnostics_enabled
 from .transcript_index import (
@@ -93,6 +94,7 @@ class SessionPreview(QObject):
         self._builder = None
         self.epoch = 0
         self.warm = OrderedDict()
+        self._warm_sizes = {}
         self.speculative = OrderedDict()
         self.last_prefetch = OrderedDict()
         self.wheel_scrolling = False
@@ -248,12 +250,15 @@ class SessionPreview(QObject):
             self._interrupt_background()
             if trace is not None:
                 trace.mode = 'hot_cache'
-            self.prepared = {'token': token, 'saved': saved, 'trace': trace}
+            self.prepared = {'token': token, 'saved': saved, 'trace': trace, 'source': 'resident',
+                             'key': cached.key, 'body_epoch': cached.body_epoch, 'recent': recent}
             self.ready.emit(token, True)
             return
         snapshot = self.warm.get(session_id)
         if snapshot is not None:
-            if not snapshot.matches_source():
+            position = self._reading_position(saved)
+            # A live anchor needs a worker-side entry lookup even with a prefetched index.
+            if not snapshot.matches_source() or (position and position.anchor_entry_id):
                 self.warm.pop(session_id, None)
             elif recent or not snapshot.partial:
                 self.warm.pop(session_id, None)
@@ -261,7 +266,7 @@ class SessionPreview(QObject):
                 if trace is not None:
                     trace.mode = 'warm_prefetch'
                     trace.partial = bool(snapshot.partial)
-                self.prepared = {'token': token, 'saved': saved, 'snapshot': snapshot, 'trace': trace}
+                self.prepared = {'token': token, 'saved': saved, 'snapshot': snapshot, 'trace': trace, 'source': 'snapshot'}
                 self.ready.emit(token, True)
                 return
         self.speculative.pop(session_id, None)
@@ -305,6 +310,12 @@ class SessionPreview(QObject):
         self._start_fg()
         self._start_bg()
 
+    def _reading_position(self, saved):
+        meta = self.controller.store.data['sessionMeta'].get(saved['id'], {})
+        external = 'external-pi' in (saved.get('runtime'), meta.get('runtime'))
+        scope = ScopeKey('session', saved['id'], runtime='external_pi' if external else 'builtin')
+        return self.controller._chat_state.get(scope)
+
     def _launch(self, job, lane):
         ctrl = _JobControl(
             lane=lane,
@@ -320,6 +331,8 @@ class SessionPreview(QObject):
         else:
             self._bg_reading = True
             self._bg_job = job
+
+        position = self._reading_position(job['saved'])
 
         def read():
             result = {
@@ -376,6 +389,10 @@ class SessionPreview(QObject):
                             timings=timings,
                         )
                     result['snapshot'] = snapshot
+                    if position and position.anchor_entry_id and not position.source_id:
+                        from .chat_model import ChatModel
+                        entry = position.anchor_entry_id
+                        result['located'] = (entry, ChatModel.find_entry(snapshot, (), entry))
                 else:
                     result['messages'], result['tree'] = copy.deepcopy(saved.get('messages', [])), []
                     if timings is not None:
@@ -443,12 +460,26 @@ class SessionPreview(QObject):
         }
         self._launch(job, 'bg')
 
+    def trim_warm(self, available):
+        for key in list(self._warm_sizes):
+            if key not in self.warm:
+                self._warm_sizes.pop(key)
+        total = sum(self._warm_sizes.values())
+        while self.warm and (total > available or len(self.warm) > PREFETCH_SESSIONS):
+            key, _ = self.warm.popitem(last=False)
+            total -= self._warm_sizes.pop(key, 0)
+        if available <= 0:
+            self.speculative.clear()
+
     def _stash_warm(self, session_id, snapshot):
         if snapshot is not None and snapshot.matches_source():
             self.warm[session_id] = snapshot
             self.warm.move_to_end(session_id)
-            if len(self.warm) > PREFETCH_SESSIONS:
-                self.warm.popitem(last=False)
+            from .transcript_index import memory_weight
+            self._warm_sizes[session_id] = memory_weight((getattr(snapshot, 'row_metadata', ()),
+                                                         getattr(snapshot, 'subagent_rows', ())))
+            pool = self.controller._pool
+            self.trim_warm(pool.body_limit - sum(r.body_bytes for r in pool.records.values()))
 
     @Slot(object)
     def _completed(self, result):
@@ -507,6 +538,7 @@ class SessionPreview(QObject):
                     trace.emit()
                 self.controller.toast.emit('聊天记录暂时无法读取，请稍后重试')
             else:
+                result['source'] = 'snapshot' if 'snapshot' in result else 'messages'
                 self.prepared = result
             self.ready.emit(result['token'], not result.get('error', False))
             if result['token'] == self.direct_token and not result.get('error', False):
@@ -517,6 +549,15 @@ class SessionPreview(QObject):
                 self._stash_warm(result['saved']['id'], result.get('snapshot'))
         self._start_fg()
         self._start_bg()
+
+    def invalidate_record(self, key, epoch):
+        result = self.prepared
+        if result and result.get('key') == key and result['body_epoch'] != epoch:
+            result['invalid'] = True
+
+    @Slot(int, result=bool)
+    def reloading(self, token):
+        return self.request == token and self.prepared is None
 
     @Slot(int, result=bool)
     def activate(self, token, read_only=False):
@@ -530,6 +571,11 @@ class SessionPreview(QObject):
         trace = result.get('trace')
         self.busy_until = time.monotonic() + OPENING_SECONDS
         record = self.controller._pool.find(saved['id'])
+        if result.get('source') == 'resident' and (
+                result.get('invalid') or not record or not record.loaded or record.key != result['key']
+                or record.body_epoch != result['body_epoch']):
+            self.prepare(saved['id'], token, result['recent'], builder=builder, _trace=trace)
+            return False
         if builder and (self.controller._view.cowork != saved['cowork']
                         or self.controller.cowork.profiles.get(saved['cowork'], {}).get('typeId') != builder[1]
                         or (record and record.cowork_builder != builder[1])):
@@ -550,7 +596,10 @@ class SessionPreview(QObject):
             self.controller._apply_saved_session_meta(record, saved, fresh=fresh)
             if record.history_only:
                 record.file = ''
-            record.messages, record.tree = result.get('messages', []), result.get('tree', [])
+            record.located_entry = result.get('located')
+            record.live_revision += 1
+            record.messages = [] if 'snapshot' in result else result['messages']
+            record.tree = result.get('tree', [])
             record.transcript, record.loaded = result.get('snapshot'), True
             record.body_dirty = True
             # Register before activation; trimming it while the old view is

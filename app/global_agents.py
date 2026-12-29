@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from itertools import islice
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .chat_state import ScopeKey
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, composer_selection, model_choices, select_route
 from .pi_sessions import SessionState, is_stopping
 from .chat_model import ChatModel
@@ -397,7 +398,8 @@ class GlobalAgents(QObject):
             voice.cancelDestination('global')
         self.selected_conversation = identifier
         self.weixin.select(identifier)
-        self.presentation.switch_to('global/' + identifier if identifier else '')
+        self.presentation.switch_to('global/' + identifier if identifier else '',
+                                    ScopeKey('global_agent', identifier) if identifier else None)
         if record:
             self.presentation.compact = lambda: self._compact(self.record('agent:'+identifier))
             self.presentation.submit = lambda text: self.handle('send', {'id':identifier, 'text':text})
@@ -477,11 +479,11 @@ class GlobalAgents(QObject):
         if selected:
             self.select_conversation('')
         view_key = 'global/' + identifier
-        self.presentation.views.discard(view_key)
-        self.presentation.viewports.pop(view_key, None)
+        self.presentation.invalidate(view_key, ScopeKey('global_agent', identifier))
         for signature in list(self.presentation.file_cache):
             if signature[0] == source:
                 self.presentation.file_cache.pop(signature, None)
+                self.presentation.views.file_weights.pop(signature, None)
         if selected:
             self.select_conversation(identifier)
         self.changed(persist=False)
@@ -560,8 +562,7 @@ class GlobalAgents(QObject):
         if selected:
             self.select_conversation('')
         view_key = 'global/' + identifier
-        self.presentation.views.discard(view_key)
-        self.presentation.viewports.pop(view_key, None)
+        self.presentation.invalidate(view_key, ScopeKey('global_agent', identifier))
         if selected:
             self.select_conversation(identifier)
         self.changed()
@@ -940,6 +941,7 @@ class GlobalAgents(QObject):
             for row in list(self.requests.values()):
                 if 'agent:'+identifier in (row['source'],row['target']) and row['status'] not in TERMINAL: self.finish(row,'cancelled','全局智能体已删除。')
             if self.selected_conversation == identifier: self.select_conversation('')
+            self.presentation.invalidate('global/' + identifier, ScopeKey('global_agent', identifier))
             self.agents.pop(identifier)
             self.creation_requests = {k: v for k, v in self.creation_requests.items() if v.get('agentId') != identifier}
             record=self.records.pop(identifier,None)

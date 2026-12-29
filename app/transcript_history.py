@@ -43,6 +43,7 @@ class RecentHistory(QObject):
         self.building[recent.origin] = generation
         session_id, repository = record.id, self.controller.transcripts
         preview = self.controller._session_preview
+        position = getattr(record, 'pending_viewport', None)
 
         def should_yield():
             return (
@@ -64,6 +65,10 @@ class RecentHistory(QObject):
                     snapshot = repository.open(recent.origin, cancelled=should_yield)
                     result['snapshot'] = snapshot
                     result['same'] = repository.same_tail(recent, snapshot)
+                    if position and position.anchor_entry_id:
+                        from .chat_model import ChatModel
+                        entry = position.anchor_entry_id
+                        result['located'] = (entry, ChatModel.find_entry(snapshot, (), entry))
                 except Cancelled:
                     result['cancelled'] = True
                 except Exception:
@@ -124,6 +129,14 @@ class RecentHistory(QObject):
         record.body_dirty = True
         if record is self.controller._view:
             self.controller.chatChanged.emit()
+            position = getattr(record, 'pending_viewport', None)
+            if position:
+                record.pending_viewport = None
+                from .chat_state import resolve_viewport
+                decision = resolve_viewport(position, self.controller.messageModel, located=result.get('located'))
+                if decision.row >= 0:
+                    self.controller.saveViewport(decision.row, position.offset, False)
+                    self.controller.readingPositionReady.emit(record.key, result['generation'])
 
     @Slot()
     def loadEarlier(self):

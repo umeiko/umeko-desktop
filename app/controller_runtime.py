@@ -399,13 +399,17 @@ class PiControllerMixin:
         file = record.file
         request = record.index_request
         focus = record.scroll_index if not record.follow_tail else -1
+        anchor = record.scroll_entry if focus >= 0 else ''
         def build():
             snapshot = self.transcripts.open(file, leaf=leaf, cancelled=lambda: self._closing, focus=focus)
             entries = snapshot.covered_ids(message.get('entryId') for message in captured)
             covered = {id(message) for message in captured
                        if message.get('customType') != 'umeko-async-compaction'
                        and (canonical or message.get('entryId') in entries)}
-            return {'snapshot':snapshot, 'captured':covered, 'file':file, 'request':request}
+            from .chat_model import ChatModel
+            row = ChatModel.find_entry(snapshot, (), anchor) if anchor else -1
+            return {'snapshot': snapshot, 'captured': covered, 'file': file, 'request': request,
+                    'anchor': anchor, 'anchor_row': row}
         self._job('transcript:' + record.key, build)
 
     def _write_pi(self, payload, record=None):
@@ -2684,6 +2688,7 @@ class PiControllerMixin:
                 record.messages = self._resolve_children(record, event["messages"], lambda message, counts: subagent_status(compaction_status(message, active), live, counts))
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
+                record.live_revision += 1
                 record.transcript, record.loaded = None, True
             if record.id and record.messages:
                 from .session_timestamps import extract_messages_last_run_ms, normalize_epoch_ms

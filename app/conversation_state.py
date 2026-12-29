@@ -3,9 +3,10 @@ import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
-from .conversation_views import ConversationViews
+from .conversation_views import AuxiliaryBudget, ConversationViews
+from .chat_state import capture, resolve_viewport
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from .chat_model import ChatModel
 from .transcripts import preview
 
@@ -20,9 +21,18 @@ class ConversationState(QObject):
     def __init__(self, backend, parent=None, model=None):
         super().__init__(parent or backend)
         self.b = backend
-        self.views = ConversationViews(self, capacity=3) if model is None else None
-        self.model = model if model is not None else self.views.select("")
-        self.file_cache = OrderedDict()
+        if not hasattr(backend, '_auxiliary_budget'):
+            backend._auxiliary_budget = AuxiliaryBudget()
+        budget = backend._auxiliary_budget
+        self.views = ConversationViews(self, capacity=2, budget=budget) if model is None else None
+        self.empty = model if model is not None else ChatModel(self, reader=self.views.reader,
+                                                               presentation=budget.presentation)
+        self.model = None
+        self.scope = self.pending_position = None
+        self.file_cache = self.views.files if self.views else OrderedDict()
+        self._spinner = QTimer(self)
+        self._spinner.setSingleShot(True)
+        self._spinner.timeout.connect(self.chatChanged)
         self._file_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-history")
         self._file_job = None
         self.token = ''
@@ -40,8 +50,31 @@ class ConversationState(QObject):
         self._generation = 0
         self._closed = False
         self.loaded.connect(self._loaded)
-        self.model.rowsInserted.connect(self.chatChanged)
-        self.model.modelReset.connect(self.chatChanged)
+        self._bind_model(self.empty)
+
+    def _bind_model(self, model):
+        if model is self.model:
+            return
+        for name in ('rowsInserted', 'rowsRemoved', 'modelReset'):
+            if self.model is not None:
+                getattr(self.model, name).disconnect(self.chatChanged)
+            getattr(model, name).connect(self.chatChanged)
+        self.model = model
+
+    @Slot(str, float)
+    def recordConversationImages(self, key, size):
+        if self.views:
+            self.views.set_images(key, max(0, int(size)))
+
+    def invalidate(self, key, scope):
+        self.viewports.pop(key, None)
+        if self.views and self.token != key:
+            self.views.discard(key)
+        if scope and hasattr(self.b, '_chat_state'):
+            self.b._chat_state.forget(scope)
+        if key == self.token:
+            self.pending_position = None
+            self.anchor, self.offset, self.follow = -1, 0.0, True
 
     messageModel = Property(QObject, lambda self: self.model, notify=viewChanged)
     messageCount = Property(int, lambda self: self.model.rowCount(), notify=chatChanged)
@@ -60,14 +93,23 @@ class ConversationState(QObject):
     loading = Property(bool, lambda self: self.loading_value, notify=chatChanged)
     error = Property(str, lambda self: self.error_value, notify=chatChanged)
 
-    def switch_to(self, key):
+    showLoading = Property(bool, lambda self: self.loading_value and not self._spinner.isActive()
+                           and not self.model.rowCount(), notify=chatChanged)
+
+    def switch_to(self, key, scope=None):
         if self.token == key:
             return
         if self.token:
+            if self.views:
+                self.views.set_images(self.token, 0)
             self.viewports[self.token] = (self.anchor, self.offset, self.follow)
         if len(self.viewports) > 64:
             self.viewports.pop(next(iter(self.viewports)))
         self._generation += 1
+        self._spinner.stop()
+        self.scope = scope
+        self.pending_position = (self.b._chat_state.get(scope) if scope and hasattr(self.b, '_chat_state')
+                                 and key not in self.viewports else None)
         self.token = key
         self.anchor, self.offset, self.follow = self.viewports.get(key, (-1, 0.0, True))
         self.usage, self.available = {}, False
@@ -75,7 +117,13 @@ class ConversationState(QObject):
         self._covered_ids = frozenset()
         self._live_messages = []
         if self.views:
-            self.model = self.views.select(key)
+            if not key:
+                self.model.suspend(True)
+                self.views.current = ''
+            # Disconnect before select can evict and close the previous model.
+            self._bind_model(self.empty)
+            if key:
+                self._bind_model(self.views.select(key))
         else:
             self.model.set_snapshot(None)
             self.model.update([])
@@ -86,6 +134,8 @@ class ConversationState(QObject):
     def saveViewport(self, index, offset, follow):
         if index >= 0:
             self.anchor, self.offset, self.follow = index, max(0.0, offset), follow
+            if self.scope and hasattr(self.b, '_chat_state') and not self.pending_position:
+                self.b._chat_state.put(self.scope, capture(self.model, index, offset, follow))
 
     @Slot(int, result='QVariantMap')
     def displayMessage(self, row):
@@ -136,11 +186,18 @@ class ConversationState(QObject):
         if self.project_messages:
             messages = self.project_messages(messages)
         self.model.update(messages)
+        if self.pending_position and self.model.rowCount():
+            state, self.pending_position = self.pending_position, None
+            decision = resolve_viewport(state, self.model)
+            if decision.row >= 0:
+                self.anchor, self.offset, self.follow = decision.row, state.offset, False
+                self.viewChanged.emit()
         self.chatChanged.emit()
 
     def load(self, path):
         self._generation += 1
         generation = self._generation
+        self._spinner.start(150)
         self.loading_value, self.error_value = True, ''
         self.chatChanged.emit()
         def read():
@@ -176,14 +233,16 @@ class ConversationState(QObject):
     def _loaded(self, result):
         if self._closed or result['generation'] != self._generation:
             return
+        self._spinner.stop()
         self.loading_value, self.error_value = False, result.get('error', '')
         if 'signature' in result:
-            self.file_cache[result['signature']] = {k:result[k] for k in ('snapshot','messages','covered_ids') if k in result}
-            while len(self.file_cache) > 3:
-                self.file_cache.popitem(last=False)
+            if self.views:
+                self.views.remember_file(result['signature'], {k: result[k] for k in
+                                         ('snapshot', 'messages', 'covered_ids') if k in result})
         snapshot = result.get('snapshot')
         if snapshot and self.model.snapshot and snapshot.row_offset > self.model.snapshot.row_offset:
             self.file_cache.clear()
+            self.views.file_weights.clear()
             cache = self.views.presentation.cache
             with cache.lock:
                 cache.items.clear(); cache.pinned.clear(); cache.weight = 0
@@ -201,6 +260,7 @@ class ConversationState(QObject):
         self._file_reader.shutdown(wait=False, cancel_futures=True)
         self._generation += 1
         if self.views:
+            self.empty.close()
             self.views.close()
         else:
             self.model.close()

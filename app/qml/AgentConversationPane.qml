@@ -45,8 +45,8 @@ Item {
     }
     Column {
         anchors.centerIn: parent; width: parent.width - 40; spacing: 12
-        visible: !!root.controller.loading || !!root.controller.error
-        ActivitySpinner { anchors.horizontalCenter: parent.horizontalCenter; visible: !!root.controller.loading }
+        visible: !!root.controller.showLoading || !!root.controller.error
+        ActivitySpinner { anchors.horizontalCenter: parent.horizontalCenter; visible: !!root.controller.showLoading }
         Text { width: parent.width; text: root.controller.error || I18n.t("正在加载历史…"); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
     }
     QuestionNavigator {
