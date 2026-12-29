@@ -59,8 +59,11 @@ Image generation defaults to one image. A compatible speech API requires a suppo
 ### Speech transcription and text correction {#speech-transcription}
 
 1. On **Speech transcription**, add a compatible transcription API or import a provider ZIP with transcription support. Choose its model under **Speech to text**.
-2. Under **Text correction**, optionally select a configured chat model to process the transcript after recording ends. Choose **Not configured** to use the transcription directly.
+2. Under **Text correction**, optionally select a configured chat model to process the transcript after recording ends. Choose **No correction** to use the transcription directly.
 3. Turn on **Enable voice input** and select and test your microphone. In chat, click the microphone to start or stop, or hold Right Alt (Right Option on macOS) while Umeko is in the foreground. The transcript goes into the composer as a draft you can review and send.
+4. Click the current **Push to talk** shortcut and press a key combination or a function key such as F8. Press Esc to cancel. You can also change or reset the shortcut in **Settings → Shortcuts**.
+
+You can save changes while an agent is running. Microphone, transcription and correction settings apply to the next recording. Active tasks keep their tool settings. New tasks use the latest saved configuration.
 
 To let the agent transcribe an audio file, turn on **Enable audio recognition tool** on the same page. The agent can then call `audio_recognition` as needed.
 
