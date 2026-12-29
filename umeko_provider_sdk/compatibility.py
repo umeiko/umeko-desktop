@@ -23,7 +23,7 @@ import urllib.request
 
 from . import current_request_cancelled
 from .errors import format_http_error
-from .network import TracedResponse
+from .network import TracedResponse, check_cancelled
 from .streaming import upstream_error
 
 
@@ -210,24 +210,64 @@ def retry_delay(headers, attempt):
     return max(0, seconds) if seconds <= 30 else None
 
 
-def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), automatic=(), records=None, cancelled=None, http_retries=2):
+def _structured_payload(body):
+    """Keep plain JSON trees. Fall back to the old normalization for Python-only inputs."""
+    seen = set()
+
+    def plain(value):
+        kind = type(value)
+        if kind is dict or kind is list:
+            # deepcopy preserves aliases, but adapting one JSON path must never
+            # change another path that happens to share the same Python object.
+            if id(value) in seen:
+                return False
+            seen.add(id(value))
+            if kind is dict:
+                return all(type(k) is str and plain(v) for k, v in value.items())
+            return all(plain(item) for item in value)
+        return kind is str or kind is int or kind is float or value is None or kind is bool
+
+    return body if plain(body) else json.loads(json.dumps(body))
+
+
+def compatible_open(opener, request, *, json_body=None, timeout=20, memory=None, scope=(),
+                    automatic=(), records=None, cancelled=None, http_retries=2):
     """Open a model request, recovering one named rejection before streaming.
 
-    Each HTTP attempt has its own diagnostics record. A response already being
-    consumed belongs to the caller and is never replayed by this helper.
+    json_body overrides request.data and accepts a dict or encoded JSON (str
+    or bytes). Only JSON objects are adapted. Each HTTP attempt has its own
+    diagnostics record. A response already being consumed is never replayed.
     """
     cancelled = cancelled if cancelled is not None else current_request_cancelled()
-    original = _payload(request.data)
+    if json_body is not None and not isinstance(json_body, (dict, str, bytes)):
+        raise TypeError('json_body must be a dict, str or bytes')
+    source = request.data if json_body is None else json_body
+    original = _structured_payload(source) if isinstance(source, dict) else _payload(source)
     automatic = set(automatic) if isinstance(original, dict) else set()
     body, remembered = memory.apply_with_details(scope, original, automatic) if memory and isinstance(original, dict) else (copy.deepcopy(original), [])
     rejected_once, retries = False, 0
+    data = None if isinstance(body, dict) else source
+    if json_body is not None and isinstance(data, str):
+        data = data.encode()
+    method = request.get_method() if json_body is None else getattr(request, 'method', 'POST')
+    headers = dict(request.header_items())
+    if isinstance(body, dict) or json_body is not None:
+        # Let urllib compute the length again after normalization or adaptation.
+        headers.pop('Content-length', None)
     while True:
-        if cancelled.is_set():
-            raise InterruptedError('供应商请求已取消')
-        data = json.dumps(body, ensure_ascii=False).encode() if isinstance(body, dict) else request.data
-        outgoing = urllib.request.Request(request.full_url, data=data, headers=dict(request.header_items()), method=request.get_method())
-        record = {'request': {'url': request.full_url, 'method': request.get_method(),
-                             'headers': dict(request.header_items()), 'body': copy.deepcopy(body) if isinstance(body, dict) else None},
+        check_cancelled(cancelled)
+        if isinstance(body, dict) and data is None:
+            try:
+                data = json.dumps(body, ensure_ascii=False).encode()
+            except UnicodeEncodeError:
+                # The former ASCII round trip combined explicit surrogate pairs.
+                if not isinstance(source, dict):
+                    raise
+                body = json.loads(json.dumps(body))
+                data = json.dumps(body, ensure_ascii=False).encode()
+        outgoing = urllib.request.Request(request.full_url, data=data, headers=headers, method=method)
+        record = {'request': {'url': request.full_url, 'method': method,
+                             'headers': headers.copy(), 'body': copy.deepcopy(body) if isinstance(body, dict) else None},
                   'response': {'status': None, 'headers': {}, 'body': ''}}
         if remembered:
             record['compatibility'] = copy.deepcopy(remembered)
@@ -246,7 +286,11 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
                 headers_mono=headers_mono, headers_at=headers_at,
             ) if records is not None else response
         except urllib.error.HTTPError as error:
-            raw = error.read()
+            try:
+                raw = error.read()
+            finally:
+                error.close()
+            check_cancelled(cancelled)
             now_mono = time.monotonic()
             now_iso = datetime.now(timezone.utc).isoformat()
             elapsed_ms = max(0, round((now_mono - started_mono) * 1000))
@@ -270,8 +314,8 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
             if names and isinstance(body, dict):
                 changed = {name for name in names if _adapt(body, name)}
                 if changed:
+                    data = None
                     record['parameterRetry'] = sorted(changed)
-                    error.close()
                     if memory:
                         memory.remember(scope, changed)
                     rejected_once = True
@@ -279,15 +323,14 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
             if error.code in (429, 503) and retries < http_retries:
                 delay = retry_delay(error.headers, retries)
                 if delay is not None:
-                    error.close()
                     retries += 1
-                    if cancelled.wait(delay):
-                        raise InterruptedError('供应商请求已取消') from None
+                    cancelled.wait(delay)
+                    check_cancelled(cancelled)
                     continue
             record['httpRetryManaged'] = bool(http_retries) and error.code in (429, 503)
-            error.close()
             raise urllib.error.HTTPError(error.url, error.code, error.msg, error.headers, io.BytesIO(raw)) from None
         except OSError as error:
+            check_cancelled(cancelled)
             elapsed_ms = max(0, round((time.monotonic() - started_mono) * 1000))
             record['exception'] = str(error)
             record['timing'] = {

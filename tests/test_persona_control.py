@@ -102,8 +102,8 @@ class PersonaControlTests(unittest.TestCase):
         guide=self.control.execute({'operation':'help','arguments':{'topic':'agents'}},caller)
         self.assertTrue(guide['ok'],guide)
         self.assertEqual(guide['document'],(ROOT/'runtime/umeko-docs/global-agents.md').read_text(encoding='utf-8'))
-        self.assertIn('全局子智能体不能再创建',guide['document'])
-        denied=self.control.execute({'operation':'batch','arguments':{'operations':[{'operation':'agent_bus.create','arguments':{'requestKey':'bypass'}}]}},caller)
+        self.assertIn('全局智能体不能再创建',guide['document'])
+        denied=self.control.execute({'operation':'batch','arguments':{'operations':[{'operation':'super_agent','arguments':{'action':'create','requestKey':'bypass'}}]}},caller)
         self.assertFalse(denied['ok'])
 
     def test_accepted_and_queued_kernel_report_worker_terminal_results(self):

@@ -7,12 +7,14 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QKeyEvent
@@ -128,6 +130,35 @@ def spin_until(predicate, timeout=5.0):
 
 
 class VoiceInputTests(unittest.TestCase):
+    def test_chunked_recording_keeps_start_selection_when_live_asr_changes(self):
+        """Every chunk uses the recording-start snapshot, even after a save."""
+        voice = VoiceInputController.__new__(VoiceInputController)
+        calls = []
+        live = {"providerId": "asr-a", "model": "model-a"}
+        voice.c = SimpleNamespace(gateway=SimpleNamespace(store=SimpleNamespace(data={"multimodal": {
+            "transcription": live,
+        }})))
+        voice._workerPartial = SimpleNamespace(emit=lambda *_: None)
+
+        selected = ({"id": "asr-a", "name": "A", "api": "plugin"}, "model-a", {"toolEnabled": True})
+        audio = queue.Queue()
+        audio.put(tone_pcm16(0.20))
+        audio.put(bytes(32000))
+        audio.put(tone_pcm16(0.20))
+        audio.put(None)
+
+        def fake_transcribe(_gateway, _audio, *, selected=None, **_kwargs):
+            calls.append((selected[0]["id"], selected[1]))
+            # Simulate a settings save while this recording is being processed.
+            live.update(providerId="asr-b", model="model-b")
+            return {"text": "固定供应商", "provider": "A", "model": "model-a"}
+
+        with patch("app.voice_input.transcribe", side_effect=fake_transcribe):
+            result = voice._run_chunked_session("session", audio, threading.Event(), selected)
+
+        self.assertEqual(result.count("固定供应商"), 2)
+        self.assertEqual(calls, [("asr-a", "model-a")] * 2)
+
     def test_audio_helpers_and_resampling(self):
         # 48 kHz stereo float32 -> 16 kHz mono int16
         frames = 480
@@ -143,6 +174,52 @@ class VoiceInputTests(unittest.TestCase):
         self.assertTrue(wav.startswith(b"RIFF") and b"WAVE" in wav[:16])
         self.assertEqual(join_segments(["你好", "世界"], "hello"), "你好世界hello")
         self.assertEqual(join_segments(["hello"], "world"), "hello world")
+
+    def test_custom_hold_shortcut_and_release_boundaries(self):
+        voice = SimpleNamespace(shortcut='Ctrl+Shift+M', active=False)
+        calls = []
+        voice.beginHold = lambda target: calls.append(target)
+        voice.endHold = lambda: calls.append('end')
+        voice.cancel = lambda: calls.append('cancel')
+        window = SimpleNamespace(property=lambda name: {'page': 'chat', 'voiceInputDestination': 'side'}.get(name))
+        hk = VoiceHotkeyFilter(APP, window, voice)
+        APP.removeEventFilter(hk)
+        chord = Qt.ControlModifier | Qt.ShiftModifier
+
+        def send(key, modifiers=Qt.NoModifier, kind=QEvent.KeyPress, repeat=False):
+            return hk.eventFilter(APP, QKeyEvent(kind, key, modifiers, '', repeat))
+
+        with patch.object(hk, '_is_foreground_chat', return_value=True):
+            self.assertFalse(hk.eventFilter(APP, right_alt_event(QEvent.KeyPress)))
+            self.assertFalse(send(Qt.Key_M))
+            self.assertFalse(send(Qt.Key_M, Qt.ControlModifier))
+            self.assertTrue(send(Qt.Key_M, chord))
+            self.assertTrue(send(Qt.Key_M, chord, repeat=True))
+            self.assertFalse(send(Qt.Key_X, chord, QEvent.KeyRelease))
+            self.assertEqual(calls, ['side'])
+            self.assertTrue(send(Qt.Key_M, chord, QEvent.KeyRelease, repeat=True))
+            voice.shortcut = 'F8'
+            self.assertTrue(send(Qt.Key_M, Qt.NoModifier, QEvent.KeyRelease))
+            self.assertTrue(send(Qt.Key_F8))
+            hk._on_focus_window(None)
+            self.assertTrue(send(Qt.Key_F8))
+            self.assertTrue(send(Qt.Key_Escape))
+            voice.shortcut = 'Ctrl+Shift+M'
+            self.assertTrue(send(Qt.Key_M, chord))
+            send(Qt.Key_Shift, Qt.ControlModifier, QEvent.KeyRelease)
+            send(Qt.Key_M, Qt.NoModifier, QEvent.KeyRelease)
+            self.assertEqual(calls, ['side', 'end', 'side', 'end', 'side', 'cancel', 'side', 'end'])
+        hk.deleteLater()
+
+    def test_shortcut_validation_and_legacy_defaults(self):
+        from app.desktop_preferences import normalize, validate_patch
+        self.assertEqual(normalize({})['voiceInputShortcut'], 'RightAlt')
+        for value in ('RightAlt', 'F8', 'Ctrl+Shift+M', 'Alt+V', 'Ctrl+Alt+Space'):
+            self.assertEqual(normalize(validate_patch({'voiceInputShortcut': value}))['voiceInputShortcut'], value)
+        for value in (None, 0, [], '', 'Ctrl', 'Ctrl+N', 'Ctrl+C', 'F2', 'F25', 'M', 'Shift+A', 'Space', 'Esc', 'F1, F3'):
+            with self.assertRaises(ValueError):
+                validate_patch({'voiceInputShortcut': value})
+            self.assertEqual(normalize({'voiceInputShortcut': value})['voiceInputShortcut'], 'RightAlt')
 
     def test_right_alt_detection_per_platform(self):
         # Windows: Right Alt only, never Left Alt
@@ -212,7 +289,7 @@ class VoiceInputTests(unittest.TestCase):
                         session.close()
 
                 with patch.object(controller.gateway.plugins, "transcription_stream", side_effect=fake_stream), \
-                        patch.object(controller.gateway, "complete", return_value=Completion(text="你好，世界！")):
+                        patch.object(controller.gateway, "complete", return_value=Completion(text="你好，世界！")) as complete:
                     # Click 1: start continuous transcription
                     voice.toggleClick()
                     self.assertTrue(voice.listening)
@@ -220,6 +297,16 @@ class VoiceInputTests(unittest.TestCase):
                     mics[-1].feed(tone_pcm16(0.24))
                     self.assertTrue(spin_until(lambda: len(partials) >= 2))
                     self.assertEqual(partials[-1], "你好 世界")
+
+                    # Changing correction during an active chat and recording only
+                    # affects the next recording. No Pi restart or idle wait.
+                    controller._view.phase = "running"
+                    with patch.object(controller, "_restart_pi") as restart:
+                        self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                            "transcription": {"correctionProviderId": "", "correctionModel": ""}
+                        })))
+                        restart.assert_not_called()
+                    self.assertTrue(voice.listening)
 
                     # Click 2: stop & finalize + async correction
                     voice.toggleClick()
@@ -229,6 +316,16 @@ class VoiceInputTests(unittest.TestCase):
                     self.assertEqual(finals[0][1], corrected[0][1])
                     self.assertTrue(session.finished and session.closed)
                     self.assertFalse(voice.active)
+                    self.assertEqual(complete.call_args.args[0], llm["model"])
+                    session = FakeStreamingSession(["第二次"], "第二次")
+                    voice.toggleClick()
+                    mics[-1].feed(tone_pcm16(0.24))
+                    voice.toggleClick()
+                    self.assertTrue(spin_until(lambda: len(finals) == 2 and not voice.active))
+                    self.assertEqual(finals[-1][0], "第二次")
+                    complete.assert_called_once()
+                    self.assertEqual(controller._view.phase, "running")
+                    controller._view.phase = "idle"
                 voice.close()
             finally:
                 controller.close()

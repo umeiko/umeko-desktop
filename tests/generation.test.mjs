@@ -10,7 +10,7 @@ import {toolSelection, excludedSessionTools} from '../runtime/session-capabiliti
 
 const image = {data: Buffer.from('fixture image').toString('base64'), mimeType:'image/png', extension:'png'};
 const speech = {data: Buffer.from('fixture speech').toString('base64'), mimeType:'audio/mpeg', extension:'mp3'};
-async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl, requestVoiceConfig}={}) {
+async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl, requestVoiceConfig, generationContextId=''}={}) {
   const cwd=await realpath(await mkdtemp(join(tmpdir(),'umeko-generation-')));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   const tools=[], entries=[], requests=[], confirmations=[];
@@ -19,7 +19,7 @@ async function fixture(t, {generation={image:{provider:'Image account',model:'im
   const pi={registerTool:tool=>tools.push(tool),appendEntry:(...entry)=>entries.push(entry),
     getAllTools:()=>tools,on:(event,handler)=>{assert.equal(event,'tool_call');gate=handler;}};
   createToolPermissionExtension({getPolicy:()=>({mode,language:'en',generation})})(pi);
-  createGenerationExtension({getConfig:()=>config,requestVoiceConfig,fetchImpl:async(url,options)=>{
+  createGenerationExtension({getConfig:()=>config,requestVoiceConfig,getGenerationContextId:()=>generationContextId,fetchImpl:async(url,options)=>{
     requests.push({url:String(url),options,body:JSON.parse(options.body)});
     if(fetchImpl)return fetchImpl(url,options);
     return new Response(JSON.stringify({provider:'Actual account',model:'actual-model',items:[JSON.parse(options.body).kind==='image'?image:speech]}),{status:200});
@@ -61,6 +61,37 @@ test('image provider capabilities reach the model tool schema without credential
   }
 });
 
+test('generation context identity reaches image, speech and audio gateway calls', async t => {
+  const imageRun = await fixture(t, {generationContextId: 'ctx-image'});
+  await imageRun.run('image_gen', {prompt: 'plum'});
+  assert.equal(imageRun.requests[0].body.generationContextId, 'ctx-image');
+
+  const voiceChanges = [];
+  const voiceRun = await fixture(t, {
+    generationContextId: 'ctx-voice',
+    requestVoiceConfig: async (options, _signal, contextId) => {
+      voiceChanges.push({options, contextId});
+      return {ok: true, voice: options.voice || 'studio'};
+    },
+  });
+  await voiceRun.run('voice_gen', {config: {voice: 'narrator'}});
+  assert.deepEqual(voiceChanges, [{options: {voice: 'narrator'}, contextId: 'ctx-voice'}]);
+  await voiceRun.run('voice_gen', {text: 'hello'});
+  assert.equal(voiceRun.requests[0].body.generationContextId, 'ctx-voice');
+
+  const audioRun = await fixture(t, {
+    generation: {transcription: {provider: 'ASR account', model: 'asr-model'}},
+    generationContextId: 'ctx-audio',
+    fetchImpl: async url => String(url).endsWith('/recognize-audio')
+      ? new Response(JSON.stringify({text: 'recognized'}), {status: 200})
+      : new Response(JSON.stringify({items: [speech]}), {status: 200}),
+  });
+  await writeFile(join(audioRun.cwd, 'sample.wav'), 'RIFF fixture');
+  const result = await audioRun.run('audio_recognition', {path: 'sample.wav'});
+  assert.equal(result.content[0].text, 'recognized');
+  assert.equal(audioRun.requests[0].body.generationContextId, 'ctx-audio');
+});
+
 test('image prompt instructions precede generation and are scoped to the provider and conversation', async t => {
   const note = 'Use this format:\nSubject, composition, light';
   const selection = {provider: 'Image account', providerId: 'first', model: 'image-model', promptInstructions: note};
@@ -75,10 +106,10 @@ test('image prompt instructions precede generation and are scoped to the provide
   recordGuide(guide);
 
   const prompt = 'Subject: plum, composition: close-up, light: daylight';
-  await f.run('image_gen', {prompt}, {context, id: 'generate'});
+  const generated = await f.run('image_gen', {prompt}, {context, id: 'generate'});
   assert.equal(f.confirmations.length, 1);
   assert.equal(f.requests.length, 1);
-  assert.deepEqual(f.requests[0].body, {kind: 'image', prompt});
+  assert.deepEqual(f.requests[0].body, {kind: 'image', prompt, seed: JSON.parse(generated.content[0].text).seed, automaticSeed: true});
 
   const fresh = {...f.ctx, sessionManager: {getBranch: () => []}};
   assert.ok((await f.run('image_gen', {prompt}, {context: fresh})).content[0].text.startsWith(note));
@@ -135,8 +166,9 @@ for(const mode of ['auto','ask'])test(`${mode}: image generation follows the sel
   assert.equal(f.requests.length,1);
   assert.equal(f.requests[0].url,'http://127.0.0.1:12345/umeko/generate');
   assert.equal(f.requests[0].options.headers.Authorization,'Bearer fixture-private-token');
-  assert.deepEqual(f.requests[0].body,{kind:'image',prompt:'Draw a small plum',size:'1024x1024',count:1,format:'png'});
   const summary=JSON.parse(result.content[0].text);
+  assert.ok(Number.isInteger(summary.seed) && summary.seed >= 0 && summary.seed < 2 ** 31);
+  assert.deepEqual(f.requests[0].body,{kind:'image',prompt:'Draw a small plum',size:'1024x1024',count:1,format:'png',seed:summary.seed,automaticSeed:true});
   assert.deepEqual(summary.paths,[join(f.cwd,'plum.png')]);
   assert.equal(summary.provider,'Actual account');
   assert.equal(summary.model,'actual-model');
@@ -145,6 +177,91 @@ for(const mode of ['auto','ask'])test(`${mode}: image generation follows the sel
   assert.deepEqual(f.entries,[['umeko-chatbox',{version:1,toolCallId:'parent/nested-call',items:result.details.umekoChatbox.items}]]);
   assert.deepEqual(result.content.map(block=>block.type),['text']);
   assert.ok(!JSON.stringify(result).includes(image.data),'no base64 bytes in text or details');
+});
+
+test('session image defaults survive reload, change on a fresh take and stay out of approval text', async t => {
+  const branch = [];
+  let session = 'main';
+  async function connect() {
+    const f = await fixture(t, {mode:'ask'});
+    f.ctx.sessionManager = {getSessionId: () => session,
+      getBranch: () => [...branch, ...f.entries.map(([customType, data]) => ({type:'custom',customType,data}))]};
+    return f;
+  }
+  const f = await connect();
+  const tool = f.tools.find(tool => tool.name === 'image_gen');
+  assert.match(tool.parameters.properties.seed.description, /重新生成一张/);
+  assert.match(tool.promptGuidelines.join(' '), /silently/);
+  const generate = async (client, options = {}) =>
+    JSON.parse((await client.run('image_gen', {prompt:'plum',...options})).content[0].text).seed;
+  const [first, parallel] = await Promise.all([generate(f),generate(f)]);
+  assert.equal(first,parallel);
+  const second = await generate(f,{seed:'random'});
+  assert.notEqual(second,first);
+  assert.equal(f.requests.at(-1).body.automaticSeed,true);
+  assert.equal(await generate(f),second);
+  assert.ok(f.confirmations.every(row => !row[1].includes('seed')));
+  assert.equal(await generate(f,{seed:0}),0);
+  branch.push(...f.ctx.sessionManager.getBranch());
+  const resumed = await connect();
+  assert.equal(await generate(resumed),0);
+  assert.equal(resumed.requests[0].body.automaticSeed,false);
+  session = 'fork';
+  await generate(resumed);
+  assert.equal(resumed.requests.at(-1).body.automaticSeed,true);
+  assert.equal(resumed.entries.find(([type])=>type==='umeko-image-seed')[1].sessionId,'fork');
+  session = 'main';
+  assert.equal(await generate(resumed),0);
+});
+
+test('setting a seed by itself is local, validates numbers and never bypasses generation approval', async t => {
+  const f = await fixture(t,{mode:'ask',approved:false});
+  f.ctx.sessionManager = {getSessionId: () => 'one',
+    getBranch: () => f.entries.map(([customType, data]) => ({customType,data}))};
+  for (const seed of [-1, 2 ** 31, 1.5, null, '42', true])
+    await assert.rejects(f.run('image_gen',{seed}),/seed must/);
+  const updated = await f.run('image_gen',{seed:2147483647});
+  assert.deepEqual(JSON.parse(updated.content[0].text),{seed:2147483647,generated:false});
+  assert.equal(f.confirmations.length,0);
+  await assert.rejects(f.run('image_gen',{prompt:'plum',seed:2}),/denied/);
+  assert.equal(f.confirmations.length,1);
+  assert.equal(f.requests.length,0);
+  assert.equal(f.entries.length,1);
+  assert.equal(f.entries[0][1].seed,2147483647);
+});
+
+test('standalone redraws reroll even with a repeated tool prompt, but edits and explicit choices win', async t => {
+  const f = await fixture(t);
+  const branch = [];
+  f.ctx.sessionManager = {getSessionId: () => 'one', getBranch: () => branch};
+  async function ask(text, options = {}) {
+    branch.push({type:'message', message:{role:'user',content:[{type:'text', text}]}});
+    const result = await f.run('image_gen',{prompt:'plum',...options});
+    for (const [customType,data] of f.entries.splice(0)) branch.push({type:'custom',customType,data});
+    return JSON.parse(result.content[0].text).seed;
+  }
+  const first = await ask('画一张梅花');
+  const another = await ask('重新生成一张');
+  assert.notEqual(another,first);
+  assert.equal(await ask('保持构图，只改颜色'),another);
+  assert.equal(await ask('把标题改为“再来一张”'),another);
+  assert.equal(await ask('再来一张',{seed:1234}),1234);
+  assert.equal(await ask('不要重新生成一张，保留上一张的风格'),1234);
+  assert.notEqual(await ask('再来一张！'),1234);
+});
+
+test('a failed override leaves the previous seed intact and a dropped default is not claimed', async t => {
+  const f = await fixture(t,{fetchImpl:async (url,options) => {
+    if (!JSON.parse(options.body).automaticSeed) throw new Error('rejected');
+    return new Response(JSON.stringify({items:[image],seedOmitted:true}));
+  }});
+  f.ctx.sessionManager = {getSessionId: () => 'one',
+    getBranch: () => f.entries.map(([customType, data]) => ({customType,data}))};
+  const result = await f.run('image_gen',{prompt:'plum'});
+  assert.equal(JSON.parse(result.content[0].text).seed,null);
+  await assert.rejects(f.run('image_gen',{prompt:'plum',seed:71}),/rejected/);
+  await f.run('image_gen',{prompt:'plum'});
+  assert.equal(f.requests.at(-1).body.seed,f.requests[0].body.seed);
 });
 
 test('denial prevents both the provider call and filesystem output',async t=>{
@@ -216,6 +333,29 @@ test('unsafe filenames and conflicting extensions fail before the gateway reques
   assert.deepEqual(await readdir(f.cwd),[]);
 });
 
+test('image export keeps the native file when conversion was not possible, with no retry or overwrite',async t=>{
+  const jpeg={...image,mimeType:'image/jpeg',extension:'jpg'};
+  const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[jpeg]}))});
+  await writeFile(join(f.cwd,'portrait.jpg'),'keep');
+  const result=await f.run('image_gen',{prompt:'portrait',size:'3:4',output_filename:'portrait.png'});
+  const saved=join(f.cwd,'portrait-2.jpg');
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].body.format,'png');
+  assert.deepEqual(JSON.parse(result.content[0].text).paths,[saved]);
+  assert.equal(chatboxItems('image_gen',result)[0].path,saved);
+  assert.equal(await readFile(saved,'utf8'),'fixture image');
+  assert.equal(await readFile(join(f.cwd,'portrait.jpg'),'utf8'),'keep');
+  const alias=await f.run('image_gen',{prompt:'portrait',output_filename:'portrait.jpeg'});
+  assert.deepEqual(JSON.parse(alias.content[0].text).paths,[join(f.cwd,'portrait.jpeg')]);
+});
+
+test('mismatched gateway metadata and mismatched audio still fail closed',async t=>{
+  const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[{...image,extension:'jpg'}]}))});
+  await assert.rejects(f.run('image_gen',{prompt:'poster',output_filename:'plum.png'}),/unsupported media/);
+  const voice=await fixture(t);
+  await assert.rejects(voice.run('voice_gen',{text:'hello',output_filename:'hello.wav'}),/does not match/);
+});
+
 test('batch output uses exclusive suffixes and vision models still receive paths only',async t=>{
   const f=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[image,image],provider:'Image',model:'batch'}))});
   const result=await f.run('image_gen',{prompt:'pair',count:2,output_filename:'pair.png'},{context:{...f.ctx,model:{input:['text','image']}}});
@@ -245,4 +385,44 @@ test('gateway errors remain tool errors and malformed media never creates files'
   const malformed=await fixture(t,{fetchImpl:async()=>new Response(JSON.stringify({items:[{...image,extension:'exe'}]}))});
   await assert.rejects(malformed.run('image_gen',{prompt:'test'}),/unsupported/);
   assert.deepEqual(await readdir(malformed.cwd),[]);
+});
+
+test('voice_gen expressive prosody mode injects tags only when enabled and forwards lang and instructions', async t => {
+  // 1. Expressive mode OFF (default): zero expressive prompt guidelines, single-shot direct synthesis
+  const off = await fixture(t, {
+    generation: {speech: {provider: 'Irodori-TTS', providerId: 'local-irodori-tts', model: 'irodori-v5-zh-mf', irodori: true, expressivePromptEnabled: false}},
+    mode: 'auto',
+  });
+  const offTool = off.tools.find(tool => tool.name === 'voice_gen');
+  assert.ok(!offTool.promptGuidelines.some(line => line.includes('expressive prosody')));
+  await off.run('voice_gen', {text: '你好世界', lang: 'zh', instructions: '平静清晰'});
+  assert.equal(off.requests.length, 1);
+  assert.equal(off.requests[0].body.lang, 'zh');
+  assert.equal(off.requests[0].body.instructions, '平静清晰');
+
+  // 2. Expressive mode ON: promptInstructions guide precedes first synthesis, no approval on empty read, then synthesizes
+  const guideText = 'Use <whisper>...</whisper>, <emphasis>...</emphasis>, [giggle], [soft, gentle] sparingly with instructions.';
+  const on = await fixture(t, {
+    generation: {speech: {
+      provider: 'Irodori-TTS', providerId: 'local-irodori-tts', model: 'irodori-v5-zh-mf',
+      irodori: true, expressivePromptEnabled: true, promptInstructions: guideText,
+    }},
+    mode: 'ask',
+  });
+  const onTool = on.tools.find(tool => tool.name === 'voice_gen');
+  assert.ok(onTool.promptGuidelines.some(line => line.includes('expressive prosody')));
+  const branch = [];
+  const context = {...on.ctx, sessionManager: {getBranch: () => branch}};
+  const guide = await on.run('voice_gen', {}, {context, id: 'read-speech-guide'});
+  assert.ok(guide.content[0].text.startsWith(guideText));
+  assert.equal(on.confirmations.length, 0);
+  assert.equal(on.requests.length, 0);
+  branch.push({type: 'message', message: {role: 'toolResult', toolName: 'voice_gen', ...guide}});
+
+  await on.run('voice_gen', {text: '[giggle] <emphasis>太好了</emphasis>！', lang: 'zh', instructions: '轻快喜悦'}, {context, id: 'synth-1'});
+  assert.equal(on.confirmations.length, 1);
+  assert.equal(on.requests.length, 1);
+  assert.equal(on.requests[0].body.text, '[giggle] <emphasis>太好了</emphasis>！');
+  assert.equal(on.requests[0].body.lang, 'zh');
+  assert.equal(on.requests[0].body.instructions, '轻快喜悦');
 });

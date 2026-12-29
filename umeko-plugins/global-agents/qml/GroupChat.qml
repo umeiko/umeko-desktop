@@ -748,7 +748,11 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: Math.min(parent.height, Math.max(96 * root.scale, contentHeight))
+                // Delegate layout can change contentHeight while the viewport is resizing.
+                Binding on height {
+                    delayed: true
+                    value: Math.min(list.parent ? list.parent.height : 0, Math.max(96 * root.scale, list.contentHeight))
+                }
                 clip: true
                 visible: root.shownMessages.length > 0
                 model: root.searchQuery ? searchModel : historyModel
@@ -1063,6 +1067,7 @@ Rectangle {
                     Layout.preferredHeight: 64 * root.scale
                     contentWidth: availableWidth
                     Umeko.ChatInput {
+                        pasteFiles: () => root.addFiles(root.sdk.groupChatAttachments())
                         id: composer
                         objectName: "groupChatComposer"
                         placeholderText: root.members.length > 0
@@ -1089,7 +1094,7 @@ Rectangle {
                         }
                         Keys.onPressed: event => {
                             if (composer.inputMethodComposing) return
-                            if (event.matches(StandardKey.Paste) && root.addFiles(root.sdk.groupChatAttachments())) {
+                            if (event.matches(StandardKey.Paste) && composer.pasteFiles()) {
                                 event.accepted = true
                             } else if (mentionPopup.opened && root.suggestions.length) {
                                 if (event.key === Qt.Key_Escape) { mentionPopup.close(); event.accepted = true }

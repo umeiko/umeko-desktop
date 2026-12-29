@@ -13,7 +13,7 @@ sys.path.insert(0,str(ROOT))
 temp=tempfile.TemporaryDirectory(prefix='umeko-pet-ui-')
 os.environ.update(UMEKO_DATA_DIR=str(Path(temp.name)/'profile'),PI_CODING_AGENT_DIR=str(Path(temp.name)/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QMetaObject, Q_ARG
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QFontMetricsF
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QSystemTrayIcon
@@ -85,6 +85,50 @@ def invoke(obj,method,*args):
 
 def click(name):
     invoke(find(name),'clicked')
+
+def advanced_speech_smoke():
+    from app.multimodal_settings import QWEN_BASE, QWEN_TTS
+    data = backend.store.data
+    original = data['providers'], data['multimodal']
+    settings = find('desktopPetSettings')
+    button = find('desktopPetAdvancedSpeechButton')
+    assert not button.isVisible()
+    try:
+        data['providers'] = [dict(id='test', api='plugin', pluginId=QWEN_TTS,
+            generationCapabilities=['speech'], generationModels=[QWEN_BASE],
+            speechVoiceLists={QWEN_BASE:[dict(id='yanami-anna', name='八奈见')]})]
+        data['multimodal'] = {**data['multimodal'], 'speech': dict(providerId='test', toolEnabled=True,
+            voice='yanami-anna', model=QWEN_BASE)}
+        pet.configure({'speechEngine':'umeko'})
+        invoke(settings, 'refresh')
+        wait(button.isVisible, 'Missing advanced Qwen speech options')
+        assert find('desktopPetSpeechEngine').property('currentValue') == 'umeko'
+        click('desktopPetAdvancedSpeechButton')
+        wait(lambda:find('desktopPetSpeechLanguage') is not None, 'No language chooser')
+        lang, hint = find('desktopPetSpeechLanguage'), find('desktopPetSpeechInstruct')
+        assert lang.property('count') == 12 and lang.property('currentIndex') == 0
+        lang.setProperty('currentIndex', 2)
+        hint.setProperty('text', '语气轻快')
+        assert lang.property('currentValue') == 'chinese'
+        QTest.keyClick(main, Qt.Key_Escape)
+        wait(lambda:not lang.isVisible(), 'Cancel did not close advanced options')
+        assert not pet.config['speechLanguage'] and not pet.config['speechInstruct']
+        click('desktopPetAdvancedSpeechButton')
+        wait(lang.isVisible, 'Advanced options did not reopen')
+        assert lang.property('currentIndex') == 0 and not hint.property('text')
+        lang.setProperty('currentIndex', 2)
+        hint.setProperty('text', '语气轻快')
+        click('desktopPetAdvancedSave')
+        wait(lambda:not lang.isVisible() and pet.config['speechLanguage']=='chinese', 'Saving failed')
+        assert pet.config['speechInstruct']=='语气轻快'
+        assert 'language' not in data['multimodal']['speech']
+        data['providers'][0]['pluginId']='other-tts'
+        invoke(settings, 'refresh')
+        wait(lambda:not button.isVisible(), 'Qwen speech options leaked to another plugin')
+    finally:
+        data['providers'], data['multimodal'] = original
+        pet.configure({'speechEngine':'bibibobo','speechLanguage':'','speechInstruct':''})
+        invoke(settings, 'refresh')
 
 def all_items():
     return pet.handle('listItems',{'status':'all'})['items']
@@ -288,18 +332,18 @@ try:
     pet.ui('hide',{})
     wait(lambda:window_loader.property('item') is None,'Hidden pet retained its window')
     # Select the real Widget settings page, not a test-only control surface.
-    main.setProperty('settingsTab',3);main.setProperty('page','settings');QTest.qWait(100)
+    main.setProperty('settingsTab',7);main.setProperty('page','settings');QTest.qWait(150)
     page=find('desktopPluginsPage');page.setProperty('selectedId','desktop-pet')
-    agent=page.parentItem().parentItem();agent.setProperty('pluginsOpen',True)
     wait(lambda:find('desktopPetSettings') is not None,'Pet settings did not load')
     wait(lambda:find('desktopPetAppearancePicker').property('count')==len(pet.appearances),'Appearance list did not load')
-    assert {'yanami','komari','whale-girl','doubao'} <= {row['id'] for row in pet.appearances}
+    advanced_speech_smoke()
+    assert {'yanami','komari','tiara','whale-girl'} <= {row['id'] for row in pet.appearances}
+    assert 'doubao' not in {row['id'] for row in pet.appearances}
     assert all(row['builtin'] for row in pet.appearances)
     pet.ui('selectAppearance',{'id':'whale-girl'})
     main.grabWindow().save(str(out/'settings.png'))
     reminder_settings_smoke()
     page=find('desktopPluginsPage')
-    page.parentItem().parentItem().setProperty('pluginsOpen',True)
     settings_loader=find('desktopPluginSettingsLoader')
     for identifier in ('git-viewer','file-tree','desktop-pet','git-viewer','desktop-pet'):
         page.setProperty('selectedId',identifier);QTest.qWait(50)
@@ -318,11 +362,24 @@ try:
     wait(lambda:window.isVisible() and window.findChild(QObject,'desktopPetAnimation') is not None,'Pet did not show')
     animation=window.findChild(QObject,'desktopPetAnimation')
     wait(lambda:animation.property('ready'),'Animation did not decode')
-    assert animation.property('frameCount')>1 and not animation.property('cache')
-    assert animation.property('source').toString().endswith('/yanami/idle.gif')
-    assert animation.property('frameCount')==32
-    first=animation.property('currentFrame')
-    wait(lambda:animation.property('currentFrame')!=first,'Yanami GIF is static')
+    assert window.property('usePuppet') and animation.property('face') == 'smile'
+    assert animation.property('loaded') == menu_object(animation, 'rig.layers.length')
+    assert menu_object(animation, 'rig.layers.length') >= 40
+    # Sample the live 2.5D rig pose channels. A static image cannot pass this test.
+    poses = []
+    for _ in range(22):
+        QTest.qWait(50)
+        poses.append([
+            menu_object(animation, 'pose.headY'),
+            menu_object(animation, 'pose.armLAng'),
+            menu_object(animation, 'pose.armRAng'),
+            menu_object(animation, 'pose.skirt'),
+            menu_object(animation, 'pose.legDropY'),
+            menu_object(animation, 'pose.legLAng'),
+        ])
+    movement = [max(v) - min(v) for v in zip(*poses)]
+    assert movement[0] > 1.5 and min(movement[1:3]) > 0.2 and movement[3] > 0.15, movement
+    assert max(movement[4:]) < 0.05, 'Slipping soles: ' + str(movement)
     wait(lambda:window.mask().boundingRect().height()>50,'Yanami input region did not load')
     region=window.mask()
     sprite=region.boundingRect()
@@ -331,73 +388,128 @@ try:
     assert not region.contains(QPoint(20,sprite.center().y())),'Invisible area left of Yanami accepts input'
     assert not region.contains(QPoint(window.width()-20,sprite.center().y())),'Invisible area right of Yanami accepts input'
     window.grabWindow().save(str(out/'yanami-idle.png'))
+    QTest.mouseMove(window,sprite.center()-QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() < 0,'Eyes did not follow the pointer to the left')
+    QTest.mouseMove(window,sprite.center()+QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() > 0,'Eyes did not follow the pointer to the right')
+    QTest.mouseMove(window,QPoint(0,0))
+    picker=window.findChild(QObject,'desktopPetExpressionPicker')
+    pet_menu=window.findChild(QObject,'desktopPetContextMenu')
+    menu_object(window,'openContextMenu(Qt.point(70,140))')
+    wait(lambda:pet_menu.property('opened'),'Pet menu did not open')
+    assert window.findChild(QObject,'desktopPetExpressionsAction') is None,'Manual expression menu entry should be removed'
+    pet_menu.dismiss()
+    wait(lambda:not pet_menu.property('visible'),'Pet menu did not close')
     pet.ui('configure',{'paused':True})
-    for state in ('thinking','working','waiting','done','error'):
+    faces=variant(picker.property('faces'))
+    assert len(faces)==13 and len({row[0] for row in faces})==13
+    assert {'playful','happy','laugh','wink','adore','proud','sleepy'}.isdisjoint({row[0] for row in faces})
+    rendered=[]
+    for name,*_ in faces:
+        window.setProperty('chosenExpression',name)
+        wait(lambda:animation.property('face')==name,'Missing expression '+name)
+        frame=window.grabWindow()
+        assert not frame.isNull() and all(frame!=old for old in rendered), name
+        rendered.append(frame)
+    window.setProperty('chosenExpression','')
+    for state,face in [('thinking','thinking'),('working','focused'),('waiting','expect'),('done','amazed'),('error','nervous')]:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/'+state+'.gif'),'Yanami state did not decode: '+state)
-        assert animation.property('frameCount')==46,state
+        wait(lambda:animation.property('ready') and animation.property('face')==face,'Yanami did not react to '+state)
         window.grabWindow().save(str(out/('yanami-'+state+'.png')))
-    pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/idle-rare.gif'),'Yanami rare idle did not decode')
-    assert animation.property('frameCount')==88
-    window.grabWindow().save(str(out/'yanami-idle-rare.png'))
-    pet._rare_idle=False;pet.changed.emit()
+    # Live Soul <-> 2.5D expression sync: soulState emotions drive idle expressions and revert cleanly when disabled.
+    pet.motion.state='idle';pet.changed.emit()
+    pet.ui('configure',{'soulEnabled':True})
+    assistant=pet.assistant
+    pet_record=backend.desktopPlugins.global_agents.ensure(backend.desktopPlugins.global_agents.pet_assistant_id)
+    for emo,deltas,expected_faces in [
+        ('shy',{'mood_delta':0,'energy_delta':0,'bond_delta':0},('shy',)),
+        ('sleepy',{'mood_delta':0,'energy_delta':-5,'bond_delta':0},('thinking',)),
+        ('disgust',{'mood_delta':-22,'energy_delta':0,'bond_delta':-10},('angry','pouting')),
+    ]:
+        res=assistant.record_soul_note(pet_record,{'binding':assistant.binding,'emotion':emo,'inner_thought':'smoke',**deltas})
+        assert res.get('ok'), res
+        wait(lambda expected=expected_faces:animation.property('face') in expected,'Soul emotion did not sync to Yanami expression: '+emo)
+    # While disgusted/upset, background thinking/working/waiting/done transitions must NOT flash cheerful expressions.
+    for state in ('thinking','working','waiting','done'):
+        pet.motion.state=state;pet.changed.emit()
+        wait(lambda:animation.property('face') in ('angry','pouting'),'Disgust face was overridden by '+state)
+    # Speaking while disgusted/angry must use neutral "oh" lip-sync, never a smiling "open"/"wide" mouth.
+    pet.motion.state='idle';pet.changed.emit()
     pet.ui('configure',{'paused':False})
+    pet.assistant.speak_reply('……说不过就骂人？恼羞成怒') if hasattr(pet.assistant,'speak_reply') else None
+    window.setProperty('assistantCaption',True)
+    window.setProperty('caption','……说不过就骂人？恼羞成怒')
+    window.setProperty('revealedCaption','……说不过就骂人')
+    QTest.qWait(120)
+    assert animation.property('face') in ('angry','pouting'), animation.property('face')
+    assert menu_object(animation,'pose.mouthId') in ('pout','oh'), menu_object(animation,'pose.mouthId')
+    window.setProperty('assistantCaption',False)
+    window.setProperty('caption','')
+    window.setProperty('revealedCaption','')
+    pet.ui('configure',{'paused':True})
+    pet.ui('configure',{'soulEnabled':False})
+    wait(lambda:animation.property('face')=='smile','Disabling soul did not restore default smile expression')
+    # Live 2.5D Yanami ignores rareIdle GIF swaps so its art style stays consistent.
+    pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
+    QTest.qWait(60)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
+    pet._rare_idle=False;pet.changed.emit()
+    live_state_faces = [('idle', 'smile'), ('thinking', 'thinking'), ('working', 'focused'),
+                        ('waiting', 'expect'), ('done', 'amazed'), ('error', 'nervous')]
+    def wait_live_appearance(identifier):
+        wait(lambda: window.property('usePuppet')
+             and pet.state['appearance'] == identifier
+             and pet.state['liveVersion'] == 2
+             and window.findChild(QObject, 'desktopPetAnimation') is not None,
+             f'{identifier} live puppet did not activate')
+        anim = window.findChild(QObject, 'desktopPetAnimation')
+        wait(lambda: shiboken6.isValid(anim)
+             and anim.property('ready')
+             and anim.property('appearanceId') == identifier
+             and str(anim.property('resolvedAtlas')).endswith(f'/{identifier}/live/atlas.png'),
+             f'{identifier} live rig did not decode')
+        assert anim.property('loaded') == menu_object(anim, 'rig.layers.length')
+        assert menu_object(anim, 'rig.layers.length') >= 40
+        return anim
     pet.ui('selectAppearance',{'id':'whale-girl'})
-    wait(lambda:animation.property('ready') and '/whale-girl/idle.webp' in str(animation.property('source')),'Whale animation did not decode')
+    pet.ui('configure',{'paused':False})
+    animation=wait_live_appearance('whale-girl')
     reminder_card_smoke()
     pet.ui('selectAppearance',{'id':'komari'})
-    wait(lambda:pet.state['appearance']=='komari' and 'assets/komari/' in str(animation.property('source')),'Komari did not replace the active animation')
-    wait(lambda:animation.property('ready') and animation.property('frameCount')>1,'Komari animation did not decode')
-    first=animation.property('currentFrame')
-    wait(lambda:animation.property('currentFrame')!=first,'Komari animation is static')
+    animation=wait_live_appearance('komari')
+    first_head_y=menu_object(animation,'pose.headY')
+    wait(lambda:abs(menu_object(animation,'pose.headY')-first_head_y)>0.01,'Komari live rig is static')
     pet.ui('configure',{'paused':True})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/komari/'+state+'.gif'),'Komari state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Komari state did not react: '+state)
         window.grabWindow().save(str(out/('komari-'+state+'.png')))
     pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/komari/idle-rare.gif'),'Komari rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'komari-idle-rare.png'))
+    QTest.qWait(40)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
     pet._rare_idle=False;pet.changed.emit()
     pet.ui('selectAppearance',{'id':'whale-girl'})
-    wait(lambda:animation.property('ready') and 'assets/whale-girl/' in str(animation.property('source')),'Whale did not replace Komari')
-    assert '/whale-girl/idle.webp' in str(animation.property('source'))
+    animation=wait_live_appearance('whale-girl')
     pet.ui('configure',{'paused':True})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('source').toString().endswith('/'+state+'.webp') and animation.property('ready'),'Whale state did not decode: '+state)
-        assert animation.property('frameCount')>1
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Whale state did not react: '+state)
         window.grabWindow().save(str(out/('whale-'+state+'.png')))
     pet.ui('selectAppearance',{'id':'tiara'})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    animation=wait_live_appearance('tiara')
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/tiara/'+state+'.gif'),'Tiara state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Tiara state did not react: '+state)
         window.grabWindow().save(str(out/('tiara-'+state+'.png')))
     pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/tiara/idle-rare.gif'),'Tiara rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'tiara-idle-rare.png'))
-    pet._rare_idle=False;pet.changed.emit()
-    pet.ui('selectAppearance',{'id':'doubao'})
-    for state in ('idle','thinking','working','waiting','done','error'):
-        pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and '/doubao/'+state+'.gif' in str(animation.property('source')),'Doubao state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
-        window.grabWindow().save(str(out/('doubao-'+state+'.png')))
-    pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and '/doubao/idle-rare.gif' in str(animation.property('source')),'Doubao rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'doubao-idle-rare.png'))
+    QTest.qWait(40)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
     pet._rare_idle=False;pet.changed.emit()
     pet.ui('configure',{'paused':False})
     window.grabWindow().save(str(out/'pet.png'))
     pet.ui('configure',{'paused':True});QTest.qWait(100)
-    frame=animation.property('currentFrame');QTest.qWait(200)
-    assert animation.property('currentFrame')==frame,'Pause did not stop playback'
+    frozen_head_y=menu_object(animation,'pose.headY');QTest.qWait(200)
+    assert menu_object(animation,'pose.headY')==frozen_head_y,'Pause did not stop playback'
     pet.ui('configure',{'paused':False})
     pointer=window.findChild(QObject,'desktopPetPointer')
     point=pointer.mapToScene(pointer.boundingRect().center()).toPoint()
@@ -421,6 +533,16 @@ try:
         assert speech_timer.property('interval')>=pet.speechDuration('你好呀')+2500
         assert sound_toggle.property('glyph')=='audio-volume'
         assert play.call_count==1
+        with patch.object(pet, 'active_voice_pack') as pack, patch.object(pet._voice, 'play_clip') as clip:
+            pack.return_value.select.return_value = {'cn': '背景回应'}
+            before = stop.call_count
+            pet.interact('hover')
+            for state in ('done', 'idle'):
+                pet._activity['state'] = state
+                pet.changed.emit()
+                assert window.property('assistantCaption') and window.property('caption') == '你好呀'
+            assert stop.call_count == before
+            clip.assert_not_called()
         window.grabWindow().save(str(out/'speech-enabled.png'))
         sound_point=sound_toggle.mapToScene(sound_toggle.boundingRect().center()).toPoint()
         stopped=stop.call_count
@@ -437,6 +559,36 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
+    # Exercise the real asynchronous failure path with no physical output.
+    from unittest.mock import Mock
+    item = dict(cn='短句', duration_sec=1.0, envelope=[{'open': .5}], path=ROOT / 'missing-clip.ogg')
+    with patch.object(pet, 'active_voice_pack', return_value=Mock(select=Mock(return_value=item))), \
+            patch.object(pet._voice, '_sink', Mock()), patch.object(pet._voice, '_format', (48000, 1, (0, 2))), \
+            patch('app.pet_voice.decoder_available', return_value=True):
+        pet.assistantSpeech.emit('继续显示')
+        wait(lambda:window.property('revealedCaption')=='继续显示', 'Decode failure froze caption')
+        wait(lambda:not window.property('caption'), 'Failed clip left bubble open')
+        pet.reaction.emit('短句')
+        pet.speechClipStarted.emit('短句', 5560)
+        assert speech_timer.property('interval') >= 6060
+        pet.reaction.emit('')
+    # Identical rows fit the full text area but not the shortened first line.
+    # Expect the first to wrap, and the row after the explicit newline to fit.
+    speech_text = window.findChild(QObject, 'desktopPetSpeechText')
+    assert min(sound_toggle.width(), sound_toggle.height()) >= 24
+    pet.ui('configure', {'size': 96})
+    QTest.qWait(60)
+    metrics = QFontMetricsF(speech_text.property('font'))
+    row = 'W' * int((window.width() - 26) / metrics.horizontalAdvance('W'))
+    sample = row + '\n' + row
+    with patch.object(pet._voice, 'play', return_value=[0] * len(sample)):
+        pet.assistantSpeech.emit(sample)
+        wait(lambda: window.property('revealedCaption') == sample, 'Short reply did not render')
+        QTest.qWait(60)
+        assert speech_text.property('lineCount') == 3, 'Only the first line should wrap around the speaker'
+        assert speech_text.y() + speech_text.height() <= bubble.height() - 7
+        window.grabWindow().save(str(out / 'speech-wrap.png'))
+        pet.assistantSpeech.emit('')
     # Long multi-line assistant speech must render completely with zero ellipsis
     # truncation and expand window headroom upward without moving the pet, even
     # on headless runners without wide CJK fonts installed.
@@ -450,9 +602,10 @@ try:
         '把具体改动依次发给你！'
     )
     pet.assistantSpeech.emit(long_reply)
-    speech_text = window.findChild(QObject, 'desktopPetSpeechText')
+    initial_bubble_size = (bubble.width(), bubble.height())
     wait(lambda: window.property('revealedCaption') == long_reply, 'Long reply did not finish revealing')
     QTest.qWait(60)
+    assert (bubble.width(), bubble.height()) == initial_bubble_size, 'Typing resized the speech bubble'
     assert not speech_text.property('truncated'), 'Speech bubble truncated long text with ellipsis'
     assert speech_text.property('lineCount') > 4, f'Expected >4 wrapped lines, got {speech_text.property("lineCount")}'
     assert bubble.y() >= 4 and bubble.y() + bubble.height() <= window.height(), 'Long speech bubble clipped'
@@ -511,7 +664,7 @@ try:
     for enabled,label in ((True,'静音'),(False,'启用声音')):
         open_pet_menu()
         sound_action=menu_object(menu,f'itemAt({sound_index})')
-        assert menu_object(menu,f'itemAt({sound_index+1}).text')==menu_object(menu,'I18n.t("隐藏桌宠")')
+        assert menu_object(menu,f'itemAt({sound_index+1}).text')==menu_object(menu,'I18n.t("隐藏桌面伴侣")')
         assert sound_action.property('text')==menu_object(menu,f'I18n.t("{label}")')
         assert pet.config['speechSoundEnabled'] is enabled
         activate_menu_item(menu,sound_index)

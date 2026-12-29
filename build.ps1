@@ -18,10 +18,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
 & '.venv/Scripts/python.exe' scripts/build-system-snapshot.py
 if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
-& '.venv/Scripts/python.exe' scripts/build-local-capabilities.py
+& '.venv/Scripts/python.exe' scripts/build-local-capabilities.py --with-cua
 if ($LASTEXITCODE -ne 0) { throw '本地能力组件构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-pet-speech.py
 if ($LASTEXITCODE -ne 0) { throw '桌宠语音合成库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-pet-soul.py
+if ($LASTEXITCODE -ne 0) { throw '桌宠人格灵魂库构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-umeko-core.py
 if ($LASTEXITCODE -ne 0) { throw 'umeko-core 原生加速库构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-transcript-worker.py
@@ -30,8 +32,6 @@ if ($LASTEXITCODE -ne 0) { throw 'umeko-transcript-worker 异步会话索引组�
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi search tool preparation failed' }
-& '.venv/Scripts/python.exe' scripts/fetch-remote-exec.py --platform windows --arch x64 --output runtime/releases/coding-1.5.2/remote-exec-assets
-if ($LASTEXITCODE -ne 0) { throw 'Remote exec-server preparation failed' }
 & '.venv/Scripts/python.exe' scripts/build-windows-sandbox.py
 if ($LASTEXITCODE -ne 0) { throw 'Windows sandbox build failed' }
 $sandboxGit = 'build/sandbox-git'

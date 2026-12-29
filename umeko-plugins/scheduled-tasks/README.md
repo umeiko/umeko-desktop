@@ -20,18 +20,18 @@ Next-trigger and run-history timestamps use the **system local time zone**. New 
 
 Intervals start one full period after enabling; enabling again or saving an edit restarts that period. Intervals use elapsed time, independent of daylight saving. A one-time local time in a DST gap moves forward by the offset change; a repeated local hour uses the earlier occurrence.
 
-调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话或 Agent Bus 中查看。投递失败不盲目重发，可检查原因后手动触发。
+调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话 中查看。投递失败不盲目重发，可检查原因后手动触发。
 
-The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation or Agent Bus for results. Failed deliveries are not blindly resent.
+The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation for results. Failed deliveries are not blindly resent.
 
 ## 触发对象 / Destinations
 
 - **本会话主 Agent / This conversation’s main Agent**：沿用原聊天的模型、上下文和权限，走现有 Widget 消息通道，不发送输入框中的草稿或附件，也不切换前台聊天。
-- **已关联全局智能体 / Connected global Agent**：新建时只列出已通过 Agent Bus 与当前会话建立连接的全局智能体，通过现有 `agent_bus.dispatch` 投递。保存后成为带地球图标的**全局定时器**，在所有会话中可见、可管理，并占用每个会话的一个名额。原会话的投递身份和 Agent Bus 权限保持不变，触发时再次检查关联；解除关联或停用服务后会记录真实错误，不自动重建连接。
+- **全局智能体 / Super Agent** 可选择任意可用的全局智能体。保存后成为带地球图标的全局定时器，在所有会话中可见、可管理，并占用每个会话的一个名额。触发时沿用原会话身份，并检查目标是否仍然可用。
 
 删除全局智能体会自动停用绑定它的全局定时器，触发对象显示「无」。任务内容、运行历史和名额保留；可重新绑定对象后启用，或删除计时器释放名额。新增全局定时器不能让任何已有会话超过 5 个名额。
 
-Timers targeting a connected global Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and rechecks its existing Agent Bus permissions. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
+Timers targeting a Super Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and checks that the target is still available. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
 
 不用另建会话配置或填写供应商密钥。当前主聊天的定时消息支持 Pi 后端。停用、删除定时器仅阻止后续触发，已经投递的消息不会撤回，既有记录仍保留。删除会话或改变它的工作目录会让原计划的投递失败，避免发到另一个项目。
 
@@ -83,7 +83,7 @@ An immediately enabled, model-created one-shot is a reusable slot. After it expi
 
 | Action | 作用 |
 | --- | --- |
-| `targets` | 列出本会话允许的触发对象：`main` 或已关联的 `agent:<id>` |
+| `targets` | 列出本会话允许的触发对象：`main` 或可用的 `agent:<id>` |
 | `list` | 本会话主 Agent 定时器与全部全局定时器，含停用项 |
 | `create` | 新建，默认启用；每会话最多 5 个，含全局项 |
 | `enable` / `disable` | 用 `task_id` 启用或停用 |

@@ -1,4 +1,4 @@
-"""Session-owned timers, delivered through the existing Widget and Agent Bus APIs."""
+"""Session-owned timers, delivered through the existing Widget and super_agent APIs."""
 from collections import defaultdict, deque
 from datetime import datetime
 import json
@@ -39,13 +39,18 @@ class ScheduledTasksPlugin(Plugin):
         self.lock.setStaleLockTime(0)
         if not self.lock.tryLock(0):
             raise PluginError('此配置的定时任务已在另一 Umeko 实例运行 / Scheduled Tasks is running in another instance')
-        self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3')
         self.commands, self.waiting = Queue(), deque()
+        self._published_sessions = set()
+        self._published_session_details = {}
+        self._next_paused_expiry = None
+        self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3',
+                                    on_schedule_change=lambda: self.commands.put(('badges', None)))
         self.active, self.pending = {}, {}
         self.started_at = self.last_scan = self.now()
         self.store.recover(self.started_at)
         self.global_targets = None
         self._targets(session=context.session)
+        self.commands.put(('badges', None))
         self.thread = Thread(target=self._run, name='scheduled-tasks', daemon=True)
         self.thread.start()
 
@@ -116,7 +121,7 @@ class ScheduledTasksPlugin(Plugin):
             previous = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None) if task_id else None
             shared = previous and previous['target'].startswith('agent:') and previous['target'] == target
             if target not in allowed and not (shared and (target in global_targets or not enabled)):
-                raise ValueError('目标未与本会话建立 Agent Bus / Target is not connected')
+                raise ValueError('目标智能体不可用 / Target is unavailable')
             if scope and target != scope:
                 raise ValueError('悬浮小助手只能为自己设置计时器 / Pet timer target must be itself')
             if shared:
@@ -133,7 +138,7 @@ class ScheduledTasksPlugin(Plugin):
             if enabled:
                 task = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None)
                 if not task:raise ValueError('Timer does not belong to this conversation')
-                if task['target'] not in allowed and not (task['target'].startswith('agent:') and task['target'] in global_targets):raise ValueError('Target is no longer connected')
+                if task['target'] not in allowed and not (task['target'].startswith('agent:') and task['target'] in global_targets):raise ValueError('Target is unavailable')
             self.store.set_enabled(task_id, enabled, self.now(), owner=owner)
             return {'task_id': task_id, 'enabled': enabled}
         if method == 'delete':
@@ -164,11 +169,37 @@ class ScheduledTasksPlugin(Plugin):
                 kind, value = self.commands.get(timeout=POLL_SECONDS)
                 if kind == 'start':self._enqueue(value)
                 elif kind == 'host':self._host_response(value)
+                elif kind == 'badges':self._publish_sessions()
             except Empty:pass
             except (OSError, sqlite3.Error, PluginError, ValueError) as error:
                 if not self.context.cancelled.is_set():
                     print(f'Scheduled tasks: {error}', flush=True)
                     self.context.cancelled.wait(POLL_SECONDS)
+
+    def _publish_sessions(self):
+        # Serialize all changes here, including expiry while the Widget is closed.
+        current = self.store.scheduled_sessions()
+        for enabled, ids in ((False, self._published_sessions - current), (True, current - self._published_sessions)):
+            changed = sorted(ids)
+            for i in range(0, len(changed), 256):
+                self.context.publish('scheduledTasks.sessions', {'enabled': enabled, 'ids': changed[i:i+256]})
+        self._published_sessions = current
+        details, self._next_paused_expiry = self.store.scheduled_session_details(
+            self.now(), include_paused_expiry=True)
+        updated = {sid: info for sid, info in details.items() if self._published_session_details.get(sid) != info}
+        removed = sorted(set(self._published_session_details) - set(details))
+        if updated or removed:
+            updated_keys = sorted(updated)
+            for i in range(0, max(len(updated_keys), 1), 128):
+                chunk_keys = updated_keys[i:i+128]
+                chunk_removed = removed if i == 0 else []
+                if not chunk_keys and not chunk_removed:
+                    break
+                self.context.publish('scheduledTasks.sessionDetails', {
+                    'updated': {sid: updated[sid] for sid in chunk_keys},
+                    'removed': chunk_removed,
+                })
+        self._published_session_details = details
 
     def _enqueue(self, run):
         if len(self.active) + len(self.waiting) >= 32:
@@ -181,6 +212,8 @@ class ScheduledTasksPlugin(Plugin):
         previous = self.last_scan
         earliest = max(self.started_at, previous) if 0 < now - previous <= MAX_POLL_GAP_SECONDS else now
         for run in self.store.claim_due(now, eligible_since=earliest):self._enqueue(run)
+        if self._next_paused_expiry is not None and now >= self._next_paused_expiry:
+            self._publish_sessions()
         self.last_scan = now
         # The host returns delivery receipts, never fabricated model results.
         polling = {key for kind, keys in self.pending.values() if kind == 'status' for key in keys}

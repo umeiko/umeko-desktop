@@ -99,12 +99,7 @@ def run(directory):
         click("groupChatTabButton")
         wait(lambda: (item := find("groupChat")) and item.property("active"), "Group did not load")
         wait(lambda: evaluate("groupChat", "mentionChoices.length") == 4, "Group members did not load")
-        tree = find("agentBusProjectTree")
-        assert tree.property("count") == 0, "Group snapshots populated the hidden Agent Bus"
-        click("agentBusTabButton")
-        wait(lambda: tree.property("count") > 0, "Agent Bus did not load when opened")
-        click("groupChatTabButton")
-        wait(lambda: find("groupChat").property("active"), "Returning from Agent Bus did not reopen the group")
+        assert find("agentBusTabButton") is None
         config_changed = QSignalSpy(backend.changed)
         for result in ({'ok': True, 'value': {'messages': []}}, {'ok': False, 'value': 'fixture error'}):
             replies = []
@@ -210,14 +205,14 @@ def run(directory):
         assert not QImage(item["data"]["files"][1]["path"]).isNull()
         record = deliver(item)
         try:
-            service.execute("agent_bus.reply_to_groupchat", {"text": "invalid", "recipient": "all"}, record)
+            service.execute("group_chat.reply", {"text": "invalid", "recipient": "all"}, record)
         except ValueError:
             pass
         else:
             raise AssertionError("An agent could reply to everyone")
-        assert service.execute("agent_bus.reply_to_groupchat", {"text": "进度 handoff 完成", "recipient": relay}, record)["forwarded"]
+        assert service.execute("group_chat.reply", {"text": "进度 handoff 完成", "recipient": relay}, record)["forwarded"]
         record_b = deliver(next(iter(service.outbox.values())))
-        assert not service.execute("agent_bus.reply_to_groupchat", {"text": "no cascade", "recipient": third}, record_b)["forwarded"]
+        assert not service.execute("group_chat.reply", {"text": "no cascade", "recipient": third}, record_b)["forwarded"]
         assert not service.outbox
         wait(lambda: find("groupChatMessages").property("count") == 3, "Visible replies did not render")
         wait(lambda: (image := find("groupChatSentImage")) and image.isVisible()

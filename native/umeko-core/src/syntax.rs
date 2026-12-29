@@ -84,19 +84,21 @@ struct Emitter<'a> {
     byte_pos: usize,
     line: u32,
     col_utf16: u32,
+    first_line: u32,
     spans: Vec<HighlightSpan>,
     max_spans: usize,
     overflow: bool,
 }
 
 impl<'a> Emitter<'a> {
-    fn new(src: &'a str, max_spans: usize) -> Self {
+    fn new(src: &'a str, max_spans: usize, first_line: u32) -> Self {
         let cap = (src.len() / 12).min(max_spans.min(4096));
         Self {
             src,
             byte_pos: 0,
             line: 0,
             col_utf16: 0,
+            first_line,
             spans: Vec::with_capacity(cap),
             max_spans,
             overflow: false,
@@ -152,7 +154,7 @@ impl<'a> Emitter<'a> {
             if vis_end > pos {
                 self.advance_to(vis_end);
                 let len_utf16 = self.col_utf16 - start_col;
-                if len_utf16 > 0 {
+                if len_utf16 > 0 && start_line >= self.first_line {
                     if self.spans.len() >= self.max_spans {
                         self.overflow = true;
                         self.spans.clear();
@@ -179,11 +181,11 @@ impl<'a> Emitter<'a> {
     }
 }
 
-pub fn tokenize(src: &str, lang: Language, max_spans: usize) -> (Vec<HighlightSpan>, bool) {
+pub fn tokenize(src: &str, lang: Language, max_spans: usize, first_line: u32) -> (Vec<HighlightSpan>, bool) {
     if src.is_empty() || max_spans == 0 {
         return (Vec::new(), false);
     }
-    let mut out = Emitter::new(src, max_spans);
+    let mut out = Emitter::new(src, max_spans, first_line);
     match lang {
         Language::Diff => lex_diff(src, &mut out),
         Language::Json => lex_json(src, &mut out),
@@ -1274,7 +1276,7 @@ mod tests {
     #[test]
     fn python_utf16_surrogate_and_multiline() {
         let text = "label = \"中文𠮷\"; count = 42\n\"\"\"multiple\nlines\"\"\"\n";
-        let (spans, overflow) = tokenize(text, Language::Python, 12_000);
+        let (spans, overflow) = tokenize(text, Language::Python, 12_000, 0);
         assert!(!overflow);
         let expected_start = text[..text.find("42").unwrap()].encode_utf16().count() as u32;
         assert!(spans.iter().any(|s| s.line == 0 && s.start == expected_start && s.length == 2 && s.group == GROUP_NUMBER));
@@ -1282,8 +1284,17 @@ mod tests {
     }
 
     #[test]
+    fn window_retains_multiline_state_without_charging_for_hidden_spans() {
+        let text = "def f():\n    \"\"\"hidden\nvisible😀\"\"\"";
+        let (spans, overflow) = tokenize(text, Language::Python, 1, 2);
+        assert!(!overflow);
+        assert_eq!(spans.len(), 1);
+        assert_eq!((spans[0].line, spans[0].length, spans[0].group), (2, 12, GROUP_STRING));
+    }
+
+    #[test]
     fn respects_max_spans_overflow() {
-        let (spans, overflow) = tokenize("def hello(): return \"value\"", Language::Python, 1);
+        let (spans, overflow) = tokenize("def hello(): return \"value\"", Language::Python, 1, 0);
         assert!(overflow);
         assert!(spans.is_empty());
     }
@@ -1291,7 +1302,7 @@ mod tests {
     #[test]
     fn rust_raw_strings_lifetimes_and_comments() {
         let text = "// comment\n#[derive(Debug)]\nfn foo<'a>(x: &'a str) -> usize { let s = r#\"hi\"#; 42 }\n";
-        let (spans, overflow) = tokenize(text, Language::Rust, 12_000);
+        let (spans, overflow) = tokenize(text, Language::Rust, 12_000, 0);
         assert!(!overflow);
         assert!(spans.iter().any(|s| s.line == 0 && s.group == GROUP_COMMENT));
         assert!(spans.iter().any(|s| s.line == 1 && s.group == GROUP_TYPE));

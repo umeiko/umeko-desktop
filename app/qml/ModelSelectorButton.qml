@@ -9,11 +9,17 @@ ActionButton {
     property var sideModel: null
     property bool compact: false
     readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected
-    readonly property string selectedProvider: sideModel ? sideModel.provider : backend.config.selectedProvider
+    readonly property string selectedProvider: sideModel ? sideModel.provider : backend.modelSelection.provider
     readonly property string reasoningEffort: sideModel ? sideModel.effort : backend.reasoningEffort
     readonly property string reasoningFormat: sideModel ? sideModel.format : backend.reasoningFormat
-    readonly property string providerName: { if (groupSelected) return I18n.t("模型组"); const p = backend.config.providers.find(p => p.id === selectedProvider); return p ? p.name : I18n.t("选择供应商") }
-    readonly property string modelName: groupSelected ? "" : (sideModel ? sideModel.alias : backend.config.selectedModel)
+    readonly property bool externalPiMode: !sideModel && backend.activeExternalPi === true
+    readonly property string providerName: {
+        if (externalPiMode) return selectedProvider || I18n.t("外部 Pi")
+        if (groupSelected) return I18n.t("模型组")
+        const name = backend.providerNames[selectedProvider]
+        return name !== undefined ? name : I18n.t("选择供应商")
+    }
+    readonly property string modelName: groupSelected ? "" : (sideModel ? sideModel.alias : (backend.modelSelection.model || (externalPiMode ? I18n.t("默认模型") : "")))
     readonly property string effort: !compact && !groupSelected && reasoningEffort !== "off"
         ? "· " + (Reasoning.isSwitchOnly(reasoningFormat)
             ? I18n.reasoningLabel("开启") : Reasoning.label(reasoningEffort)) : ""

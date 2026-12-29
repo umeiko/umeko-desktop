@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { coworkTools, desktopWebRoute, downloadCoworkPage, downloadResearchPdf, probeCoworkWeb, searchCoworkWeb } from "../runtime/cowork-tools.mjs";
+import { briefingEnvironment, coworkTools, desktopWebRoute, downloadCoworkPage, downloadResearchPdf, probeCoworkWeb, searchCoworkWeb } from "../runtime/cowork-tools.mjs";
 import { createPiWebNetwork } from "../runtime/pi-web-network.mjs";
 
 const fixture = new URL("fixtures/cowork-tls/", import.meta.url);
@@ -31,11 +31,28 @@ async function listen(t, server) {
   return server.address().port;
 }
 
+test("briefing uses a session-scoped Skill without exposing desktop credentials or adding tools", async t => {
+  const port = await listen(t, http.createServer((req, res) => res.end('{"ok":true}')));
+  const options = {gateway:`http://127.0.0.1:${port}/`, token:"private", cowork:{briefingSession:"session", webScope:"web"}};
+  const env = await briefingEnvironment(options, {PATH:"fixture"}, true);
+  assert.equal((await briefingEnvironment(options, {}, false)).UMEKO_BRIEFING_SESSION, undefined);
+  assert.equal(env.UMEKO_BRIEFING_SESSION, "session");
+  assert.ok(!Object.values(env).includes("private") && !Object.values(env).includes("web"));
+  const names = [];
+  coworkTools({on() {}, registerTool(tool) { names.push(tool.name); }},
+    ["prepare_briefing_video", "render_briefing_video"], options);
+  assert.ok(!names.some(name => name.endsWith("_briefing_video")));
+});
+
 test("Pi web access shares live DNS, authentication and CA settings without changing the model client", async t => {
   const tunnels = [];
   const authorization = "Basic " + Buffer.from("TEST\\web-user:fixture-secret").toString("base64");
   const target = https.createServer({key, cert}, async (req, res) => {
     assert.equal(req.headers["proxy-authorization"], undefined);
+    if (req.url === "/orders.json") {
+      res.writeHead(200, {"Content-Type":"application/json; charset=gbk"});
+      return res.end(JSON.stringify({city:"杭州",total:100}));
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     res.end(req.method === "POST" ? Buffer.concat(chunks) : "Web fixture");
@@ -80,6 +97,15 @@ test("Pi web access shares live DNS, authentication and CA settings without chan
   const response = await network.fetch(url, {method:"POST", body:"Network POST fixture"});
   assert.equal(await response.text(), "Network POST fixture");
   assert.equal(tunnels.at(-1), "wiki.cowork.test:443");
+  let config;
+  coworkTools({on(){}, registerTool(t){config=t;}}, ["web_tools_config"], {gateway:base,scope:"test",token:"test"});
+  const query = {readUrl:new URL("orders.json",url).href};
+  const receipt = JSON.parse((await config.execute("read",query)).content[0].text);
+  assert.deepEqual(JSON.parse(receipt.text),{city:"杭州",total:100});
+  assert.equal(receipt.status,200);
+  assert.equal(receipt.persisted,false);
+  assert.equal(tunnels.at(-1),"wiki.cowork.test:443");
+  await assert.rejects(config.execute("mixed",{...query,mode:"direct"}),/alone/);
   preferences = {...preferences, proxyDns:"local"};
   assert.equal(await network.proxyDns(url), false);
   assert.equal(await (await network.fetch(url)).text(), "Web fixture");
@@ -287,6 +313,23 @@ test("Cowork fetches intranet sites without an allowlist and verifies the TLS ho
   await assert.rejects(downloadCoworkPage(url.href, options), {stage:"proxy", code:"PROXY_HTTP_504"});
 });
 
+test("TLS compatibility identifies handshake failures and still verifies the peer", async t => {
+  const port = await listen(t, https.createServer({key, cert, minVersion:"TLSv1.3"}, (_, res) => res.end("ok")));
+  const probe = (tlsVersion, host = "wiki.cowork.test") => probeCoworkWeb({
+    url:"https://" + host, lookupHost:async () => [{address:"10.1.1.1", family:4}],
+    resolveRoute:async () => ({mode:"system", proxy:"http://proxy.test", caFile, tlsVersion,
+      openTunnel:async () => net.connect(port, "127.0.0.1")}),
+  });
+  const automatic = await probe("auto");
+  assert.equal(automatic.ok, true);
+  assert.equal(automatic.steps.find(s => s.stage === "tls").tlsVersion, "TLSv1.3");
+  const limited = await probe("1.2");
+  assert.equal(limited.stage, "tls");
+  assert.equal(limited.steps.at(-1).status, "error");
+  assert.equal(limited.steps.some(s => s.stage === "http"), false);
+  assert.equal((await probe("auto", "other.cowork.test")).code, "ERR_TLS_CERT_ALTNAME_INVALID");
+});
+
 test("redirects and DNS never widen scope or downgrade TLS", async () => {
   const lookups = [];
   const result = await probeCoworkWeb({url:"https://docs.corp.test", lookupHost: async host => {
@@ -346,6 +389,89 @@ test("the authenticated desktop route helper passes settings without returning s
   assert.equal(JSON.stringify(configured).includes("fixture-password"), false);
 });
 
+test("briefing requires completed parent probes, not two successful web services", async t => {
+  let revision = "a";
+  let offline = false;
+  const port = await listen(t, http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    res.end(JSON.stringify({ok:!offline, toolPreferences:{proxyDns:"desktop", search:"auto", revision}}));
+  }));
+  const callbacks = new Map(), tools = new Map();
+  const pi = {
+    registerTool(tool) { tools.set(tool.name, tool); },
+    on(name, handler) { callbacks.set(name, [...(callbacks.get(name) || []), handler]); },
+  };
+  coworkTools(pi, ["subagent", "get_subagent_result", "web_search", "web_fetch", "web_tools_config"],
+    {scope:"fixture", token:"fixture", gateway:`http://127.0.0.1:${port}/`, briefingWebAgents:["researcher"]});
+  async function emit(name, event) {
+    for (const handler of callbacks.get(name) || []) {
+      const result = await handler(event);
+      if (result?.block) return result;
+    }
+  }
+  const delegate = (role = "researcher") => emit("tool_call", {toolName:"subagent", input:{subagent_type:role}});
+  const outcome = (toolName, value, isError = false) =>
+    ({toolName, content:[{type:"text", text:JSON.stringify(value)}], isError});
+  const finish = (...toolResults) => emit("turn_end", {toolResults});
+  const search = outcome("web_search", {results:[{title:"Robotics news", url:"https://wiki.cowork.test/news"}]});
+  const article = outcome("web_fetch", {text:"A new robot was released today."});
+  await emit("agent_start");
+  assert.equal((await delegate()).block, true);
+  assert.equal(await delegate("reviewer"), undefined);
+  assert.equal(await emit("tool_call", {toolName:"get_subagent_result"}), undefined);
+  await tools.get("web_tools_config").execute("inspect", {});
+  await finish(outcome("web_tools_config", {diagnostic:{ok:true}}), outcome("web_search", {results:[]}));
+  assert.match((await delegate()).reason, /web_fetch/);
+  await finish(article);
+  assert.equal(await delegate(), undefined, "empty search with readable source");
+  await emit("message_start", {message:{role:"user"}});
+  await finish(article);
+  assert.match((await delegate()).reason, /web_search/);
+  await finish(search, outcome("web_fetch", {text:"HTTP 407"}, true));
+  assert.equal(await delegate(), undefined, "fetch error allows a permitted alternative");
+  await finish(outcome("web_fetch", {text:"  "}));
+  assert.equal(await delegate(), undefined);
+  await emit("agent_start");
+  await finish(outcome("web_search", {}, true), outcome("web_fetch", {}, true));
+  await finish(outcome("web_tools_config", {diagnostic:{ok:false}, persisted:false}));
+  assert.equal(await delegate(), undefined, "failed diagnostics must not cause an endless retry");
+  offline = true;
+  await finish(outcome("web_tools_config", {}, true));
+  assert.equal(await delegate(), undefined, "desktop preference lookup unavailable");
+  offline = false;
+  await finish(search);
+  await finish(article);
+  assert.equal(await delegate(), undefined);
+  assert.equal(await delegate(), undefined, "parallel researchers share the completed checks");
+  revision = "b";
+  assert.equal((await delegate()).block, true, "a desktop edit invalidates the previous result");
+  await finish(search, article);
+  assert.equal(await delegate(), undefined);
+  await finish(outcome("web_tools_config", {persisted:true}));
+  assert.equal((await delegate()).block, true);
+  await finish(search, article);
+  await emit("agent_start");
+  assert.equal((await delegate()).block, true, "a new edition must verify the network again");
+});
+
+test("disabled parent tools do not become impossible briefing prerequisites", async () => {
+  for (const probes of [[], ["web_search"], ["web_fetch"]]) {
+    const handlers = [];
+    coworkTools({on:(event, fn) => handlers.push([event, fn]), registerTool() {}},
+      ["subagent", ...probes], {briefingWebAgents:["researcher"]});
+    async function emit(name, payload) {
+      for (const [event, fn] of handlers) {
+        if (event === name && (await fn(payload))?.block) return true;
+      }
+      return false;
+    }
+    const blocked = () => emit("tool_call", {toolName:"subagent", input:{subagent_type:"researcher"}});
+    assert.equal(await blocked(), probes.length > 0);
+    await emit("turn_end", {toolResults:probes.map(toolName => ({toolName, isError:true}))});
+    assert.equal(await blocked(), false);
+  }
+});
+
 test("technical searches rank the original paper and reject unrelated acronym matches", async () => {
   const query = "TIGER（生成式检索推荐经典算法）";
   const paper = "Recommender Systems with Generative Retrieval";
@@ -378,6 +504,16 @@ test("technical searches rank the original paper and reject unrelated acronym ma
       "</channel></rss>"};
   }});
   assert.deepEqual(web.results.map(({title}) => title), [paper]);
+});
+
+test("an HTML challenge is not an empty search feed", async () => {
+  const query = "robotics";
+  for (const scope of ["web", "papers"]) {
+    const download = async () => ({body:"<html><title>Verification required</title></html>"});
+    await assert.rejects(searchCoworkWeb({query, scope}, {download}), {code:"SEARCH_FORMAT"});
+  }
+  const empty = await searchCoworkWeb({query}, {download:async () => ({body:"<rss><channel/></rss>"})});
+  assert.deepEqual(empty.results, []);
 });
 
 test("commerce and semantic-ID queries use paper search and ignore single-word matches", async () => {

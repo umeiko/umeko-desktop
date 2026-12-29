@@ -27,6 +27,13 @@ def find(name):
         if item.objectName()==name:return item
         pending.extend(item.childItems())
     raise AssertionError(name)
+def find_visible(name):
+    pending=[window.contentItem()]
+    while pending:
+        item=pending.pop()
+        if item.objectName()==name and item.isVisible():return item
+        pending.extend(item.childItems())
+    return None
 def wait(condition):
     for _ in range(100):
         if condition():return
@@ -40,30 +47,31 @@ try:
     release={'state':'available','version':'v99.0.0','message':'发现新版本 v99.0.0','asset':{'name':'fixture.zip','sha256':'a'*64}}
     backend._view.phase='running'
     backend.chatChanged.emit()
-    with patch('app.app_about.fetch_latest_release',return_value=release) as check, patch('app.app_about.QTimer.singleShot',side_effect=lambda delay,context,call:call()) as timer:
-        about.startAutomaticChecks(); about.startAutomaticChecks()
-        wait(lambda:not about.busy)
-        timer.assert_called_once()
-        check.assert_called_once()
-    assert about._automatic.interval()==6*60*60*1000 and button.isVisible()
-    about._automatic.stop()
     gate,started=threading.Event(),threading.Event()
     location=str(Path(os.environ['UMEKO_DATA_DIR'])/'downloaded.zip')
     def transfer(asset,directory,progress,cancelled):
         started.set();progress(50)
         assert gate.wait(5)
         return location
-    with patch('app.app_about.download_asset',side_effect=transfer) as download:
-        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,button.mapToScene(button.boundingRect().center()).toPoint())
+    with patch('app.app_about.fetch_latest_release',return_value=release) as check, \
+         patch('app.app_about.download_asset',side_effect=transfer) as download, \
+         patch('app.app_about.QTimer.singleShot',side_effect=lambda delay,context,call:call()) as timer:
+        about.startAutomaticChecks(); about.startAutomaticChecks()
         wait(started.is_set)
+        timer.assert_called_once()
+        check.assert_called_once()
+        assert about._automatic.interval()==6*60*60*1000 and button.isVisible()
+        about._automatic.stop()
         wait(lambda:about.download.get('progress')==50)
         assert not button.isEnabled() and backend.running and window.property('page')=='chat'
         about.downloadUpdate();download.assert_called_once()
         gate.set();wait(lambda:about.download.get('state')=='ready')
+    assert find('headerUpdateReadyButton').isVisible()
     with patch.object(about.updater, 'install') as install:
         def click(item):
             QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
             QTest.qWait(30)
+        # While a task is running, clicking Restart to update opens the confirmation dialog.
         click(button)
         wait(lambda:find('confirmAppInstallButton').isVisible())
         install.assert_not_called()
@@ -71,11 +79,19 @@ try:
         click(find('cancelAppInstallButton'))
         install.assert_not_called()
         click(button)
+        wait(lambda:find('confirmAppInstallButton').isVisible())
         click(find('confirmAppInstallButton'))
         install.assert_called_once()
         assert backend.running
     backend._view.phase='idle'
     backend.chatChanged.emit()
+    QTest.qWait(30)
+    # When idle, clicking Restart to update skips the confirmation modal and launches immediately.
+    with patch.object(about.updater, 'install') as install:
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,button.mapToScene(button.boundingRect().center()).toPoint())
+        QTest.qWait(30)
+        install.assert_called_once()
+        assert find_visible('confirmAppInstallButton') is None
     assert not warnings,'\n'.join(warnings)
     print('AUTO_UPDATE_UI_OK',flush=True)
 finally:

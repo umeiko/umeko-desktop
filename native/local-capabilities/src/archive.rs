@@ -11,7 +11,7 @@ use std::{
 const ENTRY_LIMIT: usize = 20_000;
 const UNPACKED_LIMIT: u64 = 12 * 1024 * 1024 * 1024;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
     pub bytes: u64,
     pub sha256: String,
@@ -46,6 +46,7 @@ pub fn copy_hashed(mut source: impl Read, mut sink: impl Write, limit: u64) -> R
     let mut bytes = 0;
     let mut buffer = vec![0; 128 * 1024];
     loop {
+        crate::data_qa::checkpoint()?;
         let length = source.read(&mut buffer)?;
         if length == 0 {
             break;
@@ -74,6 +75,7 @@ struct Extraction<'a> {
 
 impl Extraction<'_> {
     fn entry(&mut self, name: &str, size: u64, input: impl Read) -> Result<()> {
+        crate::data_qa::checkpoint()?;
         let name = if self.prefix.is_empty() {
             name
         } else if let Some(relative) = name
@@ -112,6 +114,81 @@ impl Extraction<'_> {
     }
 }
 
+// QuoteMem publishes an app inside a checksummed disk image.
+// Import only its self-contained service and adapter, never launch the GUI.
+#[cfg(target_os = "macos")]
+fn quotemem_dmg(source: &Path, unpack: &mut Extraction<'_>) -> Result<()> {
+    use std::process::Command;
+    struct Mount(tempfile::TempDir);
+    impl Drop for Mount {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-quiet"])
+                .arg(self.0.path())
+                .status();
+        }
+    }
+    fn visit(root: &Path, dir: &Path, unpack: &mut Extraction<'_>) -> Result<()> {
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let path = item.path();
+            let kind = item.file_type()?;
+            if kind.is_dir() {
+                if item.file_name() == "__pycache__" {
+                    continue;
+                }
+                visit(root, &path, unpack)?;
+                continue;
+            }
+            let name = path
+                .strip_prefix(root)?
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid bundle path"))?;
+            if kind.is_symlink() {
+                // Materialize file aliases without allowing links out of Resources.
+                let target = path.canonicalize()?;
+                if !target.starts_with(root) || !target.is_file() {
+                    bail!("Invalid runtime link: {name}");
+                }
+            } else if !kind.is_file() {
+                bail!("Unsupported runtime entry: {name}");
+            }
+            if unpack.files.len() >= ENTRY_LIMIT {
+                bail!("Too many files in QuoteMem bundle");
+            }
+            let file = File::open(&path)?;
+            unpack.entry(name, file.metadata()?.len(), file)?;
+        }
+        Ok(())
+    }
+    let dir = tempfile::tempdir()?;
+    let status = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-readonly", "-nobrowse", "-quiet", "-mountpoint"])
+        .arg(dir.path())
+        .arg(source)
+        .status()?;
+    if !status.success() {
+        bail!("Cannot mount the QuoteMem disk image");
+    }
+    let mount = Mount(dir);
+    let root = mount
+        .0
+        .path()
+        .join("QuoteMem.app/Contents/Resources")
+        .canonicalize()?;
+    for folder in ["python", "app/integrations/core", "LICENSES"] {
+        let path = root.join(folder);
+        if folder == "LICENSES" && !path.exists() {
+            continue;
+        }
+        if !path.canonicalize()?.starts_with(&root) {
+            bail!("Invalid QuoteMem bundle directory");
+        }
+        visit(&root, &path, unpack)?;
+    }
+    Ok(())
+}
+
 pub fn extract(
     source: &Path,
     destination: &Path,
@@ -130,7 +207,15 @@ pub fn extract(
     };
     let file = File::open(source)?;
     match format {
+        #[cfg(target_os = "macos")]
+        "quotemem-dmg" => quotemem_dmg(source, &mut unpack)?,
         "file" => unpack.entry(filename, file.metadata()?.len(), file)?,
+        "irodori-tokenizer" => {
+            // Irodori v5 uses <s> (1), not the generic <cls> (6) default.
+            let tokens = br#"{"bos_token":"<s>","pad_token":"<pad>"}"#;
+            unpack.entry("tokenizer.json", file.metadata()?.len(), file)?;
+            unpack.entry("tokenizer_config.json", tokens.len() as u64, &tokens[..])?;
+        }
         "zip" => {
             let mut archive = zip::ZipArchive::new(file)?;
             if archive.len() > ENTRY_LIMIT {

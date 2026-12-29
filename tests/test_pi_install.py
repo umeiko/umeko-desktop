@@ -86,7 +86,11 @@ class PiInstallTests(unittest.TestCase):
             try:
                 alias.symlink_to(real,target_is_directory=True)
             except OSError as error:
-                self.skipTest('Directory aliases unavailable: '+str(error))
+                if os.name != "nt" or error.winerror != 1314:
+                    raise
+                # Directory junctions exercise the same alias without symlink privileges.
+                import _winapi
+                _winapi.CreateJunction(str(real), str(alias))
             cwd=alias/'project';agent=alias/'agent';package=alias/'package'
             cwd.mkdir();agent.mkdir();(package/'extensions').mkdir(parents=True)
             (package/'extensions/example.ts').write_text('throw Error("must not execute");')

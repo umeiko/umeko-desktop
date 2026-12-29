@@ -16,6 +16,8 @@ Item {
     readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId
                                        : instanceChooser.visible ? instanceChooser.typeId : ""
     readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
+    readonly property bool renameOpen: renamePopup.visible
+    readonly property bool modalOpen: menuOpen || renamePopup.visible || deletePopup.visible || deleteProjectPopup.visible || recoveryPopup.visible || transferDialog.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {
@@ -58,8 +60,13 @@ Item {
     function rename() {
         renamePopup.instance = false
         renamePopup.errorText = ""
-        renameField.text = target.title
+        renameField.text = target.title || ""
         renamePopup.open()
+    }
+    function renameSession(sessionId, currentTitle) {
+        if (!sessionId) return
+        target = { kind: "session", id: sessionId, title: currentTitle || "" }
+        rename()
     }
     // Instance actions always name their instance: on a feature row the
     // menu target is the feature, not a conversation of the instance.
@@ -79,12 +86,26 @@ Item {
         deleteProjectPopup.open()
     }
     function saveRename() {
-        if (!renameField.text.trim()) return
+        const raw = renameField.text
+        const limit = renamePopup.instance ? 60 : 120
+        const hasDisallowedCtrl = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(raw)
+        const cleaned = raw.replace(/\s+/g, " ").trim()
+        if (hasDisallowedCtrl || !cleaned || cleaned.length > limit) {
+            renamePopup.errorText = renamePopup.instance
+                ? root.tr("实例名称需为 1–60 个字符", "Instance name must be 1–60 characters")
+                : target.kind === "project"
+                    ? I18n.t("项目名称需为 1–120 个字符")
+                    : I18n.t("会话名称需为 1–120 个字符，且不能包含控制字符")
+            return
+        }
         if (renamePopup.instance) {
-            renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, renameField.text)
+            renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, cleaned)
             if (renamePopup.errorText) return
-        } else if (target.kind === "project") backend.renameProject(target.id, renameField.text)
-        else backend.renameSession(target.id, renameField.text)
+        } else if (target.kind === "project") backend.renameProject(target.id, cleaned)
+        else if (!backend.renameSession(target.id, cleaned)) {
+            renamePopup.errorText = I18n.t("未能重命名会话，请重试")
+            return
+        }
         renamePopup.close()
     }
     component RowMenu: FloatingMenu {}
@@ -92,18 +113,28 @@ Item {
     RowMenu {
         id: sessionMenu; objectName: "sessionContextMenu"
         readonly property bool savedSession: root.target.kind === "session"
+        readonly property bool draftSession: root.target.kind === "coworkDraft"
         readonly property bool editableSession: savedSession && !root.target.historyOnly
         readonly property bool instance: !!root.target.instanceId
         // Conversation actions only; instance actions live in the feature menu.
-        ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
+        ContextAction { objectName: "contextDiscardDraft"; visible: sessionMenu.draftSession; text: root.tr("关闭空草稿", "Discard draft"); glyph: "x"; onTriggered: backend.cowork.discardDraft(root.target.instanceId || root.target.id) }
+        ContextAction { objectName: "contextDeleteDraftInstance"; visible: sessionMenu.draftSession && sessionMenu.instance; text: root.tr("删除此实例", "Delete instance"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteInstance(root.target.instanceId, root.target.instanceName || root.target.title) }
+        ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: root.target.canFork === true; onTriggered: backend.forkSessionById(root.target.id) }
         ContextAction { objectName: "contextPinSession"; visible: sessionMenu.savedSession; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("session", root.target.id) }
         ContextAction { objectName: "contextArchiveSession"; visible: sessionMenu.savedSession; text: root.target.archived ? I18n.t("取消归档") : I18n.t("归档"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveSession(root.target.id, !root.target.archived) }
-        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.editableSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !root.target.busy; onTriggered: root.rename() }
+        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.editableSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !backend.sessionFiles.busy; onTriggered: root.rename() }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextCopyId"; visible: sessionMenu.savedSession; text: I18n.t("复制 Session ID"); glyph: "copy"; onTriggered: backend.copy(root.target.id) }
         ContextAction { objectName: "contextExportSession"; visible: sessionMenu.editableSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: deletePopup.open() }
+        ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: {
+            deletePopup.isCowork = !!root.target.cowork && !!root.target.instanceId
+            deletePopup.instanceId = deletePopup.isCowork ? (root.target.instanceId || "") : ""
+            deletePopup.instanceName = deletePopup.isCowork ? (root.target.instanceName || root.target.title || "") : ""
+            deletePopup.instanceSummary = deletePopup.isCowork ? backend.sessionFiles.coworkSummary(deletePopup.instanceId) : ({})
+            deletePopup.alsoDeleteInstance = deletePopup.isCowork && ((deletePopup.instanceSummary.count || 0) <= 1)
+            deletePopup.open()
+        } }
     }
     RowMenu {
         // Feature row menu, from right-click or the row's more button. The
@@ -187,7 +218,9 @@ Item {
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextRevealProject"; text: root.target.ssh ? (backend.language === "en" ? "Copy remote folder path" : "复制远程目录路径") : I18n.t("在资源管理器中打开"); glyph: root.target.ssh ? "copy" : "folder"; onTriggered: backend.revealProject(root.target.id) }
+        // Remote projects never open Windows Explorer: the folder lives on the server.
+        ContextAction { objectName: "contextRevealProject"; text: root.target.isRemote === true ? I18n.t("在文件树中打开") : I18n.t("在资源管理器中打开"); glyph: "folder"; onTriggered: backend.revealProject(root.target.id) }
+        ContextAction { objectName: "contextCopyRemoteProjectPath"; visible: root.target.isRemote === true; text: I18n.t("复制远程目录路径"); glyph: "copy"; onTriggered: backend.copyRemoteProjectPath(root.target.id) }
         ContextAction { objectName: "contextArchiveProject"; text: backend.showArchived ? I18n.t("恢复项目会话") : I18n.t("归档项目会话"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveProject(root.target.id, !backend.showArchived) }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextRemoveProject"; text: I18n.t("删除项目"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteProject() }
@@ -204,25 +237,97 @@ Item {
         ColumnLayout {
             anchors.fill: parent; spacing: 15
             Text { font.family: Theme.fontFamily; text: renamePopup.instance ? root.tr("重命名实例", "Rename instance") : root.target.kind === "project" ? I18n.t("重命名项目") : I18n.t("重命名会话"); color: Theme.ink; font.pixelSize: Theme.font(15, visible); font.weight: Font.Medium }
-            InputField { id: renameField; objectName: "renameInput"; Layout.fillWidth: true; maximumLength: renamePopup.instance ? 60 : 120; Keys.onReturnPressed: root.saveRename(); onTextEdited: renamePopup.errorText = "" }
+            InputField {
+                id: renameField; objectName: "renameInput"; Layout.fillWidth: true
+                maximumLength: renamePopup.instance ? 60 : 120
+                Keys.onReturnPressed: root.saveRename()
+                Keys.onEnterPressed: root.saveRename()
+                Keys.onEscapePressed: renamePopup.close()
+                onTextEdited: renamePopup.errorText = ""
+            }
             Text { Layout.fillWidth: true; visible: !!renamePopup.errorText; text: renamePopup.errorText; wrapMode: Text.Wrap; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: renamePopup.close() }
+                ActionButton { objectName: "cancelRenameButton"; text: I18n.t("取消"); quiet: true; onClicked: renamePopup.close() }
                 ActionButton { objectName: "confirmRenameButton"; text: I18n.t("保存"); primary: true; enabled: renameField.text.trim().length > 0; onClicked: root.saveRename() }
             }
         }
     }
     Popup {
         id: deletePopup; objectName: "deleteSessionPopup"; parent: Overlay.overlay
-        width: Math.min(440, parent.width - 40); height: Math.min(parent.height - 40, deleteSessionContent.implicitHeight + 44); padding: 22; modal: true; focus: true
+        property bool isCowork: false
+        property string instanceId: ""
+        property string instanceName: ""
+        property var instanceSummary: ({})
+        property bool alsoDeleteInstance: false
+        readonly property int otherSessionCount: Math.max(0, (instanceSummary.count || 0) - 1)
+        readonly property bool instanceBusy: instanceSummary.busy === true
+        width: Math.min(460, parent.width - 40); height: Math.min(parent.height - 40, deleteSessionContent.implicitHeight + 44); padding: 22; modal: true; focus: true
         x: (parent.width-width)/2; y: (parent.height-height)/2
         background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
-        ColumnLayout { id: deleteSessionContent; anchors.fill: parent; spacing: 18
-            Text { font.family: Theme.fontFamily; text: I18n.t("永久删除这条会话？"); color: Theme.ink; font.pixelSize: Theme.font(15, visible) }
+        ColumnLayout { id: deleteSessionContent; anchors.fill: parent; spacing: 14
+            Text { font.family: Theme.fontFamily; text: I18n.t("永久删除这条会话？"); color: Theme.ink; font.pixelSize: Theme.font(15, visible); font.weight: Font.Medium }
             Text { Layout.fillWidth: true; text: I18n.t("会话历史、附件副本、子智能体记录和缓存将被删除，无法撤销。"); wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+            CheckBox {
+                id: deleteInstanceCheck
+                objectName: "deleteSessionWithInstanceCheck"
+                visible: deletePopup.isCowork
+                checked: deletePopup.alsoDeleteInstance
+                enabled: !deletePopup.instanceBusy
+                Layout.fillWidth: true
+                padding: 0
+                spacing: 8
+                onToggled: deletePopup.alsoDeleteInstance = checked
+                indicator: Rectangle {
+                    implicitWidth: 16; implicitHeight: 16
+                    x: 0; y: (parent.height - height) / 2
+                    radius: 4
+                    color: deleteInstanceCheck.checked ? Theme.danger : Theme.bg
+                    border.color: deleteInstanceCheck.checked ? Theme.danger : Theme.line
+                    Glyph {
+                        anchors.centerIn: parent
+                        visible: deleteInstanceCheck.checked
+                        name: "check"
+                        width: 11; height: 11
+                        color: "#ffffff"
+                    }
+                }
+                contentItem: Text {
+                    leftPadding: deleteInstanceCheck.indicator.width + deleteInstanceCheck.spacing
+                    text: deletePopup.otherSessionCount > 0
+                        ? root.tr("同时删除所属实例「%1」（含其余 %2 条会话，工作目录文件保留）", "Also delete instance “%1” (including %2 other chats; working folder files are kept)").arg(deletePopup.instanceName).arg(deletePopup.otherSessionCount)
+                        : root.tr("同时删除所属 Coworker 实例「%1」（工作目录文件保留）", "Also delete Coworker instance “%1” (working folder files are kept)").arg(deletePopup.instanceName)
+                    wrapMode: Text.Wrap
+                    color: Theme.ink
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible)
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceBusy
+                text: root.tr("该实例仍有任务运行，请先停止任务。", "This instance still has a running task; stop it first.")
+                wrapMode: Text.Wrap
+                color: Theme.danger
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12, visible)
+            }
             RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: deletePopup.close() }
-                ActionButton { objectName: "confirmDeleteSessionButton"; text: I18n.t("删除"); destructive: true; onClicked: { backend.deleteSession(root.target.id); deletePopup.close() } }
+                ActionButton {
+                    objectName: "confirmDeleteSessionButton"
+                    text: deletePopup.isCowork && deletePopup.alsoDeleteInstance ? root.tr("删除会话与实例", "Delete chat & instance") : I18n.t("删除")
+                    destructive: true
+                    enabled: !(deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceBusy) && !backend.sessionFiles.busy
+                    onClicked: {
+                        if (deletePopup.isCowork && deletePopup.alsoDeleteInstance && deletePopup.instanceId) {
+                            backend.sessionFiles.deleteCoworker(deletePopup.instanceId)
+                        } else {
+                            backend.deleteSession(root.target.id)
+                        }
+                        deletePopup.close()
+                    }
+                }
             }
         }
     }

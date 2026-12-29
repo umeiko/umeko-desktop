@@ -132,6 +132,8 @@ try:
     assert window.property('page') == 'settings', 'Closing the modal also left Settings'
     assert not find('settingsPage').property('editingProvider')
     backend.setFontScale(1); window.resize(1180, 820)
+    window.setProperty('page', 'chat')
+    wait(lambda: find('sidebar').width() == backend.sidebarWidth, 'return to chat sidebar')
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0)); port = probe.getsockname()[1]
     assert backend.saveServer(port, True, True, False)
@@ -140,7 +142,6 @@ try:
     assert backend.serverRunning and find('apiProxySidebarStatus').isVisible()
     backend.toggleServer(); QTest.qWait(100)
     assert not find('apiProxySidebarStatus').isVisible()
-    window.setProperty('page', 'chat')
     menus = find('sidebarMenus')
     for scale in (0.5, 1, 2):
         backend.setFontScale(scale)

@@ -128,17 +128,24 @@ smokes=(
   tests/scheduled_tasks_ui_smoke.py
   tests/model_popup_ui_smoke.py
   tests/global_agents_ui_smoke.py
+  tests/global_agent_self_ui_smoke.py
   tests/desktop_pet_task_ui_smoke.py
   tests/desktop_plugins_ui_smoke.py
+  tests/git_install_ui_smoke.py
+  tests/im_bot_ui_smoke.py
+  tests/pet_catalog_ui_smoke.py
+  tests/theme_marketplace_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
+  tests/cowork_builder_ui_smoke.py
   tests/cowork_sidebar_ui_smoke.py
   tests/multimodal_ui_smoke.py
   tests/steering_status_ui_smoke.py
   tests/global_group_chat_ui_smoke.py
   tests/cowork_widgets_ui_smoke.py
   tests/local_subagent_admission_ui_smoke.py
+  tests/batch_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
   tests/image_providers_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
@@ -146,7 +153,9 @@ smokes=(
   tests/pi_management_ui_smoke.py
   tests/appearance_ui_smoke.py
   tests/viewport_cache_ui_smoke.py
+  tests/recent_session_panes_ui_smoke.py
   tests/workspace_group_chat_ui_smoke.py
+  tests/session_requests_ui_smoke.py
   tests/workspace_group_selection_ui_smoke.py
   tests/subagent_pane_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py
@@ -169,6 +178,7 @@ smokes=(
   tests/change_review_ui_smoke.py
   tests/preview_resize_ui_smoke.py
   tests/desktop_settings_ui_smoke.py
+  tests/hooks_settings_ui_smoke.py
   tests/chat_loading_ui_smoke.py
   tests/subagent_report_status_ui_smoke.py
   tests/subagent_reaction_ui_smoke.py
@@ -189,7 +199,9 @@ smokes=(
   tests/session_workspace_ui_smoke.py
   tests/subagent_queue_ui_smoke.py
   tests/sidebar_highlight_ui_smoke.py
+  tests/sidebar_elapsed_status_ui_smoke.py
   tests/clipboard_paste_ui_smoke.py
+  tests/browser_menus_ui_smoke.py
   tests/desktop_pet_drag_ui_smoke.py
   tests/provider_error_ui_smoke.py
   tests/task_state_ui_smoke.py
@@ -200,14 +212,29 @@ smokes=(
   tests/skill_manager_ui_smoke.py
   tests/group_chat_polling_ui_smoke.py
   tests/activity_fold_ui_smoke.py
+  tests/mermaid_ui_smoke.py
   tests/login_startup_ui_smoke.py
   tests/login_startup_launch_smoke.py
   tests/input_method_ui_smoke.py
   tests/update_notes_ui_smoke.py
+  tests/composer_attachments_ui_smoke.py
   tests/third_party_update_ui_smoke.py
   tests/provider_login_cancel_ui_smoke.py
   tests/pid_thread_ui_smoke.py
   tests/reasoning_auto_ui_smoke.py
+  tests/remote_chatbox_preview_ui_smoke.py
+  tests/conversation_titles_ui_smoke.py
+  tests/auto_title_rename_ui_smoke.py
+  tests/composer_running_ui_smoke.py
+  tests/quotemem_settings_ui_smoke.py
+  tests/local_capabilities_ui_smoke.py
+  tests/irodori_tts_ui_smoke.py
+  tests/database_ui_offscreen.py
+  tests/database_materials_offscreen.py
+  tests/database_chips_offscreen.py
+  tests/chatbox_video_ui_smoke.py
+  tests/scroll_restore_ui_smoke.py
+  tests/briefing_playback_ui_smoke.py
 )
 
 selected=()

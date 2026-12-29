@@ -57,6 +57,18 @@ def reveal(target):
         value = flick.property("contentY") + position.y() - flick.height() / 2
         flick.setProperty("contentY", max(0, min(value, flick.property("contentHeight") - flick.height())))
         QTest.qWait(100)
+    table = item("proxyKeysTable")
+    if table is not None:
+        inner = table.property("contentItem")
+        ancestor = target.parentItem()
+        while ancestor is not None and ancestor != inner:
+            ancestor = ancestor.parentItem()
+        if ancestor is not None:
+            pos = target.mapToItem(inner, QPointF(0, 0))
+            max_x = max(0, inner.property("contentWidth") - inner.width())
+            if max_x > 0:
+                inner.setProperty("contentX", max(0, min(inner.property("contentX") + pos.x() - inner.width() / 2, max_x)))
+                QTest.qWait(80)
 
 
 def click(name):

@@ -261,6 +261,13 @@ Column {
                         section.selectedAccount = ""
                 } }
             }
+            ActionButton {
+                visible: !!card.modelData.loginLocked
+                enabled: !card.activity.busy
+                text: I18n.t("读取已保存的登录信息")
+                quiet: true
+                onClicked: root.manager.loadSavedLogin(card.providerId)
+            }
             GridLayout {
                 Layout.fillWidth: true; Layout.minimumWidth: 0
                 columns: card.availableWidth >= Theme.control(240) * 2 + columnSpacing ? 2 : 1

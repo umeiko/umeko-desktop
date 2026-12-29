@@ -358,7 +358,7 @@ Rectangle {
                         Umeko.Picker { id: targetBox; objectName: "scheduledTaskTarget"; Layout.fillWidth: true; Layout.minimumWidth: 0; model: root.targetOptions.map(p => p.id === "main" ? root.tr("本会话主 Agent", "This conversation’s main Agent") : p.name); font.family: Umeko.Theme.fontFamily }
                         ScheduleLabel {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; color: root.c.muted; font.pixelSize: Umeko.Theme.font(10)
-                            text: root.tr("沿用目标的模型与权限；仅显示本会话已关联的全局智能体。", "Uses the target’s model and permissions. Only connected global Agents are listed.")
+                            text: root.tr("沿用目标的模型与权限。", "Uses the target’s model and permissions.")
                         }
                         Rectangle { Layout.fillWidth: true; Layout.minimumWidth: 0; height: 1; color: root.c.line; Layout.topMargin: 8; Layout.bottomMargin: 4 }
                         ScheduleLabel { text: root.tr("计划时间", "Schedule"); color: root.c.muted; font.weight: Font.DemiBold }

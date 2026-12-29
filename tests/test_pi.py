@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.gateway import Gateway, LocalServer
 from app.integration import Completion
-from app.pi_runtime import node_executable, RELEASE_NAME, verify_runtime
+from app.pi_runtime import CREATE_NO_WINDOW, node_executable, RELEASE_NAME, verify_runtime
 from app.storage import Store
 from app.transcripts import preview
 
@@ -66,6 +66,7 @@ class PiTests(unittest.TestCase):
 
     def start(self):
         self.process = subprocess.Popen([node_executable(), *getattr(self, 'node_args', []), str(ROOT / "runtime/releases" / RELEASE_NAME / "bridge.mjs")],
+            creationflags=CREATE_NO_WINDOW,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.events, self.errors = queue.Queue(), []
         self.reader = threading.Thread(target=lambda: [self.events.put(json.loads(line)) for line in self.process.stdout if line.startswith("{")], daemon=True)
@@ -153,22 +154,25 @@ class PiTests(unittest.TestCase):
         self.node_args = ['--import', (ROOT / 'tests/retry-clock.mjs').as_uri()]
         self.start()
 
-    def test_global_coordinator_has_one_tool_and_blocks_bypass(self):
+    def test_global_coordinator_allows_chat_and_blocks_bypass(self):
         requests=[]
         self.desktop_control=lambda event: requests.append(event) or {'ok':True,'requestId':'fixture-request'}
         calls=iter([
             {'operation':'batch','arguments':{'operations':[{'operation':'sessions.list'}]}},
-            {'operation':'agent_bus.create','arguments':{'requestKey':'recursive-global'}},
-            {'operation':'agent_bus.dispatch','arguments':{'targetId':'session:fixture','text':'native coordinator boundary'}},
+            {'action':'create','requestKey':'recursive-global'},
+            {'action':'chat','targetId':'session:fixture','text':'native coordinator boundary'},
         ])
         def response(_model,messages,tools,_tokens):
-            self.assertEqual({tool['name'] for tool in tools},{'umeko_desktop'})
+            self.assertEqual({tool['name'] for tool in tools},{'super_agent','umeko_desktop'})
             self.assertNotIn('EXTENSION_MARKER_NATIVE',str(messages))
             command=next(calls,None)
-            return Completion(tool_calls=[{'id':'gate-'+command['operation'],'name':'umeko_desktop','arguments':command}]) if command else Completion('Coordinator boundary passed')
+            if not command: return Completion('Coordinator boundary passed')
+            return Completion(tool_calls=[{'id':'gate-'+command.get('action','batch'),
+                'name':'super_agent' if 'action' in command else 'umeko_desktop','arguments':command}])
         self.response_fn=response
         events=self.command({**self.payload,'type':'prompt','text':'Exercise the coordinator tool boundary','globalCoordinator':True,'agent':{'safeMode':True}})
-        self.assertEqual([e['operation'] for e in requests],['agent_bus.dispatch'])
+        self.assertEqual([e['operation'] for e in requests],['super_agent'])
+        self.assertEqual(requests[0]['arguments']['action'],'chat')
         self.assertTrue(any('Coordinator boundary passed' in e.get('text','') for e in events))
 
     def test_global_coordinator_executes_only_enabled_native_tools(self):
@@ -178,7 +182,7 @@ class PiTests(unittest.TestCase):
             ('bash',{'command':'echo bypass > coordinator-denied.txt'}),
         ])
         def response(_model,messages,tools,_tokens):
-            self.assertEqual({tool['name'] for tool in tools},{'umeko_desktop','write','read'})
+            self.assertEqual({tool['name'] for tool in tools},{'super_agent','umeko_desktop','write','read'})
             command=next(commands,None)
             if command:
                 name,args=command
@@ -192,6 +196,43 @@ class PiTests(unittest.TestCase):
         self.assertFalse((self.path/'coordinator-denied.txt').exists())
         self.assertTrue(any('native file access' in e.get('result','') for e in events if e.get('name')=='read'))
         self.assertTrue(any('Native coordinator tools verified' in e.get('text','') for e in events))
+
+    def test_read_pages_and_encoding_notes_reach_the_model(self):
+        source = json.dumps({"data": ("x" * 51189 + "中文🙂") * 6}, ensure_ascii=False)
+        (self.path / "long.json").write_bytes(source.encode())
+        text = "中文文件读取测试"
+        (self.path / "legacy.txt").write_bytes(text.encode("gbk"))
+        (self.path / "wide.txt").write_bytes(b"\xff\xfe" + text.encode("utf-16le"))
+        pages, notes = [], []
+
+        def response(_model, messages, _tools, _tokens):
+            if len(self.calls) > 12:
+                return Completion("Unexpected continuation")
+            args = {"path": "long.json"}
+            if messages[-1]["role"] == "tool":
+                output = messages[-1]["content"]
+                if output.startswith("[Encoding:"):
+                    notes.append(output)
+                    if len(notes) == 2:
+                        return Completion("Finished reading")
+                    args = {"path": "wide.txt"}
+                else:
+                    page, _, hint = output.rpartition("\n\n[Line ")
+                    pages.append(page)
+                    if "charOffset=" in hint and len(pages) < 10:
+                        args.update(offset=1, charOffset=int(hint.split("charOffset=")[1].split(".")[0]))
+                    else:
+                        args = {"path": "legacy.txt"}
+            return Completion(tool_calls=[{"id": f"page-{len(self.calls)}", "name": "read", "arguments": args}])
+
+        self.response_fn = response
+        self.command({**self.payload, "type": "prompt", "text": "Read the fixture files"})
+        self.assertGreater(len(pages), 1)
+        self.assertEqual("".join(pages).encode(), source.encode())
+        self.assertEqual(len(notes), 2)
+        for note, encoding in zip(notes, ("GB18030", "UTF-16 LE")):
+            self.assertIn(encoding, note)
+            self.assertTrue(note.endswith(text))
 
     def test_umeko_tool_round_trip_uses_desktop_protocol(self):
         requests = []
@@ -208,11 +249,47 @@ class PiTests(unittest.TestCase):
         self.assertTrue(any(e.get('name') == 'umeko_desktop' and e.get('state') == 'done' for e in events))
         self.assertTrue(any(e.get('text') == 'Desktop applied' for e in events))
 
+    def test_reviewed_hook_live_in_existing_session(self):
+        from types import SimpleNamespace
+        from app.controller_runtime import PiControllerMixin
+        from app.umeko_control import UmekoControl
+        from app.user_hooks import UserHooks
+
+        record = SimpleNamespace(workspace=str(self.path), hooks_available=True, task_attempt=0, prepared_task='')
+        backend = SimpleNamespace(store=self.store, root=ROOT)
+        manager = backend.user_hooks = UserHooks(backend)
+        context = lambda: PiControllerMixin._hook_context(backend, record)
+        backend._refresh_user_hooks = lambda: self.send({'type': 'user_hooks', 'userHooks': context()})
+        control = UmekoControl.__new__(UmekoControl)
+        control.b = backend
+        control.operations = json.loads((ROOT / 'runtime/umeko-operations.json').read_text('utf-8'))['operations']
+        self.desktop_control = lambda event: control.execute(
+            {'operation': event['operation'], 'arguments': event['arguments']}, record)
+        hook = {'id':'check', 'event':'Stop', 'type':'command', 'command':'echo approved >> ran.txt'}
+        self.response_fn = lambda _model, messages, *_: Completion('Draft ready') if messages[-1]['role'] == 'tool' else Completion(
+            tool_calls=[{'id':'draft', 'name':'umeko_desktop', 'arguments':{'operation':'hooks.add',
+                        'arguments':{'source':'workspace', 'config':hook}}}])
+        prompt = {'type':'prompt', 'text':'Draft a local check', 'desktopComposer':True}
+        self.command({**self.payload, **prompt, 'userHooks':context()})
+        row, = manager.inspect(self.path)['hooks']
+        self.assertFalse(row['enabled'])
+        self.assertFalse((self.path / 'ran.txt').exists())
+        self.assertEqual(manager.manage('enable', 'workspace', 'check', row['digest'], self.path), '')
+        self.response_fn = lambda *_: Completion('Done')
+        events = self.command(prompt)
+        for event in events:
+            if event['type'] == 'hook_runs':
+                manager.record(self.path, event['rows'])
+        self.assertEqual(manager.inspect(self.path)['hooks'][0]['lastRun']['status'], 'ok')
+        self.assertEqual(manager.manage('disableAll', '', workspace=self.path), '')
+        self.command(prompt)
+        self.assertEqual((self.path / 'ran.txt').read_text().splitlines(), ['approved'])
+
     def test_pet_assistant_has_a_private_speech_tool_with_real_desktop_round_trip(self):
         requests = []
         self.desktop_control = lambda event: requests.append(event) or {'ok':True,'status':'shown'}
         def response(_model, messages, tools, _tokens):
-            self.assertEqual({tool['name'] for tool in tools}, {'umeko_desktop','send_to_user'})
+            self.assertEqual({tool['name'] for tool in tools}, {'super_agent','umeko_desktop','send_to_user','analyze_image'})
             if messages[-1]['role'] == 'tool': return Completion('已通知用户。')
             return Completion(tool_calls=[{'id':'pet-speech','name':'send_to_user','arguments':{'text':'任务完成啦。'}}])
         self.response_fn = response
@@ -222,6 +299,31 @@ class PiTests(unittest.TestCase):
         self.assertEqual(requests[0]['operation'], 'desktop_pet.send_to_user')
         self.assertEqual(requests[0]['arguments'], {'text':'任务完成啦。','binding':'host-private-binding'})
         self.assertTrue(any(e.get('name') == 'send_to_user' and e.get('state') == 'done' for e in events))
+
+    def test_desktop_chat_uses_clean_user_content_and_turn_scoped_routing(self):
+        self.response_fn = lambda *_: Completion('已回复。', input_tokens=10, output_tokens=3)
+        options = {**self.payload, 'globalCoordinator':True, 'agent':{'safeMode':True},
+                   'petAssistantBinding':'host-private-binding'}
+        events = self.command({**options, 'type':'prompt', 'text':'/help', 'fromPet':True})
+        user = next(e for e in events if e['type'] == 'user_start')
+        self.assertTrue(user['fromPet'])
+        self.assertEqual(user['text'], '/help')
+        state = next(e for e in events if e['type'] == 'state')
+        path = Path(state['session']['file'])
+        self.assertTrue(preview(path)[0][0]['fromPet'])
+        self.assertNotIn('(input from pet)', path.read_text(encoding='utf-8'))
+        route = '本轮用户消息来自桌面聊天'
+        self.assertIn(route, str(self.calls[-1][1][0]))
+        self.assertEqual(self.calls[-1][1][-1]['content'], [{'type':'text', 'text':'/help'}])
+
+        self.stop()
+        self.start()
+        events = self.command({**options, 'type':'prompt', 'sessionFile':str(path), 'text':'普通聊天'})
+        rows = next(e['messages'] for e in events if e['type'] == 'state')
+        self.assertEqual([(r['text'], bool(r.get('fromPet'))) for r in rows if r['role'] == 'user'],
+                         [('/help', True), ('普通聊天', False)])
+        self.assertNotIn(route, str(self.calls[-1][1]))
+        self.assertNotIn('fromPet', str(self.calls[-1][1]))
 
     def test_widget_push_reaches_running_native_agent_without_polling(self):
         started,release=threading.Event(),threading.Event()
@@ -419,6 +521,35 @@ class PiTests(unittest.TestCase):
         self.assertEqual(len([e for e in output if e['type'] == 'message' and e.get('error')]), 1)
         self.assertFalse([e for e in output if e['type'] == 'network_retry'][-1]['active'])
 
+    def test_resume_after_interrupted_tool_calls_keeps_only_completed_batch(self):
+        def assistant(reason, call_id):
+            return {"role": "assistant", "provider": "umeko", "api": "openai-completions",
+                    "model": "umeko-default", "stopReason": reason, "timestamp": 2,
+                    "content": [{"type": "toolCall", "id": call_id, "name": "read", "arguments": {"path": "sample"}}],
+                    "usage": {"input": 1, "output": 1, "totalTokens": 2, "cacheRead": 0, "cacheWrite": 0,
+                              "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}}
+
+        history = [
+            {"role": "user", "content": "inspect", "timestamp": 1},
+            assistant("toolUse", "done"),
+            {"role": "toolResult", "toolCallId": "done", "toolName": "read", "isError": False,
+             "content": [{"type": "text", "text": "previous output"}], "timestamp": 3},
+            assistant("aborted", "unfinished"), assistant("error", "failed"),
+        ]
+        self.response_fn = lambda *_: Completion("recovered")
+        self.command({**self.payload, "legacyHistory": history})
+        for attempt in (1, 2):
+            events = self.command({"type": "prompt", "text": "continue"})
+            self.assertEqual(len(self.calls), attempt)
+            results = [m for m in self.calls[-1][1] if m["role"] == "tool"]
+            self.assertEqual([(m["tool_call_id"], m["content"]) for m in results], [("done", "previous output")])
+            state = next(e for e in events if e["type"] == "state")
+            self.assertEqual(state["messages"][-1]["text"], "recovered")
+            if attempt == 1:
+                self.stop()
+                self.start()
+                self.command({**self.payload, "sessionFile": state["session"]["file"]})
+
     def test_retry_preserves_completed_tools(self):
         def response(model, messages, tools, tokens):
             if messages[-1]['role'] != 'tool':
@@ -548,6 +679,77 @@ class PiTests(unittest.TestCase):
         self.send({"type":"reasoning_effort", "value":"off"})
         self.command({"type":"prompt", "text":"changed off fixture"})
         self.assertNotIn("reasoning_effort", captured[-1])
+
+    def test_gemini_parallel_call_signature_and_summary_survive_resume(self):
+        from app.chat_model import ChatModel
+        requests = []
+        signed = {'google': {'thought_signature': 'opaque-per-call+/=='}}
+        summary = {'content': 'Summary only', 'extra_content': {'google': {'thought': True}}}
+
+        class Gemini(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                if len(requests) == 1:
+                    calls = [dict(index=i, id=f'call-{i}', type='function',
+                                  function=dict(name='read', arguments=json.dumps({'path': f'{i}.txt'})))
+                             for i in range(2)]
+                    # A later fragment belongs to the first of two parallel calls.
+                    chunks = [{'tool_calls': calls}, {'tool_calls': [{'index': 0, 'extra_content': signed}]}]
+                    finish = 'tool_calls'
+                else:
+                    chunks = [summary, {'content': 'Result only'}]
+                    finish = 'stop'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                for part in [*chunks, {}]:
+                    choice = dict(index=0, delta=part, finish_reason=None if part else finish)
+                    self.wfile.write(('data: ' + json.dumps({'choices': [choice]}) + '\n\n').encode())
+                self.wfile.write(b'data: [DONE]\n\n')
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Gemini)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for i in range(2):
+                (self.path / f'{i}.txt').write_text(f'data {i}', encoding='utf-8')
+            provider = self.store.data['providers'][0]
+            provider.update(api='openai', presetId='gemini', baseUrl=f'http://127.0.0.1:{server.server_port}/v1')
+            provider['models'][0]['upstream'] = 'gemini-4-neon'
+            self.payload.update(models=self.gateway.models(), reasoningEffort='high')
+            events = self.command({**self.payload, 'type': 'prompt', 'text': 'Read both files.'})
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0]['extra_body']['google']['thinking_config'],
+                             {'thinking_level': 'high', 'include_thoughts': True})
+            self.assertNotIn('reasoning_effort', requests[0])
+            self.assertTrue(next(e for e in events if e['type'] == 'thinking_delta')['thinkingSummary'])
+            state = next(e for e in events if e['type'] == 'state')
+            session = Path(state['session']['file'])
+            history = preview(session)[0]
+            self.assertEqual(history, state['messages'])
+            self.assertEqual(history[-1]['text'], 'Result only')
+            self.assertEqual(history[-1]['thinking'], 'Summary only')
+            self.assertTrue(history[-1]['thinkingSummary'])
+            self.assertNotIn('opaque-per-call', json.dumps(history))
+            steps = ChatModel.project(history)[-1]['activity']
+            self.assertTrue(next(s for s in steps if s['kind'] == 'thinking')['summary'])
+            self.stop()
+            self.start()
+            self.command({**self.payload, 'sessionFile': str(session)})
+            self.command({'type': 'prompt', 'text': 'Continue.'})
+            self.assertEqual(len(requests), 3)
+            for request in requests[1:]:
+                turn = next(m for m in request['messages'] if m.get('tool_calls'))
+                first, second = turn['tool_calls']
+                self.assertEqual(first['extra_content'], signed)
+                self.assertNotIn('extra_content', second)
+                self.assertNotIn('Summary only', json.dumps(request['messages']))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_auxiliary_image_tool_continues_on_strict_chat_provider(self):
         requests = []
@@ -1296,6 +1498,27 @@ class PiTests(unittest.TestCase):
                 self.assertFalse((self.path/"late.txt").exists(),"Interrupted shell completed its side effect")
                 self.assertEqual(preview(state["session"]["file"])[0],state["messages"])
                 until(lambda e:e.get("type")=="done")
+
+    def test_message_fork_includes_selected_entry_without_replaying_or_copying_later_turns(self):
+        self.response_fn = lambda *_: Completion("reply")
+        self.command(self.payload)
+        for text in ("same question", "same question", "later"):
+            state = next(e for e in self.command({"type": "prompt", "text": text}) if e["type"] == "state")
+        original = Path(state["session"]["file"])
+        before = original.read_bytes()
+        calls = len(self.calls)
+        for row in (3, 2, 1, 0):
+            selected = state["messages"][row]
+            self.assertEqual(selected["role"], "assistant" if row % 2 else "user")
+            fork = next(e for e in self.command({"type": "fork", "targetFile": str(original),
+                                                 "entryId": selected["entryId"]}) if e["type"] == "state")
+            self.assertNotEqual(fork["session"]["id"], state["session"]["id"])
+            self.assertEqual(fork["messages"], state["messages"][:row + 1])
+            self.assertEqual(preview(fork["session"]["file"])[0], fork["messages"])
+            self.assertEqual(len(self.calls), calls)
+        continued = next(e for e in self.command({"type": "prompt", "text": "branch only"}) if e["type"] == "state")
+        self.assertEqual([m["text"] for m in continued["messages"]], ["same question", "branch only", "reply"])
+        self.assertEqual(original.read_bytes(), before)
 
     def test_native_rename_export_and_fork_target(self):
         self.command(self.payload)

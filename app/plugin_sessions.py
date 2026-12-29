@@ -69,10 +69,13 @@ def session_policy(backend, record):
     routed, _ = backend.gateway.resolve(model)
     if resolved['id'] != routed['id']:
         raise ValueError('Use a unique desktop model alias for this profile provider')
+    isolated = profile.get('isolatedContext', False)
+    if not isinstance(isolated, bool):
+        raise ValueError('The profile isolatedContext must be a boolean')
     tools = profile.get('tools', [])
     if not isinstance(tools, list) or any(not isinstance(name, str) or not name or len(name) > 256 for name in tools):
         raise ValueError('The profile tools must be exact tool names')
-    if set(tools) & {'umeko_desktop', 'pi', 'pi_commands'}:
+    if set(tools) & {'umeko_desktop', 'super_agent', 'pi', 'pi_commands'}:
         raise ValueError('Desktop administration tools cannot be enabled in plugin session profiles')
     mode = profile.get('permissionMode', 'ask')
     if mode not in ('ask', 'auto'):
@@ -82,7 +85,7 @@ def session_policy(backend, record):
         mode = 'ask'
     return {'workspace': workspace, 'model': model, 'provider': resolved['id'],
         'reasoningEffort': _profile_effort(backend, profile, model, resolved['id']),
-        'allowedTools': list(dict.fromkeys(tools)), 'mode': mode,
+        'allowedTools': list(dict.fromkeys(tools)), 'mode': mode, 'isolatedContext': isolated,
         'allowApprovals': profile.get('allowApprovals') is True}
 
 
@@ -424,12 +427,16 @@ class PluginSessions(QObject):
                 self._finish(self.runs[identifier], 'cancelled')
         active = self.runs.get(self.active.get(record.key))
         stopping = active and (run_id is None or active['runId'] == run_id)
+        for identifier, pending in list(self.approvals.items()):
+            if pending['record'] is record and (stopping or run_id is None):
+                self._answer(identifier, False)
         if stopping:
             active['cancelling'] = True
-            record.cancelled = True
-            self.b._pool.write(record, {'type': 'abort'})
-        for identifier, pending in list(self.approvals.items()):
-            if pending['record'] is record and (stopping or run_id is None): self._answer(identifier, False)
+            pending_starts = getattr(self.b, '_pending_pi_starts', None)
+            waiting = bool(pending_starts and any(item[0] is record for item in pending_starts))
+            if not waiting and record.phase not in ('running', 'loading'):
+                record.phase = 'running'
+            self.b._stop(record)
 
     def approval(self, record, event):
         """Called before the ordinary controller publishes its desktop dialog."""

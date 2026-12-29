@@ -116,6 +116,12 @@ class SkillJobs(QObject):
         folder = self.folders.get((record.key, record.workspace), {}).get(identifier)
         if not folder:
             raise ValueError('请刷新当前工作区和全局 Skill 目录后重试')
+        if folder.get('remote'):
+            from .remote_project_config import remote_project
+            from .remote_skills import matches
+            if not matches(folder, remote_project(self.b, record)):
+                raise ValueError('Skill 目录配置已变化，请刷新后重试')
+            return folder
         _, cwd, agent_dir, _ = self.b.piManagement._context()
         if getattr(record, 'cowork', ''):
             current_root = self.b.cowork.skill_roots(record.cowork).get(folder['scope'])
@@ -137,6 +143,9 @@ class SkillJobs(QObject):
         release, cwd, agent_dir, agent = self.b.piManagement._context()
         cowork = getattr(record, 'cowork', '')
         scoped = self.b.cowork.skill_roots(cowork) if cowork else None
+        # A remote project's Skills are the server's; the mirror folder is not the project.
+        from .remote_project_config import remote_project
+        remote = remote_project(self.b, record)
         selected = list(self.b.cowork.selected_skills(record)) if cowork else []
         key = (record.key, record.workspace)
         rows = self.catalog.get(key, [])
@@ -165,6 +174,9 @@ class SkillJobs(QObject):
             import_rows = [row for row in rows if Path(row['path']).parent.is_relative_to(destination.resolve())]
         if destination is not None and args.get('project') and not record.workspace:
             raise ValueError('Choose a project before importing project skills')
+        if destination is not None and args.get('project') and remote:
+            raise ValueError('导入到远程项目请把 Skill 文件夹放到服务器的 .pi/skills 下 / '
+                             'To add a Skill to a remote project, put its folder in .pi/skills on the server')
         folder_ops = ('skills.preview', 'skills.open', 'skills.copy', 'skills.insert', 'skills.rename', 'skills.delete')
         if scoped and row and row.get('scope') in ('builtin', 'bundled', 'study-shared') and (operation in ('skills.rename', 'skills.delete') or
                 (operation == 'skills.open' and args.get('mode') == 'edit')):
@@ -182,14 +194,22 @@ class SkillJobs(QObject):
             from .skill_folders import folder_snapshots
             roots = scoped or {'global': Path(agent_dir).resolve() / 'skills'}
             if not scoped:
-                if record.workspace:
+                if record.workspace and not remote:
                     roots['project'] = Path(cwd).resolve() / '.pi/skills'
                 describe_bundled(value.get('skills', []), agent_dir)
             else:
                 for row in value.get('skills', []):
                     row['source'] = self.b.cowork._skill_source(row)
+            server = [row for row in value.get('skills', []) if row.get('remote')] if remote else []
+            value['skills'] = [row for row in value.get('skills', []) if not row.get('remote')]
             value['roots'] = {scope: str(path) for scope, path in roots.items()}
             value['_folderApprovals'] = folder_snapshots(value, roots)
+            if remote:
+                from . import remote_paths
+                from .remote_skills import folder_approvals, skills_root
+                value['roots']['project'] = remote_paths.display(remote, skills_root(remote))
+                value['_folderApprovals'].update(folder_approvals(server, remote))
+                value['skills'] = server + value['skills']
             return value
         def run():
             if scoped and operation in ('skills.browse', 'skills.list'):
@@ -199,8 +219,24 @@ class SkillJobs(QObject):
                 from .skill_folders import preview_folder
                 return {'ok': True, 'details': {'id': args['id'], **preview_folder(folder)}}
             if operation == 'skills.browse':
+                server = {'remoteProject': {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}} if remote else {}
                 return finish_browse(skill_command(release, Path(cwd).resolve(), Path(agent_dir).resolve(), agent,
-                                      action='browse', includeProject=bool(record.workspace), **options))
+                                      action='browse', includeProject=bool(record.workspace), **options, **server))
+            if operation in folder_ops and folder.get('remote'):
+                from . import remote_skills
+                executor = self.b._workspace_executor
+                if operation == 'skills.preview':
+                    return {'ok': True, 'details': remote_skills.preview(executor, record, folder, args['id'])}
+                if operation == 'skills.rename':
+                    return {'ok': True, 'directory': remote_skills.rename(executor, record, folder, args['name'])}
+                if operation == 'skills.delete':
+                    return {'ok': True, 'directory': remote_skills.delete(executor, record, folder)}
+                if operation == 'skills.open' and args.get('mode') == 'preview':
+                    shown = executor.preview_server_file(remote, folder['path'])
+                    if not shown.get('ok'):
+                        raise ValueError(shown.get('error') or 'Could not read the Skill from the server')
+                    return {'ok': True, 'remote': True, 'directory': folder['directory'], 'localPath': shown['localPath']}
+                return {'ok': True, 'remote': True, 'directory': folder['directory']}
             if operation in folder_ops:
                 from .skill_folders import checked_folder, rename_folder, delete_folder
                 directory = checked_folder(folder)
@@ -233,7 +269,7 @@ class SkillJobs(QObject):
                 from .skill_import import commit_import
                 return {'ok': True, **commit_import(preview['value'], args.get('decisions', {}), preview['destination'])}
             if operation == 'skills.attach':
-                if folder:
+                if folder and not folder.get('remote'):
                     from .skill_folders import checked_folder
                     checked_folder(folder)
                 if row.get('canToggle') is False:raise ValueError('此 Skill 当前不可启用，请检查格式、恢复模式或刷新列表')
@@ -285,7 +321,7 @@ class SkillJobs(QObject):
                     raise ValueError('The chat became busy; no chat change was applied')
                 source=self.catalog.get((record.key,record.workspace),[])
                 selected=next((row for row in source if row['id']==job['owner']['arguments']['id']),{})
-                if selected.get('kind')=='folder':
+                if selected.get('kind')=='folder' and not selected.get('remote'):
                     from .skill_folders import checked_folder
                     checked_folder(self.folder_for(job['owner'],selected['id']))
                 if getattr(record, 'cowork', ''):
@@ -326,6 +362,8 @@ class SkillJobs(QObject):
             elif operation == 'skills.reveal':
                 if not QDesktopServices.openUrl(QUrl.fromLocalFile(value['directory'])):
                     raise ValueError('Could not open the containing folder')
+            elif operation in ('skills.open', 'skills.copy', 'skills.insert') and value.get('remote'):
+                self._finish_server_folder(job, value)
             elif operation in ('skills.open', 'skills.copy', 'skills.insert'):
                 from .skill_folders import checked_folder
                 directory = checked_folder(self.folder_for(job['owner'], job['owner']['arguments']['id']))
@@ -343,6 +381,10 @@ class SkillJobs(QObject):
                 elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory if args['mode'] == 'reveal' else directory / 'SKILL.md'))):
                     raise ValueError('无法打开文件，请检查系统文件关联')
             elif operation in ('skills.default', 'skills.remove', 'skills.import', 'skills.paste', 'skills.importLocal', 'skills.rename', 'skills.delete'):
+                from .remote_project_config import remote_project
+                remote = remote_project(self.b, record)
+                if remote and operation in ('skills.rename', 'skills.delete'):
+                    self.b.remoteProjectConfig.invalidate(remote)
                 # Native settings changed. Preserve all chat overrides.
                 if getattr(record, 'cowork', '') and operation in ('skills.rename', 'skills.delete'):
                     source = self.catalog.get((record.key, record.workspace), [])
@@ -368,6 +410,30 @@ class SkillJobs(QObject):
             # Finish the native job signal before QML can navigate or destroy
             # the old page in response. Revalidate its owner on delivery.
             QTimer.singleShot(0, self, deliver)
+
+    def _finish_server_folder(self, job, value):
+        """Open, copy or attach a server Skill folder; never a local program or Explorer."""
+        from . import remote_paths
+        from .remote_project_config import remote_project
+        record, args = job['record'], job['owner']['arguments']
+        remote = remote_project(self.b, record)
+        directory = value['directory']
+        platform = (remote or {}).get('platform') or 'linux'
+        operation = job['operation']
+        if operation == 'skills.insert':
+            if not any(item.get('path') == directory for item in record.attachments):
+                record.attachments.append({'id': uuid.uuid4().hex, 'name': remote_paths.base_name(directory), 'path': directory,
+                                           'kind': 'folder', **remote_paths.source_fields(remote, directory)})
+                self.b.attachmentsChanged.emit()
+        elif operation == 'skills.copy':
+            if args['kind'] != 'path':
+                raise ValueError('服务器上的文件夹只能复制路径 / Only the path of a server folder can be copied')
+            QGuiApplication.clipboard().setText(remote_paths.native_separators(directory, platform))
+        elif args['mode'] == 'preview':
+            self.b.widgetDocumentRequested.emit(value['localPath'], remote_paths.base_name(directory), 'file', job['owner']['widget'])
+        else:
+            # The folder lives on the server: show it in the file tree instead of a local program.
+            self.b.desktopPlugins.revealServerPath(remote_paths.join(directory, 'SKILL.md', platform))
 
     def stop(self, widget):
         for key in [key for key, owner in self.catalog_owners.items() if owner['widget'] == widget]:

@@ -24,7 +24,7 @@ class CheckpointTests(unittest.TestCase):
         self.target = {'token': 'chat-token', 'id': 'chat-id', 'workspace': str(self.work), 'title': '检查点演示'}
         self.proc = None
         _, defaults, _ = validate(ROOT / 'umeko-plugins/change-review')
-        self.config = {**defaults, 'checkpoints': True, 'autoOpen': False}
+        self.config = defaults
 
     def tearDown(self):
         self.stop()
@@ -75,6 +75,77 @@ class CheckpointTests(unittest.TestCase):
             else:
                 target.write_text(content, encoding='utf-8')
         return self.call('finish', {'loopId': identifier, 'reason': 'completed', 'title': title})
+
+    def test_card_can_reopen_its_checkpoint_after_restart(self):
+        self.start()
+        self.call('begin', {'loopId': 'linked'})
+        (self.work / 'file.txt').write_text('saved\n', encoding='utf-8')
+        self.call('finish', {'loopId': 'linked', 'messageTime': 1234567890123})
+        self.start()
+        card = self.call('cards', {})['1234567890123']
+        self.assertEqual(card['loopId'], 'linked')
+        self.assertEqual(card['total'], 1)
+        self.assertTrue(card['checkpointId'])
+        result = self.call('diff', {'loopId': card['loopId'], 'checkpointId': card['checkpointId'], 'path': 'file.txt'})
+        self.assertIn('+saved', result['text'])
+
+    def test_defaults_only_persist_changed_files_and_no_empty_turn(self):
+        self.assertNotIn('autoOpen', self.config)
+        unrelated = self.work / 'untouched.txt'
+        unrelated.write_text('not included', encoding='utf-8')
+        self.start()
+        self.assertFalse(self.loop('empty', 'No edits', {})['checkpointId'])
+        self.assertEqual(self.call('timeline', {})['entries'], [])
+        self.assertFalse(list(self.state.glob('checkpoint-*')))
+        change = self.loop('edit', 'Change a file', {'one.txt': 'record me'})
+        self.assertTrue(change['checkpointId'])
+        for child in self.state.glob('checkpoint-*'):
+            self.assertNotIn('untouched.txt', (child / 'checkpoint.json').read_text(encoding='utf-8'))
+        self.start()
+        self.assertEqual(self.call('status', {})['loopId'], 'edit')
+        self.assertIn('+record me', self.call('diff', {'path': 'one.txt'})['text'])
+
+    def test_restoring_sparse_history_keeps_other_files_and_previews_later_edits(self):
+        other = self.work / 'other.txt'
+        other.write_text('old', encoding='utf-8')
+        (self.work / 'late.txt').write_text('original\n', encoding='utf-8')
+        self.start()
+        first = self.loop('first', 'A', {'one.txt': 'A\n'})
+        second = self.loop('second', 'B', {'late.txt': 'B\n'})
+        self.start()
+        other.write_text('keep this external edit', encoding='utf-8')
+        (self.work / 'untracked.txt').write_text('keep me', encoding='utf-8')
+        args = {'checkpointId': first['checkpointId']}
+        plan = self.call('restorePreview', args)
+        self.assertEqual(plan['changes'], 1)
+        self.assertEqual(plan['conflicts'], 0)
+        self.assertEqual({row['path'] for row in plan['entries']}, {'one.txt', 'late.txt'})
+        diff = self.call('restoreDiff', {**args, 'path': 'late.txt'})['text']
+        self.assertIn('-original', diff)
+        self.assertIn('+B', diff)
+        self.assertTrue(self.call('restore', {**args, 'lockToken': uuid.uuid4().hex})['ok'])
+        self.assertEqual((self.work / 'late.txt').read_text(), 'original\n')
+        self.assertTrue(self.call('restore', {'checkpointId': second['checkpointId'], 'lockToken': uuid.uuid4().hex})['ok'])
+        self.assertEqual((self.work / 'late.txt').read_text(), 'B\n')
+        self.assertEqual(other.read_text(), 'keep this external edit')
+        self.assertEqual((self.work / 'untracked.txt').read_text(), 'keep me')
+        for child in self.state.glob('checkpoint-*'):
+            metadata = (child / 'checkpoint.json').read_text(encoding='utf-8')
+            self.assertNotIn('untracked.txt', metadata)
+            self.assertNotIn('other.txt', metadata)
+
+    def test_default_history_retention_also_bounds_inactive_chats(self):
+        self.config['maxCheckpoints'] = 2
+        self.start()
+        for i in range(4):
+            self.target.update(token=f'token-{i}', id=f'chat-{i}')
+            self.loop(f'edit-{i}', 'New session', {'one.txt': str(i)})
+            self.assertLessEqual(len(list(self.state.glob('checkpoint-*'))), 2)
+        self.start()
+        self.assertEqual(self.call('timeline', {})['entries'][0]['loopId'], 'edit-3')
+        self.target.update(token='token-0', id='chat-0')
+        self.assertEqual(self.call('timeline', {})['entries'], [])
+        self.assertLessEqual(len(list(self.state.glob('checkpoint-*'))), 2)
 
     def test_history_restart_conflicts_and_recovery(self):
         (self.work / 'src').mkdir()

@@ -255,7 +255,7 @@ def run(output=None):
             assert view.property('groupedCowork')
             features = [item['typeId'] for item in cowork.rows if item['kind'] == 'coworkType']
             assert features == ['study', 'office', 'ocr', 'knowledge', 'media', 'data', fixture.weekly,
-                                'papers', fixture.legal], features
+                                'papers'], features
             for type_id in ('ocr', 'media', fixture.weekly):
                 assert row('cowork-type:' + type_id).property('visible')
             assert visible('coworkFeatureRunning_ocr')
@@ -477,15 +477,9 @@ def run(output=None):
             find('projectList').forceActiveFocus()
             resize(1320, 860)
 
-            # Feature menu with 0 instances: no instance section.
-            scroll_into_view('cowork-type:' + fixture.legal)
-            click('sidebarRow_cowork-type:' + fixture.legal, Qt.RightButton)
-            menu_open('coworkTypeContextMenu')
-            for name in ('coworkTypeNewSession', 'coworkTypeNewInstance', 'coworkTypeConfigure'):
-                assert visible(name), name
-            assert not visible('coworkTypeInstancesHeader')
-            assert not [item for item in items() if item.objectName().startswith('coworkInstanceItem_') and not item.objectName().endswith(('Indicator', 'Label')) and item.isVisible()]
-            close_menus()
+            # A type without instances is only available from the workbench.
+            assert not visible('sidebarRow_cowork-type:' + fixture.legal)
+            assert fixture.legal in [item['id'] for item in cowork.catalog]
 
             # One instance, through the more button: rename confirmation.
             scroll_into_view('cowork-type:office')
@@ -723,6 +717,39 @@ def run(output=None):
             find('projectList').setProperty('contentY', find('projectList').property('originY'))
             glyph = find('sidebarGlyph_' + fixture.ids['预算表核对'])
             assert glyph.isVisible() and glyph.property('name') == 'grid'
+            # The archive switch in coding mode keeps the hidden time view and its scroll position.
+            resize(1320, 600)
+            assert view.property('contentHeight') > view.height() + 60
+            view.setProperty('contentY', view.property('originY') + (view.property('contentHeight') - view.height()) / 2)
+            QTest.qWait(120)
+            offset = view.property('contentY') - view.property('originY')
+            assert offset > 1
+            click('openCoworkButton')
+            wait(lambda: not cowork.active, 'switch to coding mode')
+            click('archivedViewButton')
+            wait(lambda: backend.showArchived, 'coding archive on')
+            QTest.qWait(150)
+            click('archivedViewButton')
+            wait(lambda: not backend.showArchived, 'coding archive off')
+            QTest.qWait(150)
+            click('openCoworkButton')
+            wait(lambda: cowork.active, 'return to Cowork')
+            QTest.qWait(250)
+            restored = view.property('contentY') - view.property('originY')
+            assert abs(restored - offset) < 1, ('time view scroll after the coding archive switch', offset, restored)
+            # Archive left on in coding mode still shows the Cowork archive on return.
+            click('openCoworkButton')
+            wait(lambda: not cowork.active, 'switch to coding mode again')
+            click('archivedViewButton')
+            wait(lambda: backend.showArchived, 'coding archive on again')
+            click('openCoworkButton')
+            wait(lambda: cowork.active and view.property('groupedCowork'), 'Cowork archive after the coding switch')
+            wait(lambda: [item['id'] for item in cowork.rows if item['kind'] == 'session'] == [fixture.ids['已归档的旧报告']],
+                 'archived Cowork rows after the coding switch')
+            click('archivedViewButton')
+            wait(lambda: not backend.showArchived and not view.property('groupedCowork'), 'leave archive in time view')
+            find('projectList').setProperty('contentY', find('projectList').property('originY'))
+            resize(1320, 860)
             if output:
                 backend.setLanguage('en')
                 QTest.qWait(300)
@@ -858,7 +885,7 @@ def run(output=None):
             close_menus()
             assert not [notice for notice in notices if 'Main.qml' in notice or 'SidebarMenus.qml' in notice
                         or 'CoworkLauncher.qml' in notice or 'TaskStatus.qml' in notice or 'ConversationSearch.qml' in notice], notices[-20:]
-            print('COWORK_SIDEBAR_UI_OK: grouped default, feature summaries, menus for 0/1/many instances, rename and delete '
+            print('COWORK_SIDEBAR_UI_OK: grouped default, feature summaries, hidden unused roles, menus, rename and delete '
                   'confirmations, archive menu, stable scroll, folder drop, no Cowork drag, content search and coding rows')
         finally:
             window.hide()
