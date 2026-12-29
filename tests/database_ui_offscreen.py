@@ -54,7 +54,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_database_native_page_can_open_when_session_switch_is_off(self):
         manager = DesktopPlugins.__new__(DesktopPlugins)
         QObject.__init__(manager)
-        manager.b = SimpleNamespace(_view=SimpleNamespace(workbench=None))
+        manager.b = SimpleNamespace(_view=SimpleNamespace(workbench={"widgets": []}))
         manager.closed = False
         manager.entries = {"database": {"builtin": True, "page": "native:database", "name": "数据库"}}
         manager._page = ""
@@ -70,6 +70,8 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         manager.session_enabled = lambda _identifier: False
         manager._session = {}
         manager.requested.connect(lambda: None)
+        self.assertFalse(manager.openPage("database"))
+        manager.b._view.workbench = None
         self.assertTrue(manager.openPage("database"))
         self.assertEqual(manager._page, "database")
 

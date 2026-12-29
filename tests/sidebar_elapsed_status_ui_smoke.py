@@ -315,11 +315,14 @@ def run(screenshot_dir=None):
             assert clock_timer is not None and clock_timer.property("running") is True
             assert live_timer is not None and live_timer.property("running") is True
 
-            # Settings starts collapsed. Its temporary expansion resumes the clock.
+            # Settings has its own collapsed sidebar. Its clock should follow
+            # visibility without changing the chat sidebar preference.
             window.setProperty("page", "settings")
+            settle(40)
             assert window.property("sidebarLayoutCollapsed") is True
             assert clock_timer.property("running") is False
             window.toggleSidebar()
+            wait_for(lambda: clock_timer.property("running"), "settings sidebar clock did not resume")
             wait_for(lambda: long_title.isVisible() and long_title.isEnabled(), "Settings sidebar did not expand")
             assert clock_timer.property("running") is True
             window.setProperty("page", "chat")
