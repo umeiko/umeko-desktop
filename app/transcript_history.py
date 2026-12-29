@@ -10,14 +10,13 @@ view when the reader reaches the top or leaves the conversation.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from .transcript_index import Cancelled
 
-# The first screen of the latest messages is drawn before the complete index
-# starts competing with it for the interpreter.
-BUILD_DELAY_MS = 600
+# A hidden window may never receive the frame that calls ChatModel.finishOpen.
+FRAME_TIMEOUT_MS = 1000
+RECHECK_MS = 16
 MAX_ERROR_RETRIES = 3
 
 
@@ -44,25 +43,28 @@ class RecentHistory(QObject):
         session_id, repository = record.id, self.controller.transcripts
         preview = self.controller._session_preview
         position = getattr(record, 'pending_viewport', None)
+        model = self.controller.messageModel
 
-        def should_yield():
+        def obsolete():
             return (
                 self.controller._closing
-                or preview.foreground_busy
                 or generation != self.controller._view_open_generation
             )
 
-        def build():
+        def build(epoch, speculation_epoch):
+            def should_yield():
+                # Remember even a short gesture or click between checkpoints.
+                return (obsolete() or preview.history_blocked or preview.epoch != epoch
+                        or preview.speculation_epoch != speculation_epoch)
+
             result = {'id': session_id, 'recent': recent, 'generation': generation}
-            # Wait outside any per-file or SQLite lock until the initial opening
-            # window clears, so foreground clicks never block behind this thread.
-            while preview.foreground_busy and not self.controller._closing and generation == self.controller._view_open_generation:
-                time.sleep(0.02)
-            if self.controller._closing or generation != self.controller._view_open_generation:
+            if should_yield():
                 result['cancelled'] = True
             else:
                 try:
                     snapshot = repository.open(recent.origin, cancelled=should_yield)
+                    if should_yield():
+                        raise Cancelled()
                     result['snapshot'] = snapshot
                     result['same'] = repository.same_tail(recent, snapshot)
                     if position and position.anchor_entry_id:
@@ -79,12 +81,35 @@ class RecentHistory(QObject):
                 pass  # The application closed while the index was being built.
 
         def start():
-            if generation == self.controller._view_open_generation and not self.controller._closing:
-                self.pool.submit(build)
-            else:
+            if obsolete() or record.transcript is not recent:
                 self._finished({'id': session_id, 'recent': recent, 'generation': generation, 'cancelled': True})
+            elif preview.history_blocked:
+                QTimer.singleShot(RECHECK_MS, self, start)
+            else:
+                self.pool.submit(build, preview.epoch, preview.speculation_epoch)
 
-        QTimer.singleShot(BUILD_DELAY_MS, self, start)
+        if not model.firstFrameRows:
+            QTimer.singleShot(RECHECK_MS, self, start)
+            return
+
+        # finishOpen emits sourceChanged on the frame after reveal. Wait for
+        # that notification without waking the GUI during initial layout.
+        guard = QTimer(self)
+        guard.setSingleShot(True)
+
+        def settled():
+            if guard.isActive() and not obsolete() and model.firstFrameRows:
+                return
+            QObject.disconnect(source_connection)
+            QObject.disconnect(view_connection)
+            guard.stop()
+            guard.deleteLater()
+            QTimer.singleShot(RECHECK_MS, self, start)
+
+        guard.timeout.connect(settled)
+        source_connection = model.sourceChanged.connect(settled)
+        view_connection = self.controller.viewChanged.connect(settled)
+        guard.start(FRAME_TIMEOUT_MS)
 
     @Slot(object)
     def _finished(self, result):

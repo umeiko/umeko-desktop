@@ -38,6 +38,7 @@ PAGE_ROWS = 24
 # A single continuous tool run may contain hundreds of small native entries.
 GROUP_MESSAGES = 256
 GROUP_BYTES = 1024 * 1024
+PROJECTION_BATCH_ROWS = 128
 FRAGMENT_CHARS = 24000
 # Each fence creates a selectable editor and a highlighter synchronously.
 # Short examples can exhaust a frame long before reaching the character cap.
@@ -1309,6 +1310,10 @@ class TranscriptRepository:
         write_timeout = FOREGROUND_LOCK_TIMEOUT_MS if fg_now else WRITE_BUSY_TIMEOUT_MS
         db = _open_connection(database, readonly=False, timeout_ms=write_timeout)
         try:
+            # Recursive branch selection and native inserts can run for many
+            # rows before the next Python projection checkpoint.
+            if not ephemeral and connect is _default_connect:
+                db.set_progress_handler(cancelled, 4096)
             if ephemeral:
                 db.execute('PRAGMA journal_mode=OFF')
                 db.execute('PRAGMA synchronous=OFF')
@@ -1460,6 +1465,8 @@ class TranscriptRepository:
             db.execute('DELETE FROM subagents WHERE seq >= (SELECT COUNT(*) FROM display)')
             t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
+            if cancelled():
+                raise Cancelled()
             _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
             if old_tail:
                 for old, current in zip(old_tail, db.execute(tail_sql, (stable_rows,))):
@@ -1571,11 +1578,57 @@ class TranscriptRepository:
             return json.loads(source.read(value['length']))
         # Only display paths survive a group flush, never a projection pass.
         path_cache = {}
+        encode = json.JSONEncoder(ensure_ascii=False, separators=(',', ':')).encode
+        display, questions, children = [], [], []
+
+        def write_batch():
+            if cancelled():
+                raise Cancelled()
+            if display:
+                db.executemany('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', display)
+                display.clear()
+            if questions:
+                db.executemany('INSERT INTO questions VALUES(?,?,?)', questions)
+                questions.clear()
+            if children:
+                db.executemany('INSERT OR IGNORE INTO subagents VALUES(?,?)', children)
+                children.clear()
+
+        # Independent text turns can share presentation setup. Bound the
+        # pending input by both count and bytes, just like native groups.
+        plain = []
         with file.open('rb') as source:
+            def flush_plain():
+                if not plain:
+                    return
+                messages, _ = present(plain, cwd, active_compactions=None, _path_cache=path_cache)
+                for pos, row in enumerate(ChatModel.project(messages), plain_start):
+                    store(row, pos, pos, row['entryId'], False)
+                plain.clear()
+
+            plain_start = start
+
             def flush():
-                nonlocal seq, question, group, weight
+                nonlocal group, weight, plain_start
                 if not group:
                     return
+                if (workspace is None and len(group) == 1 and not group_continuation
+                        and weight <= GROUP_BYTES // PROJECTION_BATCH_ROWS):
+                    entry = group[0]
+                    msg = entry.get('message') if isinstance(entry, dict) else None
+                    if (isinstance(msg, dict) and entry.get('type') == 'message'
+                            and entry.get('id') == logical and logical
+                            and msg.get('role') in ('user', 'assistant')
+                            and isinstance(msg.get('content'), str) and msg['content']
+                            and msg.get('stopReason') != 'length' and not msg.get('errorMessage')):
+                        if not plain:
+                            plain_start = first
+                        plain.append(entry)
+                        group, weight = [], 0
+                        if len(plain) >= PROJECTION_BATCH_ROWS:
+                            flush_plain()
+                        return
+                flush_plain()
                 calls, dependencies = [], []
                 for entry in group:
                     if not isinstance(entry, dict):
@@ -1601,22 +1654,37 @@ class TranscriptRepository:
                 if workspace is not None:
                     messages = display_rows(messages, workspace)
                 for row in ChatModel.project(messages):
-                    row_start = seq
-                    for part, value in enumerate(display_fragments(row)):
-                        hint = estimated_height(value)
-                        continuation = group_continuation or part > 0
-                        # Older child snapshots may contain split UTF-16 pairs.
-                        body = zlib.compress(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode(errors='replace'), 1)
-                        db.execute('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', (seq, first, last, row['role'], hint, body, logical, int(continuation), 1))
-                        db.executemany('INSERT OR IGNORE INTO subagents VALUES(?,?)', ((seq, child) for child in unfinished_children(value)))
-                        if seq and continuation:
-                            db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))
-                        seq += 1
-                    if row['role'] == 'user':
-                        title = re.sub(r'\s+', ' ', clip_text(row.get('text', '').strip(), 500)) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
-                        db.execute('INSERT INTO questions VALUES(?,?,?)', (question, row_start, title))
-                        question += 1
+                    store(row, first, last, logical, group_continuation)
                 group, weight = [], 0
+
+            def store(row, first, last, logical, group_continuation):
+                nonlocal seq, question
+                if cancelled():
+                    raise Cancelled()
+                row_start = seq
+                for part, value in enumerate(display_fragments(row)):
+                    if len(display) >= PROJECTION_BATCH_ROWS:
+                        write_batch()
+                    hint = estimated_height(value)
+                    continuation = group_continuation or part > 0
+                    # Older child snapshots may contain split UTF-16 pairs.
+                    body = zlib.compress(encode(value).encode(errors='replace'), 1)
+                    if seq and continuation:
+                        if not display:
+                            # Previous batch or preserved append prefix.
+                            db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))
+                        elif display[-1][6] == logical:
+                            display[-1][-1] = 0
+                    display.append([seq, first, last, row['role'], hint, body, logical, int(continuation), 1])
+                    if value.get('tools') or value.get('activity'):
+                        for child in unfinished_children(value):
+                            children.append((seq, child))
+                    seq += 1
+                if row['role'] == 'user':
+                    title = re.sub(r'\s+', ' ', clip_text(row.get('text', '').strip(), 500)) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
+                    questions.append((question, row_start, title))
+                    question += 1
+
             for value in rows:
                 if cancelled():
                     raise Cancelled()
@@ -1642,3 +1710,5 @@ class TranscriptRepository:
                 previous_role, has_tools, stop = role, bool(value['tools']) if not merge else has_tools or bool(value['tools']), value['stop']
                 previous_notice = value['kind'] == 'custom'
             flush()
+            flush_plain()
+            write_batch()

@@ -22,8 +22,9 @@ from .transcript_index import (
 )
 
 
-# About how long a click takes to show its conversation.
-OPENING_SECONDS = 0.8
+# Keep speculative reads away from a newly attached view. Its own history
+# can start earlier, once the view has finished staging the first frame.
+PREFETCH_GRACE_SECONDS = 0.8
 RECENT_MESSAGES = INDEX_RECENT_MESSAGES
 PREFETCH_SECONDS = 15
 PREFETCH_SESSIONS = 10
@@ -127,7 +128,11 @@ class SessionPreview(QObject):
 
     @property
     def foreground_busy(self):
-        return self._fg_reading or self.pending is not None or time.monotonic() < self.busy_until
+        return self.foreground_active or time.monotonic() < self.busy_until
+
+    @property
+    def history_blocked(self):
+        return self.foreground_active or self.prepared is not None or self.wheel_scrolling
 
     def _interrupt_background(self):
         self.speculation_epoch += 1
@@ -230,7 +235,7 @@ class SessionPreview(QObject):
         self._builder = builder
         self.request = token
         self.pending = self.prepared = None
-        self.busy_until = time.monotonic() + OPENING_SECONDS
+        self.busy_until = time.monotonic() + PREFETCH_GRACE_SECONDS
         saved = builder[0] if builder else next((row for row in self.controller._sessions if row['id'] == session_id), None)
         if not saved:
             self._interrupt_background()
@@ -524,7 +529,7 @@ class SessionPreview(QObject):
             # A slow foreground read can outlast the quiet period established
             # at the click. Give its newly attached view the same idle window
             # before speculative transcript reads resume.
-            self.busy_until = time.monotonic() + OPENING_SECONDS
+            self.busy_until = time.monotonic() + PREFETCH_GRACE_SECONDS
             trace = result.get('trace')
             if trace is not None:
                 trace.apply_timings(result.get('timings'))
@@ -569,7 +574,7 @@ class SessionPreview(QObject):
         if not saved:
             return False
         trace = result.get('trace')
-        self.busy_until = time.monotonic() + OPENING_SECONDS
+        self.busy_until = time.monotonic() + PREFETCH_GRACE_SECONDS
         record = self.controller._pool.find(saved['id'])
         if result.get('source') == 'resident' and (
                 result.get('invalid') or not record or not record.loaded or record.key != result['key']
