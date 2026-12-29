@@ -227,6 +227,23 @@ class SessionFilesTests(unittest.TestCase):
         self.assertNotEqual(current, previous)
         self.assertEqual([item['id'] for item in rows], [row['id']])
 
+    def test_activation_during_scan_retries_discarded_metadata_after_retirement(self):
+        row = self.session('resumed')
+        file = Path(row['file'])
+        with patch.object(self.b, '_job') as job:
+            self.files._refresh_native_index()
+            result = job.call_args.args[1]()
+        record = self.b._new_view(str(self.workspace))
+        record.id, record.file = row['id'], str(file)
+        self.b._pool.touch(record)
+        with patch.object(record, 'process', object()):
+            self.assertFalse(self.files.complete_native_index({'ok': True, 'value': result}))
+            self.assertEqual(row['title'], 'resumed')
+        self.files._refresh_native_index()
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(row.get('fileModifiedAt'), result[1][0]['fileModifiedAt'])
+        self.assertIn(file.name, self.files._native_files)
+
     def test_native_empty_session_title_matches_desktop_default(self):
         self.session('header', self.workspace)
         header = Path(self.b._sessions.pop()['file'])

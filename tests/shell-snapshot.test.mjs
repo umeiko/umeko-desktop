@@ -134,6 +134,70 @@ test("desktop registry values bypass the registry shell while preserving PATH an
   assert.equal(probes, 2);
 });
 
+test("a late registry probe cannot replace inherited PATH after invalidation", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const original = process.env.PATH;
+  const inherited = "C:\\Inherited";
+  const first = Promise.withResolvers();
+  let probes = 0;
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => null,
+    getPowerShellConfig: () => ({ commandTransport: "stdin" }),
+    readRegistry: () => ++probes === 1 ? first.promise : { Path: "C:\\Current" },
+  });
+  try {
+    process.env.PATH = inherited;
+    const stale = snapshots.environment("bash", "s");
+    snapshots.invalidate();
+    await snapshots.environment("bash", "s");
+    first.resolve({ Path: inherited, SNAP_STALE: "yes" });
+    const late = await stale;
+    await snapshots.refresh("s");
+    const env = await snapshots.environment("bash", "s");
+    assert.ok((env.Path ?? env.PATH).split(";").includes(inherited));
+    assert.equal(late.SNAP_STALE, undefined);
+    assert.equal(probes, 3);
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
+test("a superseded registry failure cannot evict a successful explicit refresh", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const first = Promise.withResolvers();
+  let probes = 0;
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => null,
+    getPowerShellConfig: () => ({ commandTransport: "stdin" }),
+    readRegistry: () => ++probes === 1 ? first.promise : { SNAP_CURRENT: "ready" },
+  });
+  const stale = snapshots.environment("bash", "s");
+  await snapshots.refresh("s");
+  first.reject(new Error("late failure"));
+  await stale;
+  assert.equal((await snapshots.environment("bash", "s")).SNAP_CURRENT, "ready");
+  assert.equal(probes, 2);
+});
+
+test("a failed registry probe falls back once and retries on demand", {
+  skip: process.platform !== "win32",
+}, async () => {
+  let probes = 0;
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => null,
+    getPowerShellConfig: () => ({ commandTransport: "stdin" }),
+    readRegistry() {
+      if (++probes === 1) throw new Error("temporarily unavailable");
+      return { SNAP_RETRY: "ready" };
+    },
+  });
+  assert.equal((await snapshots.environment("bash", "s")).SNAP_RETRY, undefined);
+  assert.equal((await snapshots.environment("bash", "s")).SNAP_RETRY, "ready");
+  assert.equal(probes, 2);
+});
+
 test("the runtime's bundled Node directory is only a shell fallback", async () => {
   const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === "PATH") || "PATH";
   const original = process.env[pathKey];

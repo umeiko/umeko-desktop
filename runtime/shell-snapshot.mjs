@@ -138,7 +138,7 @@ async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath, re
     setEnv(environment, "PATH", preferRealExecutables(path).join(";"));
     return { environment, registryPath: currentPath };
   } catch {
-    return { environment: base, registryPath: previousPath };
+    return { environment: base, failed: true };
   }
 }
 
@@ -170,12 +170,21 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   const parents = new Map();
   const snapshotOwner = id => parents.get(id) ?? id;
   let previousPath = new Set();
-  const config = get => { try { return get(); } catch { return null; } };
+  let probeGen = 0;
   const inherited = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
   function refresh(id, shellPath, base = inherited()) {
     const owner = snapshotOwner(id);
     shellPath = id === owner ? shellPath ?? sessions.get(owner)?.shellPath : sessions.get(owner)?.shellPath;
-    const pending = (async () => {
+    const generation = ++probeGen;
+    const session = { shellPath, generation };
+    sessions.set(owner, session);
+    const isCurrent = () => sessions.get(owner)?.generation === generation;
+    const fallback = { base, bash: null, powershell: null };
+    session.pending = (async () => {
+      let failed = false;
+      const config = get => {
+        try { return get?.(); } catch { failed = true; return null; }
+      };
       const bash = config(() => getShellConfig(shellPath));
       const powershell = windows ? config(getPowerShellConfig) : null;
       if (bundledNodeDir) {
@@ -184,15 +193,25 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
         setEnv(base, "PATH", path.join(delimiter));
       }
       const updated = windows ? await refreshWindowsEnvironment(base, powershell, cwd, previousPath, readRegistry) : { environment: base };
-      if (updated.registryPath) previousPath = updated.registryPath;
+      if (!isCurrent()) return fallback;
       const [bashEnv, powerShellEnv] = await Promise.all([
         capture("bash", bash, updated.environment, cwd, prepareCapture),
         capture("powershell", powershell, updated.environment, cwd, prepareCapture),
       ]);
+      if (!isCurrent()) return fallback;
+      const missed = (shell, env) => shell && shell.commandTransport !== "stdin" && !env;
+      if (failed || updated.failed || missed(bash, bashEnv) || missed(powershell, powerShellEnv)) {
+        sessions.set(owner, { shellPath });
+      } else if (updated.registryPath && generation === probeGen) {
+        // Different owners cache independently but share registry PATH history.
+        previousPath = updated.registryPath;
+      }
       return { base: updated.environment, bash: bashEnv, powershell: powerShellEnv };
-    })();
-    sessions.set(owner, { shellPath, pending });
-    return pending;
+    })().catch(() => {
+      if (isCurrent()) sessions.set(owner, { shellPath });
+      return fallback;
+    });
+    return session.pending;
   }
   function current(id, shellPath) {
     const session = sessions.get(snapshotOwner(id));
@@ -206,6 +225,7 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   registerCleanup?.(forget);
   return {
     invalidate() {
+      ++probeGen;
       for (const [id, { shellPath }] of sessions) sessions.set(id, { shellPath });
     },
     begin(id, shellPath) {
@@ -213,7 +233,7 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
       if (sessions.has(id) && sessions.get(id).shellPath === shellPath) return;
       // Pin inherited state now, but don't run login profiles for read-only
       // sessions. The first consumer installs a single shared promise.
-      if (deferCapture) sessions.set(id, { shellPath, base: inherited() });
+      if (deferCapture) sessions.set(id, { shellPath, generation: ++probeGen, base: inherited() });
       else void refresh(id, shellPath);
     },
     linkChild(id, parentId) {

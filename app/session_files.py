@@ -92,8 +92,8 @@ class SessionFiles(QObject):
                 if os.path.normcase(directory / entry.name) in active:
                     # Keep only the version actually indexed. A write during
                     # the live session must still be read after retirement.
-                    if entry.name in previous:
-                        current[entry.name] = previous[entry.name]
+                    if previous.get(entry.name) == version:
+                        current[entry.name] = version
                     continue
                 current[entry.name] = version
                 if previous.get(entry.name) != version:
@@ -124,7 +124,7 @@ class SessionFiles(QObject):
         pending = self.pending | b._management_jobs
         current = {row['id']: self._row_version(row) for row in b._sessions}
         for row in rows:
-            if row['id'] in pending or (row['id'] in active and row['id'] not in current):
+            if row['id'] in pending or row['id'] in active:
                 self._native_files.pop(Path(row['file']).name, None)
         # A background read can finish after a rename, deletion or live state update.
         changed = [row for row in rows if row['id'] not in pending and row['id'] not in self.deleted and row['id'] not in active

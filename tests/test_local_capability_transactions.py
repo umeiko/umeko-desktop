@@ -66,6 +66,26 @@ class Transactions(unittest.TestCase):
         manager._refresh_after_provider(self.key, {'action': 'refresh'})
         self.assertEqual(manager._catalog_snapshot.call_count, 3)
 
+    def test_reopening_after_external_deletion_rescans_but_model_refreshes_do_not(self):
+        m = self.manager
+        voice = self.host.store.directory / 'voice.bin'
+        voice.parent.mkdir(parents=True, exist_ok=True)
+        voice.touch()
+
+        def catalog(root):
+            state = 'installed' if voice.is_file() else 'missing'
+            return dict(root=str(root), platform='test', assets=[dict(m._rows['tts-voice'], state=state)])
+
+        m._catalog_snapshot = Mock(side_effect=catalog)
+        voice.unlink()
+        for _ in range(6):
+            m._refresh_after_provider(self.key, {'action': 'refresh'})
+        m._catalog_snapshot.assert_not_called()
+        self.assertEqual(m._rows['tts-voice']['state'], 'installed')
+        m.ensureRefreshed()
+        self.assertEqual(m._rows['tts-voice']['state'], 'missing')
+        m._catalog_snapshot.assert_called_once_with(m._root)
+
     def test_concurrent_refresh_and_mutations_request_one_followup_scan(self):
         jobs = []
         self.host._job = lambda name, run: jobs.append((name, run))

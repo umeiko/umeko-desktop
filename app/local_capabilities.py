@@ -1154,12 +1154,11 @@ class LocalCapabilities(QObject):
 
     @Slot()
     def ensureRefreshed(self):
-        """Trigger the deferred startup scan immediately when opened on demand."""
+        """Recheck files on demand, including after changes outside the app."""
         scheduler = getattr(self.b, '_startup_scheduler', None)
         if scheduler is not None and scheduler.run_now('local_capabilities_refresh'):
             return
-        if not self._rows and not self._pending and not self.b._closing:
-            self.refresh()
+        self._refresh_after_prepare()
 
     @Slot()
     def refresh(self):
