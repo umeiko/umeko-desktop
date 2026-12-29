@@ -115,6 +115,8 @@ class WidgetTools:
         meta = manager.b.store.data.get('sessionMeta', {}).get(record.id, {})
         if meta.get('pluginSession') or not manager.session_enabled_for(widget, record):
             return False
+        if getattr(record, 'workbench', None) and tool['name'] not in record.workbench.get('tools', ()):
+            return False
         if getattr(record, 'cowork', '') and not manager.b.cowork.allows_session_widget_tool(record, tool['name']):
             return False
         if include_pi_disabled:

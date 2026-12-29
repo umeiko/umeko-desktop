@@ -1,4 +1,4 @@
-"""Continuous microphone voice input with click-toggle and foreground Right-Alt hold."""
+"""Continuous microphone voice input with click-toggle and foreground push-to-talk."""
 from __future__ import annotations
 
 import array
@@ -6,6 +6,7 @@ import base64
 import copy
 import ctypes
 import io
+import json
 import math
 from pathlib import Path
 import queue
@@ -16,6 +17,7 @@ import uuid
 import wave
 
 from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QApplication
 
 from umeko_provider_sdk import request_scope
@@ -336,13 +338,17 @@ def is_right_alt_key(key: int, native_vk: int, native_scancode: int, platform_na
     return False
 
 
-def _windows_right_alt_down() -> bool:
+def _windows_key_down(vk: int) -> bool:
     if sys.platform != "win32":
         return False
     try:
-        return bool(ctypes.windll.user32.GetAsyncKeyState(0xA5) & 0x8000)
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
     except Exception:
         return False
+
+
+def _windows_right_alt_down() -> bool:
+    return _windows_key_down(0xA5)
 
 
 class VoiceInputController(QObject):
@@ -358,6 +364,7 @@ class VoiceInputController(QObject):
     finalTextReady = Signal(str, str)
     correctedTextReady = Signal(str, str)
     sessionCancelled = Signal()
+    shortcutChanged = Signal()
 
     # Internal thread-to-GUI marshaling signals
     _workerPartial = Signal(str, str)
@@ -406,11 +413,22 @@ class VoiceInputController(QObject):
         self._workerStatus.connect(self._on_worker_status)
         self._workerNotice.connect(self._on_worker_notice)
         self.c.changed.connect(self.settings_changed)
+        self.c.desktopSettingsChanged.connect(self.shortcutChanged)
         self.c.viewAboutToChange.connect(self.cancel)
         self.c.localCapabilities.changed.connect(self.stateChanged)
 
     def _transcription_settings(self):
         return normalize_multimodal(self.c.store.data.get("multimodal"))["transcription"]
+
+    @property
+    def shortcut(self):
+        return self.c.store.data['desktop'].get('voiceInputShortcut', 'RightAlt')
+
+    @Property(str, notify=shortcutChanged)
+    def shortcutLabel(self):
+        if self.shortcut == 'RightAlt':
+            return 'Right Option' if sys.platform == 'darwin' else 'Right Alt'
+        return QKeySequence.fromString(self.shortcut).toString(QKeySequence.NativeText)
 
     def _is_configured(self) -> bool:
         try:
@@ -671,6 +689,9 @@ class VoiceInputController(QObject):
     def endHold(self):
         if self._listening and self._mode == "hold":
             self._finish_capture()
+        elif self._permission_token is not None and not self.active:
+            # The system prompt may finish after the key has already been released.
+            self.cancel()
 
     @Slot(str)
     def cancelDestination(self, destination):
@@ -773,7 +794,7 @@ class VoiceInputController(QObject):
         self._error = ""
         self._draft = ""
         self._level = 0.0
-        self._status = "按住右 Alt 说话中…" if mode == "hold" else "正在聆听…"
+        self._status = "松开快捷键结束录音" if mode == "hold" else "正在聆听…"
         self.levelChanged.emit()
         self.textChanged.emit()
         self.stateChanged.emit()
@@ -1068,14 +1089,21 @@ class VoiceInputController(QObject):
 
 
 class VoiceHotkeyFilter(QObject):
-    """Application-level foreground Right-Alt push-to-talk filter."""
+    """Window-scoped shortcut recording and foreground push-to-talk."""
+
+    _MODIFIERS = {
+        Qt.Key_Control: Qt.ControlModifier, Qt.Key_Alt: Qt.AltModifier,
+        Qt.Key_Shift: Qt.ShiftModifier, Qt.Key_Meta: Qt.MetaModifier,
+    }
 
     def __init__(self, app, window, voice_input: VoiceInputController):
         super().__init__(app)
         self._app = app
         self._window = window
         self._voice = voice_input
-        self._holding = False
+        self._held_key = None
+        self._held_modifiers = Qt.NoModifier
+        self._held_vk = 0
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(120)
         self._watchdog.timeout.connect(self._check_windows_release)
@@ -1103,10 +1131,13 @@ class VoiceHotkeyFilter(QObject):
                 return False
         return True
 
-    def _release_hold(self):
+    def _release_hold(self, *, cancel=False):
         self._watchdog.stop()
-        if self._holding:
-            self._holding = False
+        held = self._held_key is not None
+        self._held_key = None
+        if cancel:
+            self._voice.cancel()
+        elif held:
             self._voice.endHold()
 
     def _on_app_state(self, state):
@@ -1114,12 +1145,26 @@ class VoiceHotkeyFilter(QObject):
             self._release_hold()
 
     def _on_focus_window(self, window):
-        if window is None:
+        if window is not self._window:
             self._release_hold()
 
     def _check_windows_release(self):
-        if self._holding and sys.platform == "win32" and not _windows_right_alt_down():
+        down = _windows_right_alt_down() if self._held_vk == 0xA5 else _windows_key_down(self._held_vk)
+        if not down:
             self._release_hold()
+
+    def _record_shortcut(self, editor, event):
+        # Consume ShortcutOverride before Qt can invoke an existing window shortcut.
+        event.accept()
+        if event.type() != QEvent.KeyPress or event.isAutoRepeat():
+            return
+        key = event.key()
+        if key == Qt.Key_Escape:
+            editor.setProperty("recordingVoiceShortcut", False)
+        elif key not in self._MODIFIERS and key != Qt.Key_AltGr:
+            shortcut = QKeySequence(event.keyCombination()).toString(QKeySequence.PortableText)
+            if self._voice.c.saveDesktopSettings(json.dumps({"voiceInputShortcut": shortcut})):
+                editor.setProperty("recordingVoiceShortcut", False)
 
     def eventFilter(self, receiver, event):
         etype = event.type()
@@ -1127,53 +1172,57 @@ class VoiceHotkeyFilter(QObject):
             self._release_hold()
             return False
 
-        if etype not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        if etype not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
             return False
+
+        if self._window is not None and self._window.property("page") == "settings":
+            editor = self._window.activeFocusItem()
+            if editor is not None and editor.property("recordingVoiceShortcut"):
+                self._record_shortcut(editor, event)
+                return True
 
         key = int(event.key())
-        native_vk = int(event.nativeVirtualKey())
-        native_sc = int(event.nativeScanCode())
-        is_right_alt = is_right_alt_key(key, native_vk, native_sc)
-        if not is_right_alt and sys.platform == "win32" and etype == QEvent.Type.KeyPress:
-            if key == int(Qt.Key.Key_Alt) and native_vk in (0, 0x12) and _windows_right_alt_down():
-                is_right_alt = True
-
-        if not is_right_alt:
-            if etype == QEvent.Type.KeyPress and key == int(Qt.Key.Key_Escape) and self._voice.active:
-                if self._window is not None and self._window.property("localCapabilitiesVisible"):
-                    return False
-                self._holding = False
-                self._watchdog.stop()
-                self._voice.cancel()
+        if key == Qt.Key_Escape and (self._voice.active or self._held_key is not None):
+            if self._window is not None and self._window.property("localCapabilitiesVisible"):
+                return False
+            if etype == QEvent.Type.ShortcutOverride:
+                event.accept()
                 return True
+            if etype == QEvent.Type.KeyPress:
+                self._release_hold(cancel=True)
+                return True
+
+        # Release the original chord even if the preference changed while it was held.
+        if self._held_key is not None:
+            main_key = key == self._held_key
+            if etype == QEvent.KeyRelease and not event.isAutoRepeat() and (
+                    main_key or self._held_modifiers & self._MODIFIERS.get(key, Qt.NoModifier)):
+                self._release_hold()
+            return main_key
+        if etype == QEvent.KeyRelease or event.isAutoRepeat():
             return False
-
-        if etype == QEvent.Type.KeyPress:
-            if event.isAutoRepeat():
-                return self._holding
-            other_mods = event.modifiers() & (
-                Qt.KeyboardModifier.ControlModifier
-                | Qt.KeyboardModifier.ShiftModifier
-                | Qt.KeyboardModifier.MetaModifier
-            )
-            if other_mods:
+        shortcut = self._voice.shortcut
+        vk = event.nativeVirtualKey()
+        if shortcut == "RightAlt":
+            if not is_right_alt_key(key, vk, event.nativeScanCode()) and not (
+                    key == Qt.Key_Alt and vk in (0, 0x12) and _windows_right_alt_down()):
                 return False
-            if not self._is_foreground_chat():
+            if event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier):
                 return False
-            if not self._holding and not self._voice.active:
-                self._holding = True
-                destination = self._window.property("voiceInputDestination") if self._window is not None else None
-                if destination not in ("side", "subagent", "global"):
-                    destination = "main"
-                self._voice.beginHold(destination)
-                if sys.platform == "win32":
-                    self._watchdog.start()
+            vk = 0xA5
+        elif event.keyCombination() != QKeySequence.fromString(shortcut)[0]:
+            return False
+        if not self._is_foreground_chat():
+            return False
+        if etype == QEvent.ShortcutOverride:
+            event.accept()
             return True
-
-        # KeyRelease
-        if self._holding:
-            if event.isAutoRepeat():
-                return True
-            self._release_hold()
-            return True
-        return False
+        if not self._voice.active:
+            self._held_key = key
+            self._held_modifiers = event.modifiers()
+            self._held_vk = vk
+            destination = self._window.property("voiceInputDestination") if self._window is not None else None
+            self._voice.beginHold(destination if destination in ("side", "subagent", "global") else "main")
+            if sys.platform == "win32" and vk and self._held_key is not None:
+                self._watchdog.start()
+        return True
