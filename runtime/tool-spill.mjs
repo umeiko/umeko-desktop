@@ -314,6 +314,18 @@ export function findBranchPriorPage(sessionManager, signature) {
 const quotes = { '"': '"', "'": "'", '\x60': '\x60', '“': '”', '‘': '’' };
 const pairs = { '(': ')', '[': ']', '{': '}', '（': '）' };
 
+const NON_CJK_BASE_BEFORE_RE = /(?:(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})\p{L})\p{M}*$/u;
+const NON_CJK_LETTER_AFTER_RE = /^(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})\p{L}/u;
+
+function isPathApostrophe(text, idx, closingQuote) {
+  if (!NON_CJK_BASE_BEFORE_RE.test(text.slice(Math.max(0, idx - 16), idx)) ||
+      !NON_CJK_LETTER_AFTER_RE.test(text.slice(idx + 1, idx + 8))) return false;
+  // A matching delimiter can be internal only if the quote still closes on this line.
+  if (closingQuote !== text[idx]) return true;
+  const laterClose = closingQuote === '’' ? /^[^‘’\r\n]*’/ : /^[^'\r\n]*'/;
+  return laterClose.test(text.slice(idx + 1));
+}
+
 function preview(text) {
   // Skip URLs as a unit, including query values that resemble local paths.
   // A drive with a backslash may directly follow a log prefix.
@@ -327,10 +339,7 @@ function preview(text) {
     for (; end < text.length; end++) {
       const ch = text[end];
       if (ch === '\r' || ch === '\n') break;
-      if (ch === "'" && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
-      // Inside ‘…’, a Latin apostrophe needs a later closing quote before the next opening quote or line break.
-      if (ch === '’' && /\p{Script=Latin}/u.test(text[end - 1]) && /\p{Script=Latin}/u.test(text[end + 1] ?? '') &&
-          (quote !== ch || /^[^‘’\r\n]*’/.test(text.slice(end + 1)))) continue;
+      if ((ch === "'" || ch === '’') && isPathApostrophe(text, end, quote)) continue;
       if (quote) {
         if (ch === quote) break;
         continue;

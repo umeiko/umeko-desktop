@@ -375,8 +375,18 @@ test('curly quotes end a path before surrounding prose', async t => {
   assert.ok(stub(result).includes('打开‘[path]’即可。\n‘[path]’now\n[path]\n'));
 });
 
-test('Latin apostrophes stay inside paths in summaries, desktop previews and session JSONL', async t => {
+test('Unicode apostrophes stay inside paths in summaries, desktop previews and session JSONL', async t => {
   const cases = [
+    ['‘C:\\Cafe\u0301’s\\PRIVATE72.txt’', '‘[path]’'],
+    ["'C:\\Cafe\u0301's\\PRIVATE73.txt'", "'[path]'"],
+    ['‘C:\\Лук’ян\\PRIVATE74.txt’', '‘[path]’'],
+    ['C:\\Лук’ян\\PRIVATE74.txt', '[path]'],
+    ['‘C:\\o\u0308\u0323’s\\PRIVATE75.txt’', '‘[path]’'],
+    ["'C:\\O'Brien's\\PRIVATE76.txt'", "'[path]'"],
+    ['C:\\𐐀’𐐨\\file.txt', '[path]'],
+    ["'C:\\vault\\O'Brien's\\file.txt'", "'[path]'"],
+    ["'C:\\vault\\file.txt'now\nnext'", "'[path]'now\nnext'"],
+    ["打开'C:\\vault\\file.txt'即可。'ok'", "打开'[path]'即可。'ok'"],
     ['‘C:\\vault\\O’Brien.txt’', '‘[path]’'],
     ['C:\\D’Ávila\\PRIVATE68.txt', '[path]'],
     ['‘C:\\D’Ávila\\PRIVATE68.txt’', '‘[path]’'],
@@ -406,7 +416,7 @@ test('Latin apostrophes stay inside paths in summaries, desktop previews and ses
     content: result.content, details: result.details, timestamp: Date.now() });
   const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
   assert.ok(jsonl.includes(JSON.stringify(expected)));
-  assert.doesNotMatch(jsonl, /vault|Brien|Ávila|PRIVATE68|CURLY61/);
+  assert.doesNotMatch(jsonl, /vault|Brien|Ávila|Лук|ян|PRIVATE\d+|CURLY61/);
 });
 
 test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
