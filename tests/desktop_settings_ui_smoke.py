@@ -88,7 +88,9 @@ try:
         assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
     window.grabWindow().save(str(output/'cli-path.png'))
     assert find('desktopCoworkEnabled').property('checked')
-    assert find('openCoworkButton').isVisible()
+    # Settings collapses the project sidebar until the user explicitly opens it.
+    window.toggleSidebar()
+    wait(lambda: find('openCoworkButton').isVisible(), 'Settings sidebar did not expand')
     assert find('teamCollaborationSettings') is None
     assert find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('remoteEngineStartupHint').isVisible()
@@ -116,6 +118,7 @@ try:
     click('desktopCoworkEnabled')
     assert find('openCoworkButton').isVisible()
     assert find('coworkSidebarExperimentalBadge') is None
+    window.toggleSidebar()
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert not find('remoteEngineStartupHint').isVisible()
@@ -160,6 +163,12 @@ try:
     assert not find('desktopAutoOpenSubmissions').property('checked')
     assert find('desktopChatWidthHints').property('checked')
     window.setProperty('settingsTab',12);QTest.qWait(150)
+    click('voiceShortcutButton')
+    QTest.keyClick(window, Qt.Key_F8)
+    wait(lambda: find('voiceShortcutButton').property('text') == 'F8', 'Shortcut was not updated')
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'F8'
+    click('voiceShortcutReset')
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
     assert find('desktopQuickWake').property('checked')
     click('desktopQuickWake')
     assert not find('desktopQuickWake').property('checked')
