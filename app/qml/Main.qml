@@ -2784,7 +2784,8 @@ ApplicationWindow {
                 visible: !backend.historyOnly
                 enabled: visible && !chatCover.visible
                 focusAllowed: window.active && window.page === "chat" && !window.searchVisible
-                    && !sidebarMenus.modalOpen && !workspacePicker.visible && !modelPopup.visible
+                    // The popup stays visible during exit, but typing resumes on dismissal.
+                    && !sidebarMenus.modalOpen && !workspacePicker.visible && !modelPopup.desiredOpen
                     && !attachmentDialog.visible && !window.mediaOverlayActive
                     && !window.localCapabilitiesVisible && !window.wallpaperDialogVisible
                     && !webPane.sideInputFocused && !webPane.subagentInputFocused && !webPane.pluginInputFocused
