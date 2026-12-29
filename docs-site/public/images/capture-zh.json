@@ -82,6 +82,16 @@
     {
       "file": "about-zh.png",
       "sha256": "f973845c6918eef09fb3bac93641ff0f50fc57f380762f18a390b7acf581fc9d"
+    },
+    {
+      "file": "cli-path-zh.png",
+      "sha256": "d496f82f304b0b7c7779dade6267977e73dfd7c18f66d7a0c81764a24664315a",
+      "sourceCommit": "697f5869fc75b63f31178e3db65b65c081630c59",
+      "applicationVersion": "0.7.15",
+      "buildDirty": true,
+      "capturedAt": "2026-12-04T18:37:42+00:00",
+      "platform": "macOS arm64",
+      "capture": "Cropped from the running packaged Umeko app with an isolated profile"
     }
   ]
 }

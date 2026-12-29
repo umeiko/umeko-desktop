@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 import "../../../app/qml" as Umeko
 import "../../file-tree/qml" as FileTree
@@ -240,10 +241,14 @@ FocusScope {
     component SmallButton:Button {
         id:button
         property bool selected:false
+        property string glyphName:""
         font.family:Umeko.Theme.fontFamily
-        implicitHeight:28*root.sdk.scale;implicitWidth:Math.max(28*root.sdk.scale,label.implicitWidth+18*root.sdk.scale)
+        implicitHeight:28*root.sdk.scale;implicitWidth:Math.max(28*root.sdk.scale,(button.glyphName ? 16*root.sdk.scale : label.implicitWidth)+18*root.sdk.scale)
         background:Rectangle{radius:5*root.sdk.scale;color:button.selected ? root.sdk.colors.accentBg : button.hovered ? root.sdk.colors.hover : "transparent";border.color:button.selected ? root.sdk.colors.accent : root.sdk.colors.line}
-        contentItem:Label{id:label;text:button.text;font.pixelSize:Umeko.Theme.font(11);horizontalAlignment:Text.AlignHCenter;color:button.enabled ? root.sdk.colors.ink : root.sdk.colors.muted}
+        contentItem:Item {
+            Umeko.Glyph {visible:button.glyphName!=="";anchors.centerIn:parent;name:button.glyphName;color:button.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;width:15*root.sdk.scale;height:width}
+            Label{id:label;visible:button.glyphName==="";anchors.fill:parent;text:button.text;font.pixelSize:Umeko.Theme.font(11);horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;color:button.enabled ? root.sdk.colors.ink : root.sdk.colors.muted}
+        }
     }
     component Input:TextField {
         selectByMouse:true;color:root.sdk.colors.ink;font.family:Umeko.Theme.fontFamily;font.pixelSize:Umeko.Theme.font(12)
@@ -254,8 +259,15 @@ FocusScope {
         anchors.fill:parent;anchors.margins:12*root.sdk.scale;spacing:9*root.sdk.scale;enabled:!root.importFailure
         RowLayout {
             Layout.fillWidth:true
-            SmallButton{objectName:"skillManagerBack";visible:root.route!=="main";text:"‹";enabled:!root.working;onClicked:{root.route="main";root.clearImportPreview();root.reload()} Accessible.name:root.t("返回","Back")}
-            Image{source:"../assets/skill-package.svg";sourceSize.width:22;sourceSize.height:22;Layout.preferredWidth:22*root.sdk.scale;Layout.preferredHeight:22*root.sdk.scale}
+            SmallButton{objectName:"skillManagerBack";visible:root.route!=="main";glyphName:"chevron-left";enabled:!root.working;onClicked:{root.route="main";root.clearImportPreview();root.reload()} Accessible.name:root.t("返回","Back")}
+            Umeko.StyledIcon {
+                lineSource: Qt.resolvedUrl("../assets/skill-package.svg").toString()
+                tintSource: Qt.resolvedUrl("../assets/tint/skill-package.svg").toString()
+                tone: "violet"
+                softTint: true
+                Layout.preferredWidth: 22 * root.sdk.scale
+                Layout.preferredHeight: Layout.preferredWidth
+            }
             Label{text:root.route==="main" ? "Skills" : root.t("导入 Skill","Import Skill");font.bold:true;font.pixelSize:Umeko.Theme.font(16);Layout.fillWidth:true}
             Umeko.HelpButton {
                 objectName:"skillManagerDiscoveryHelp"
@@ -264,7 +276,7 @@ FocusScope {
                     "When enabled, available Skills in Global and the current workspace are advertised to the agent by name, description and path. Instructions and references are read only when needed; no double-click is required. Each checkbox controls availability in this chat and saves automatically, without changing Pi defaults. Double-click only attaches the folder to the composer. Disabling this Widget turns off skill discovery and loading in that scope; enabling it restores the existing configuration. Closing the panel does not disable Skills. Running tasks apply the change after their current turn.")
             }
             SmallButton{objectName:"skillManagerImport";visible:root.route==="main";text:root.t("导入","Import");enabled:!root.working;onClicked:root.openImport()}
-            SmallButton{objectName:"skillManagerRefresh";visible:root.route==="main";text:"↻";enabled:!root.working;onClicked:root.reload();Accessible.name:root.t("刷新","Refresh")}
+            SmallButton{objectName:"skillManagerRefresh";visible:root.route==="main";glyphName:"refresh";enabled:!root.working;onClicked:root.reload();Accessible.name:root.t("刷新","Refresh")}
         }
         Label{objectName:"skillManagerNotice";Layout.fillWidth:true;visible:text!=="";text:root.notice;wrapMode:Text.Wrap;maximumLineCount:3;color:root.noticeError ? root.sdk.colors.danger : root.sdk.colors.muted;font.pixelSize:Umeko.Theme.font(10)}
         ProgressBar{visible:root.working;Layout.fillWidth:true;indeterminate:true}
@@ -330,7 +342,15 @@ FocusScope {
                             name:root.collapsedScopes.indexOf(entry.modelData.scope)>=0 ? "chevron-right" : "chevron-down"
                             size:16*root.sdk.scale;color:root.sdk.colors.ink
                         }
-                        Image{visible:entry.skill;source:"../assets/skill-package.svg";sourceSize.width:16;sourceSize.height:16;Layout.preferredWidth:16*root.sdk.scale;Layout.preferredHeight:16*root.sdk.scale}
+                        Umeko.StyledIcon {
+                            visible: entry.skill
+                            lineSource: Qt.resolvedUrl("../assets/skill-package.svg").toString()
+                            tintSource: Qt.resolvedUrl("../assets/tint/skill-package.svg").toString()
+                            tone: "violet"
+                            softTint: true
+                            Layout.preferredWidth: 16 * root.sdk.scale
+                            Layout.preferredHeight: Layout.preferredWidth
+                        }
                         ColumnLayout {
                             Layout.fillWidth:entry.modelData.kind!=="scope";spacing:2*root.sdk.scale
                             Label {

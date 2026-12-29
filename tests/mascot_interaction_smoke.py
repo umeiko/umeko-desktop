@@ -17,6 +17,7 @@ from main import create_application
 
 store = Store()
 store.data["agent"]["agentDir"] = str(store.directory / "agent")
+store.data["ui"]["providerWelcomeDismissed"] = True
 store.save()
 app, engine, backend = create_application()
 window = engine.rootObjects()[0]

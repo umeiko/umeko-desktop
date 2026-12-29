@@ -18,14 +18,20 @@ def _remote_posix_cd(remote_path):
     return 'cd ' + shlex.quote(raw)
 
 
-def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup=''):
+def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file='', ssh_port=None):
     args = [
         *(ssh_client if isinstance(ssh_client, list) else [ssh_client]), '-tt',
         '-o', 'StrictHostKeyChecking=yes',
         '-o', 'ServerAliveInterval=15',
         '-o', 'ServerAliveCountMax=2',
-        host,
     ]
+    if identity_file:
+        args.extend(['-i', str(identity_file), '-o', 'IdentitiesOnly=yes'])
+    if ssh_port is not None:
+        if type(ssh_port) is not int or not 1 <= ssh_port <= 65535:
+            raise ValueError('SSH port must be between 1 and 65535')
+        args.extend(['-o', f'Port={ssh_port}'])
+    args.append(host)
     if platform == 'windows':
         escaped = str(remote_path or '').replace("'", "''")
         ps = (
@@ -86,7 +92,7 @@ class Terminals(Plugin):
             ssh_command=ssh_info.get('sshCommand')
             if ssh_command:
                 env['UMEKO_REAL_SSH']=ssh_client
-            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''))
+            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''),ssh_info.get('sshPort'))
             cwd=Path(target.get('workspace') or Path.home()).resolve()
             cwd.mkdir(parents=True,exist_ok=True)
             name=host;profile_id='remote-ssh';display_cwd=f'{host}:{remote_path}'
@@ -160,11 +166,15 @@ class Terminals(Plugin):
             if method=='clear':terminal.clear();return {'frame':terminal.frame(reset=True)}
             if method=='attach':
                 target=self.context.capture_session()
+                self.context.require('session.write')
                 if not self.allowed(terminal,target):terminal.grants.append(target)
-                language=self.context.request_session.get('language','zh')
-                text=('The user attached a terminal from widget: '+terminal.id+'.') if language=='en' else '用户附带了来自widget：'+terminal.id+'的终端'
-                self.context.append_to_chat(text,session=target);self.publish_list()
-                return {'terminalId':terminal.id,'attached':True,'text':text}
+                # The terminal knows its starting folder, not the shell's current directory.
+                # Do not copy absolute paths, shell output or environment into the prompt.
+                folder=terminal.cwd.replace('\\','/').rstrip('/').rsplit('/',1)[-1] or '/'
+                self.context.emit({'event':'session.attach','arguments':{
+                    'kind':'terminal','session':target,'terminalId':terminal.id,
+                    'name':terminal.name,'initialFolder':folder}})
+                return {'terminalId':terminal.id,'attached':True}
             if method=='kill':
                 self.terminals.pop(terminal.id);terminal.close();self.views.discard(terminal.id)
                 if self.active==terminal.id:self.active=next(iter(self.terminals),'')

@@ -1,0 +1,12 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "side-chat",
+  "version": "1.0.0",
+  "name": "侧边聊天",
+  "description": "在当前工作区打开独立的辅助对话。",
+  "author": "Umeko",
+  "icon": "side-chat",
+  "lifecycle": "session",
+  "page": "native:side-chat"
+}

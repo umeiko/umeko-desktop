@@ -34,18 +34,31 @@ test("background commands keep interactive stdin while foreground commands start
 });
 
 test("a long explicit timeout remains a hard deadline after yielding", async () => {
-  const adapter = createBackgroundJobsExtension();
+  const states = [];
+  const adapter = createBackgroundJobsExtension({ onBackgroundChange: (id, job) => states.push({ id, job }) });
   const jobs = await adapter.getManager("deadline");
   try {
-    const result = await adapter.foreground({
+    const pending = adapter.foreground({
       sessionId: "deadline", command: "sleep 45", cwd: process.cwd(), onData() {},
       timeoutMs: DEFAULT_YIELD_MS + 1500,
     });
+    const launchDeadline = Date.now() + 5000;
+    while (!jobs.list().length && Date.now() < launchDeadline) await new Promise(done => setTimeout(done, 10));
+    const [foreground] = jobs.list();
+    assert.ok(foreground);
+    await assert.rejects(jobs.stopBackground(foreground.id), /foreground/);
+    assert.deepEqual(states, []);
+    const result = await pending;
     assert.equal(result.commandSession.status, "running");
+    assert.equal(states[0].id, "deadline");
+    assert.equal(states[0].job.id, result.commandSession.id);
+    assert.equal(states[0].job.status, "running");
     await assert.rejects(jobs.write(result.commandSession.id, "y\n"), /Standard input is closed/);
     const completed = await jobs.wait(result.commandSession.id, { timeoutMs: 5000 });
     assert.equal(completed.status, "killed");
     assert.equal(completed.reason, "timeout");
+    assert.deepEqual(states.map(({ job }) => [job.status, job.stopping]),
+      [["running", false], ["running", true], ["killed", false]]);
   } finally {
     await adapter.disposeAll();
     await rm(jobs.directory, { recursive: true, force: true });
@@ -68,6 +81,28 @@ test("a completed long command supplies its beginning and end without a session"
     assert.match(preview.toString(), /Total output lines: 3/);
     assert.match(preview.toString(), /FIRST[\s\S]*…[0-9]+ tokens truncated…[\s\S]*LAST/);
     assert.match(await readFile(result.outputPreview.fullOutputPath, "utf8"), /LAST/);
+  } finally {
+    await adapter.disposeAll();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
+test("stopping a session turn kills foreground commands but keeps background jobs running", async () => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("keep-bg");
+  try {
+    const bg = await jobs.start({ command: "sleep 30", cwd: process.cwd(), background: true });
+    const fg = await jobs.start({ command: "sleep 30", cwd: process.cwd(), background: false });
+    assert.equal(jobs.status(bg.id).status, "running");
+    assert.equal(jobs.status(fg.id).status, "running");
+
+    await adapter.stop("keep-bg", { includeBackground: false });
+
+    assert.equal(jobs.status(fg.id).status, "killed");
+    assert.equal(jobs.status(bg.id).status, "running");
+
+    await jobs.stopBackground(bg.id);
+    assert.equal(jobs.status(bg.id).status, "killed");
   } finally {
     await adapter.disposeAll();
     await rm(jobs.directory, { recursive: true, force: true });

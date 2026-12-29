@@ -53,7 +53,7 @@ export function createRemoteFiles(connection, dependencies = {}) {
   let commands;
   const native = dependencies.runNative || (async (task, context) => {
     commands ||= (await import('./remote-command.mjs')).createRemoteCommands(connection);
-    let result = await commands.execute({ action: 'run', command: remoteFileHelperCommand(task, context.platform), cwd: context.remoteCwd, yieldMs: 1000, maxOutputBytes: 32768 }, { signal: context.signal });
+    let result = await commands.execute({ action: 'run', command: remoteFileHelperCommand(task, context.platform), cwd: context.remoteCwd, yieldMs: 1000, maxOutputBytes: 32768 }, { signal: context.signal, loginEnvironment: false });
     let output = result.output || '';
     while (result.status === 'running') {
       context.signal?.throwIfAborted();

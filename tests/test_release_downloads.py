@@ -17,7 +17,7 @@ def assets(prefix):
 
 
 class ReleaseDownloadsTests(unittest.TestCase):
-    def test_download_headings_follow_readme_language(self):
+    def test_release_note_download_headings_follow_language(self):
         args = ('umeiko/umeko-desktop', 'v0.5.0', assets('Umeko-0.5.0'))
         english = downloads.download_buttons(*args, language='en')
         chinese = downloads.download_buttons(*args, language='zh')
@@ -33,7 +33,7 @@ class ReleaseDownloadsTests(unittest.TestCase):
         lines = [line for line in text.splitlines() if re.search(r'[\u3400-\u9fff]', line)]
         self.assertEqual(lines, [], 'Keep the English README entirely in English')
 
-    def test_refresh_keeps_python_readme_languages_separate(self):
+    def test_refresh_keeps_python_readme_downloads_as_buttons_only(self):
         old = '<!-- umeko-downloads:standard:start -->old<!-- umeko-downloads:standard:end -->'
         calls = []
         with tempfile.TemporaryDirectory() as folder, patch.object(downloads, 'Path', lambda _: Path(folder) / 'payload.json'):
@@ -44,9 +44,10 @@ class ReleaseDownloadsTests(unittest.TestCase):
                 lambda _: {'sha': 'blob', 'content': base64.b64encode(old.encode()).decode()}, commit)
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0][0].endswith('/README.md'))
-        self.assertNotRegex(calls[0][1], r'[\u3400-\u9fff]')
         self.assertTrue(calls[1][0].endswith('/README.zh-CN.md'))
-        self.assertIn('点击下载', calls[1][1])
+        self.assertEqual(calls[0][1], calls[1][1])
+        self.assertNotIn('**', calls[0][1])
+        self.assertEqual(calls[0][1].count('/releases/download/v0.5.0/'), 4)
 
     def test_python_uses_actual_commit_named_packages_and_dmg(self):
         names = [name.replace('.zip', '-abcdef0.zip').replace('.dmg', '-abcdef0.dmg').replace('.tar.gz', '-abcdef0.tar.gz') for name in assets('Umeko-0.5.0')]
@@ -54,6 +55,35 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertEqual(block.count('/releases/download/v0.5.0/'), 4)
         self.assertIn('macos-arm64-abcdef0.dmg)', block)
         self.assertIn('windows-x64-abcdef0.zip)', block)
+
+    def test_windows_readme_prefers_only_matching_msi_and_falls_back_for_legacy_releases(self):
+        archive = 'Umeko-0.9.17-windows-x64-abcdef0.zip'
+        installer = archive.replace('.zip', '.msi')
+        for language in ('en', 'zh'):
+            with self.subTest(language=language):
+                def readme(names):
+                    return downloads.download_buttons('umeiko/umeko-desktop', 'v0.9.17', names,
+                        'standard', language=language, platforms={'windows-x64'})
+                legacy = readme([archive, 'Umeko-0.9.17-windows-x64-1234567.msi'])
+                self.assertIn(archive + ')', legacy)
+                self.assertNotIn('.msi)', legacy)
+                block = readme([archive, installer, installer + '.sha256'])
+                self.assertEqual(block.count('/releases/download/'), 1)
+                self.assertIn('Windows x64 MSI', block)
+                self.assertIn('windows-msi.svg)', block)
+                self.assertIn(installer + ')', block)
+                self.assertNotIn('ZIP', block)
+                self.assertNotIn('.zip)', block)
+
+    def test_msi_button_requires_the_same_commit_as_the_portable_zip(self):
+        names = ['Umeko-0.9.17-windows-x64-abcdef0.zip', 'Umeko-0.9.17-windows-x64-1234567.msi']
+        def buttons():
+            return downloads.download_buttons('umeiko/umeko-desktop', 'v0.9.17', names, platforms={'windows-x64'})
+        self.assertNotIn('.msi)', buttons())
+        names.append(names[0].replace('.zip', '.msi'))
+        self.assertIn('abcdef0.msi)', buttons())
+        self.assertIn('abcdef0.zip)', buttons())
+        self.assertNotIn('1234567.msi)', buttons())
 
     def test_minimal_links_never_resolve_to_standard_edition(self):
         names = assets('UmekoCpp-v0.5.0-minimal') + assets('UmekoCpp-v0.5.0')

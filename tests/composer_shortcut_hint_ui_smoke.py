@@ -3,10 +3,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QSystemTrayIcon
 from shiboken6 import delete
@@ -44,13 +46,16 @@ with tempfile.TemporaryDirectory(prefix='umeko-composer-195-') as folder:
             field.setProperty('text', '验证主聊天输入栏布局')
             field.forceActiveFocus()
             send = find('sendButton')
+            microphone = find('voiceInputButton')
             status = find('composerStatus')
             row = find('composerSendControls')
             QTest.qWait(180)
             assert send.isVisible()
             if phase == 'after':
                 assert not status.isVisible()
-                assert abs(row.width() - send.width()) <= 0.5, (row.width(), send.width())
+                assert microphone.isVisible() and not microphone.property('available')
+                expected_width = send.width() + microphone.width() + row.property('spacing')
+                assert abs(row.width() - expected_width) <= 0.5, (row.width(), expected_width)
             elif size == 'wide':
                 assert status.isVisible() and 'Alt+Enter' in status.property('text')
                 assert row.width() > send.width()
@@ -68,6 +73,91 @@ with tempfile.TemporaryDirectory(prefix='umeko-composer-195-') as folder:
         QTest.keyClick(window, Qt.Key_Return)
         assert submitted.count() == 1, 'Enter did not reach the main composer submit handler'
         print('PASS actual ChatInput: Enter submit signal, Ctrl/Alt/Shift Enter newline, synthetic Chinese preedit guard and commit')
+
+        if phase == 'after':
+            window.setProperty('page', 'chat')
+            permission = find('composerPermissionStatus')
+            menu = permission.findChild(QObject, 'composerPermissionMenu')
+            lock_position = permission.mapToScene(permission.boundingRect().center()).toPoint()
+            for dismiss in ('lock', 'escape', 'outside'):
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, lock_position)
+                QTest.qWait(100)
+                assert menu.property('opened'), dismiss
+                if dismiss == 'lock':
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, lock_position)
+                elif dismiss == 'escape':
+                    QTest.keyClick(window, Qt.Key_Escape)
+                else:
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(window.width() - 50, 150))
+                QTest.qWait(100)
+                assert not menu.property('visible'), f'permission menu did not close via {dismiss}'
+            print('COMPOSER_PERMISSION_MENU_OK: lock toggle, Escape and outside click')
+
+            backend._view.provider, backend._view.model = 'fixture', 'fixture'
+            questions = ['第一个问题', '第二个问题']
+            backend._view.messages = [{'role': 'user', 'text': question} for question in questions]
+            backend.chatChanged.emit()
+            field.setProperty('text', '')
+            question = '能否帮我检查这份文档中的链接 https://example.com/' + 'longfilename' * 8 + ' 并列出问题？'
+            with patch('app.composer_assist.follow_up', return_value=question), \
+                    patch.object(backend, '_send', return_value=True) as send:
+                for _ in range(120):
+                    if composer.property('suggestedQuestion'):
+                        break
+                    QTest.qWait(25)
+                recommendation = composer.property('suggestedQuestion')
+                assert recommendation == question
+                assert field.property('text') == ''
+                scroll, hint = find('promptScroll'), find('promptSuggestion')
+                for width in (1420, 860):
+                    window.resize(width, 800)
+                    QTest.qWait(300)
+                    assert hint.isVisible() and hint.property('lineCount') > 1
+                    assert hint.width() <= field.width() and hint.property('paintedWidth') <= hint.width() + 1
+                    assert scroll.property('contentWidth') <= scroll.property('availableWidth') + 0.5
+                    assert abs(field.parentItem().parentItem().property('contentX')) < 0.5
+                def focus_at(x, y):
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, field.mapToScene(QPointF(x, y)).toPoint())
+                    QTest.qWait(40)
+                    assert field.hasActiveFocus() and field.property('cursorVisible'), (x, y)
+                    assert app.inputMethod().cursorRectangle().isValid()
+                # Bottom of the editor used to hit a horizontal scrollbar.
+                for point in ((120, 15), (140, 73), (-6, 15), (12, -6), (22, 89)):
+                    composer.forceActiveFocus()
+                    focus_at(*point)
+                field.setProperty('cursorVisible', False)
+                focus_at(20, 10)
+                QCoreApplication.sendEvent(window, QInputMethodEvent('zhongwen', []))
+                assert field.property('inputMethodComposing') and not hint.isVisible()
+                commit = QInputMethodEvent()
+                commit.setCommitString('中文')
+                QCoreApplication.sendEvent(window, commit)
+                assert field.property('text') == '中文' and not field.property('inputMethodComposing')
+                field.setProperty('text', '')
+                for _ in range(120):
+                    if composer.property('suggestedQuestion'):
+                        break
+                    QTest.qWait(25)
+                QTest.keyClick(window, Qt.Key_Tab)
+                assert field.property('text') == recommendation
+                assert not hint.isVisible()
+                send.assert_not_called()
+                field.setProperty('text', '')
+                for _ in range(120):
+                    if composer.property('suggestedQuestion'):
+                        break
+                    QTest.qWait(25)
+                QTest.keyClick(window, Qt.Key_Return)
+                send.assert_called_once_with(recommendation)
+                field.setProperty('text', '当前草稿')
+                QTest.keyClick(window, Qt.Key_Up)
+                assert field.property('text') == questions[1]
+                QTest.keyClick(window, Qt.Key_Up)
+                assert field.property('text') == questions[0]
+                QTest.keyClick(window, Qt.Key_Down)
+                QTest.keyClick(window, Qt.Key_Down)
+                assert field.property('text') == '当前草稿'
+            print('COMPOSER_SUGGESTIONS_OK: placeholder, Tab, Enter and draft recovery')
     finally:
         backend.close()
         delete(engine)

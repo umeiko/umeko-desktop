@@ -39,5 +39,11 @@
     "sha256": "5cc26dc961b2ecd0912f4e023c8ce745bcc52ac45b1c4baeadd7201f6b60de25",
     "license": "MIT, LobeHub Icons; platform brand mark belongs to its respective owner",
     "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/9752d967494e48d8f83f2808feb2b0207bf70997/LICENSE"
+  },
+  "gemini.svg": {
+    "url": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/gemini-color.svg",
+    "sha256": "8ab0a9bafec11f7e69bcb9fc4ffd8f1bc927d1ddcbbb6ff36dee5ae8b5a9d602",
+    "license": "MIT, LobeHub Icons; Gemini brand mark belongs to Google",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE"
   }
 }

@@ -1,105 +1,58 @@
 // One queue policy for desktop parent and child conversations. Pi owns native
 // same-model follow-ups; model changes wait for the next prompt boundary.
 // Priority input aborts the current run before the next prompt.
-/**
- * Same-session handoff adapted from @signalridge/pi-plan-mode 1.6.1,
- * src/message-transform.ts (proposed plan parsing and handoff).
- * MIT notice: ../licenses/pi-plan-mode-MIT.txt.
- */
-const PLAN_TOOLS = new Set(["read", "grep", "find", "ls"]);
-const PLANNING_PROMPT = [
-  "Plan the user's latest task. Use the available read-only tools to investigate.",
-  "If you need a decision from the user, ask it and wait for a reply.",
-  "When ready, return one complete implementation plan between <proposed_plan> and </proposed_plan>, with each tag on its own line.",
-  "The implementation model receives this plan and this conversation automatically.",
-].join(" ");
-
-export function proposedPlan(message) {
-  if (message?.stopReason !== "stop") return "";
-  const text = message.content.filter(block => block.type === "text").map(block => block.text).join("\n");
-  if (text.match(/<proposed_plan>/gi)?.length !== 1 || text.match(/<\/proposed_plan>/gi)?.length !== 1) return "";
-  return text.match(/^<proposed_plan>[\t ]*\r?\n([\s\S]*?)\r?\n<\/proposed_plan>[\t ]*$/m)?.[1].trim() || "";
-}
-
-export function createModelRoles() {
-  const planning = new WeakSet();
-  return {
-    extension(pi) {
-      pi.on("before_agent_start", (event, ctx) => {
-        if (!planning.has(ctx.sessionManager)) return;
-        return {systemPrompt: `${event.systemPrompt}\n\n${PLANNING_PROMPT}`};
-      });
-      pi.on("tool_call", (event, ctx) => {
-        if (planning.has(ctx.sessionManager) && !PLAN_TOOLS.has(event.toolName))
-          return {block: true, reason: "Planning uses read-only tools"};
-      });
-    },
-    async prompt(session, input, select, canExecute) {
-      const {planningModel, executionModel, coordinatorModel} = input.modelRoles || {};
-      const implementation = executionModel || coordinatorModel || input.model;
-      const run = () => session.prompt(input.text, {images: input.images || [], expandPromptTemplates: !input.literalSlash});
-      if (!planningModel || input.text.startsWith("/")) {
-        await select(implementation);
-        await run();
-        return;
-      }
-      await select(planningModel);
-      const tools = session.getActiveToolNames();
-      let lastAssistant;
-      const unsubscribe = session.subscribe(event => {
-        if (event.type === "message_end" && event.message.role === "assistant") lastAssistant = event.message;
-      });
-      planning.add(session.sessionManager);
-      try {
-        session.setActiveToolsByName(tools.filter(name => PLAN_TOOLS.has(name)));
-        await run();
-      } finally {
-        planning.delete(session.sessionManager);
-        unsubscribe();
-        session.setActiveToolsByName(tools);
-      }
-      const plan = proposedPlan(lastAssistant);
-      if (!plan || !canExecute()) return;
-      await select(implementation);
-      if (!canExecute()) return;
-      await session.sendCustomMessage({
-        customType: "umeko-model-plan",
-        content: "Implement this proposed plan for the user's latest task:\n\n" + plan,
-        display: false,
-      }, {triggerTurn: true});
-    },
-  };
-}
-
 // Terminal commands are dispatched at an idle boundary so Pi can interpret
 // them as commands. They also delimit a batch of steering messages.
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{},
+  canQueueNative=()=>true,onNativeDelivery=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
-    const previous=[...items];
+    const previous=items.filter(item=>!item.deferred);
+    // Pi removes one native row immediately before message_start. Consume the
+    // first matching row, even for consecutive identical answers. take() clears
+    // items first, so editing, cancelling and promotion never count as delivery.
+    if (!adding && previous.length===steering.length+followUp.length+1) {
+      const mode=previous.filter(item=>item.mode==="steering").length>steering.length ? "steering" : "followUp";
+      const index=previous.findIndex(item=>item.mode===mode);
+      if (index>=0) onNativeDelivery(previous.splice(index,1)[0]);
+    }
     items=[["steering",steering],["followUp",followUp]].flatMap(([mode,texts])=>texts.map(text=>{
       const index=previous.findIndex(item=>item.nativeText===text && item.mode===mode);
       const item=index>=0 ? previous.splice(index,1)[0] : adding || {id:crypto.randomUUID(),text,images:[]};
       return {...item,nativeText:text,mode};
-    })).concat(deferred.map(item=>({...item,mode:"followUp"})));
-    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold})=>({id,text,mode,...(hold ? {hold} : {})})));
+    })).concat(deferred.map(item=>({...item,mode:item.mode || "followUp",deferred:true})));
+    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold,deferred,databaseOrdinaryFiles,databaseIndexedDocuments,databaseDocumentUsages,databaseTargetSource})=>({id,text,mode,
+      ...(databaseOrdinaryFiles?.length ? {databaseOrdinaryFiles} : {}),
+      ...(databaseIndexedDocuments?.length ? {databaseIndexedDocuments} : {}),
+      ...(databaseDocumentUsages && Object.keys(databaseDocumentUsages).length ? {databaseDocumentUsages} : {}),
+      ...(databaseTargetSource ? {databaseTargetSource} : {}),
+      ...(hold ? {hold} : {}),...(deferred ? {deferred} : {})})));
   }
   function publish() {
     const session=getSession();
     sync(session.getSteeringMessages(),session.getFollowUpMessages());
   }
-  async function enqueue(item,mode="followUp") {
-    const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (mode === "followUp" && (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel))) {
-      deferred.push({...item,id:item.id || crypto.randomUUID()});
+  // Steering and follow-up share the deferral rules: a different model, a
+  // command, or an earlier deferred item waits for the next prompt boundary
+  // so the request snapshot and FIFO order hold.
+  async function enqueue(queued,mode=queued.mode || "followUp") {
+    const {deferred:_shown,...item}=queued;
+    const session=getSession();
+    const nextModel=interrupts.at(-1)?.model || session.model?.id;
+    // Desktop chat needs its own prompt boundary to route the reply.
+    // When the session is temporarily idle inside a running bridge turn (pre-prompt
+    // setup, post-prompt teardown, or compaction), defer to the next prompt boundary.
+    if (deferred.length || session.isIdle || preparingPrompt() || !canQueueNative(item) || item.fromPet || item.ocrFiles?.length || item.databaseOrdinaryFiles?.length || item.databaseIndexedDocuments?.length || item.databaseTargetSource ||
+        item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
+      deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
     }
-    adding={...item,id:item.id || crypto.randomUUID()};
-    try { await getSession()[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
+    adding={...item,id:item.id || crypto.randomUUID(),mode};
+    try { await session[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
     finally { adding=undefined; }
   }
   function take() {
@@ -121,15 +74,14 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
       const session=getSession();
       if (!session) throw new Error("Pi 尚未就绪");
       if (input.type === "terminal-steer") {
-        if (!isRunning() || session.isIdle) throw new Error("当前回合已结束，请重新发送这条消息");
+        if (!isRunning()) throw new Error("当前回合已结束，请重新发送这条消息");
         const draft = input.text && !terminalCommand(input.text) ? input : null;
         const selected = [];
         const target = items[0] || draft;
         if (target && !terminalCommand(target.text) && !target.images?.length) {
           for (const item of items) {
             if (terminalCommand(item.text) || item.images?.length || item.model !== target.model ||
-                item.reasoningEffort !== target.reasoningEffort ||
-                JSON.stringify(item.modelRoles) !== JSON.stringify(target.modelRoles)) break;
+                item.reasoningEffort !== target.reasoningEffort) break;
             selected.push(item);
           }
         }
@@ -137,8 +89,7 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         // the queue front. The command remains queued for normal dispatch.
         const includeDraft = draft && (!selected.length ||
             (selected.length === items.length && draft.model === target.model &&
-             draft.reasoningEffort === target.reasoningEffort &&
-             JSON.stringify(draft.modelRoles) === JSON.stringify(target.modelRoles)));
+             draft.reasoningEffort === target.reasoningEffort));
         const batch = includeDraft ? [...selected, draft] : selected;
         if (!batch.length) {
           if (input.text) await enqueue({...input, id: input.messageId, terminalCommand: terminalCommand(input.text), literalSlash: literalSlash(input.text)});
@@ -154,7 +105,10 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         else if (remaining.length) onReturned(remaining);
       } else if (["steer","promote-queue","steer-queued"].includes(input.type)) {
         if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
-        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort,modelRoles:input.modelRoles}
+        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,quoteMem:input.quoteMem,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
+          databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
+          model:input.model,reasoningEffort:input.reasoningEffort}
           : input.type==="promote-queue" ? items[0] : items.find(item=>item.id===input.id);
         if (!selected) throw new Error("这条消息已经开始处理");
         const remaining=take().filter(item=>item!==selected);
@@ -170,8 +124,11 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         if (input.type==="edit-queue") onEdited(selected);
         for (const item of pending) if (item!==selected) await enqueue(item);
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
-        if (!isRunning() || session.isIdle) throw new Error("当前任务已结束，请重新发送这条消息");
-        await enqueue({id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort,modelRoles:input.modelRoles, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
+        if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
+        await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,quoteMem:input.quoteMem,
+          ...(input.fromPet === true ? {fromPet:true} : {}),
+          databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
+          model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");
     });
     chain=work.catch(()=>{});

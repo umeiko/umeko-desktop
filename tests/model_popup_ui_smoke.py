@@ -21,8 +21,8 @@ warnings = []
 engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
 
 
-def find(name, required=True):
-    stack = [window.contentItem()]
+def find(name, required=True, parent=None):
+    stack = [window.contentItem() if parent is None else parent]
     while stack:
         item = stack.pop()
         if item.objectName() == name: return item
@@ -53,12 +53,19 @@ try:
     QTest.qWait(200)
     window.resize(1320, 900)
     providers = []
-    for name, models in [("Alpha", ["swift", "careful"]), ("Beta", ["breeze"])]:
+    for name, models in [("Alpha", ["swift", "careful", "hidden-fixture"]), ("Beta", ["breeze"])]:
         assert backend.saveProvider("", name, "openai", "http://127.0.0.1:1/v1", "fixture-only",
-                                    json.dumps([{"upstream": model, "alias": model,
+                                    json.dumps([{"upstream": model, "alias": model, "hidden": model == "hidden-fixture",
                                                  "reasoningLevels": ["low", "high", "max"], "reasoningLevelsAuto": False,
                                                  "reasoningFormat": "openai", "reasoningFormatAuto": False} for model in models]))
         providers.append(next(row["id"] for row in backend.store.data["providers"] if row["name"] == name))
+    chat_provider_count = len([row for row in backend.config["providers"]
+                               if not row.get("generationOnly") and row["api"] not in ("image", "speech", "video")])
+    backend.store.data["providers"].append({
+        "id": "generation-fixture", "name": "Generation only", "api": "plugin", "models": [],
+        "generationOnly": True, "generationCapabilities": ["image"],
+    })
+    backend.changed.emit()
     popup = window.findChild(QObject, "modelPopup")
 
     def open_popup():
@@ -74,6 +81,8 @@ try:
         assert top.x() >= 0 and top.y() >= 0 and bottom.x() <= window.width() and bottom.y() <= window.height()
 
     open_popup()
+    assert find("modelOptionsList").property("count") == chat_provider_count
+    assert find("modelOption_" + providers[0] + "_hidden-fixture", required=False) is None
     for character in "breeze": QTest.keyClick(window, Qt.Key(ord(character.upper())))
     QTest.qWait(80)
     assert not find("modelOption_" + providers[0] + "_swift").isVisible()
@@ -87,7 +96,15 @@ try:
     assert find("promptInput").hasActiveFocus()
     open_popup()
     assert find("modelSearch").property("text") == ""
-    click("modelOption_" + providers[0] + "_careful")
+    # A switch updates the selector labels only. Re-reading `config` copies and
+    # normalizes every provider for each binding; on a large provider list the
+    # click blocked the window for hundreds of milliseconds.
+    from unittest.mock import patch
+    with patch.object(backend, "_public_provider_settings", wraps=backend._public_provider_settings) as copies:
+        click("modelOption_" + providers[0] + "_careful")
+        QTest.qWait(150)
+    full_reads = copies.call_count / len(backend.store.data["providers"])
+    assert full_reads == 0, f"model switch re-read the whole configuration {full_reads:g} times"
     assert (backend.config["selectedProvider"], backend.config["selectedModel"]) == (providers[0], "careful")
     wait(lambda: not popup.property("visible"), "Second selection did not close popup")
     members = [{"provider": providers[0], "model": "swift", "effort": "high"},
@@ -149,8 +166,10 @@ try:
     def check_toolbar():
         # Row positions update during polish. Sample that layout, even while
         # the enclosing sidebar PID is still changing the available width.
-        for name in ('composerUtilityIcons','composerUtilityControls','composerSendControls','composerModelLabels'):
-            assert QMetaObject.invokeMethod(find(name),'forceLayout',Qt.DirectConnection), name
+        selector = find('modelSelector')
+        for item in (find('composerUtilityIcons'), find('composerUtilityControls'), find('composerSendControls'),
+                     find('composerModelLabels',parent=selector)):
+            assert QMetaObject.invokeMethod(item,'forceLayout',Qt.DirectConnection), item.objectName()
         controls = [find(name) for name in ('composerUtilityControls','modelSelector','composerSendControls')]
         left, top, right, bottom = rect(find('composerToolbar'))
         for item in controls:
@@ -160,11 +179,10 @@ try:
             for second in controls[index+1:]:
                 a,b = rect(first),rect(second)
                 assert min(a[2],b[2])-max(a[0],b[0]) <= .5 or min(a[3],b[3])-max(a[1],b[1]) <= .5, (first.objectName(),a,second.objectName(),b)
-        selector = find('modelSelector')
         assert selector.width() >= 32 and find('sendButton').isVisible()
         assert provider['name'] in selector.property('hint') and long_model in selector.property('hint')
         for name in ('composerProviderName','composerModelName','reasoningEffortBadge','composerModelChevron'):
-            label = find(name)
+            label = find(name,parent=selector)
             if label.isVisible():
                 a,b = rect(label),rect(selector)
                 assert a[0] >= b[0]-.5 and a[2] <= b[2]+.5, (name,a,b,
@@ -187,7 +205,8 @@ try:
                     check_toolbar()
                     saw_stacked |= find('composerToolbar').property('stacked')
                     assert not find('composerStatus').isVisible(), 'Permanent shortcut hint returned'
-                    saw_elided_name |= not find('composerProviderName').isVisible() or find('composerProviderName').property('truncated')
+                    provider_label = find('composerProviderName',parent=find('modelSelector'))
+                    saw_elided_name |= not provider_label.isVisible() or provider_label.property('truncated')
     assert saw_stacked and saw_elided_name
     # Serif and monospace bearings differ from their horizontal advance.
     for family in ('serif','monospace'):
@@ -204,6 +223,17 @@ try:
     open_popup()
     QTest.keyClick(window,Qt.Key_Escape)
     wait(lambda:not popup.property('visible'),'Responsive selector cannot close')
+
+    # Fix the width to the narrow split-pane case independently of sidebar motion.
+    backend.setFontScale(2.)
+    find('composer').setWidth(282)
+    wait(lambda: abs(find('composerToolbar').width() - 254) < .5, 'Narrow toolbar width')
+    check_toolbar()
+    record.background_jobs = [{'id':'layout-job', 'command':'fixture', 'cwd':'fixture'}]
+    backend.backgroundJobsChanged.emit()
+    wait(lambda: find('backgroundJobsBadge').isVisible(), 'Background job badge')
+    check_toolbar()
+
     assert not warnings, "\n".join(warnings)
     print("MODEL_POPUP_UI_OK: provider/model selection, popup focus, long-name toolbar bounds, 50-200% fonts, Chinese/English and idle/running layouts")
 finally:

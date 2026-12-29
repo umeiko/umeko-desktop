@@ -67,6 +67,7 @@ def tool_heavy_history(turns, steps):
 
 
 app, engine, backend = create_application()
+assert backend.dismissProviderWelcome()
 window = engine.rootObjects()[0]
 window.resize(1200, 900)
 warnings = []

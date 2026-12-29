@@ -1,6 +1,6 @@
 # Umeko documentation site
 
-A shared Chinese / English user guide for the Python and C++ editions, built with VitePress ([#31](https://github.com/umeiko/umeko-desktop/issues/31)). The site has its own dependencies, separate from the desktop app.
+The Chinese and English user guide for Umeko Desktop, built with VitePress ([#31](https://github.com/umeiko/umeko-desktop/issues/31)). The site has its own dependencies, separate from the desktop app.
 
 ## Local development
 

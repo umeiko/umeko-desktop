@@ -1,6 +1,6 @@
 # User acceptance and release workflow
 
-- After implementing a change, build and test it, then launch one local application for the user to review. Default to the C++ edition. Use an isolated profile for acceptance unless the user asks to use existing data. Include local visual previews when appropriate.
+- After implementing a change, build and test it, then launch one local application for the user to review. Use an isolated profile for acceptance unless the user asks to use existing data. Include local visual previews when appropriate.
 - Wait for the user to explicitly accept the result before committing, pushing, changing the release version, triggering publication workflows, or publishing a release. A request to implement or revise a feature is not acceptance.
 - After the user accepts and authorizes release, update the applicable versions, commit and push to GitHub, verify the required CI builds succeed, then publish using the repository release workflow. Report any failed check without publishing an unverified release.
 

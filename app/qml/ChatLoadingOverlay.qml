@@ -27,7 +27,15 @@ Rectangle {
         waitingForContent = false; loading = true
         if (!delayElapsed) delayTimer.restart()
     }
-    function contentReady() { loading = false; frames = 0; waitingForContent = true }
+    function contentReady() {
+        loading = false; frames = 0
+        if (!root.contentHeld && (!root.view || !root.view.restoring || root.view.firstScreenPositioned)) {
+            if (root.view) root.view.forceLayout()
+            root.finish()
+            return
+        }
+        waitingForContent = true
+    }
     function finish() { delayTimer.stop(); waitingForContent = false; delayElapsed = false; revealed() }
     function cancel() { delayTimer.stop(); loading = false; waitingForContent = false; delayElapsed = false }
     Timer { id: delayTimer; interval: root.showDelay; onTriggered: if (root.loading || root.waitingForContent) root.delayElapsed = true }
@@ -35,7 +43,7 @@ Rectangle {
         running: root.waitingForContent
         onTriggered: {
             root.frames++
-            if (root.frames >= 2 && !root.contentHeld
+            if (!root.contentHeld
                     && (!root.view || !root.view.restoring || root.view.firstScreenPositioned)) {
                 if (root.view) root.view.forceLayout()
                 // The finished conversation replaces the cover in one frame.

@@ -4,10 +4,13 @@
 
 Scheduled Tasks is **enabled by default**. Open it from the clock Widget entry or disable it in settings; an existing explicit opt-out is respected. Each conversation can retain **5 timers, including all global timers and disabled timers**. Deleting a timer frees a slot. Closing the panel keeps timers active; exiting Umeko stops scheduling.
 
-## 两种触发方式 / Two schedule types
+## 触发方式 / Schedule types
 
-- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用系统日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
-- **周期触发 / Repeat**：输入数值，单位只有**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用当前电脑日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
+- **按间隔重复 / Interval**：输入数值，单位为**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **每天 / Daily**：基于当前电脑时区，每天在指定时刻（如 `08:00`）触发。
+- **每周 / Weekly**：基于当前电脑时区，选择每周的一天或多天（`mon`–`sun`）并在指定时刻触发。
+- **每月 / Monthly**：基于当前电脑时区，选择每月几号（`1`–`31`）并在指定时刻触发（如每月 1 号 `08:00`）。当月天数不足所选日期时，在该月最后一天触发。
 
 列表中的下一次触发和运行记录按**系统本地时区**显示；编辑已有计划仍保留原定时的时区，不改变触发时刻。
 
@@ -17,18 +20,18 @@ Next-trigger and run-history timestamps use the **system local time zone**. New 
 
 Intervals start one full period after enabling; enabling again or saving an edit restarts that period. Intervals use elapsed time, independent of daylight saving. A one-time local time in a DST gap moves forward by the offset change; a repeated local hour uses the earlier occurrence.
 
-调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话或 Agent Bus 中查看。投递失败不盲目重发，可检查原因后手动触发。
+调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话 中查看。投递失败不盲目重发，可检查原因后手动触发。
 
-The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation or Agent Bus for results. Failed deliveries are not blindly resent.
+The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation for results. Failed deliveries are not blindly resent.
 
 ## 触发对象 / Destinations
 
 - **本会话主 Agent / This conversation’s main Agent**：沿用原聊天的模型、上下文和权限，走现有 Widget 消息通道，不发送输入框中的草稿或附件，也不切换前台聊天。
-- **已关联全局智能体 / Connected global Agent**：新建时只列出已通过 Agent Bus 与当前会话建立连接的全局智能体，通过现有 `agent_bus.dispatch` 投递。保存后成为带地球图标的**全局定时器**，在所有会话中可见、可管理，并占用每个会话的一个名额。原会话的投递身份和 Agent Bus 权限保持不变，触发时再次检查关联；解除关联或停用服务后会记录真实错误，不自动重建连接。
+- **全局智能体 / Super Agent** 可选择任意可用的全局智能体。保存后成为带地球图标的全局定时器，在所有会话中可见、可管理，并占用每个会话的一个名额。触发时沿用原会话身份，并检查目标是否仍然可用。
 
 删除全局智能体会自动停用绑定它的全局定时器，触发对象显示「无」。任务内容、运行历史和名额保留；可重新绑定对象后启用，或删除计时器释放名额。新增全局定时器不能让任何已有会话超过 5 个名额。
 
-Timers targeting a connected global Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and rechecks its existing Agent Bus permissions. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
+Timers targeting a Super Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and checks that the target is still available. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
 
 不用另建会话配置或填写供应商密钥。当前主聊天的定时消息支持 Pi 后端。停用、删除定时器仅阻止后续触发，已经投递的消息不会撤回，既有记录仍保留。删除会话或改变它的工作目录会让原计划的投递失败，避免发到另一个项目。
 
@@ -36,31 +39,37 @@ No separate session profile or provider key is required. Main-chat timer deliver
 
 ## Agent 自主管理 / Agent API
 
-使用现有 `umeko_desktop` 工具，不添加第二条工具或直接编辑数据库。用下方带 `id: "scheduled-tasks"` 的调用直接读取**本 Widget 的文档**；返回 `accepted` 后，用 `widgets.result` 查询真实结果。
+在启用了定时任务 Widget 的 Pi 会话中，直接调用 `scheduled_task`。调用返回最终结果。新建成功时返回 `task_id`、下次触发时间 `next_at` 以及本地时间标签 `next_label`。倒计时以实际创建时间为起点，最短 15 秒。
 
-Use `umeko_desktop` with the exact `widgets.docs` call below to read **this Widget’s own documentation**. After an accepted call, inspect `widgets.result`; accepted is not success. Do not edit the database directly.
-
-启用后，此 Widget 通过 `agent.prompt` 注入简短英文指引，提醒 Agent 按需读取本文档并使用现有 Widget API 设置定时唤醒；停用后不再注入。
-
-When enabled, this Widget contributes a short English `agent.prompt` directing the Agent to these instructions and the existing Widget API for scheduled wake-up tasks. Disabling the Widget removes that guidance.
-
-```json
-{"operation":"widgets.docs","arguments":{"id":"scheduled-tasks"}}
-```
+Call `scheduled_task` directly from a Pi session with Scheduled Tasks enabled. The result includes the timer ID, its next trigger as a Unix timestamp in seconds, and a label in the local time zone.
 
 ### 立即启动一个 5 分钟单次计时 / Start a 5-minute one-shot now
 
-下面是传给 `umeko_desktop` 的完整参数。计时在创建时立即开始，**5 分钟后只发送一次**，不是立即执行消息；不需要模型换算当前日期或时区。`enabled: true` 明确立即启用。
-
-Pass this complete example to `umeko_desktop`. The countdown starts immediately and **fires once after 5 minutes**, rather than sending immediately. No current-date or time-zone calculation is needed.
-
 ```json
-{"operation":"widgets.call","arguments":{"id":"scheduled-tasks","method":"create","arguments":{"name":"Wake up in 5 minutes","message":"Resume the current task and report progress.","enabled":true,"schedule":{"frequency":"once","delay_value":5,"delay_unit":"minutes"}}}}
+{"action":"create","name":"Wake up in 5 minutes","message":"Resume the current task and report progress.","schedule":{"frequency":"once","delay_value":5,"delay_unit":"minutes"}}
 ```
 
-用返回的 `requestId` 查询 `{"operation":"widgets.result","arguments":{"requestId":"<returned requestId>"}}`。成功结果中的 `task_id` 可用于启停、删除和历史查询。倒计时也支持小数 `days`、`hours`、`minutes`，最短 15 秒；不要混用倒计时字段与日期、时间、时区字段。
+倒计时可使用秒、小数天、小时或分钟。到期后，目标会话的用户侧会显示唤醒标记和提示词。Widget 任务列表每秒更新剩余时间。
 
-Poll `widgets.result` with the returned `requestId`. A successful result provides the `task_id` for timer management. Countdowns accept decimal `days`, `hours` or `minutes`, with a 15-second minimum. Do not mix countdown and calendar fields.
+Countdowns accept seconds and decimal days, hours or minutes. The target conversation shows the wake-up and its prompt. The timer list displays the remaining time.
+
+### 指定时刻 / Schedule at a specific time
+
+- 完整绝对时间可传 `{"frequency":"once","at":"2026-12-05T21:00:00+08:00"}`。
+- “明早八点”可传 `{"frequency":"once","day":"tomorrow","local_time":"08:00"}`。调度器使用本机时区，或按 `zone` 指定时区。只给 `local_time` 时选择下一次该时刻。明确指定 `day:"today"` 时，已过的时刻会返回错误。
+- 具体日期也可继续使用 `first_date`、`local_time` 和可选的 `zone`。
+
+Provide an ISO 8601 timestamp with an explicit offset in `at`, or a `local_time` with optional `day` (`today`, `tomorrow`, or `next`) and an optional IANA `zone`. Time-only schedules default to the next occurrence in the computer time zone.
+
+### 按日历重复 / Calendar recurrences（基于当前电脑时区）
+
+- 每天早上 8 点：`{"frequency":"daily","local_time":"08:00"}`
+- 每周一、三、五早上 9 点：`{"frequency":"weekly","weekdays":["mon","wed","fri"],"local_time":"09:00"}`
+- 每月 1 号早上 8 点：`{"frequency":"monthly","day_of_month":1,"local_time":"08:00"}`
+
+省略 `zone` 时默认使用用户当前的电脑时区；如需指定起始日期可额外传可选字段 `first_date`（`YYYY-MM-DD`）。
+
+Omit `zone` to use the computer's current local time zone. Calendar schedules (`daily`, `weekly`, `monthly`) also accept an optional `first_date` (`YYYY-MM-DD`).
 
 ### 模型单次计时槽 / Reusable Agent one-shot slot
 
@@ -70,11 +79,11 @@ Poll `widgets.result` with the returned `requestId`. A successful result provide
 
 An immediately enabled, model-created one-shot is a reusable slot. After it expires and delivery finishes, the next such timer in the same conversation reuses its row, ID and color, while preserving old run snapshots. Reuse happens before the 5-timer quota check. Repeated “wake me later” requests therefore retain one slot. Armed or in-flight timers are preserved; an additional independent timer uses another slot within the same limit. Manual/edited/paused timers, initially disabled timers, recurring timers and unmarked older timers are never replaced. You can delete the slot normally; there is no hidden sixth slot.
 
-公开方法：
+工具的 `action` 参数：
 
-| 方法 | 作用 |
+| Action | 作用 |
 | --- | --- |
-| `targets` | 列出本会话允许的触发对象：`main` 或已关联的 `agent:<id>` |
+| `targets` | 列出本会话允许的触发对象：`main` 或可用的 `agent:<id>` |
 | `list` | 本会话主 Agent 定时器与全部全局定时器，含停用项 |
 | `create` | 新建，默认启用；每会话最多 5 个，含全局项 |
 | `enable` / `disable` | 用 `task_id` 启用或停用 |
@@ -85,18 +94,10 @@ An immediately enabled, model-created one-shot is a reusable slot. After it expi
 
 ```json
 {
-  "operation": "widgets.call",
-  "arguments": {
-    "id": "scheduled-tasks",
-    "method": "create",
-    "arguments": {
-      "name": "进度检查",
-      "message": "检查当前项目的进度并简要汇报。",
-      "target": "main",
-      "enabled": true,
-      "schedule": {"frequency":"interval", "interval_value":2.5, "interval_unit":"hours"}
-    }
-  }
+  "action": "create",
+  "name": "进度检查",
+  "message": "检查当前项目的进度并简要汇报。",
+  "schedule": {"frequency":"interval", "interval_value":2.5, "interval_unit":"hours"}
 }
 ```
 

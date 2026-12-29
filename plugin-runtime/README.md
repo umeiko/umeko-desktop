@@ -49,6 +49,10 @@ my-plugin/
 
 `config.json` 是非秘密的 JSON 对象，`config.schema.json` 支持 type、properties、required、additionalProperties、items、enum。配置、Markdown、公开返回值和日志都会被其他人或模型看到，账号密码和密钥放在它们之外。示例和 SDK ZIP 可在插件管理页面导出，导出包中包含文件树与 Git 示例。
 
+## 全局工具
+
+应用级 Widget 可在 `agent.tools` 里声明 `"widget_lookup":{"method":"lookup","scope":"global"}`。启用服务后，普通聊天、全局智能体、桌面助手和群聊回合都可以调用同一工具，无需逐个绑定或申请 `sessions.manage`。在插件管理停用服务会撤销访问。工具沿用现有的 Pi、协同角色和沙箱限制。群聊内容也可能引导智能体调用工具，请按实际数据访问及外发范围选择此作用域。
+
 ## 可选的 Agent 提示词
 
 Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词：
@@ -63,7 +67,7 @@ Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词�
 
 `agent.prompt` 是可选的 UTF-8 文本，最多 8 KiB；省略、空字符串或全空白均不注入任何内容。旧版 API v1 包无需修改，也不会自动注入 `summary`、README 或 `agent.document`。它是字面文本，不读取文件、不执行模板、不展开配置或环境变量；不要包含密钥。
 
-仅全局启用且在发起请求的会话中激活的 Widget 注入提示词，应用级 Widget 则在全局启用时生效。打开/关闭页面不改变注入状态，后台会话按自己的激活列表解析。启用、停用、卸载或升级后的配置在下一次请求生效，不会重启已有 Pi 会话或改写历史。全局子智能体仅接收启用的应用级 Widget 提示词，不继承普通聊天的会话级 Widget。
+仅全局启用且在发起请求的会话中激活的 Widget 注入提示词，应用级 Widget 则在全局启用时生效。打开/关闭页面不改变注入状态，后台会话按自己的激活列表解析。启用、停用、卸载或升级后的配置在下一次请求生效，不会重启已有 Pi 会话或改写历史。全局智能体仅接收启用的应用级 Widget 提示词，不继承普通聊天的会话级 Widget。
 
 在内置「系统提示词」Widget 中，可从 `Widgets → Widget 名称 → 提示词` 查看真实贡献，并按工作区停用、编辑或恢复；关闭「系统提示词」管理 Widget 只停用这些覆盖，不停用其他 Widget 自己声明的原始提示词。完整文档仍由 Agent 按需读取，建议只注入必要的使用触发条件，避免重复长篇文档。
 
@@ -92,7 +96,11 @@ Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词�
 
 每个包必须提供单行 `summary`（1–20 个 Unicode 字符）和 `agent.document` 指向的非空 Markdown（最多 64 KiB）。文档说明用途、公开方法、参数、返回值、主动消息和限制；没有 Agent 方法时也写明使用方式。缺少这些材料时安装会被拒绝。`agent.methods` 声明 Agent 可调用的方法和参数 schema；页面自己的调用仍可使用插件内部方法。
 
+要向已启用此 Widget 的普通 Pi 会话提供独立工具，在 manifest 的 `agent.tools` 中加入 `"widget_lookup": {"method":"lookup","scope":"session"}`。工具复用 `agent.methods.lookup` 的说明和 JSON 参数 schema，直接返回 RPC 结果；worker 通过 `context.request_session` 获取宿主确认的调用会话。不限制单个 Widget 声明的工具数量，但仍建议按职责保持工具精简。工具名需与其他 Widget 不重复。
+
+
 ```bash
+python -m umeko_plugin_sdk init my-plugin --id my-plugin --ui qml
 python -m umeko_plugin_sdk validate my-plugin
 python -m umeko_plugin_sdk pack my-plugin my-plugin.zip
 ```
@@ -178,7 +186,7 @@ Python 的 `context.notify_agent(message, data={}, request_id=None, wake=True, s
 {"executables":{"helper":{"windows-x64":"bin/windows-x64/helper.exe","linux-x64":"bin/linux-x64/helper","linux-arm64":"bin/linux-arm64/helper","macos-arm64":"bin/macos-arm64/helper","macos-x64":"bin/macos-x64/helper"},"git":{"system":"git"}}}
 ```
 
-使用 `context.run_executable("helper", ["--version"])`；返回 `{code, text, truncated}`。系统程序使用清单中的简单程序名，通过 PATH 查找。原生依赖由插件作者按目标平台随包提供。
+使用 `context.run_executable("helper", ["--version"])`，返回 `{code, text, truncated}`。默认合并标准输出和标准错误。解析机器可读输出时可传 `stdout_only=True` 丢弃标准错误，此时仍需检查退出码。系统程序使用清单中的简单程序名，通过 PATH 查找。原生依赖由插件作者按目标平台随包提供。
 
 应用服务在方法调用以外执行程序时，默认工作目录为固定的 `state_dir`。若命令属于某段聊天，传入 `session=target` 使用已捕获的工作区；会话插件及方法调用内仍以调用聊天的工作区为目录。
 
@@ -209,7 +217,7 @@ Rectangle {
 }
 ```
 
-`sdk.call(method, arguments)` 立即返回请求 ID，结果通过 `sdk.response(id, value)` 异步送达。`sdk.session` 是当前绑定的会话快照；`sdk.config` 是只读的已校验配置；`sdk.colors` 提供 bg、surface、ink、muted、line、hover、accent、accentBg、danger、dark；`sdk.scale` 为字体比例；`sdk.language` 是当前界面语言（`zh` / `en`）；`sdk.active` 表示页面当前可交互；`sdk.copyText(text)` 供用户操作复制内容。页面只使用这里列出的 `sdk` 接口和公开组件。
+`sdk.call(method, arguments)` 立即返回请求 ID，结果通过 `sdk.response(id, value)` 异步送达。`sdk.session` 是当前绑定的会话快照；`sdk.config` 是只读的已校验配置；`sdk.colors` 提供 bg、surface、sidebar、userBubble、ink、muted、line、hover、accent、accentBg、selectionBg、selectionText、button、buttonText、danger、dark；`sdk.theme` 提供主题名、字体与缩放辅助函数（`font()`/`icon()`/`control()`）；`sdk.scale` 为字体比例；`sdk.language` 是当前界面语言（`zh` / `en`）；`sdk.active` 表示页面当前可交互；`sdk.uiRevision`、`sdk.hotReload`、`sdk.assetUrl(relativePath)`、`sdk.reload()` 支持自定义 Widget 实时热重载；`sdk.copyText(text)` 供用户操作复制内容。自定义 Widget 也可将 `page` 设为包内 `.html` 文件，通过 `<script src="../_umeko/sdk.js"></script>` 使用 `window.umeko.call/saveConfig/getState/onEvent` 与 `--umeko-*` CSS 主题变量。页面只使用这里列出的 `sdk` 接口和公开组件。
 
 插件管理中的 `settingsPage` 另有 `sdk.saveConfig(object)` 与 `sdk.configSaved(id,value)`，用于保存完整配置并接收结果；`sdk.config` 随保存结果更新。清单可声明 `liveConfig:true`，使已校验、已保存的配置通过 worker 的 `configure` 帧更新 `context.config` 并触发 `on_event("config.changed",config)`，保持当前进程和临时状态；未声明时保存配置会重启服务。配置帧在当前 `handle` 返回后处理。
 
@@ -337,3 +345,9 @@ JS 依赖和许可证，例如将入口与 `node_modules` 一起放在 `vendor/`
 `change-review` 是默认关闭的内置应用服务。在插件管理启用后，宿主在 Pi 原生 `agent_start` 边界等待独立 Git 基线采集，在 `agent_end`、用户中止或主 Agent 进程退出后比较并请求打开页面。关闭页面后采集继续，停用时清理临时快照。页面只在对应聊天处于前台时自动打开。全应用只保留最近一轮的临时结果，下一轮开始或应用退出时清除。页面以文件树展示，点击进入 Widget 内的 diff，再返回文件树；图标、按钮和只读菜单复用官方 Git Widget。
 
 基线是本轮开始前的工作目录状态（包括未提交的修改），因此差异中也可能包含同期其他程序的编辑。采集最多 5 秒、4000 文件、单文件 2 MiB、总内容 32 MiB；二进制和受限文件只显示状态。采集使用独立的 Git 对象和索引，项目的暂存区和历史保持不变。Git 缺失或采集失败时，Agent 照常工作，只是没有审查结果。详情见内置包的 README.md。
+
+## 普通工作流会话
+
+应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
+
+宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。

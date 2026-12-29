@@ -12,7 +12,11 @@ Ask Umeko to start a command, continue reading its output, send input, or stop i
 | `kill` | `id` | Stops this session's recorded job tree and reports its exit |
 | `list` | — | Jobs owned by this session |
 
-Start with `{"action":"start","command":"your command"}`. Save the returned `id`. Read with `{"action":"read","id":"…"}`, then pass both returned offsets on the next read to avoid repeating output. Each command gets different log files, even when the command text is identical. The job list is kept in memory; log files are written to a temporary directory and are not deleted when the job exits. After an app restart, earlier jobs are no longer listed or controllable, and their log files remain on disk.
+Start with `{"action":"start","command":"your command"}`. Save the returned `id`. Read with `{"action":"read","id":"…"}`, then pass both returned offsets on the next read to avoid repeating output. Each command gets separate log files. Job IDs belong to the live session. Use the log paths to open retained files after an app restart.
+
+The native command host stores logs under `command-logs` in the app data directory. Completed logs are kept for 24 hours by default. You can choose 1 hour in Settings → Agent → Umeko Desktop. The host also removes the oldest completed logs when their combined size exceeds 512 MiB. Commands still running keep their logs. After logs expire, `read` reports `BACKGROUND_JOB_LOGS_EXPIRED` for a known job. Any output preview already saved in the chat receipt stays there. Without the native host, command output uses temporary files outside this policy.
+
+Open Details from a running job in the composer to watch its command, stdout, stderr, and the stdin already sent by the agent. The view follows live output and keeps a bounded recent buffer. Input history is held in the live session's memory.
 
 Each model-facing read returns up to 20,000 bytes per stream, with up to three additional bytes to finish a UTF-8 character. Use the returned byte offsets for the next read or open the full output files. Wait defaults to ten seconds and accepts zero to sixty seconds. A wait timeout leaves the job running.
 

@@ -1,0 +1,9 @@
+{
+  "asset": "yanami-installer-error.png",
+  "generator": "Built-in image_gen",
+  "created": "2026-12-01",
+  "reference": "Aligned to current Yanami desktop pet chibi style (umeko-plugins/desktop-pet/assets/yanami/error.gif)",
+  "usage": "Updater and data migrator error/failure mascot (chibi Yanami worried and flustered with sweatdrop)",
+  "sha256": "f1fd42ef42ce4cf40c8264fb2b746e49eadf7c7d4b429035d26948658357f63b",
+  "prompt": "2D cel-shaded full-body chibi illustration of Anna Yanami matching the Yanami desktop pet reference style (2-head-tall chibi proportions, fluffy cobalt-blue bob with looping ahoge, dark-navy clean anti-aliased outlines, white school blouse with blue and tan double bowties, gray pleated skirt with white hem stripe, white ankle socks, dark brown loafers), looking worried and flustered with furrowed brows, a small pouty frown, a cute blue sweatdrop on her cheek, and one hand held up to her cheek; solid pure white background keyed to transparent RGBA and normalized to 512x512."
+}

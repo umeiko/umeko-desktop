@@ -1,4 +1,4 @@
-"""Profile-local, one-shot reminders owned by the desktop-pet Qt service.
+"""Profile-local reminders and their durable schedule.
 
 The wall clock returns aware datetimes. An optional timer driver implements
 ``call_later(milliseconds, callback)`` and returns a handle with ``cancel()``.
@@ -121,7 +121,8 @@ class PetReminders(QObject):
     due = Signal(object)
 
     def __init__(self, directory, parent=None, clock=None, timer=None,
-                 visible=lambda: False, notifications=lambda: True, assistant=lambda: ''):
+                 visible=lambda: False, notifications=lambda: True, assistant=lambda: '',
+                 notify_assistant=lambda agent: True):
         super().__init__(parent)
         self.directory = Path(directory)
         self.path = self.directory / 'reminders.json'
@@ -130,6 +131,7 @@ class PetReminders(QObject):
         self.visible = visible
         self.notifications = notifications
         self.assistant = assistant
+        self.notify_assistant = notify_assistant
         self._notifications = []
         self._alerts = []
         self.running = False
@@ -337,7 +339,8 @@ class PetReminders(QObject):
                            'dueAt':item['dueAt'],'repeat':item['repeat']}
                     # Keep one pending occurrence per reminder after long sleeps/offline periods.
                     notifications=[row for row in notifications if row['reminderId']!=item['id']]
-                    notifications.append(event)
+                    if self.notify_assistant(item['agentId']):
+                        notifications.append(event)
                     item.update(firedOccurrence=item['occurrence'], processedAt=_stamp(now),
                                 notificationOutcome=outcome)
                     alerts=[row for row in alerts if row['id']!=item['id']]
@@ -442,7 +445,7 @@ class PetReminders(QObject):
                 'overdueCount': sum(item['dueAt'] is not None and _utc(item['dueAt']) <= now for item in open_items),
                 'nextDueAt': _stamp(min(future)) if future else None, 'unreadCount':len(self._alerts), 'error': self.error}
 
-    def handle(self, method, args):
+    def handle(self, method, args, *, owner=None):
         schemas = {'listItems': ({'status'}, set()), 'getItem': ({'id'}, {'id'}),
                    'createItem': ({'title', 'notes', 'dueAt','repeat','timeZone'}, {'title'}),
                    'updateItem': ({'id', 'title', 'notes', 'dueAt', 'clearDueAt','repeat','timeZone'}, {'id'}),
@@ -497,7 +500,8 @@ class PetReminders(QObject):
                     'dueAt': patch.get('dueAt'), 'completed': False, 'createdAt': _stamp(now),
                     'updatedAt': _stamp(now), 'revision': 1, 'occurrence': int(patch.get('dueAt') is not None),
                     'firedOccurrence': None, 'processedAt': None, 'notificationOutcome': None,
-                    'repeat':patch.get('repeat','once'),'timeZone':patch.get('timeZone',''),'dailyTime':'','agentId':self.assistant()}
+                    'repeat':patch.get('repeat','once'),'timeZone':patch.get('timeZone',''),'dailyTime':'',
+                    'agentId':self.assistant() if owner is None else owner}
             _normalize_repeat(item,patch)
             items.append(item)
         else:

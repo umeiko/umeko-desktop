@@ -10,7 +10,7 @@ Item {
     property bool focused:false
     property real uiScale:SurfaceStyle.uiScale
     readonly property bool selected:checkState!==Qt.Unchecked
-    readonly property color tone:SurfaceStyle.colors.accent
+    readonly property color tone:enabled || radio ? SurfaceStyle.colors.accent : SurfaceStyle.colors.muted
     objectName:radio?"umekoRadioIndicator":"umekoCheckIndicator"
     implicitWidth:18*uiScale;implicitHeight:implicitWidth
     Rectangle {

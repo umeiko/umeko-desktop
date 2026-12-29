@@ -4,7 +4,7 @@ Use **Improve this page on GitHub** at the bottom of a page to edit its Markdown
 
 ## Writing conventions {#writing-conventions}
 
-- Docs follow main. Identify unreleased capabilities and differences between editions.
+- Docs follow main. Identify unreleased features and platform differences.
 - Match current UI labels. Try each workflow before documenting it, and document features that are available now.
 - Use demo data for screenshots, with fictional accounts, Keys, paths and conversations.
 - Explain user goals and steps first; link exact interfaces to SDK specifications in source.

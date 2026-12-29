@@ -1,14 +1,19 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {createAuxiliaryVision,textOnlyPayload} from '../runtime/auxiliary-vision.mjs';
+import {createQuickOcr} from '../runtime/quick-ocr.mjs';
 
 const image={type:'image',data:Buffer.from('fixture image').toString('base64'),mimeType:'image/png'};
 const config=()=>({gateway:'http://127.0.0.1:8787/',token:'private-token',models:[{id:'text',input:['text']},{id:'native',input:['text','image']}],
-  auxiliaryVision:{providerId:'vision-provider',model:'eyes',modelName:'vision-upstream-model',providerName:'Vision',label:'Vision / eyes',autoAnalyze:true,toolEnabled:true}});
+  auxiliaryVision:{providerId:'vision-provider',model:'eyes',modelName:'vision-upstream-model',providerName:'Vision',label:'Vision / eyes',toolEnabled:true}});
 const reply=text=>new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: [DONE]\n\n');
-function fixture(entries = []) {
+function fixture(entries = [], quickOcr, requestSetup) {
   const value=config(),events=[],requests=[];
-  const host=createAuxiliaryVision({getConfig:()=>value,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
+  const host=createAuxiliaryVision({getConfig:()=>value,quickOcr,requestSetup,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
     requests.push({url:String(url),...options,body:JSON.parse(options.body)});return reply('The screenshot says ERROR 123.');
   }});
   let context;
@@ -16,77 +21,195 @@ function fixture(entries = []) {
   host.contextExtension({on:(name,handler)=>{if(name==='context')context=handler;},appendEntry:(customType,data)=>entries.push({type:'custom',id:'receipt-'+entries.length,customType,data:structuredClone(data)})});
   return {value,events,requests,host,entries,context:(event,ctx={})=>context(event,{sessionManager:manager,...ctx})};
 }
-test('automatic projection keeps the transcript intact, caches observations and pins provider identity',async()=>{
-  const f=fixture(),messages=[{role:'user',content:[{type:'text',text:'What error is shown?'},image]}];
-  const original=structuredClone(messages);
-  const output=await f.context({messages},{model:{id:'text'},abort:()=>assert.fail('unexpected abort')});
-  assert.deepEqual(messages,original);
-  assert.equal(output.messages[0].content.filter(block=>block.type==='image').length,0);
-  assert.match(output.messages[0].content[1].text,/ERROR 123/);
-  assert.equal(f.requests.length,1);
+test('context never initiates analysis, even with stale automatic settings',async()=>{
+  for (const autoAnalyze of [undefined,true,false]) {
+    const f=fixture();
+    if(autoAnalyze!==undefined) f.value.auxiliaryVision.autoAnalyze=autoAnalyze;
+    const messages=['user','toolResult','custom'].map(role=>({role,content:[{type:'text',text:'Describe'},image]}));
+    const original=structuredClone(messages);
+    const projected=await f.context({messages},{model:{id:'text'}});
+    assert.deepEqual(original,messages);
+    assert.ok(!JSON.stringify(projected).includes(image.data));
+    assert.match(JSON.stringify(projected),/analyze_image/);
+    assert.equal(await f.context({messages},{model:{id:'native'}}),undefined);
+    f.value.auxiliaryVision.toolEnabled=false;
+    assert.equal(await f.context({messages},{model:{id:'text'}}),undefined);
+    f.value.auxiliaryVision={};
+    assert.equal(await f.context({messages},{model:{id:'text'}}),undefined);
+    assert.deepEqual([f.requests,f.entries,f.events],[[],[],[]]);
+  }
+});
+
+test('disabled vision prompts only on invocation and refuses subsequent calls without reading files',async()=>{
+  let prompts=0;
+  const f=fixture([],undefined,async()=>{prompts++;return false;});
+  f.value.auxiliaryVision={};
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}});
+  assert.equal(tool.name,'analyze_image');
+  assert.equal(f.host.toolAvailable('native'),false);
+  assert.equal(prompts,0);
+  const run=()=>tool.execute('id',{paths:['missing.png'],question:'read'},undefined,null,{cwd:tmpdir(),model:'text'});
+  await assert.rejects(run(),/not enabled/);
+  await assert.rejects(run(),/not enabled/);
+  assert.equal(prompts,1);
+  assert.equal(f.requests.length,0);
+  for (const key of ['pluginSessionPolicy','terminalOwned','imChannel']) {
+    f.value[key]=true;
+    assert.equal(f.host.toolAvailable('text'),false);
+    delete f.value[key];
+  }
+});
+
+test('pre-migration observations survive pruning and reopening without resending images',async()=>{
+  const source=['user',123], target=config().auxiliaryVision;
+  const key=createHash('sha256').update(JSON.stringify([target.providerId,target.model,source,1,image.mimeType,image.data])).digest('hex');
+  const f=fixture([{type:'custom',customType:'umeko-auto-vision',data:{version:1,target,imageKeys:[key],
+    references:[{source,index:1,key}],tool:{id:'auto-vision-legacy',name:'analyze_image',state:'done',result:'ERROR 123'}}}]);
+  for (const block of [image,{type:'text',text:'[Image removed from context to save space.]'}]) {
+    const messages=[{role:'user',timestamp:123,content:[{type:'text',text:'Describe'},block]}];
+    assert.match(JSON.stringify(await f.context({messages},{model:{id:'text'}})),/ERROR 123/);
+  }
+  assert.equal(f.requests.length,0);
+});
+
+test('desktop assistant reads only actual submitted pixels, never a local file or a path pasted in text',async t=>{
+  const f=fixture();
+  f.value.globalCoordinator=true;
+  assert.equal(f.host.toolAvailable('text'),false);
+  f.value.petAssistantBinding='bound';
+  assert.equal(f.host.toolAvailable('text'),true);
+  assert.equal(f.host.toolAvailable('native'),true);
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}});
+  const cwd=mkdtempSync(join(tmpdir(),'umeko-pet-vision-'));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const path=join(cwd,'文件 名.jpg');
+  writeFileSync(path,'changed');
+  const ctx={cwd,model:{id:'text'},sessionManager:{getBranch:()=>f.entries}};
+  const run=()=>tool.execute('read',{paths:[path],question:'What is shown?'},undefined,null,ctx);
+  const content=[{type:'text',text:'Look\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: '+path}];
+  f.entries.push({type:'message',message:{role:'user',fromPet:true,content}});
+  await assert.rejects(run(),/Only images attached/);
+  f.entries.push({type:'message',message:{role:'user',fromPet:false,content:[...content,image]}});
+  await assert.rejects(run(),/Only images attached/);
+  assert.equal(f.requests.length,0);
+  f.entries.push({type:'message',message:{role:'user',fromPet:true,content:[...content,image]}});
+  assert.match((await run()).content[0].text,/ERROR 123/);
+  assert.equal(f.requests[0].body.messages[1].content.at(-1).image_url.url,'data:image/png;base64,'+image.data);
   assert.equal(f.requests[0].body._umeko_provider,'vision-provider');
-  assert.equal(f.requests[0].body.model,'eyes');
   assert.equal(f.requests[0].body.tools,undefined);
-  assert.equal(f.events[0].name,'analyze_image');assert.equal(f.events[0].state,'running');assert.equal(f.events.at(-1).state,'done');
-  assert.equal(f.events[0].args.model,'vision-upstream-model');assert.equal(f.events[0].args.provider,'Vision');assert.equal(f.entries.length,1);
-  await f.context({messages},{model:{id:'text'}});assert.equal(f.requests.length,1);
-  for (let turn=0;turn<4;turn++) {
-    const followup=await f.context({messages:[...messages,{role:'assistant',content:[{type:'text',text:'answer'}]},{role:'user',content:[{type:'text',text:'Follow up '+turn}]}]},{model:{id:'text'}});
-    assert.match(JSON.stringify(followup),/ERROR 123/);
-  }
-  assert.equal(f.requests.length,1,'Follow-ups and tool-loop context rebuilds must reuse the first observation');
-  assert.equal(f.entries.length,1,'Reusing history must not add another tool row');
-  const restored=fixture(f.entries);
-  const historical=await restored.context({messages:[...messages,{role:'user',content:[{type:'text',text:'After reopening the app'}]}]},{model:{id:'text'}});
-  assert.match(JSON.stringify(historical),/ERROR 123/);assert.equal(restored.requests.length,0,'A fresh runtime recovers observations from its active native branch');
-  await f.context({messages:[{role:'user',content:[{type:'text',text:'Read the footer'},image]}]},{model:{id:'text'}});
-  assert.equal(f.requests.length,2,'A different task must not reuse an unrelated description');
-});
-test('partial pruning, additional attachments and automatic-off do not resend an observed image',async()=>{
-  const f=fixture(),second={...image,data:Buffer.from('second image').toString('base64')};
-  const original={role:'user',timestamp:123,content:[{type:'text',text:'Compare'},image,second]};
-  await f.context({messages:[original]},{model:{id:'text'}});
-  const pruned={...original,content:[original.content[0],{type:'text',text:'[Image removed from context to save space.]'},second]};
-  await f.context({messages:[pruned,{role:'user',content:[{type:'text',text:'Another question'}]}]},{model:{id:'text'}});
-  assert.equal(f.requests.length,1,'A partially retained attachment batch keeps its previous observations');
-  const allPruned={...original,content:[original.content[0],{type:'text',text:'[Image removed from context to save space.]'},{type:'text',text:'[Image removed from context to save space.]'}]};
-  const historical=await f.context({messages:[allPruned,{role:'user',content:[{type:'text',text:'A much later question'}]}]},{model:{id:'text'}});
-  assert.match(JSON.stringify(historical),/ERROR 123/,'Saved observations remain available when recent-image pruning removes the original image blocks');
-  assert.equal(f.requests.length,1);
-  await f.context({messages:[pruned,{role:'user',timestamp:234,content:[{type:'text',text:'New attachment'},image]}]},{model:{id:'text'}});
-  assert.equal(f.requests.length,2);
-  assert.equal(f.requests[1].body.messages[1].content.filter(block=>block.type==='image_url').length,1,'Only the new attachment reaches the helper');
-  f.value.auxiliaryVision.autoAnalyze=false;
-  const output=await f.context({messages:[original,{role:'user',timestamp:345,content:[{type:'text',text:'Not automatic'},image]}]},{model:{id:'text'}});
-  assert.equal(f.requests.length,2);
-  assert.ok(!output.messages.some(row=>row.content.some(block=>block.type==='image')));
-  assert.match(JSON.stringify(output),/ERROR 123/);
-});
-test('native vision, unset helper and automatic-off preserve the existing request path',async()=>{
-  for(const mode of ['native','unset','manual']) {
-    const f=fixture();if(mode==='unset')f.value.auxiliaryVision={};if(mode==='manual')f.value.auxiliaryVision.autoAnalyze=false;
-    const result=await f.context({messages:[{role:'user',content:[image]}]},{model:{id:mode==='native'?'native':'text'}});
-    if(mode==='manual')assert.ok(!result.messages[0].content.some(block=>block.type==='image'));
-    else assert.equal(result,undefined);
-    assert.equal(f.requests.length,0);
-  }
-});
-test('tool toggle is independent of automatic analysis and has a real schema',()=>{
-  const f=fixture(),tools=[];
-  f.value.auxiliaryVision.autoAnalyze=false;
-  f.host.toolExtension({registerTool:tool=>tools.push(tool)});
-  assert.deepEqual(tools.map(tool=>tool.name),['analyze_image']);
+  f.value.imChannel=true;
+  assert.equal(f.host.toolAvailable('text'),false);
+  f.value.imChannel=false;
   f.value.auxiliaryVision.toolEnabled=false;
-  f.host.toolExtension({registerTool:()=>assert.fail('disabled tool registered')});
+  assert.equal(f.host.toolAvailable('native'),false);
+  assert.equal(f.host.toolAvailable('text'),true);
+  f.host.toolExtension({registerTool:item=>{tool=item;}});
+  await assert.rejects(run(),/not enabled/);
 });
-test('failed or incomplete analysis aborts the turn and preserves a failed tool receipt',async()=>{
-  const value=config(),events=[];let aborted=false;
-  const host=createAuxiliaryVision({getConfig:()=>value,emit:event=>events.push(event),fetchImpl:async()=>new Response('data: '+JSON.stringify({choices:[{delta:{content:'partial'}}]})+'\n\n')});
-  const entries=[];
-  let handler;host.contextExtension({on:(_name,callback)=>handler=callback,appendEntry:(customType,data)=>entries.push({customType,data})});
-  await assert.rejects(handler({messages:[{role:'user',content:[image]}]},{model:{id:'text'},sessionManager:{getBranch:()=>[],getSessionId:()=> 'failed'},abort:()=>aborted=true}),/without a complete/);
-  assert.equal(aborted,true);assert.equal(events.filter(event=>event.type==='tool').at(-1).state,'error');
-  assert.equal(entries[0].data.tool.state,'error');
+test('Quick OCR reloads only for approved images without changing global vision settings', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'umeko-ocr-vision-'));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  const path = join(cwd, 'attachment.png');
+  writeFileSync(path, Buffer.from(image.data, 'base64'));
+  const branch = [{type:'message', message:{role:'user', content:`Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: ${path}\n- terminal: {"widget":"terminal","terminalId":"terminal-ID-9e044c7f3f58","name":"zsh","initialFolder":"app"}`}},
+    {type:'message', message:{role:'user', content:'Please continue.'}}];
+  const prompts = [];
+  const order = [];
+  const quickOcr = createQuickOcr({getConfig:()=>f.value, emit:()=>{}, prepareCommand:async cmd=>cmd,
+    request:async()=>({ok:true,assets:[{state:'installed',paths:{engine:'native',models:'models'}}]}),
+    run:async()=>{order.push('local');return {stdout:'{"ok":true,"text":""}'};}});
+  const f = fixture(branch, quickOcr);
+  f.value.auxiliaryVision = {autoAnalyze:true, toolEnabled:false, ocrFallback:{allowed:true, engines:['quick-ocr'], targets:[
+    {providerId:'a', model:'other', modelName:'other-upstream', providerName:'Other'},
+    {providerId:'b', model:'native', modelName:'native-upstream', providerName:'Chosen'},
+  ]}};
+  const before = structuredClone(f.value.auxiliaryVision);
+  Object.freeze(f.value.auxiliaryVision);
+  const ctx = {cwd, model:{id:'native'}, sessionManager:{getBranch:()=>branch,getCwd:()=>cwd,getSessionId:()=>'fixture'}, ui:{confirm:async (title, detail) => {
+    order.push('confirm');
+    prompts.push({title, detail});
+    return prompts.length > 1;
+  }}};
+  let tool;
+  const register = () => f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
+  register();
+  assert.equal(tool, undefined);
+  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}), false);
+  const prepare = () => quickOcr.prepare({text:'Read this.',ocrFiles:[path]},ctx,new AbortController().signal,
+    paths=>f.host.confirmOcrTarget(paths,ctx),async()=>{order.push('reload');register();});
+  const run = paths => tool.execute('ocr', {paths, question:'Transcribe the exact text.'}, undefined, null, ctx);
+  await prepare();
+  assert.deepEqual(order,['local','confirm']);
+  assert.equal(tool,undefined);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.value.auxiliaryVision,before);
+  await prepare();
+  assert.deepEqual(order,['local','confirm','local','confirm','reload']);
+  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}),true);
+  await assert.rejects(run([join(cwd, 'unrelated.png')]), /approved image/);
+  const result = await run([path]);
+  assert.match(prompts[1].detail, /Chosen \/ native-upstream/);
+  assert.match(result.content[0].text, /ERROR 123/);
+  assert.match(prompts[1].detail,/Global settings stay unchanged/);
+  assert.equal(f.host.label(),'native-upstream');
+  assert.equal(f.host.provider(),'Chosen');
+  assert.equal(f.host.toolAvailable(ctx.model),false);
+  assert.deepEqual(f.value.auxiliaryVision,before);
+  assert.equal(f.requests[0].body._umeko_provider, 'b');
+  assert.equal(f.requests[0].body.messages[1].content.at(-1).image_url.url, 'data:image/png;base64,' + image.data);
+  writeFileSync(path, 'different image');
+  await assert.rejects(run([path]), /No OCR approval/);
+  await prepare();
+  assert.equal(prompts.length, 3, 'Each request needs fresh approval');
+  quickOcr.clear();
+  assert.equal(f.host.toolAvailable(ctx.model,{ocrFallback:true}),false);
+  await assert.rejects(run([path]), /not enabled/);
+  assert.deepEqual(f.value.auxiliaryVision,before);
+  assert.equal(order.filter(step=>step==='reload').length,2);
+  assert.equal(f.requests.length,1);
+});
+
+test('Quick OCR reads an existing model preference without inheriting its global switches',async()=>{
+  for (const enabled of [true,false]) {
+    const f=fixture();
+    const preferred={providerId:'vision-provider',model:'eyes',providerName:'Vision',modelName:'Preferred'};
+    f.value.auxiliaryVision=Object.freeze({...f.value.auxiliaryVision,toolEnabled:enabled,autoAnalyze:!enabled,
+      ocrFallback:{allowed:true,targets:[{providerId:'p',model:'native'},preferred]}});
+    const ctx={model:{id:'native'},ui:{confirm:async (_,detail)=>{
+      assert.match(detail,/Vision \/ Preferred/);
+      return true;
+    }}};
+    assert.equal(f.host.toolAvailable(ctx.model,{ocrFallback:true}),false);
+    assert.equal(await f.host.confirmOcrTarget(['receipt.png'],ctx),preferred);
+    assert.equal(f.value.auxiliaryVision.toolEnabled,enabled);
+    assert.equal(f.value.auxiliaryVision.autoAnalyze,!enabled);
+  }
+});
+
+test('Quick OCR leaves vision off without a candidate and keeps attachments out of normal model requests', async () => {
+  const branch = [{type:'message', message:{role:'user', content:'Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: example.png'}}];
+  const f = fixture(branch);
+  f.value.auxiliaryVision = {autoAnalyze:true, ocrFallback:{targets:[]}};
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
+  assert.equal(tool,undefined);
+  await assert.rejects(f.host.confirmOcrTarget(['example.png'], {
+    cwd:tmpdir(), model:{id:'text'}, sessionManager:{getBranch:()=>branch},
+    ui:{confirm:()=>assert.fail('No candidate to approve')},
+  }), /No vision model/);
+  const messages = [{role:'user',content:[image]}];
+  assert.equal(await f.context({messages},{model:{id:'text'}}), undefined);
+  const session = {model:{id:'native'}, agent:{}};
+  f.host.guardSession(session);
+  const payload = await session.agent.onPayload({messages});
+  assert.match(payload.messages[0].content, /Quick OCR uses local image paths/);
+  assert.equal(f.requests.length, 0);
+});
+test('incomplete explicit analysis reports an error instead of returning partial observations',async()=>{
+  const host=createAuxiliaryVision({getConfig:config,fetchImpl:async()=>new Response('data: '+JSON.stringify({choices:[{delta:{content:'partial'}}]})+'\n\n')});
+  await assert.rejects(host.analyze([image],'Describe'),/without a complete/);
 });
 test('already cancelled requests never contact a model',async()=>{
   const f=fixture(),cancel=new AbortController();cancel.abort();

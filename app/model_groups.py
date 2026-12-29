@@ -2,12 +2,43 @@
 
 from .model_capabilities import normalize_model
 from .model_reasoning import reasoning_levels, reconcile_effort
+from .multimodal_settings import MULTIMODAL_APIS, is_generation_plugin
 
 GROUP_PROVIDER = "@umeko-model-group"
 # Physical model aliases cannot contain whitespace.
 GROUP_MODEL = "@umeko/model group"
 GROUP_SELECTION = (GROUP_PROVIDER, GROUP_MODEL)
-MAX_MEMBERS = 16
+MAX_MEMBERS = 64
+GROUP_ROUTING = ("failover", "round-robin")
+
+
+def routing(data):
+    value = data.get("modelGroup", {}).get("routing")
+    return value if value in GROUP_ROUTING else GROUP_ROUTING[0]
+
+
+def model_choices(gateway, *, include_hidden=False):
+    models = gateway.models(include_hidden=True) if include_hidden else gateway.models()
+    rows = [dict(row, label=row["id"], group=False) for row in models]
+    group = getattr(gateway, "model_group_descriptor", lambda: None)()
+    if group is not None:
+        rows.append(dict(group, providerID=GROUP_PROVIDER, owned_by="", label="Model group", group=True))
+    return rows
+
+
+def select_route(gateway, alias, *, include_hidden=False):
+    # Match the exact routes offered by the host, including the virtual group.
+    route = next((row for row in model_choices(gateway, include_hidden=include_hidden) if row["id"] == alias), None)
+    if route is None:
+        raise ValueError("请选择已配置的模型或已启用的模型组")
+    return route
+
+
+def composer_selection(route, alias, effort):
+    levels = route.get("reasoningLevels", [])
+    return {"alias": alias, "provider": route.get("providerID", ""), "group": route.get("group", False),
+            "levels": levels, "format": route.get("reasoningFormat", "openai"),
+            "effort": reconcile_effort(effort, levels)}
 
 
 def member_key(row):
@@ -18,7 +49,8 @@ def configured_members(data, *, internal_ready=True):
     """Resolve members in priority order, retaining stale rows for settings."""
     group = data.get("modelGroup", {})
     providers = {p["id"]: p for p in data["providers"]
-                 if p["api"] not in ("image", "speech", "video") and (p["api"] != "internal" or internal_ready)}
+                 if p["api"] not in MULTIMODAL_APIS and not is_generation_plugin(p)
+                 and (p["api"] != "internal" or internal_ready)}
     for member in group.get("members", [])[:MAX_MEMBERS]:
         provider, alias = member_key(member)
         account = providers.get(provider)
@@ -53,7 +85,8 @@ def settings(data, *, internal_ready=True):
     choices = [{"provider": provider["id"], "providerName": provider["name"],
                 "model": model["alias"], "levels": reasoning_levels(model)}
                for provider in data["providers"]
-               if provider["api"] not in ("image", "speech", "video") and (provider["api"] != "internal" or internal_ready)
-               for model in provider["models"]]
+               if provider["api"] not in MULTIMODAL_APIS and not is_generation_plugin(provider)
+               and (provider["api"] != "internal" or internal_ready)
+               for model in provider["models"] if model.get("hidden") is not True]
     return {"enabled": enabled, "ready": enabled and any(row["available"] for row in members),
-            "members": members, "choices": choices, "limit": MAX_MEMBERS}
+            "members": members, "choices": choices, "limit": MAX_MEMBERS, "routing": routing(data)}

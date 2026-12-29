@@ -75,6 +75,29 @@ test('real Pi presets control imports, tool registration, nested calls and resto
     }
     await legacy.close();
     assert.equal(readFileSync(join(agentDir,'settings.json'),'utf8'),settings,'A session preset modified global Pi settings');
+
+    const longName='a-very-long-server-name-for-a-company-internal-tools';
+    const fixture={command:process.execPath,args:[fileURLToPath(new URL('./fixtures/cowork-mcp-server.mjs',import.meta.url))],exposure:'direct'};
+    writeFileSync(join(agentDir,'mcp.json'),JSON.stringify({mcpServers:{[longName]:fixture,second:fixture}}));
+    for(const [plugins,visible] of [
+      [{},[longName,'second']],
+      [{['mcp:'+longName]:false},['second']],
+      [{'builtin:mcp':false},[]],
+    ]){
+      const chat=await start({preset:'custom',custom:{base:'full',plugins}},file);
+      const completed=chat.events.filter(e=>e.type==='done').length;
+      chat.send({type:'prompt',text:'Observe the enabled MCP tools'});
+      await chat.wait(()=>chat.events.filter(e=>e.type==='done').length>completed);
+      const tools=requests.at(-1).tools.map(tool=>tool.function.name).filter(name=>name.startsWith('mcp__'));
+      const catalog=chat.state().resources.mcp;
+      assert.deepEqual(catalog.map(server=>server.name),[longName,'second']);
+      if(plugins['builtin:mcp']!==false){
+        assert.ok(catalog[0].tools.every(tool=>!tool.name.startsWith('mcp__'+longName.replaceAll('-','_')+'__')));
+        assert.deepEqual(catalog.map(server=>server.tools.length),[2,2]);
+      }
+      assert.deepEqual(tools.sort(),catalog.filter(server=>visible.includes(server.name)).flatMap(server=>server.tools.map(tool=>tool.name)).sort());
+      await chat.close();
+    }
   }finally{
     for(const child of children)if(child.exitCode===null)child.kill();
     await new Promise(done=>server.close(done));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});

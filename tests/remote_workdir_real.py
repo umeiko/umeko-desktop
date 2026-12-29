@@ -132,6 +132,7 @@ def main():
 
     spec_main = {
         'phase': 'main',
+        'loginCase': os.environ.get('UMEKO_CI_LOGIN_CASE'),
         'runDir': str(directory),
         'host': args.host,
         'platform': args.platform,

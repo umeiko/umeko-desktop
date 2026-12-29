@@ -24,7 +24,6 @@ def attach(app, controller, directory, window=None):
     controller.setWorkspace(workspace_url)
     timer = QTimer(app)
     app._shell_smoke_timer = timer
-    dsh_smoke = os.environ.get("UMEKO_DSH_SMOKE") == "1"
     remote_settings_smoke = os.environ.get("UMEKO_REMOTE_SETTINGS_SMOKE") == "1"
 
     def click(name):
@@ -32,27 +31,6 @@ def attach(app, controller, directory, window=None):
         if item is None or not item.property("visible") or not item.property("enabled"):
             return False
         item.clicked.emit()
-        return True
-
-    def dsh_action(action, request):
-        if action == "agent_settings":
-            window.setProperty("settingsTab", 3)
-            window.setProperty("page", "settings")
-        elif action == "chat":
-            window.setProperty("page", "chat")
-        elif action == "backend":
-            return controller.setSessionBackend(request["backend"])
-        elif action == "open":
-            controller.openSession(request["session"])
-        elif action == "click":
-            name = request["name"]
-            return name in {"openDshSettingsButton", "checkDshRuntimeButton", "downloadDshRuntimeButton",
-                            "allowToolButton", "denyToolButton"} and click(name)
-        elif action == "snapshot":
-            name = request["name"]
-            return name in {"settings", "chat"} and window.grabWindow().save(str(directory / (name + ".png")))
-        else:
-            return False
         return True
 
     def remote_settings_action(action, request):
@@ -98,14 +76,9 @@ def attach(app, controller, directory, window=None):
         elif action == "new":
             controller.newSession()
             controller.setWorkspace(workspace_url)
-        elif action in {"team_setup", "team_send", "team_state"}:
-            try:
-                extra = team_action(controller, action, request)
-            except (OSError, ValueError) as error:
-                accepted, extra = False, {"error": str(error)}
-        elif action == "agent_bus":
+        elif action == "super_agent":
             service = controller.desktopPlugins.global_agents
-            allowed = {"setAutomaticCreation", "snapshot", "send", "setModel"}
+            allowed = {"snapshot", "send", "setModel"}
             method = request["method"]
             if method in allowed:
                 try:
@@ -147,17 +120,12 @@ def attach(app, controller, directory, window=None):
             else:
                 accepted = window.grabWindow().save(str(directory / (name + ".png")))
         elif action not in {"status", "quit"}:
-            accepted = (remote_settings_smoke and remote_settings_action(action, request)) or (dsh_smoke and dsh_action(action, request))
+            accepted = remote_settings_smoke and remote_settings_action(action, request)
         view = controller._view
         result = {"accepted": accepted, "busy": controller.busy, "phase": view.phase,
                   "session": view.id, "messages": view.messages, "evidence": evidence,
                   "piProcesses": [int(record.process.processId()) for record in controller._pool.records.values() if record.process],
                   **extra}
-        if dsh_smoke:
-            runtime = controller.dshRuntime
-            result.update(backend=controller.sessionBackend, acpSession=getattr(view, "acp_session_id", ""),
-                          approval=controller.pendingApproval, runtime={"busy": runtime.busy, "ready": runtime.ready,
-                              "version": runtime.version, "status": runtime.status, "hint": runtime.hint})
         if remote_settings_smoke:
             result["remoteEnvironments"] = controller.remoteEnvironments
         temporary = response_path.with_suffix(".tmp")
@@ -168,39 +136,5 @@ def attach(app, controller, directory, window=None):
 
     timer.timeout.connect(receive)
     timer.start(50)
-    timeout = 900_000 if remote_settings_smoke else 720_000 if dsh_smoke else 120_000
+    timeout = 900_000 if remote_settings_smoke else 120_000
     QTimer.singleShot(timeout, lambda: app.exit(2))
-
-
-def team_action(controller, action, request):
-    plugins = controller.desktopPlugins
-    bus = plugins.global_agents
-    if action == "team_setup":
-        if not plugins.openPage('global-agents') or bus.agents:
-            raise ValueError('Team smoke requires a fresh global-agents Widget')
-        return {'agents': {name: 'agent:' + bus.handle('create', {
-            'name': name, 'instructions': f'Smoke member identity: {name}.'
-        })['id'] for name in ('lead', 'api-dev', 'ui-dev', 'tester')}}
-    if action == "team_send":
-        if not plugins.openPage('global-agents'):
-            raise ValueError('Could not open global-agents Widget')
-        identifier = request['targetId'].removeprefix('agent:')
-        conversation = plugins.selectConversation(identifier)
-        if conversation is None:
-            raise ValueError('Could not select global-agent conversation')
-        sent = conversation.send(request['text'])
-        return {'accepted': sent is not False}
-    team_id = request.get('teamId', '')
-    result = {'queued': len(bus.outbox), 'requests': list(bus.requests.values())}
-    result['agents'] = {
-        agent['name']: {'busy': bool(record and record.busy), 'pid': record.process.processId() if record and record.process else 0,
-                        'sessionId': record.id if record else agent.get('sessionId', ''),
-                        'sessionFile': record.file if record else agent.get('sessionFile', ''),
-                        'chat': bus.messages(record.messages) if record else [],
-                        'approval': bool(record and record.approval)}
-        for identifier, agent in bus.agents.items() for record in (bus.records.get(identifier),)
-    }
-    if team_id:
-        result['board'] = bus.handle('team_board', {'teamId': team_id, 'limit': 50})
-        result['members'] = bus.handle('team_members', {'teamId': team_id})['members']
-    return result

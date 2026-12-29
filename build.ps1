@@ -1,4 +1,4 @@
-param([string]$OutputDirectory = 'dist')
+﻿param([string]$OutputDirectory = 'dist')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $buildDestination = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $OutputDirectory))
@@ -14,12 +14,24 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 & '.venv/Scripts/python.exe' scripts/bundle_node.py
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
+& '.venv/Scripts/python.exe' scripts/build-command-host.py
+if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
+& '.venv/Scripts/python.exe' scripts/build-system-snapshot.py
+if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-local-capabilities.py --with-cua
+if ($LASTEXITCODE -ne 0) { throw '本地能力组件构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-pet-speech.py
+if ($LASTEXITCODE -ne 0) { throw '桌宠语音合成库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-pet-soul.py
+if ($LASTEXITCODE -ne 0) { throw '桌宠人格灵魂库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-umeko-core.py
+if ($LASTEXITCODE -ne 0) { throw 'umeko-core 原生加速库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-transcript-worker.py
+if ($LASTEXITCODE -ne 0) { throw 'umeko-transcript-worker 异步会话索引组件构建失败' }
 & '.venv/Scripts/python.exe' prepare_runtime.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi search tool preparation failed' }
-& '.venv/Scripts/python.exe' scripts/fetch-remote-exec.py --platform windows --arch x64 --output runtime/releases/coding-1.5.2/remote-exec-assets
-if ($LASTEXITCODE -ne 0) { throw 'Remote exec-server preparation failed' }
 & '.venv/Scripts/python.exe' scripts/build-windows-sandbox.py
 if ($LASTEXITCODE -ne 0) { throw 'Windows sandbox build failed' }
 $sandboxGit = 'build/sandbox-git'
@@ -50,13 +62,19 @@ $releaseParent = Join-Path $buildDestination 'Umeko/_internal/runtime/releases'
 New-Item -ItemType Directory -Path $releaseParent -Force | Out-Null
 # Node loads its own runtime files; copy them byte-for-byte after Qt packaging.
 Copy-Item -LiteralPath 'runtime/releases/coding-1.5.2' -Destination $releaseParent -Recurse -Force
+$packagedSandbox = Join-Path $releaseParent 'coding-1.5.2/bin/windows-sandbox'
+foreach ($legacyBash in @(Get-ChildItem -LiteralPath $packagedSandbox -Filter 'git-bash-*.tar.xz' -File -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $legacyBash.FullName -Force
+}
+$gitBashManifest = 'build/sandbox-git-component/windows-sandbox-git-bash.json'
+if (Test-Path -LiteralPath $gitBashManifest) {
+    Copy-Item -LiteralPath $gitBashManifest -Destination (Split-Path $releaseParent) -Force
+}
 $generatedRuntimeCache = Join-Path $releaseParent 'coding-1.5.2/node_modules/.cache'
 if (Test-Path -LiteralPath $generatedRuntimeCache) { Remove-Item -LiteralPath $generatedRuntimeCache -Recurse -Force }
 Copy-Item -LiteralPath 'runtime/node' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Recurse -Force
 Copy-Item -LiteralPath 'runtime/preview-network.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/package-install.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/dsh-acp-bridge.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/dsh-permissions.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -Path 'runtime/remote-*.mjs','runtime/remote-exec-assets.json' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $buildDestination 'Umeko/README.md') -Force

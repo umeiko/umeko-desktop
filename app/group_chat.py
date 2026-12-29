@@ -53,9 +53,7 @@ class GroupChat(QObject):
             bus.b.jobDone.connect(self.job_finished)
 
     def handle(self, method, args, reply=None):
-        if not self.bus.team_board.enabled:
-            raise ValueError('请先在 Umeko Desktop 设置中开启团队协作')
-        store = self.bus.team_board.storage()
+        store = self.bus.group_chat_store()
         if method in ('groupChatHistory', 'groupChatSearch'):
             query = self.bus.text(args, 'query', 256) if method == 'groupChatSearch' else ''
             after, before = args.get('after', 0), args.get('before', 0)
@@ -104,9 +102,11 @@ class GroupChat(QObject):
         return {'hasOlder': len(rows) > 80,
                 'messages': [{'id': row['id'], **json.loads(row['message'])} for row in reversed(rows[:80])]}
 
-    def clear_history(self, store):
+    def clear_history(self, store, *, exclusive=False):
         try:
             with store.connection() as db:
+                if exclusive:
+                    db.execute('BEGIN EXCLUSIVE')
                 db.execute('DELETE FROM global_chat_messages')
         except sqlite3.Error as error:
             raise ValueError('无法清空群聊记录') from error
@@ -115,12 +115,42 @@ class GroupChat(QObject):
         self.bus.changed(persist=False)
         return {'cleared': True}
 
-    def append(self, store, author, recipient, text, files=(), *, poke=False, quote=None):
+    @staticmethod
+    def message_recipients(message):
+        if not isinstance(message, dict):
+            return []
+        raw = message.get('recipients')
+        if isinstance(raw, list):
+            items = [item for item in raw if isinstance(item, str) and item]
+            if items:
+                return items
+        single = message.get('recipient')
+        return [single] if isinstance(single, str) and single else []
+
+    def last_user_recipients(self, store):
+        with store.connection() as db:
+            row = db.execute(
+                "SELECT message FROM global_chat_messages "
+                "WHERE json_extract(message, '$.author') = 'user' "
+                "AND COALESCE(json_extract(message, '$.poke'), 0) = 0 "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return []
+        return self.message_recipients(json.loads(row['message']))
+
+    def append(self, store, author, recipient, text, files=(), *, poke=False, quote=None, author_name='', exclusive=False, recipients=None):
         message = {'author': author, 'recipient': recipient, 'text': text, 'files': list(files),
                    'poke': poke, 'created': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        if recipients:
+            message['recipients'] = list(recipients)
         if quote is not None:
             message['quote'] = quote
+        if author_name:
+            message['authorName'] = author_name
         with store.connection() as db:
+            if exclusive:
+                db.execute('BEGIN EXCLUSIVE')
             cursor = db.execute('INSERT INTO global_chat_messages (message) VALUES (?)',
                                 (json.dumps(message, ensure_ascii=False),))
             return {'id': cursor.lastrowid, **message}
@@ -154,7 +184,7 @@ class GroupChat(QObject):
             except (OSError, ValueError):
                 continue
             url = QUrl.fromLocalFile(str(path)).toString()
-            items.append({'id': url, 'url': url, 'name': path.name,
+            items.append({'id': url, 'url': url, 'path': str(path), 'name': path.name,
                           'kind': 'image' if path.suffix.lower() in IMAGE_SUFFIXES else 'file'})
             if len(items) == 8:
                 break
@@ -263,15 +293,67 @@ class GroupChat(QObject):
                 shutil.rmtree(folder, ignore_errors=True)
             raise
 
-    def send(self, store, args, *, poke):
-        recipient = self.bus.text(args, 'recipient', 80)
-        members = self.members()
-        targets = members if recipient == 'all' and not poke else [
-            member for member in members if member['targetId'] == recipient]
+    def resolve_send_targets(self, store, args, members, *, poke):
+        if poke:
+            recipient = self.bus.text(args, 'recipient', 128)
+            targets = [member for member in members if member['targetId'] == recipient]
+            if not targets:
+                raise ValueError('请点名群聊成员或所有人')
+            return recipient, [recipient], targets
+        by_id = {member['targetId']: member for member in members}
+        explicit = []
+        if 'recipients' in args and args['recipients'] is not None:
+            raw_list = args['recipients']
+            if not isinstance(raw_list, list):
+                raise ValueError('recipients 无效')
+            seen = set()
+            for item in raw_list:
+                if not isinstance(item, str) or not item.strip() or len(item.strip()) > 128:
+                    raise ValueError('recipient 无效或过长')
+                tid = item.strip()
+                if tid not in seen:
+                    seen.add(tid)
+                    explicit.append(tid)
+            if 'all' in seen:
+                explicit = ['all']
+        elif args.get('recipient'):
+            single = self.bus.text(args, 'recipient', 128)
+            explicit = [single]
+
+        if explicit:
+            if explicit == ['all']:
+                resolved, targets = ['all'], members
+            else:
+                if any(tid not in by_id for tid in explicit):
+                    raise ValueError('请点名群聊成员或所有人')
+                resolved = explicit
+                targets = [by_id[tid] for tid in resolved]
+        else:
+            previous = self.last_user_recipients(store)
+            if 'all' in previous:
+                resolved, targets = ['all'], members
+            else:
+                valid_prev = []
+                seen = set()
+                for tid in previous:
+                    if tid in by_id and tid not in seen:
+                        seen.add(tid)
+                        valid_prev.append(tid)
+                if valid_prev:
+                    resolved = valid_prev
+                    targets = [by_id[tid] for tid in resolved]
+                else:
+                    resolved, targets = ['all'], members
         if not targets:
             raise ValueError('请点名群聊成员或所有人')
+        primary = 'all' if resolved == ['all'] else resolved[0]
+        return primary, resolved, targets
+
+    def send(self, store, args, *, poke):
+        members = self.members()
+        recipient, recipients, targets = self.resolve_send_targets(store, args, members, poke=poke)
         if len(self.bus.outbox) + len(targets) > 256:
-            raise ValueError('智能体总线投递队列已满')
+            raise ValueError('群聊投递队列已满')
         text = 'user 拍了拍你' if poke else self.bus.text(args, 'text', 4000, False)
         quote_id = None if poke else args.get('quoteId')
         quote = None
@@ -297,7 +379,10 @@ class GroupChat(QObject):
         files, folder = self.copy_files(selected)
         if not text and not files:
             raise ValueError('请输入消息或添加文件')
-        message = self.append_archived(store, 'user', recipient, text, files, folder, poke=poke, quote=quote)
+        message = self.append_archived(
+            store, 'user', recipient, text, files, folder,
+            poke=poke, quote=quote, recipients=recipients,
+        )
         chain = {'invited': {member['targetId'] for member in targets}, 'forwarded': False}
         for member in targets:
             self.enqueue(member, message, chain)
@@ -318,12 +403,10 @@ class GroupChat(QObject):
         )
         if 'quote' in message:
             instruction += ' The user is replying to the earlier message in data.quote.'
-        self.bus.enqueue_team_message(
-            'global-group-chat', {'targetId': author, 'name': sender}, member,
-            {'sequence': message['id'], 'kind': 'group_chat', 'text': message['text'], 'task': None},
-            group_chat={'instruction': instruction, 'chain': chain, 'members': aliases,
-                        'poke': message['poke'], 'quote': message.get('quote'),
-                        'files': [{'name': file['name'], 'path': file['path']} for file in message['files']]})
+        self.bus.enqueue_group_message(member, message, sender, {
+            'instruction': instruction, 'chain': chain, 'members': aliases,
+            'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
+        })
 
     def delivered(self, record, item):
         if item['target'] == 'agent:' + record.global_agent:
@@ -353,7 +436,7 @@ class GroupChat(QObject):
         entries = self.active.get(record.key) or {}
         message_id = args.get('messageId', next(reversed(entries), None))
         context = entries.get(message_id) if type(message_id) is int else None
-        if not self.bus.team_board.enabled or not context or record.global_agent not in self.bus.agents:
+        if not context or record.global_agent not in self.bus.agents:
             raise ValueError('只有收到群聊消息的当前轮次可以回复群聊')
         if context['replied'] or context.get('posting'):
             raise ValueError('这条群聊消息已经回复')
@@ -367,7 +450,7 @@ class GroupChat(QObject):
             raise ValueError('请输入消息或添加文件')
         target = self.bus.text(args, 'recipient', 80, False) or 'user'
         target = target.removeprefix('@')
-        store = self.bus.team_board.storage()
+        store = self.bus.group_chat_store()
         identity = 'agent:' + record.global_agent
         members = self.members()
         member = next((row for row in members if target in (row['targetId'], row['name'])
@@ -379,7 +462,7 @@ class GroupChat(QObject):
         recipient = member['targetId'] if member else 'user'
 
         def post(files, folder):
-            if (not self.bus.team_board.enabled or record.global_agent not in self.bus.agents
+            if (not self.bus.active or record.global_agent not in self.bus.agents
                     or self.active.get(record.key, {}).get(message_id) is not context
                     or (member and recipient.removeprefix('agent:') not in self.bus.agents)):
                 if folder is not None:

@@ -50,6 +50,24 @@ test('an allowed write still uses the normal confirm decision', async () => {
   }
 });
 
+test('turning off Windows PowerShell blocks direct and new background PowerShell calls', async () => {
+  const state = {mode: 'auto', powerShellEnabled: false};
+  const direct = {toolName: 'powershell', input: {command: 'Get-Location'}};
+  const start = {toolName: 'background_job', input: {action: 'start', shell: 'powershell', command: 'Get-Location'}};
+  for (const policy of [state, childPermissionPolicy(state)]) {
+    const check = fixture(policy);
+    for (const call of [direct, start]) {
+      const result = await check.call(call);
+      assert.equal(result.block, true);
+      assert.match(result.reason, /PowerShell tool is disabled/);
+    }
+    assert.equal(await check.call({toolName: 'bash', input: {command: 'pwd'}}), undefined);
+    assert.equal(await check.call({toolName: 'background_job', input: {action: 'status', id: 'existing'}}), undefined);
+  }
+  state.powerShellEnabled = true;
+  assert.equal(await fixture(state).call(direct), undefined);
+});
+
 test('the execution gate reads the current ceiling on every call', async () => {
   const policy = {mode: 'auto', allowedTools: ['read', 'write']};
   const check = fixture(policy);

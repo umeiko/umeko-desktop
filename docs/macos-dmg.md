@@ -2,7 +2,7 @@
 
 macOS Apple Silicon and Intel builds produce a **DMG** in addition to the ZIP. Open the DMG and drag the application icon onto **Applications**, then launch the installed copy from Applications and eject the image. The Finder window uses a minimal white icon view with the app on the left and an Applications shortcut on the right.
 
-The in-app updater uses the ZIP; installing from the DMG and updating from the app work side by side. C++ standard and minimal editions both include matching disk images.
+The in-app updater uses the ZIP; installing from the DMG and updating from the app work side by side.
 
 ## Packaging and verification
 

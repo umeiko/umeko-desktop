@@ -26,7 +26,7 @@ test("state projection preserves nested children, latest snapshots and continuat
     snapshot("nested", "code-1/worker-1", "error"),
     { type: "custom", customType: "umeko-subagent-link", data: { version: 1,
       toolCallId: "resume", subagentId: "subagent:nested" } },
-    snapshot("direct", "resume", "error"),
+    snapshot("direct", "resume", "error", { ownerEntryId: "direct-owner" }),
     message("fallback-owner", [{ type: "text", text: "Fallback" }]),
     snapshot("fallback", undefined, "error"),
   ];
@@ -42,10 +42,16 @@ test("state projection preserves nested children, latest snapshots and continuat
   assert.deepEqual(messages[1].tools.map(tool => tool.id), ["subagent:direct"]);
   assert.equal(messages[1].tools[0].state, "error");
   assert.deepEqual(messages[2].tools.map(tool => tool.id), ["subagent:explicit"]);
-  assert.deepEqual(messages[3].tools.map(tool => tool.id), ["ordinary", "read"]);
+  assert.deepEqual(messages[3].tools.map(tool => tool.id), ["resume", "ordinary", "read"]);
+  assert.equal(messages[3].tools[0].subagent.id, "nested");
+  assert.equal(messages[3].tools[0].subagent.resumeCall, true);
   assert.deepEqual(messages[4].tools.map(tool => tool.id), ["subagent:fallback"]);
   assert.equal(messages.flatMap(row => row.tools).some(tool => tool.id === "subagent:unowned"), false);
   assert.equal(branch[8].data.tool.path, undefined);
+  const recent = [{role:"assistant", entryId:"later", tools:[{id:"resume", name:"subagent", state:"done"}]}];
+  projectSubagents(branch, recent);
+  assert.deepEqual(recent[0].tools.map(tool => tool.id), ["resume"]);
+  assert.equal(recent[0].tools[0].subagent.id, "nested");
 });
 
 test("one stable row covers queue, progress, continuation and a final error", () => {
@@ -241,4 +247,17 @@ test("community child uses Umeko settings and native retry without changing save
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("terminal failure channel preserves a native queued or running stop", () => {
+  const event = {id: "stop-demo"};
+  const previous = subagentTool(undefined, "created", event);
+  for (const status of ["stopped", "aborted"]) {
+    const row = subagentTool(previous, "failed", event, {status});
+    assert.equal(row.subagent.status, status);
+    assert.equal(row.state, "interrupted");
+  }
+  const genuine = subagentTool(previous, "failed", {...event, error: "Provider failed"});
+  assert.equal(genuine.state, "error");
+  assert.equal(genuine.result, "Provider failed");
 });

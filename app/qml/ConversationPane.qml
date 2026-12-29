@@ -15,6 +15,11 @@ Item {
     required property var window
     required property var messageModel
     required property string viewKey
+    // ListView may rebuild visible delegates when a large prefix arrives.
+    // Keep only the visible folds from this prepend, scoped to this pane.
+    property var prependedFolds: ({})
+    onViewKeyChanged: prependedFolds = ({})
+    onMessageModelChanged: prependedFolds = ({})
     required property var requestInspector
     property bool current: false
     property bool blocked: false
@@ -25,7 +30,71 @@ Item {
     property bool busy: false
     property bool running: false
     property string toolStatus: ""
+    readonly property var reviewCards: controller === backend && viewKey === backend.conversationToken && !officeMode
+        ? backend.desktopPlugins.reviewCards : ({})
+    readonly property var memoryKeys: controller === backend && !messagePrefix && !officeMode
+        && viewKey === backend.conversationToken ? backend.quoteMem.injectionKeys : null
+    readonly property string memorySession: memoryKeys ? backend.activeSession : ""
+    property string expandedMemory: ""
+    Component {
+        id: repairDialog
+        Popup {
+            id: confirmRepair
+            objectName: "repairDialog"
+            required property string sourceView
+            required property int sourceRow
+            required property string failureKey
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            focus: true
+            padding: 22
+            width: Math.min(440, parent.width - 32)
+            onClosed: destroy()
+            background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+            contentItem: Column {
+                spacing: 14
+                Row {
+                    spacing: 10
+                    Rectangle {
+                        width: Theme.control(32); height: width; radius: 9; color: Theme.accentBg
+                        Glyph { anchors.centerIn: parent; name: "tool-auto-repair"; color: Theme.accent }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: I18n.t("让 Umeko 尝试解决这个问题？")
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(15, visible)
+                        font.weight: Font.DemiBold; color: Theme.ink
+                    }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.25
+                    text: I18n.t("将在同一目录新建普通会话，把报错信息和原会话节点 ID 发给 Umeko，由它排查并尝试修复。")
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); color: Theme.muted
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    ActionButton {
+                        objectName: "cancelRepair"
+                        quiet: true; text: I18n.t("取消")
+                        onClicked: confirmRepair.close()
+                    }
+                    ActionButton {
+                        objectName: "startRepair"
+                        primary: true; text: I18n.t("尝试自动修复")
+                        onClicked: {
+                            confirmRepair.close()
+                            backend.attemptRepair(confirmRepair.sourceView, confirmRepair.sourceRow, confirmRepair.failureKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    onMemoryKeysChanged: if (expandedMemory && !memoryKeys?.[expandedMemory]) expandedMemory = ""
     property var turnStatus: ({})
+    property var turnStatusOverride: null
     property alias view: conversation
     property alias selection: chatSelection
     // While a newly activated pane positions its rows it stays transparent
@@ -46,19 +115,21 @@ Item {
     function activate() {
         current = true;
         refreshState();
-        if (openAtBottom) {
+        if (openAtBottom && pane.controller.followTail) {
             initialized = true;
             layoutDirty = false;
             conversation.startBottom();
         } else if (!initialized || layoutDirty || conversation.restoring) {
             initialized = true;
             layoutDirty = false;
+            conversation.firstScreenPositioned = false;
             conversation.restoreViewport();
         } else {
             conversation.requestVisibleRange();
         }
     }
     property bool openAtBottom: false
+    property bool showInternalScrollBar: true
     property bool renderReady: true
     readonly property int renderGeneration: openAtBottom && messageModel ? messageModel.openGeneration : 0
     readonly property int firstFrameRows: openAtBottom && messageModel ? messageModel.firstFrameRows : 0
@@ -84,6 +155,8 @@ Item {
     }
     function release() {
         deactivate();
+        // released also disables the body loaders synchronously.
+        chatSelection.releaseControls();
         released = true;
         conversation.model = null;
     }
@@ -132,13 +205,29 @@ Item {
             width, Theme.fontFamily, Theme.fontScale, Theme.proseLineHeight,
             Screen.devicePixelRatio, Theme.dark, window.font.family, window.font.pixelSize
         ].join("/")
+        property bool layoutRestorePending: false
+        Connections {
+            target: pane.window
+            enabled: pane.current && conversation.layoutRestorePending
+            function onPaneResizingChanged() {
+                if (!pane.window.paneResizing && conversation.layoutRestorePending) {
+                    conversation.layoutRestorePending = false;
+                    if (!conversation.followTail && conversation.count && !conversation.explicitJump)
+                        conversation.restoreViewport();
+                }
+            }
+        }
         onLayoutKeyChanged: {
             if (pane.messageModel)
                 pane.messageModel.setLayout(layoutKey);
             if (!pane.current)
                 pane.layoutDirty = true;
-            else if (!followTail && count && !explicitJump)
-                restoreViewport();
+            else if (!followTail && count && !explicitJump) {
+                if (pane.window && pane.window.paneResizing)
+                    layoutRestorePending = true;
+                else
+                    restoreViewport();
+            }
         }
         // User scrolling and explicit jumps supersede a navigator selection.
         signal browsingStarted()
@@ -240,9 +329,9 @@ Item {
             anchoring = false;
         }
         function settleGroups(above) {
-            // A group wholly above the viewport can lay out without changing
-            // the displayed heights. Apply its measured heights together
-            // when scrolling reaches it and keep the visible row anchored.
+            // Keep estimates above the viewport until scrolling needs those
+            // rows. Even the first visible group can have a late prefix after
+            // a jump; committing it at rest would shift contentY in keepAnchor.
             // A cached view that was shown and is now hidden keeps its groups
             // as they are: keepAnchor() does not correct a hidden view, so a
             // group above the reader that finished loading in the background
@@ -304,7 +393,7 @@ Item {
                     const slot = slots[other];
                     checked[other] = true;
                     complete = complete && slot.bodyLoaded;
-                    if (!slot.shown)
+                    if (!slot.shown && other >= top)
                         rows.push(slot);
                 }
                 if (complete)
@@ -657,7 +746,10 @@ Item {
             const first = Math.max(0, count - Math.max(20, pane.firstFrameRows));
             urgentFirst = first;
             urgentLast = count - 1;
-            activeFirst = first;
+            // A retained tail can include a neighbouring group. Narrowing it to
+            // the cold-start range destroys bodies that updateGroups immediately reloads.
+            const retainedTail = !pane.firstFrameRows && activeLast === count - 1;
+            activeFirst = retainedTail ? Math.min(activeFirst, first) : first;
             activeLast = count - 1;
             activeEnd = count - 1;
             pinTail();
@@ -766,30 +858,8 @@ Item {
                 event.accepted = true;
             }
         }
-        // Keep the control detached so programmatic size changes cannot write
-        // back to the ListView while a loaded row replaces its estimate.
-        ScrollBar {
-            objectName: pane.current ? "conversationScrollBar" : ""
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            orientation: Qt.Vertical
-            size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
-            position: conversation.visibleArea.yPosition
-            active: pressed || hovered || conversation.moving
-            visible: size < 1 && pane.current
-            onPressedChanged: if (pressed) {
-                conversation.forceActiveFocus()
-                conversation.beginBrowsing()
-            }
-            onPositionChanged: {
-                if (pressed && !conversation.anchoring) {
-                    const target = conversation.originY + position * conversation.contentHeight;
-                    if (Math.abs(target - conversation.contentY) > 1)
-                        conversation.scrollBy(target - conversation.contentY);
-                }
-            }
-        }
+        // Keep the scrollbar detached outside ListView so programmatic size
+        // changes cannot write back while a loaded row replaces its estimate.
         onFollowTailChanged: saveViewport()
         onContentYChanged: {
             saveViewport();
@@ -972,6 +1042,7 @@ Item {
         Connections {
             target: pane.messageModel
             function onModelAboutToBeReset() {
+                pane.prependedFolds = ({});
                 if (!pane.current) return;
                 if (!conversation.followTail)
                     conversation.saveViewport();
@@ -1008,7 +1079,14 @@ Item {
                 chatSelection.clear();
                 // Keep the first row on screen in place, accounting for only
                 // the visible part of the loading header when it disappears.
-                const rows = conversation.visibleRows(conversation.slotMap().slots);
+                const slots = conversation.slotMap().slots;
+                const rows = conversation.visibleRows(slots);
+                pane.prependedFolds = ({});
+                for (let i = rows.first; i >= 0 && i <= rows.last; ++i) {
+                    const history = slots[i]?.history;
+                    if (history && history.messageId && history.layoutExpanded)
+                        pane.prependedFolds[i + count] = {id: history.messageId, states: history.expansionStates};
+                }
                 const item = rows.first >= 0 ? conversation.itemAtIndex(rows.first) : null;
                 const header = conversation.headerItem, top = conversation.contentY;
                 const loading = header ? Math.max(0, Math.min(header.y + header.height, top + conversation.height)
@@ -1078,7 +1156,7 @@ Item {
                 objectName: pane.current ? "turnStatus" : ""
                 x: 33
                 y: 8
-                status: pane.turnStatus
+                status: pane.turnStatusOverride === null ? pane.turnStatus : pane.turnStatusOverride
             }
         }
         delegate: Item {
@@ -1127,19 +1205,24 @@ Item {
                 return true;
             }
             function applyHeight(value, expanded) {
-                if (!(value > 0) || pane.released)
+                if (!(value > 0) || !pane || pane.released || !pane.messageModel)
                     return;
+                const model = pane.messageModel;
+                const row = index;
                 if (shown && y < conversation.contentY && !conversation.followTail
                         && Math.abs(value - measuredHeight) > 0.5)
                     conversation.keepAnchor(() => { measuredHeight = value; });
                 else
                     measuredHeight = value;
+                // Relayout can synchronously detach this delegate or move it to another row.
+                if (!pane || pane.released || pane.messageModel !== model || !rowShell || rowShell.index !== row)
+                    return;
                 // Expanded blocks are still expanded while their pane is
                 // retained. A rebuilt delegate starts collapsed.
                 if (expanded)
-                    pane.messageModel.invalidateHeight(index);
+                    model.invalidateHeight(row);
                 else
-                    pane.messageModel.recordHeight(index, value);
+                    model.recordHeight(row, value);
             }
             readonly property bool bodyLoaded: (laidOut && bodyLoader.item !== null && bodyLoader.status === Loader.Ready) || !!modelData._loadError
             readonly property bool bodyReady: shown && bodyLoader.item !== null && bodyLoader.status === Loader.Ready
@@ -1148,10 +1231,11 @@ Item {
             readonly property bool wanted: conversation.activeLast < 0 || index >= conversation.activeFirst
                 && (index <= conversation.activeLast || conversation.activeLast >= conversation.activeEnd)
             readonly property var replyMascot: bodyLoader.item ? bodyLoader.item.replyMascot : null
+            readonly property var history: bodyLoader.item ? bodyLoader.item.history : null
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
-            height: bodyReady && measuredHeight > 0 ? measuredHeight : Math.max(64, modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
+            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData?._estimatedHeight || pane.messageModel.estimatedHeight(index))
             Loader {
                 id: bodyLoader
                 width: parent.width
@@ -1170,6 +1254,12 @@ Item {
                     rowShell.layoutWork = [];
                 }
                 onLoaded: {
+                    const saved = pane.prependedFolds[rowShell.index];
+                    if (saved && saved.id === item.history.messageId) {
+                        item.history.expansionStates = saved.states;
+                        item.history.updateLayoutState();
+                        delete pane.prependedFolds[rowShell.index];
+                    }
                     if (pane.openAtBottom && !conversation.followTail && !conversation.restoring && !conversation.forcing) {
                         rowShell.layoutWork = [{item: item, childrenDone: false}];
                         conversation.layoutPending = true;
@@ -1186,20 +1276,38 @@ Item {
                 }
                 sourceComponent: Column {
                     id: messageRow
+                    property alias history: activityHistory
                     objectName: pane.messagePrefix === "widget" ? "widgetChatMessage_" + index : "chatMessage_" + index
                     readonly property var replyMascot: closingMascot.item
                     property var modelData: rowShell.modelData
                     property int index: rowShell.index
                     readonly property bool compactionNotice: modelData.customType === "umeko-compaction"
-                    readonly property bool dshInterruptionNotice: modelData.customType === "umeko-dsh-interruption"
+                    readonly property bool asyncCompactionNotice: modelData.customType === "umeko-async-compaction"
+                    readonly property bool interruptionNotice: modelData.customType === "umeko-interruption"
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
-                    readonly property bool statusNotice: compactionNotice || dshInterruptionNotice || gatewayContinuationNotice || networkRetryNotice
+                    readonly property bool backgroundJobNotice: modelData.customType === "umeko-background-job-result"
+                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || interruptionNotice
+                        || gatewayContinuationNotice || networkRetryNotice || backgroundJobNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || !!(compactionLoader.item && compactionLoader.item.expanded)
+                    readonly property string memoryKey: {
+                        if (!pane.memoryKeys || modelData?.role !== "user" || !modelData.timestamp || modelData.segmentLast === false)
+                            return "";
+                        const key = pane.memorySession + "/" + modelData.timestamp;
+                        return pane.memoryKeys[key] ? key : "";
+                    }
+                    readonly property bool forgetReceipt: !!memoryKey && pane.memoryKeys[memoryKey] === "forget"
+                    function toggleMemory() {
+                        conversation.resetScrollDemand();
+                        conversation.beginBrowsing();
+                        pane.expandedMemory = memoryDetails.active ? "" : memoryKey;
+                    }
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || memoryDetails.active
+                        || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
+                        || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
                         rowShell.applyHeight(implicitHeight, expandedLayout)
                     onImplicitHeightChanged: if (rowShell.laidOut)
@@ -1225,6 +1333,11 @@ Item {
                             font.weight: Font.DemiBold
                         }
                     }
+                    MessageSourceLabel {
+                        message: messageRow.modelData
+                        messageIndex: messageRow.index
+                        selectionController: chatSelection
+                    }
                     Rectangle {
                         objectName: "messageBubble_" + messageRow.index
                         border.width: 1
@@ -1234,26 +1347,31 @@ Item {
                                 duration: 180
                             }
                         }
-                        visible: !modelData._loading && !messageRow.statusNotice
+                        visible: !modelData._loading && (!messageRow.statusNotice || messageRow.backgroundJobNotice)
                         readonly property bool userMessage: modelData.role === "user"
                         readonly property real userBodyWidth: userBody.item ? userBody.item.implicitWidth : 0
-                        width: userMessage ? (modelData.text.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
+                        width: userMessage ? (modelData?.text?.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
                         x: userMessage ? parent.width - width : 33
-                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData.error ? 28 : 4)
+                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData?.error ? 28 : 4)
                         radius: userMessage ? 13 : 8
-                        color: userMessage ? Theme.userBubble : modelData.error ? Theme.accentBg : "transparent"
+                        color: userMessage ? Theme.userBubble : modelData?.error ? Theme.accentBg : "transparent"
                         Column {
                             id: replyColumn
-                            x: parent.userMessage || modelData.error ? 14 : 0
-                            y: parent.userMessage ? 11 : modelData.error ? 14 : 0
+                            x: parent.userMessage || modelData?.error ? 14 : 0
+                            y: parent.userMessage ? 11 : modelData?.error ? 14 : 0
                             width: parent.width - x * 2
                             spacing: 10
                             ActivityHistory {
                                 id: activityHistory
                                 width: parent.width
+                                activityModel: pane.messageModel
+                                viewKey: pane.viewKey
                                 activity: modelData.activity || []
+                                messageId: modelData?.entryId || ""
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                liveReply: pane.current && pane.running && modelData.role === "assistant"
+                                    && messageRow.index === conversation.count - 1
                             }
                             Text {
                                 objectName: "partialIncompleteNotice_" + messageRow.index
@@ -1273,6 +1391,20 @@ Item {
                                 visible: active
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
+                                    onTogglingText: {
+                                        // Reading the beginning of a long prompt takes priority over following the tail.
+                                        conversation.resetScrollDemand()
+                                        conversation.beginBrowsing()
+                                        if (!expanded) return
+                                        Qt.callLater(() => {
+                                            if (!conversation || !pane.current || conversation.restoring) return
+                                            conversation.forceLayout()
+                                            if (conversation.nearBottom) {
+                                                conversation.followTail = true
+                                                conversation.pinTail()
+                                            }
+                                        })
+                                    }
                                     attachments: modelData.attachments || []
                                     selectionController: chatSelection
                                     messageIndex: messageRow.index
@@ -1284,33 +1416,59 @@ Item {
                                 preparedBlocks: modelData._rendered || null
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                readonly property string activeStatusText: {
+                                    const raw = (pane.turnStatus && pane.turnStatus.state === "stopping")
+                                        ? (pane.toolStatus === "正在清理进程" ? "正在清理进程" : "正在停止")
+                                        : pane.toolStatus
+                                    const translated = I18n.t(raw)
+                                    return translated.endsWith("…") || translated.endsWith("...") ? translated : translated + "…"
+                                }
                                 visible: modelData.role !== "user" && text.length > 0 && !(modelData.activity || []).length
-                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? I18n.t(pane.toolStatus) + "…" : "")
+                                text: modelData.role === "user" || (modelData.activity || []).length ? "" : modelData.text || (messageRow.index === conversation.count - 1 && pane.busy ? activeStatusText : "")
                                 markdown: modelData.role === "assistant" && !modelData.error
                                 textColor: modelData.error ? Theme.danger : Theme.ink
                             }
                         }
                     }
                     Loader {
+                        id: errorActions
                         readonly property bool showDetails: (modelData.diagnosticId || "").length > 0
-                        readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
-                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue)
+                        readonly property string repairKey: modelData.error && !modelData._loading
+                            && pane.current && pane.controller === backend && !pane.messagePrefix && !pane.officeMode
+                            && pane.viewKey === backend.conversationToken && !backend.historyOnly
+                            ? backend.repairFailureKey(pane.viewKey, messageRow.index) : ""
+                        readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
+                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue || repairKey.length > 0)
                         visible: active
                         x: 33
-                        sourceComponent: Row {
+                        width: Math.max(1, parent.width - x - 8)
+                        sourceComponent: Flow {
                             spacing: 8
                             ActionButton {
                                 objectName: (pane.messagePrefix ? pane.messagePrefix + "RequestDetails_" : "requestDetails_") + messageRow.index
                                 visible: (modelData.diagnosticId || "").length > 0
                                 selectionController: chatSelection
                                 text: I18n.t("查看请求与返回")
-                                glyph: "code"
+                                glyph: "tool-request-details"
                                 quiet: true
                                 onClicked: backend.showRequestDetails(modelData.diagnosticId)
                             }
                             ActionButton {
+                                objectName: "attemptRepair_" + messageRow.index
+                                visible: errorActions.repairKey.length > 0
+                                enabled: !pane.busy && !backend.asyncCompacting
+                                selectionController: chatSelection
+                                text: I18n.t("尝试自动修复")
+                                glyph: "tool-auto-repair"
+                                quiet: true
+                                onClicked: repairDialog.createObject(pane, {
+                                    sourceView: pane.viewKey, sourceRow: messageRow.index,
+                                    failureKey: errorActions.repairKey
+                                }).open()
+                            }
+                            ActionButton {
                                 objectName: "stagedContinue_" + messageRow.index
-                                visible: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
+                                visible: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
                                 selectionController: chatSelection
                                 text: I18n.t("分阶段继续")
                                 glyph: "layers"
@@ -1320,19 +1478,65 @@ Item {
                         }
                     }
                     Text {
-                        objectName: "dshInterruptionNotice_" + messageRow.index
+                        objectName: "interruptionNotice_" + messageRow.index
                         x: 33
                         width: parent.width - 33
                         height: Math.max(Theme.control(24), implicitHeight)
-                        visible: !modelData._loading && messageRow.dshInterruptionNotice
-                        // Saved items may still hold the full model instruction; users see the short status.
-                        text: messageRow.dshInterruptionNotice ? I18n.t("已停止上一条请求") : ""
+                        visible: !modelData._loading && messageRow.interruptionNotice
+                        text: messageRow.interruptionNotice ? I18n.t("已停止上一条请求") : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         verticalAlignment: Text.AlignVCenter
                         color: Theme.muted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12, visible, chatSelection)
+                    }
+                    Loader {
+                        id: asyncCompactionLoader
+                        active: !modelData._loading && messageRow.asyncCompactionNotice
+                        visible: active
+                        x: 33
+                        width: parent.width - 33
+                        sourceComponent: Rectangle {
+                            id: asyncCompactionTag
+                            objectName: "asyncCompactionTag_" + messageRow.index
+                            implicitWidth: Math.min(parent.width, asyncTagRow.implicitWidth + 20)
+                            implicitHeight: Theme.control(24)
+                            width: implicitWidth
+                            height: implicitHeight
+                            radius: height / 2
+                            color: Theme.hover
+                            border.width: 1
+                            border.color: Theme.line
+                            Row {
+                                id: asyncTagRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Rectangle {
+                                    id: asyncPulseDot
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    color: Theme.muted
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    SequentialAnimation on opacity {
+                                        running: asyncCompactionTag.visible
+                                        loops: Animation.Infinite
+                                        NumberAnimation { from: 0.9; to: 0.25; duration: 800; easing.type: Easing.InOutSine }
+                                        NumberAnimation { from: 0.25; to: 0.9; duration: 800; easing.type: Easing.InOutSine }
+                                    }
+                                }
+                                Text {
+                                    objectName: "asyncCompactionTagText_" + messageRow.index
+                                    font.family: Theme.fontFamily
+                                    text: I18n.t("正在后台压缩中")
+                                    textFormat: Text.PlainText
+                                    color: Theme.muted
+                                    font.pixelSize: Theme.font(11, visible, chatSelection)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                        }
                     }
                     Loader {
                         id: compactionLoader
@@ -1344,19 +1548,25 @@ Item {
                             id: compactionEvent
                             objectName: "compactionEvent_" + messageRow.index
                             readonly property var record: modelData.compaction || ({})
+                            readonly property bool isAsync: record.async === true
                             readonly property string eventState: record.state || "success"
-                            readonly property string heading: eventState === "running" ? I18n.t("正在压缩上下文") : eventState === "failure" ? I18n.t("上下文压缩失败") : I18n.t("上下文已压缩")
+                            readonly property string heading: isAsync && eventState === "success" ? I18n.t("已完成压缩") : eventState === "running" ? I18n.t("正在压缩上下文") : eventState === "failure" ? I18n.t("上下文压缩失败") : I18n.t("上下文已压缩")
                             property bool expanded: false
                             spacing: 6
                             onExpandedChanged: if (!expanded)
                                 chatSelection.hideDetails(messageRow.index, 0, 1)
-                            Item {
-                                width: Math.min(parent.width, compactionHeading.implicitWidth)
+                            Rectangle {
+                                width: Math.min(parent.width, compactionHeading.implicitWidth + (compactionEvent.isAsync ? 20 : 0))
                                 height: Theme.control(24)
+                                radius: compactionEvent.isAsync ? height / 2 : 0
+                                color: compactionEvent.isAsync ? Theme.hover : "transparent"
+                                border.width: compactionEvent.isAsync ? 1 : 0
+                                border.color: Theme.line
                                 Row {
                                     id: compactionHeading
+                                    x: compactionEvent.isAsync ? 10 : 0
                                     height: parent.height
-                                    spacing: 7
+                                    spacing: compactionEvent.isAsync ? 5 : 7
                                     ActivitySpinner {
                                         visible: compactionEvent.eventState === "running"
                                         width: Theme.icon(12)
@@ -1364,16 +1574,17 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
+                                        objectName: "compactionEventHeading_" + messageRow.index
                                         font.family: Theme.fontFamily
                                         text: compactionEvent.heading
                                         color: compactionHover.interactionHovered ? Theme.ink : Theme.muted
-                                        font.pixelSize: Theme.font(12, visible, chatSelection)
+                                        font.pixelSize: Theme.font(compactionEvent.isAsync ? 11 : 12, visible, chatSelection)
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Glyph {
                                         name: compactionEvent.expanded ? "chevron-down" : "chevron-right"
-                                        width: Theme.icon(12)
-                                        height: Theme.icon(12)
+                                        width: Theme.icon(compactionEvent.isAsync ? 11 : 12)
+                                        height: Theme.icon(compactionEvent.isAsync ? 11 : 12)
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }
@@ -1405,13 +1616,26 @@ Item {
                                     width: parent.width - x
                                     text: {
                                         const detail = compactionEvent.record, lines = [];
+                                        const explanations = {
+                                            trimmed: "部分较长的内容已缩短，以便放进上下文。",
+                                            cleared: "较早的工具结果已从发给模型的内容中移除。",
+                                            fallback: "这次的摘要按标准方式生成，没有复用缓存。",
+                                            partial: "压缩后只恢复了部分最近的文件和状态。",
+                                            failed: "这次没有生成可用的摘要。",
+                                            exhausted: "多次压缩后上下文仍然过长，已暂停自动压缩。可以开始新会话，或点上下文圆圈手动压缩。",
+                                            estimated: "用量为估算值。"
+                                        };
+                                        for (const note of (detail.desktopNotes || [])) {
+                                            if (typeof explanations[note] === "string")
+                                                lines.push(I18n.t(explanations[note]));
+                                        }
                                         if (typeof detail.before === "number")
                                             lines.push(I18n.t("压缩前：") + detail.before + " tokens");
                                         if (typeof detail.after === "number")
                                             lines.push(I18n.t("压缩后：") + detail.after + " tokens");
                                         if (detail.summary)
                                             lines.push("\n" + I18n.t("压缩摘要") + "\n" + detail.summary);
-                                        if (detail.error)
+                                        if (detail.error && detail.error !== "compaction-exhausted")
                                             lines.push("\n" + I18n.t(detail.error));
                                         return lines.join("\n");
                                     }
@@ -1471,7 +1695,23 @@ Item {
                             }
                         }
                     }
+                    Loader {
+                        id: reviewLoader
+                        readonly property var card: !modelData._loading && modelData.role === "assistant"
+                            && !messageRow.statusNotice && modelData.segmentLast !== false && modelData.timestamp
+                            ? pane.reviewCards[String(modelData.timestamp)] : null
+                        active: !!card
+                        visible: active
+                        x: 33
+                        width: Math.max(0, parent.width - x)
+                        sourceComponent: TurnChanges {
+                            review: reviewLoader.card || ({})
+                            onToggling: if (messageRow.index < conversation.count - 1) conversation.beginBrowsing()
+                            selectionController: chatSelection
+                        }
+                    }
                     Item {
+                        id: messageActions
                         objectName: "messageActions_" + messageRow.index
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
                         width: parent.width
@@ -1481,7 +1721,7 @@ Item {
                             id: actionHover
                         }
                         Row {
-                            x: modelData.role === "user" ? parent.width - width : 33
+                            x: modelData?.role === "user" ? parent.width - width : 33
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1510,15 +1750,71 @@ Item {
                                 hint: I18n.t("复制消息")
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
                             }
+                            ActionButton {
+                                objectName: "forkMessage_" + messageRow.index
+                                visible: pane.controller === backend && !pane.messagePrefix && !!modelData.forkEntryId
+                                    && !pane.window.studyBuddyActive && !backend.historyOnly && !backend.activeExternalPi
+                                selectionController: chatSelection
+                                glyph: "chat-fork"
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                enabled: parent.parent.opacity > 0
+                                hint: I18n.t("从这条消息分叉")
+                                Accessible.name: hint
+                                onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.forkEntryId)
+                            }
+                            ActionButton {
+                                objectName: "sideInsertMessage_" + messageRow.index
+                                visible: pane.messagePrefix === "side" && modelData.role === "assistant" && !!(modelData.text || "").trim() && !modelData.error
+                                selectionController: chatSelection
+                                glyph: "edit"
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                enabled: parent.parent.opacity > 0
+                                hint: I18n.t("插入主输入框")
+                                onClicked: backend.sideChat.insertToMain(messageRow.index)
+                            }
+                            Loader {
+                                active: !!messageRow.memoryKey
+                                visible: active
+                                sourceComponent: ActionButton {
+                                    objectName: "quoteMemInjection_" + messageRow.index
+                                    selectionController: chatSelection
+                                    glyph: "memory-thought"
+                                    width: Theme.control(22)
+                                    height: Theme.control(18)
+                                    quiet: true
+                                    enabled: messageActions.opacity > 0
+                                    hint: I18n.t("记忆系统")
+                                    Accessible.name: hint
+                                    onClicked: messageRow.toggleMemory()
+                                }
+                            }
+                        }
+                    }
+                    Loader {
+                        id: memoryDetails
+                        width: Math.min(parent.width, Theme.control(600))
+                        x: parent.width - width
+                        active: !!messageRow.memoryKey && pane.expandedMemory === messageRow.memoryKey
+                        visible: active
+                        sourceComponent: QuoteMemInjection {
+                            memoryKey: messageRow.memoryKey
+                            forgetReceipt: messageRow.forgetReceipt
+                            messageIndex: messageRow.index
+                            selectionController: chatSelection
+                            onToggling: messageRow.toggleMemory()
                         }
                     }
                     Loader {
                         id: closingMascot
                         readonly property string mascotName: pane.messagePrefix === "subagent" ? "subagentReplyMascot_" + messageRow.index : "replyEndMascot_" + messageRow.index
-                        readonly property bool eligible: !pane.officeMode && pane.controller.sessionBackend !== "dsh" && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
+                        readonly property bool eligible: !pane.officeMode && (pane.controller !== backend || !backend.historyOnly) && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
                         property bool created: false
                         objectName: active ? "" : mascotName
-                        width: Character.id === "doubao" ? Theme.icon(72) : 56
+                        width: 56
                         active: eligible || created
                         visible: eligible
                         x: 33
@@ -1578,6 +1874,42 @@ Item {
         sessionActive: pane.current
         renderGeneration: pane.renderGeneration
         onDecodedImageBytesChanged: if (pane.openAtBottom && !pane.released) imageBudget.restart()
+        Connections {
+            target: pane.messageModel
+            function onModelAboutToBeReset() { chatSelection.releaseControls() }
+        }
+    }
+    HoverScrollBar {
+        id: internalScrollBar
+        objectName: pane.current && pane.showInternalScrollBar ? pane.viewName + "ScrollBar" : ""
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 10
+        orientation: Qt.Vertical
+        enabled: pane.showInternalScrollBar && pane.current && !pane.blocked && conversation.visible
+        reveal: chatSelection.hovering
+        size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
+        Binding {
+            target: internalScrollBar
+            property: "position"
+            value: conversation.visibleArea.yPosition
+            when: !internalScrollBar.pressed
+            restoreMode: Binding.RestoreNone
+        }
+        onPressedChanged: if (pressed) {
+            conversation.forceActiveFocus()
+            conversation.beginBrowsing()
+        }
+        onPositionChanged: {
+            if (pressed && !conversation.anchoring) {
+                const maxRange = Math.max(0.0001, 1 - size)
+                const progress = Math.max(0, Math.min(1, position / maxRange))
+                const target = conversation.originY + progress * Math.max(0, conversation.contentHeight - conversation.height)
+                if (Math.abs(target - conversation.contentY) > 1)
+                    conversation.scrollBy(target - conversation.contentY)
+            }
+        }
     }
     Timer {
         id: imageBudget

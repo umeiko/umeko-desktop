@@ -37,17 +37,17 @@ with tempfile.TemporaryDirectory(prefix='umeko-mcp-popup-') as temp:
   target=find(name);assert target.property('enabled'),name
   assert QMetaObject.invokeMethod(target,'clicked',Qt.DirectConnection)
  window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(300)
- click('openPiSettingsButton')
  find('piFold_extensions').setProperty('expanded',True);find('piFold_mcp').setProperty('expanded',True)
  wait(lambda:not controller.piManagement.busy)
  click('addMcpButton');QTest.qWait(150)
  command=find('mcpInstallCommand');scope=find('mcpInstallScope')
- command.setProperty('text','pi mcp add global-fixture --url http://127.0.0.1:9/mcp')
+ fixture=ROOT/'tests/fixtures/cowork-mcp-server.mjs'
+ command.setProperty('text',f'pi mcp add global-fixture -- node "{fixture}"')
  out=ROOT/'artifacts/screenshots';out.mkdir(parents=True,exist_ok=True)
  assert window.grabWindow().save(str(out/'mcp-add-popup.png'))
  click('confirmMcpInstallButton');wait(lambda:controller.piManagement.installState in ('succeeded','failed'))
  assert controller.piManagement.installState=='succeeded',controller.piManagement.installMessage
- assert json.loads((agent/'mcp.json').read_text())['mcpServers']['global-fixture']['url']=='http://127.0.0.1:9/mcp'
+ assert json.loads((agent/'mcp.json').read_text())['mcpServers']['global-fixture']['args']==[str(fixture)]
  scope.setProperty('currentIndex',1)
  command.setProperty('text',json.dumps({'mcpServers':{'project-fixture':{'url':'http://127.0.0.1:9/mcp','enabled':False}}}))
  click('confirmMcpInstallButton');wait(lambda:controller.piManagement.installState in ('succeeded','failed'))

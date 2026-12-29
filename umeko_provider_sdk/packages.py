@@ -69,10 +69,14 @@ def validate_folder(folder):
         raise ProviderError("Provider description must be a string")
     manifest["description"] = description.strip()
     capabilities = manifest.get('generationCapabilities', [])
-    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video') for item in capabilities)
+    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video', 'transcription', 'embedding') for item in capabilities)
             or len(set(capabilities)) != len(capabilities)):
-        raise ProviderError('generationCapabilities must list image, speech and/or video without duplicates')
+        raise ProviderError('Unknown or repeated generationCapabilities entry')
+    if 'embedding' in capabilities and capabilities != ['embedding']:
+        raise ProviderError('An embedding Provider must declare embedding as its only generation capability')
     manifest['generationCapabilities'] = capabilities
+    if 'speechVoices' in manifest:
+        manifest['speechVoices'] = validate_speech_voices(manifest['speechVoices'], capabilities)
     entry, sep, factory = manifest.get("entrypoint", "").partition(":")
     if not sep or not factory.isidentifier() or not entry.endswith(".py"):
         raise ProviderError("entrypoint must be scripts/provider.py:create_provider")
@@ -94,6 +98,32 @@ def validate_folder(folder):
     schema = read(manifest.get("configSchema", "config.schema.json"))
     validate_config(config, schema)
     return manifest, config, schema
+
+
+def validate_speech_voices(value, capabilities, *, allow_empty=False):
+    """A bounded, optional model-to-voices catalog. Voice IDs remain opaque."""
+    def valid_text(text, limit):
+        return (isinstance(text, str) and 0 < len(text) <= limit and text == text.strip()
+                and not any(ord(char) < 32 or ord(char) == 127 for char in text))
+
+    if 'speech' not in capabilities or not isinstance(value, dict) or len(value) > 32:
+        raise ProviderError('speechVoices must be an object for a speech provider')
+    catalog = {}
+    for model, voices in value.items():
+        if not valid_text(model, 200) or not isinstance(voices, list) or len(voices) > 100 or (not voices and not allow_empty):
+            raise ProviderError('Invalid speech voice catalog')
+        seen = set()
+        rows = []
+        for voice in voices:
+            if (not isinstance(voice, dict) or set(voice) - {'id', 'name', 'nameZh'}
+                    or not valid_text(voice.get('id'), 200) or not valid_text(voice.get('name'), 80)
+                    or ('nameZh' in voice and not valid_text(voice['nameZh'], 80))
+                    or voice['id'] in seen):
+                raise ProviderError('Invalid or duplicate speech voice')
+            seen.add(voice['id'])
+            rows.append(dict(voice))
+        catalog[model] = rows
+    return catalog
 
 
 def validate_config(config, schema):

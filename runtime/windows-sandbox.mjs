@@ -2,14 +2,14 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, re
 import { copyFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const helper = fileURLToPath(new URL('./bin/windows-sandbox/umeko-sandbox.exe', import.meta.url));
 const gitFiles = ['bin/bash.exe', 'usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'cmd/git.exe', 'ucrt64/bin/git.exe', 'usr/bin/rg.exe'];
 
 function hasGitBash(policy) {
-  if (!policy.gitReady || !policy.gitRoot || !policy.archive || !existsSync(policy.archive)) return false;
+  if (!policy.gitReady || !policy.gitRoot) return false;
   try {
     const lengths = readFileSync(join(policy.gitRoot, '.ready'), 'ascii').trim().split('\n');
     const header = Buffer.alloc(2);
@@ -86,35 +86,54 @@ function includesPath(root, target) {
   return suffix !== '..' && !suffix.startsWith('..\\') && !suffix.startsWith('../') && !isAbsolute(suffix);
 }
 
-// Follow Codex's shell detection approach: select an actual shell executable
-// by type; preserve an explicit user choice. See rust-v0.172.0 shell_detect.rs.
+function isWslBash(file) {
+  return /(?:^|\\)(?:System32|Sysnative|SysWOW64|WindowsApps)\\bash\.exe$/i.test(win32.normalize(file));
+}
+
+export function resolveOrdinaryBash({ policy, shellPath, getShellConfig, platform = process.platform }) {
+  if (platform !== 'win32' || (shellPath && !policy?.preferGitBash)) return getShellConfig(shellPath);
+  const git = policy?.ordinaryBash;
+  if (git && !isWslBash(git) && existsSync(git)) return getShellConfig(git);
+  if (policy?.preferGitBash) {
+    throw new Error('Git Bash from Git for Windows is unavailable. Add it to PATH or set the full bash.exe path in Umeko Desktop settings.');
+  }
+  const config = getShellConfig();
+  if (isWslBash(config.shell)) {
+    throw new Error('Found only a WSL Bash launcher. Install Git for Windows or set the full Git Bash path in Umeko Desktop settings.');
+  }
+  return config;
+}
+
 export async function resolveLocalBash({ shellPath, getShellConfig, policy, prepareBundle, signal,
   platform = process.platform }) {
-  if (platform !== 'win32' || shellPath || !policy?.bundledGitBash) return getShellConfig(shellPath);
-  let discovered;
-  try { discovered = getShellConfig(); } catch { /* A packaged copy is available. */ }
-  if (discovered && !discovered.commandTransport) {
-    const parent = dirname(dirname(discovered.shell));
-    if ([parent, dirname(parent)].some(root =>
-      existsSync(join(root, 'usr', 'bin', 'msys-2.0.dll')) && existsSync(join(root, 'cmd', 'git.exe')))) {
-      return discovered;
+  if (platform === 'win32' && policy?.enabled) {
+    const { policy: prepared } = await prepareBundle(signal);
+    if (prepared?.enabled && hasGitBash(prepared)) {
+      return getShellConfig(join(prepared.gitRoot, 'usr', 'bin', 'bash.exe'));
     }
+    policy = prepared;
   }
-  const { policy: prepared } = await prepareBundle(signal);
-  return getShellConfig(join(prepared.gitRoot, 'usr', 'bin', 'bash.exe'));
+  return resolveOrdinaryBash({ policy, shellPath, getShellConfig, platform });
 }
 
 const bashHints = 'Use the bash tool for Unix commands and pipelines on Windows, including grep, tail, head, sed, cat, wc and find. Prefer the grep tool or rg to search file contents.';
 const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8.';
-export function windowsShellHints(name, { platform = process.platform } = {}) {
+export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
+
+export function windowsPowerShellEnabled(policy, platform = process.platform) {
+  return platform !== 'win32' || policy?.powerShellEnabled !== false;
+}
+
+export function windowsShellHints(name, { platform = process.platform, powerShellEnabled = true } = {}) {
   if (platform !== 'win32') return '';
-  return name === 'bash' ? bashHints : name === 'powershell' ? powershellHints : '';
+  if (name === 'bash') return bashHints;
+  return name === 'powershell' && powerShellEnabled ? powershellHints : '';
 }
 
 // Prepare a native argv launch. The existing caller continues to own stdio,
 // cancellation, and the Windows Job Object or background job record.
 export function sandboxCommand({ file, args, cwd, env = process.env, workspace, policy, stdinOpen = false }, {platform = process.platform} = {}) {
-  const legacyWslBash = /^.*[\\/]Windows[\\/]System32[\\/]bash\.exe$/i.test(file);
+  const legacyWslBash = platform === 'win32' && isWslBash(file);
   if (platform === 'win32' && policy?.gitRoot && /(?:^|[\\/])bash(?:\.exe)?$/i.test(file)) {
     const packagedBash = join(policy.gitRoot, 'usr', 'bin', 'bash.exe');
     if ((policy.enabled && !legacyWslBash) ||
@@ -149,6 +168,7 @@ export function sandboxCommand({ file, args, cwd, env = process.env, workspace, 
   return {
     file: launcher,
     args: ['run', policy.home, policy.temp, root, directory, level, allowNetwork ? 'allow' : 'block',
+      ...(policy.denyRead ? ['--deny-read', policy.denyRead] : []),
       ...(stdinOpen ? ['--stdin-open'] : []), file, ...args],
     env,
     level,

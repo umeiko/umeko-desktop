@@ -1,5 +1,7 @@
 """Close the main window into the system tray without stopping its agents."""
-from PySide6.QtCore import QObject, QEvent, QTimer, Signal, Slot, QUrl
+import sys
+
+from PySide6.QtCore import QObject, QEvent, Qt, QTimer, Signal, Slot, QUrl
 from PySide6.QtGui import QAction, QGuiApplication, QWindow, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
@@ -7,11 +9,13 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 class TrayController(QObject):
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
 
     def __init__(self, window, icon, parent=None):
         super().__init__(parent)
         self.window = window
         self.quitting = False
+        self._closed_to_tray = False
         self.english = False
         self.personality_enabled = True
         self.default_icon = icon
@@ -23,6 +27,9 @@ class TrayController(QObject):
         self.menu.setObjectName('umekoTrayMenu')
         self.open_action = self.menu.addAction('打开 Umeko')
         self.open_action.setObjectName('trayShowAction')
+        self.reminders_action = self.menu.addAction('提醒与待办')
+        self.reminders_action.setObjectName('trayRemindersAction')
+        self.reminders_action.triggered.connect(self.remindersRequested)
         self.menu.addSeparator()
         self.quit_action = self.menu.addAction('退出')
         self.quit_action.setObjectName('trayQuitAction')
@@ -40,6 +47,9 @@ class TrayController(QObject):
             self.sync_character()
         self.app.setQuitOnLastWindowClosed(False)
         self.app.aboutToQuit.connect(self.mark_quitting)
+        if sys.platform == 'darwin':
+            # Qt's Cocoa backend emits this even when a Dock reopen keeps the app active.
+            self.app.applicationStateChanged.connect(self.restore_on_activation)
         window.destroyed.connect(self.window_destroyed)
         # Keep Python away from transient Chromium objects seen by global app filters.
         window.installEventFilter(self)
@@ -59,6 +69,7 @@ class TrayController(QObject):
     def set_language(self, language):
         self.english = language == 'en'
         self.open_action.setText('Open Umeko' if self.english else '打开 Umeko')
+        self.reminders_action.setText('Reminders & To-dos' if self.english else '提醒与待办')
         self.quit_action.setText('Quit' if self.english else '退出')
 
     def sync_character(self):
@@ -79,6 +90,7 @@ class TrayController(QObject):
         if watched is self.window and event.type() == QEvent.Close and not self.quitting:
             event.ignore()
             self.minimize_to_tray()
+            self._closed_to_tray = True
             return True
         return super().eventFilter(watched, event)
 
@@ -106,9 +118,14 @@ class TrayController(QObject):
     def activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick): self.restore()
 
+    def restore_on_activation(self, state):
+        if state == Qt.ApplicationActive and self._closed_to_tray:
+            self.restore()
+
     @Slot()
     def restore(self):
         if self.window is None or self.quitting: return
+        self._closed_to_tray = False
         if not self.window.isVisible() or self.window.visibility() == QWindow.Minimized:
             if self.previous_visibility == QWindow.Maximized: self.window.showMaximized()
             elif self.previous_visibility == QWindow.FullScreen: self.window.showFullScreen()

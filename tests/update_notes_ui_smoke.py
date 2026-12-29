@@ -13,7 +13,7 @@ os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import Q_ARG, QMetaObject
+from PySide6.QtCore import Q_ARG, QMetaObject, QPointF, Qt
 from PySide6.QtQuick import QQuickTextDocument
 from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
@@ -88,8 +88,154 @@ try:
     about.changed.emit()
     QTest.qWait(30)
     assert not editor.isVisible()
+
+    # Verify silent-update toggles, bilingual copy, and idle vs busy restart-to-update UX.
+    def click_item(item):
+        assert item.isVisible() and item.isEnabled(), item.objectName()
+        flick_scroll = find("settingsScroll").property("contentItem")
+        ancestor = item.parentItem()
+        while ancestor is not None and ancestor != flick_scroll:
+            ancestor = ancestor.parentItem()
+        if ancestor is not None:
+            pos_y = item.mapToItem(flick_scroll, QPointF(0, 0)).y()
+            if pos_y < 0 or pos_y + item.height() > flick_scroll.height():
+                flick_scroll.setProperty(
+                    "contentY",
+                    max(0, min(flick_scroll.property("contentY") + pos_y - flick_scroll.height() / 2,
+                               max(0, flick_scroll.property("contentHeight") - flick_scroll.height()))),
+                )
+        QTest.qWait(25)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
+        QTest.qWait(30)
+
+    auto_toggle = find("autoDownloadUpdateToggle")
+    delete_toggle = find("deleteUpdatePackageToggle")
+    assert auto_toggle.isVisible() and auto_toggle.property("checked") is True
+    assert delete_toggle.isVisible() and delete_toggle.property("checked") is True
+
+    click_item(auto_toggle)
+    assert about.autoDownload is False and auto_toggle.property("checked") is False
+    click_item(auto_toggle)
+    assert about.autoDownload is True and auto_toggle.property("checked") is True
+
+    click_item(delete_toggle)
+    assert about.deletePackageAfterInstall is False and delete_toggle.property("checked") is False
+    click_item(delete_toggle)
+    assert about.deletePackageAfterInstall is True and delete_toggle.property("checked") is True
+
+    # Ready state exposes 1-click "重启更新" in AboutPage, sidebar badge, and top header.
+    from unittest.mock import patch
+    about._release = {
+        "state": "available",
+        "version": "v99.0.0",
+        "notes": "",
+        "asset": {"name": "fixture.zip", "sha256": "a" * 64},
+    }
+    about._download = {
+        "state": "ready",
+        "path": str(Path(profile.name) / "fixture.zip"),
+        "progress": 100,
+        "sha256": "a" * 64,
+        "name": "fixture.zip",
+        "version": "v99.0.0",
+        "message": "新版本已就绪，重启即可更新",
+    }
+    about.changed.emit()
+    QTest.qWait(60)
+    install_btn = find("installAppUpdateButton")
+    header_btn = find("headerUpdateReadyButton")
+    sidebar_btn = find("sidebarUpdateButton")
+    assert install_btn.isVisible() and install_btn.property("text") == "重启更新"
+    assert header_btn.isVisible()
+    assert sidebar_btn.isVisible()
+
+    # English bilingual check for toggles and restart button.
+    def all_texts(root_item):
+        out, stack = [], [root_item]
+        while stack:
+            item = stack.pop()
+            text = item.property("text")
+            if isinstance(text, str) and text:
+                out.append(text)
+            stack.extend(item.childItems())
+        return out
+
+    backend.setLanguage("en")
+    QTest.qWait(40)
+    assert install_btn.property("text") == "Restart to update"
+    en_texts = all_texts(find("aboutPage"))
+    assert "Download updates automatically" in en_texts, en_texts
+    assert "Delete installer package after updating" in en_texts, en_texts
+    backend.setLanguage("zh")
+    QTest.qWait(40)
+    assert install_btn.property("text") == "重启更新"
+    zh_texts = all_texts(find("aboutPage"))
+    assert "自动后台下载更新" in zh_texts, zh_texts
+    assert "更新后自动删除安装包" in zh_texts, zh_texts
+
+    # Verify narrow sidebar (200px) and scaled fonts (1.0..1.5) never overlap "设置"/"Settings" with sidebarUpdateButton,
+    # and headerUpdateReadyButton / workspacePageTitle never overflow at 1060px width.
+    window.resize(1060, 700)
+    window.setProperty("sidebarPreferredWidth", 200)
+    QTest.qWait(80)
+    settings_label = find("sidebarSettingsLabel")
+    header_title = find("workspacePageTitle")
+    for lang in ("zh", "en"):
+        backend.setLanguage(lang)
+        for scale in (1.0, 1.25, 1.5):
+            backend.setFontScale(scale)
+            QTest.qWait(50)
+            label_right = settings_label.mapToScene(QPointF(settings_label.width(), 0)).x()
+            badge_left = sidebar_btn.mapToScene(QPointF(0, 0)).x()
+            assert label_right <= badge_left + 0.5, f"Sidebar overlap ({lang}, scale={scale}): label_right={label_right} > badge_left={badge_left}"
+            if scale > 1.15 or find("settingsButton").width() < 220:
+                assert sidebar_btn.width() <= 45, f"Expected compact icon badge ({lang}, scale={scale}), got width={sidebar_btn.width()}"
+            title_right = header_title.mapToScene(QPointF(header_title.width(), 0)).x()
+            header_left = header_btn.mapToScene(QPointF(0, 0)).x()
+            assert title_right <= header_left + 0.5, f"Header overlap ({lang}, scale={scale}): title_right={title_right} > header_left={header_left}"
+    backend.setFontScale(1.0)
+    backend.setLanguage("zh")
+    window.setProperty("sidebarPreferredWidth", 244)
+    QTest.qWait(50)
+
+    def find_visible(name):
+        pending = [window.contentItem()]
+        while pending:
+            item = pending.pop()
+            if item.objectName() == name and item.isVisible():
+                return item
+            pending.extend(item.childItems())
+        return None
+
+    # Idle: clicking Restart to update skips confirmation dialog and calls updater.install directly.
+    backend._view.busy, backend._view.phase = False, "idle"
+    backend.chatChanged.emit()
+    QTest.qWait(20)
+    with patch.object(about.updater, "install") as install:
+        click_item(install_btn)
+        install.assert_called_once()
+        assert find_visible("confirmAppInstallButton") is None
+
+    # Busy: clicking Restart to update opens the confirmation modal instead of interrupting tasks.
+    backend._view.busy, backend._view.phase = True, "running"
+    backend.chatChanged.emit()
+    QTest.qWait(20)
+    with patch.object(about.updater, "install") as install:
+        click_item(install_btn)
+        QTest.qWait(30)
+        install.assert_not_called()
+        confirm_btn = find_visible("confirmAppInstallButton")
+        assert confirm_btn is not None
+        cancel_btn = find_visible("cancelAppInstallButton")
+        assert cancel_btn is not None
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, cancel_btn.mapToScene(cancel_btn.boundingRect().center()).toPoint())
+        QTest.qWait(30)
+        assert find_visible("confirmAppInstallButton") is None
+    backend._view.busy, backend._view.phase = False, "idle"
+    backend.chatChanged.emit()
+
     assert not warnings, "\n".join(warnings)
-    print("UPDATE_NOTES_UI_OK: progress, pause/resume, verification, ready/error and installer preserve Markdown; new notes refresh")
+    print("UPDATE_NOTES_UI_OK: progress, pause/resume, verification, ready/error, silent-update toggles, bilingual restart UX and installer preserve Markdown; new notes refresh")
 finally:
     backend.close()
     import shiboken6

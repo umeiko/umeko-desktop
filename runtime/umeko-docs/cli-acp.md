@@ -57,6 +57,7 @@ Windows 在仓库目录运行 `./setup.ps1`。使用虚拟环境中的 `python.e
 | `umeko` 或 `umeko chat` | 在当前目录开始聊天。可用 `--cwd` 指定已有目录。聊天需要交互式终端。 |
 | `umeko chat --model <别名> --effort <档位>` | 为当前会话选择 Umeko 模型别名和该模型支持的思考档位。 |
 | `umeko desktop` | 打开当前配置对应的 Umeko 桌面窗口。 |
+| `umeko models` | 从已打开的 Umeko 读取可选模型别名，输出 JSON 数组。可在创建会话前调用。 |
 | `umeko session list` | 列出可继续的 Pi 会话，返回 ID、标题、工作目录和模型。 |
 | `umeko chat --resume <会话ID>` 或 `umeko session resume <会话ID>` | 继续原会话，使用其保存的工作目录。 |
 | `umeko session compact <会话ID> [说明]` | 请求压缩该会话的上下文。 |
@@ -92,13 +93,19 @@ Windows 在仓库目录运行 `./setup.ps1`。使用虚拟环境中的 `python.e
 
 将路径换成实际位置，按编辑器的格式填写命令和参数。由编辑器启动进程并通过标准输入输出交换逐行 JSON-RPC 2.0 消息。`initialize` 返回 ACP 协议版本 `1`。`session/new` 和 `session/load` 使用本机绝对目录 `cwd`，恢复时该目录必须与会话保存的工作目录一致。创建或恢复时传入 `mcpServers: []`，MCP 配置由 Umeko 自己管理。
 
+如果希望 Ora 等客户端只连接已启动的 Umeko Desktop，使用 `["acp", "--connect-only"]`。使用同一系统账号和配置目录先打开 Umeko。桌面未运行时，查询、新建或恢复会话会返回连接错误；该选项下 CLI 不会启动桌面进程。
+
 | 能力 | 当前支持范围 |
 | --- | --- |
-| 会话 | `session/new`、`session/list`、`session/load`、`session/close`。可按 `cwd` 筛选列表，恢复时回放近期文本历史。关闭连接后，已保存的会话可再次打开。 |
+| 会话 | `session/new`、`session/list`、`session/load`、`session/close`、`session/delete`。可按 `cwd` 筛选列表，恢复时回放近期文本历史。关闭连接后，已保存的会话可再次打开。删除会话按会话 ID 执行，仅在桌面清理完成后回报成功。运行中的会话需先停止。 |
 | 提问与停止 | `session/prompt` 接收文本并通过 `session/update` 流式发送回复、思考和工具状态。每个会话同一时间处理一次提问。用 `session/cancel` 停止本轮，再关闭会话。图片和文件附件可在桌面会话里发送。 |
 | 选模与审批 | `session/set_config_option` 提供 `model` 和 `effort`。客户端可通过 `session/request_permission` 处理确认或选项选择。 |
 
-编辑器调用的是 Umeko 当前用户配置中的 Pi 会话，模型凭据由 Umeko 管理。DeepSeek Harness 的入口在桌面「设置 → Agent → DeepSeek Harness」，此时 Umeko 通过 ACP 连接 dsh。向其他应用提供模型接口时，使用独立的 [API 代理服务](server-updates.md)。[ACP v1 协议总览](https://agentclientprotocol.com/protocol/v1/overview)
+编辑器调用的是 Umeko 当前用户配置中的 Pi 会话，模型凭据由 Umeko 管理。向其他应用提供模型接口时，使用独立的 [API 代理服务](server-updates.md)。[ACP v1 协议总览](https://agentclientprotocol.com/protocol/v1/overview)
+
+### 在 Windows 里接入 Ora
+
+下载同一版本的 Windows x64 桌面包和 `umeiko.umeko-<版本>-x86_64-pc-windows-msvc.orax`。先打开 Umeko 并配置模型，将 `Umeko-cli.exe` 所在目录添加到 PATH 后重启 Ora。从 Ora 左下角账号入口打开设置，依次选择「插件 → 管理插件 → 导入插件」。在本地工作区新建对话，从输入框的模型菜单选择 Umeko 和模型。Ora 通过现有 Umeko 桌面读取模型，使用 `acp --connect-only` 开始会话。
 
 ## 常见排查
 

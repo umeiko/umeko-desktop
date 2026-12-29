@@ -16,7 +16,10 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
 from PySide6.QtCore import QCoreApplication, QObject
+from PySide6.QtTest import QSignalSpy
 from app.controller import Controller
+from app.controller_runtime import PiControllerMixin
+from app.legacy_history import read_history
 from app.pi_sessions import SessionState
 
 
@@ -75,7 +78,6 @@ class SettingsOperationTests(unittest.TestCase):
         self.write = self.patch_object(self.b._pool, 'write')
         self.restart = self.patch_object(self.b, '_restart_pi')
         self.patch_object(self.b, '_command_pi', side_effect=AssertionError('No runtime launch allowed'))
-        self.patch_object(self.b._dsh_runtime, '_start', side_effect=AssertionError('No dsh launch allowed'))
 
     def patch_object(self, target, name, **kwargs):
         item = patch.object(target, name, **kwargs)
@@ -113,6 +115,74 @@ class SettingsOperationTests(unittest.TestCase):
     def persisted(self):
         return json.loads((self.b.store.directory / 'settings.json').read_text(encoding='utf-8'))
 
+    def test_direct_trust_can_be_revoked_after_permission_loss(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        plugins = self.b.desktopPlugins
+        channel = plugins.global_agents.im_channel
+        entry = {'lifecycle': 'application', 'permissions': ['sessions.manage']}
+        run = SimpleNamespace(widget='sample', direct=True)
+        with patch.dict(plugins.entries, sample=entry), patch.dict(channel.active, sample=run), \
+                patch.object(channel, 'cancel_run') as cancel:
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', True))
+            cancel.assert_not_called()
+            entry['permissions'].clear()
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', False))
+            cancel.assert_called_once_with(run)
+            self.assertFalse(self.b.setTrustedDirectImWidget('sample', True))
+
+    def test_retired_backend_history_opens_without_a_runtime(self):
+        profile = self.b.store.directory
+        session = {'id': 'dsh-Test1', 'backend': 'dsh', 'file': '', 'title': '旧会话'}
+        self.b._sessions.append(session)
+        transcript = profile / 'dsh' / 'transcripts' / 'dsh-Test1.json'
+        transcript.parent.mkdir(parents=True)
+        original = {'messages': [{'role': 'user', 'text': '你好'},
+                                 {'role': 'assistant', 'text': '原来的回复'},
+                                 {'role': 'status', 'customType': 'umeko-dsh-interruption', 'text': 'Old instruction'}]}
+        data = json.dumps(original, ensure_ascii=False).encode('utf-8')
+        transcript.write_bytes(data)
+
+        closed_view = self.b._view
+        ready = QSignalSpy(self.b.sessionPreview.ready)
+        self.b.openSession(session['id'])
+        self.assertIs(self.b._view, closed_view)
+        self.assertTrue(ready.wait(5000))
+        self.assertTrue(ready.at(0)[1])
+        self.assertTrue(self.b.historyOnly)
+        self.assertEqual(self.b._view.id, session['id'])
+        self.assertEqual([row['text'] for row in self.b._view.messages], ['你好', '原来的回复', '已停止上一条请求'])
+        self.assertFalse(self.b.send('Do not launch Pi'))
+        self.assertFalse(PiControllerMixin._command_pi(self.b, 'inspect'))
+        self.b.forkSessionById(session['id'])
+        self.assertEqual(self.b._view.id, session['id'])
+        record = self.b._view
+        self.b._pool.body_limit = 0
+        self.b.newSession()
+        self.b._pool.trim_bodies()
+        self.assertFalse(record.loaded)
+        self.assertEqual(record.messages, [])
+        self.b.openSession(session['id'])
+        self.assertTrue(ready.wait(5000))
+        self.assertTrue(self.b.historyOnly)
+        self.assertEqual(self.b._view.messages[1]['text'], '原来的回复')
+        self.assertEqual(transcript.read_bytes(), data)
+
+    def test_retired_history_rejects_outside_paths(self):
+        profile = self.b.store.directory
+        with self.assertRaises(ValueError):
+            read_history(profile, '../outside')
+        transcript = profile / 'dsh' / 'transcripts' / 'dsh-linked.json'
+        transcript.parent.mkdir(parents=True)
+        outside = self.base / 'outside.json'
+        outside.write_text('{"messages":[]}', encoding='utf-8')
+        try:
+            transcript.symlink_to(outside)
+        except OSError:
+            self.skipTest('Symlink creation unavailable')
+        with self.assertRaises(ValueError):
+            read_history(profile, 'dsh-linked')
+
     def other_record(self, identifier='other-session'):
         record = SessionState(id=identifier, workspace=self.b._view.workspace,
             model='test-model', provider='test-provider')
@@ -128,18 +198,27 @@ class SettingsOperationTests(unittest.TestCase):
         self.assertEqual(Path(guide['entry']).name, 'generation-providers.md')
         self.assertIn('plugins.import', guide['document'])
         self.assertIn('generation.configure', guide['document'])
+        self.assertIn('voiceInputEnabled', guide['document'])
+        settings_guide = self.execute('help', {'topic': 'settings'})
+        self.assertTrue(settings_guide['ok'], settings_guide)
+        self.assertIn('desktop.configure', settings_guide['document'])
+        self.assertIn('subagentConcurrency', settings_guide['document'])
+        catalog = self.execute('operations.list', {'prefix': 'generation.'})
+        self.assertIn('generation.get', catalog['reads'])
+        self.assertIn('generation.configure', catalog['operations'])
 
         caller = self.b._view
         caller.busy = True
         patch = {'config': {'image': {'count': 2, 'format': 'png'}}}
-        ticket = self.execute('generation.configure', patch, caller=caller)
-        self.assertEqual(ticket.get('status'), 'queued', ticket)
-        self.assertEqual(self.execute('settings.get')['config']['multimodal']['image']['count'], 1)
-
-        caller.busy = False
-        self.control._drain()
-        job, = self.execute('jobs.get', {'id': ticket['jobId']}, caller=caller)['jobs']
-        self.assertEqual(job['status'], 'done', job)
+        registry = self.b.gateway.generation_contexts
+        token = registry.create(caller.key, self.b.store.data['multimodal'])
+        try:
+            self.applied('generation.configure', patch, caller=caller)
+            self.assertTrue(caller.busy)
+            self.assertEqual(registry.resolve(token, 'image')['count'], 1)
+        finally:
+            caller.busy = False
+            registry.release(token)
         saved = self.execute('settings.get')['config']['multimodal']
         self.assertEqual(saved['image']['count'], 2)
         self.assertEqual(saved['image']['format'], 'png')
@@ -281,26 +360,6 @@ class SettingsOperationTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.rejected('network.requestHeaders', {'headers': value})
 
-    def test_dsh_path_own_config_and_busy_queue_without_runtime(self):
-        path = str(self.base / 'fake-dsh.exe')
-        self.applied('dsh.path', {'path': path})
-        self.assertEqual(self.b.dshRuntime.path, path)
-        self.applied('dsh.useOwnConfig', {'enabled': True})
-        saved = self.persisted()['dsh']
-        self.assertEqual((saved['dshPath'], saved['useOwnConfig']), (path, True))
-        self.rejected('dsh.path', {'path': 1})
-        self.rejected('dsh.useOwnConfig', {'enabled': 'true'})
-        self.b._dsh_runtime._busy = True
-        queued = self.execute('dsh.useOwnConfig', {'enabled': False})
-        self.control.timer.stop()
-        self.assertEqual(queued['status'], 'queued')
-        self.control._drain()
-        self.assertTrue(self.b.dshRuntime.useOwnConfig)
-        self.b._dsh_runtime._busy = False
-        self.control._drain()
-        self.assertEqual(self.control.jobs[queued['jobId']]['status'], 'done')
-        self.assertFalse(self.b.dshRuntime.useOwnConfig)
-
     def test_startup_uses_fake_manager_and_rejects_types_or_unavailable(self):
         result = self.applied('desktop.startup', {'umeko': True, 'proxy': False})
         self.assertEqual(self.startup.calls, [(True, False)])
@@ -310,27 +369,6 @@ class SettingsOperationTests(unittest.TestCase):
         self.startup.state.update(available=False, reason='fixture unavailable')
         self.rejected('desktop.startup', {'umeko': False, 'proxy': False})
         self.assertEqual(self.startup.calls, [(True, False)])
-
-    def test_backend_choice_only_changes_empty_idle_session(self):
-        self.applied('sessions.backend', {'value': 'dsh'})
-        self.assertEqual(self.b.sessionBackend, 'dsh')
-        self.applied('sessions.backend', {'value': 'pi'})
-        for value in ('invalid', 1, None):
-            self.rejected('sessions.backend', {'value': value})
-        self.b._view.messages = [{'role': 'user', 'text': 'existing'}]
-        self.rejected('sessions.backend', {'value': 'dsh'})
-
-    def test_dsh_model_choice_sends_fake_pool_configuration(self):
-        record = self.b._view
-        record.backend, record.dsh_own_config, record.ready = 'dsh', True, True
-        record.dsh_options = [{'id': 'model', 'category': 'model', 'currentValue': 'old',
-            'options': [{'name': 'Test provider', 'options': [{'name': 'test-model', 'value': 'test-model'}]}]}]
-        self.applied('sessions.dshModel', {'value': 'test-model'})
-        self.write.assert_called_once_with(record, {'type': 'set_config', 'configId': 'model', 'value': 'test-model'})
-        self.rejected('sessions.dshModel', {'value': 'missing'})
-        self.rejected('sessions.dshModel', {'value': False})
-        record.ready = False
-        self.rejected('sessions.dshModel', {'value': 'test-model'})
 
     def test_document_preview_modes_persist_and_reject_type_or_range(self):
         self.applied('documents.previewMode', {'fileType': 'markdown', 'mode': 'source'})
@@ -365,6 +403,24 @@ class SettingsOperationTests(unittest.TestCase):
         with patch.object(self.b.store, 'save', side_effect=OSError('fixture save failed')):
             self.rejected('agent.save', {'config': {'maxContextImages': 7}})
         self.assertEqual(self.b.store.data['agent'], previous)
+        self.write.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_system_changelog_reads_local_version_and_notes_while_session_busy(self):
+        from app.project_info import VERSION
+        listed = self.execute('operations.list', {'prefix': 'system.'})
+        self.assertTrue(listed['ok'], listed)
+        self.assertIn('system.changelog', listed['reads'])
+        self.assertIn('system.changelog', listed['operations'])
+        caller = self.b._view
+        caller.busy = True
+        result = self.execute('system.changelog', {'version': 'v0.9.14', 'limit': 2}, caller=caller)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['umekoVersion'], VERSION)
+        self.assertTrue(result['current']['found'])
+        self.assertTrue(result['requested']['found'])
+        self.assertEqual(result['requested']['version'], '0.9.14')
+        self.assertEqual(len(result['releases']), 2)
         self.write.assert_not_called()
         self.restart.assert_not_called()
 

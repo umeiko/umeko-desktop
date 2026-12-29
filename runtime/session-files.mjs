@@ -1,12 +1,13 @@
 // Filesystem work for session import/deletion runs in a separate Node process.
 // Imported history is data: this module never loads extensions or runs tools.
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { extractSpillRef, copyReferencedSpills, removeOwnedSpills, removeOwnedArchiveCache } from './session-archive-files.mjs';
 
 const hash = (text, size = 64) => createHash('sha256').update(text).digest('hex').slice(0, size);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -48,7 +49,7 @@ export async function importSession({ source, sessionDir, cwd }) {
   }, flush(done) { try { done(null, decoder.decode()); } catch (error) { done(error); } } });
   const input = createReadStream(source); input.on('error', error => utf8.destroy(error)); input.pipe(utf8);
   const lines = createInterface({ input: utf8, crlfDelay: Infinity });
-  const ids = new Set(), positions = [];
+  const ids = new Set(), positions = [], archiveSpillIds = new Set();
   let line = 0, entries = 0, version, header, previous = null, title = '', firstUser = '';
   const invalid = reason => { throw new Error('第 ' + line + ' 行：' + reason); };
   try {
@@ -102,6 +103,8 @@ export async function importSession({ source, sessionDir, cwd }) {
       if (entry.type === 'thinking_level_change' && !text(entry.thinkingLevel)) invalid('思考强度记录不完整');
       if (entry.type === 'session_info' && typeof entry.name === 'string') title = entry.name;
       ids.add(entry.id); positions.push(entry.id); previous = entry.id; entries++;
+      const spillRef = extractSpillRef(entry);
+      if (spillRef) archiveSpillIds.add(spillRef.spillId);
       await output.write(JSON.stringify(entry) + '\n');
     }
     if (!header || !entries) throw new Error('会话没有可导入的记录');
@@ -109,6 +112,7 @@ export async function importSession({ source, sessionDir, cwd }) {
     if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw new Error('导入期间源文件发生变化，请重试');
     await output.sync(); await output.close();
     await fs.rename(temporary, target);
+    await copySessionSpills(source, target, archiveSpillIds);
     return { id, title: (title || firstUser.slice(0, 28) || '新会话'), file: target, workspace: cwd };
   } catch (error) {
     await output.close().catch(() => {}); await fs.rm(temporary, { force: true }); throw error;
@@ -135,22 +139,46 @@ async function removeTree(path) {
   await fs.rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
 }
 
+async function copySessionSpills(source, target, ids) {
+  try {
+    await copyReferencedSpills(source, target, ids ?? await collectArchiveSpillIds(target));
+  } catch (error) {
+    await removeOwnedSpills(target).catch(() => {});
+    await fs.rm(target, { force: true });
+    throw error;
+  }
+}
+
+async function collectArchiveSpillIds(file) {
+  const spillIds = new Set();
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  try {
+    for await (const row of lines) {
+      if (!row.trim()) continue;
+      let entry;
+      try { entry = JSON.parse(row); } catch { continue; }
+      const reference = extractSpillRef(entry);
+      if (reference) spillIds.add(reference.spillId);
+    }
+  } finally { lines.close(); }
+  return spillIds;
+}
+
 export async function deleteSession({ profile, session }) {
   profile = await fs.realpath(profile);
-  let file = session.file ? resolve(session.file) : '';
-  if (session.backend === 'dsh' && !file) {
-    if (!/^dsh-[a-zA-Z0-9]+$/.test(session.id)) throw new Error('会话编号无效');
-    file = join(profile, 'dsh/transcripts', session.id + '.json');
-  }
+  const historyOnly = session.backend === 'dsh';
+  if (historyOnly && !/^dsh-[a-zA-Z0-9]+$/.test(session.id)) throw new Error('会话编号无效');
   const role = typeof session.cowork === 'string' && /^(?:[a-z]+|custom-[a-f0-9]{32})$/.test(session.cowork) ? session.cowork : '';
-  const root = role ? join(profile, 'cowork/sessions', role) : join(profile, session.backend === 'dsh' ? 'dsh/transcripts' : 'pi/sessions');
+  const root = historyOnly ? join(profile, 'dsh/transcripts') : role ? join(profile, 'cowork/sessions', role) : join(profile, 'pi/sessions');
+  // The old catalog has no display file path. Only delete its owned snapshot.
+  const file = historyOnly ? join(root, session.id + '.json') : session.file ? resolve(session.file) : '';
   const related = [];
   if (file) {
     await owned(join(root, 'boundary'), profile);
     await owned(file, root);
-    if (!file.toLowerCase().endsWith(session.backend === 'dsh' ? '.json' : '.jsonl')) throw new Error('会话文件类型无效');
+    if (!historyOnly && !file.toLowerCase().endsWith('.jsonl')) throw new Error('会话文件类型无效');
     related.push(file);
-    if (session.backend !== 'dsh') {
+    if (!historyOnly) {
       const tree = file.slice(0, -6);
       async function children(directory) {
         let rows; try { rows = await fs.readdir(directory, { withFileTypes: true }); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
@@ -162,15 +190,14 @@ export async function deleteSession({ profile, session }) {
       }
       try { if (!(await fs.lstat(tree)).isSymbolicLink()) await children(tree); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await owned(tree, root); await owned(file + '.images', root);
+      // Archive sidecars are dependencies of the transcript. Clean them first
+      // so a locked spill/cache keeps the primary JSONL retryable and visible.
+      for (const source of related) {
+        await removeOwnedArchiveCache(profile, source);
+        await removeOwnedSpills(source);
+      }
       // Keep the primary transcript visible/retryable until dependent deletion succeeds.
       await removeTree(tree); await removeTree(file + '.images');
-    }
-    if (session.backend === 'dsh') {
-      const home = !session.dshOwnConfig ? session.dshHome : session.dshSessionRoot ? dirname(session.dshSessionRoot) : '';
-      if (home) {
-        await owned(join(profile, 'dsh/profiles/boundary'), profile);
-        await removeTree(await owned(home, join(profile, 'dsh/profiles')));
-      }
     }
   }
   for (const source of related) {
@@ -182,10 +209,64 @@ export async function deleteSession({ profile, session }) {
   for (const key of [hash(session.id + '\0' + (file || 'live'), 32), hash(session.id + ':live\0live', 32)])
     for (const suffix of ['.txt', '.json', '.json.tmp']) await fs.rm(await owned(join(cache, key + suffix), profile), { force: true });
   if (file) await fs.rm(file, { force: true });
+  // SQL traces are sidecars of the transcript. Remove the primary sidecar and
+  // all branch sidecars so a deleted conversation cannot leave query history.
+  for (const source of related.length ? related : (file ? [file] : [])) {
+    const stem = source.toLowerCase().endsWith('.jsonl') ? source.slice(0, -'.jsonl'.length) : source.replace(/\.json$/i, '');
+    await fs.rm(await owned(stem + '.database-traces.json', root), { force: true });
+  }
   return { id: session.id, files: related };
 }
 
+// Move the conversation's working directory without losing its identity or tree.
+async function transferSession({ operation, profile, session, cwd }) {
+  profile = await fs.realpath(profile);
+  const root = join(profile, 'pi/sessions');
+  await owned(join(root, 'boundary'), profile);
+  const source = await owned(session.file, root);
+  const before = await fs.lstat(source);
+  if (!before.isFile() || !source.toLowerCase().endsWith('.jsonl')) throw new Error('原始 Pi 会话文件无效');
+  if (!(await fs.stat(cwd)).isDirectory()) throw new Error('目标工作目录不存在');
+  const buffer = Buffer.alloc(64 * 1024);
+  const input = await fs.open(source, 'r');
+  let bytesRead;
+  try { ({ bytesRead } = await input.read(buffer, 0, buffer.length, 0)); }
+  finally { await input.close(); }
+  const end = buffer.subarray(0, bytesRead).indexOf(10);
+  if (end < 0) throw new Error('Pi 会话头不完整');
+  const header = JSON.parse(buffer.toString('utf8', 0, end));
+  if (header?.type !== 'session' || header.id !== session.id) throw new Error('原始 Pi 会话已变更');
+  header.cwd = resolve(cwd);
+  const clone = operation === 'clone';
+  const token = randomUUID();
+  const now = new Date().toISOString();
+  if (clone) {
+    header.id = token;
+    header.timestamp = now;
+    delete header.parentSession;
+  }
+  const target = clone ? join(dirname(source), now.replace(/[:.]/g, '-') + '_' + token + '.jsonl') : source;
+  const temporary = join(dirname(source), '.transfer-' + token + '.part');
+  try {
+    await fs.writeFile(temporary, JSON.stringify(header) + '\n', { flag: 'wx', mode: 0o600 });
+    if (before.size > end + 1)
+      await pipeline(createReadStream(source, { start: end + 1 }), createWriteStream(temporary, { flags: 'a' }));
+    const after = await fs.lstat(source);
+    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+      throw new Error('会话文件在操作期间发生变化，请重试');
+    const output = await fs.open(temporary, 'r+');
+    try { await output.sync(); } finally { await output.close(); }
+    await fs.rename(temporary, target);
+    if (clone) await copySessionSpills(source, target);
+    return { id: header.id, file: target, workspace: header.cwd };
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
 export async function execute(input) {
+  if (input.operation === 'move' || input.operation === 'clone')
+    return { session: await transferSession(input) };
   if (input.operation === 'import') {
     if (input.profile) await owned(join(input.sessionDir, 'boundary'), await fs.realpath(input.profile));
     await fs.mkdir(input.sessionDir, { recursive: true });
@@ -256,7 +337,7 @@ export async function execute(input) {
   }
   throw new Error('未知的会话文件操作');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     let raw = ''; for await (const chunk of process.stdin) raw += chunk;
     console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));

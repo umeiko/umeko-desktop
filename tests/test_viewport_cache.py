@@ -82,6 +82,7 @@ class RetainedViewTests(unittest.TestCase):
         views = ConversationViews()
         self.addCleanup(views.close)
         model = views.select('live')
+        self.assertEqual(model.questionIndexForRow(-1), -1)
         tools = [{'id': str(i), 'name': 'bash', 'state': 'done', 'result': 'ok'} for i in range(4)]
         model.update([{'role': 'user', 'text': 'question'},
                       {'role': 'assistant', 'thinking': 'folded', 'text': 'Line\n' * 40, 'tools': tools},

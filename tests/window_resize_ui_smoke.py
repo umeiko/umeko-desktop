@@ -10,7 +10,7 @@ os.environ.setdefault('UMEKO_LANGUAGE','zh')
 os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-window-resize-ui-")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QObject, Property, QPoint, Qt, Slot
+from PySide6.QtCore import QMetaObject, QObject, Property, QPoint, Qt, Slot
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -96,8 +96,13 @@ try:
         for name, edges, cursor in cases:
             target = find("windowResize_" + name)
             assert target.isEnabled() and target.property("cursorShape") == cursor
-            # The corners must work well inside the previous 5-pixel border, too.
-            point = target.mapToScene(target.boundingRect().center()).toPoint()
+            if name == "left": point = QPoint(8, window.height() // 2)
+            elif name == "right": point = QPoint(window.width() - 8, window.height() // 2)
+            elif name == "top": point = QPoint(window.width() // 2, 8)
+            elif name == "bottom": point = QPoint(window.width() // 2, window.height() - 8)
+            else:
+                point = QPoint(window.width() - 26 if name.endswith("Right") else 26,
+                               window.height() - 8 if name.startswith("bottom") else 8)
             QTest.mouseMove(window, point)
             QTest.qWait(20)
             assert target.property("containsMouse"), name
@@ -113,11 +118,43 @@ try:
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
             assert probe.calls[before:] == [edges.value]
     window.setProperty("page", "chat")
+    for _ in range(300):
+        QTest.qWait(10)
+        if not find("sidebarWidthMotion").property("moving"):
+            break
+    settings = find("settingsButton")
+    point = settings.mapToScene(QPoint(3, settings.height() - 3)).toPoint()
+    before = len(probe.calls)
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+    assert window.property("page") == "settings" and len(probe.calls) == before
+    window.setProperty("page", "chat")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(window.width() - 15, window.height() - 15))
+    assert len(probe.calls) == before
     prompt = find("promptInput")
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, prompt.mapToScene(prompt.boundingRect().center()).toPoint())
     QTest.keyClick(window, Qt.Key_A)
     assert prompt.property("text").lower() == "a"
     handles.setProperty("targetWindow", window)
+    if sys.platform == "darwin" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        # Cocoa and offscreen Qt return false from startSystemResize.
+        window.resize(1200, 800)
+        QTest.qWait(30)
+        geometry = window.geometry()
+        point = QPoint(8, window.height() - 8)
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.mouseMove(window, point + QPoint(40, -34))
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point + QPoint(0, -34))
+        QTest.qWait(30)
+        assert window.width() == geometry.width() - 40, window.geometry()
+        assert window.height() == geometry.height() - 34, window.geometry()
+        assert window.geometry().right() == geometry.right() and window.y() == geometry.y()
+        point = QPoint(8, window.height() - 8)
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.mouseMove(window, point + QPoint(400, -200))
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point + QPoint(300, -200))
+        QTest.qWait(30)
+        assert window.width() == window.minimumWidth() and window.height() == window.minimumHeight()
+        assert window.geometry().right() == geometry.right() and window.y() == geometry.y()
     window.showMaximized(); QTest.qWait(100)
     assert not handles.isEnabled()
     window.showFullScreen(); QTest.qWait(100)
@@ -135,20 +172,37 @@ try:
     QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point + QPoint(50, 0))
     assert move_probe.calls == ['restore', 'move'], move_probe.calls
     title.setProperty('targetWindow', window)
-    # A preview must not reduce the conversation below its usable width.
+    # A wide preview can use the new compact chat layout with the project sidebar open.
     pane = find('webPane')
     sidebar_width = backend.sidebarWidth
     window.resize(1060, 700)
+    window.setProperty('webPreferredWidth', window.width())
     pane.setProperty('mode', 'document')
     pane.setProperty('opened', True)
     QTest.qWait(1200)
-    assert find('chatPage').width() >= 639
+    chat_width = find('chatPage').width()
+    assert abs(chat_width - 320) < 2, chat_width
     assert pane.width() >= 319
-    assert window.property('previewSidebarCollapsed')
+    assert not window.property('previewSidebarCollapsed')
+    assert find('mainArea').x() > 100
     assert not backend.sidebarCollapsed and backend.sidebarWidth == sidebar_width
     # Native browser child windows leave the splitter and outer resize targets free.
     surface = find('webSurfaceLoader')
     assert surface.x() >= 6 and pane.width() - surface.x() - surface.width() >= 11
+    QMetaObject.invokeMethod(pane, 'snapWidth')
+    QTest.qWait(50)
+    right_handle = find('webPaneResizeHandle')
+    previous_width = pane.width()
+    point = right_handle.mapToScene(QPoint(2, 200)).toPoint()
+    QTest.mouseMove(window, point)
+    QTest.qWait(30)
+    assert right_handle.property('containsMouse'), (point, right_handle.isVisible(), right_handle.isEnabled(), pane.property('moving'))
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+    assert right_handle.property('resizing')
+    QTest.mouseMove(window, point + QPoint(40, 0))
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point + QPoint(40, 0))
+    expected_width = max(window.property('webMinimumWidth'), previous_width - 40)
+    assert abs(window.property('webPreferredWidth') - expected_width) < 2, window.property('webPreferredWidth')
     pane.setProperty('opened', False)
     QTest.qWait(1000)
     assert not window.property('previewSidebarCollapsed')
@@ -169,7 +223,7 @@ try:
     QTest.keyClick(window, Qt.Key_C)
     assert prompt.property('text').lower() == 'abc'
     assert not warnings, "\n".join(warnings)
-    print("WINDOW_RESIZE_UI_OK: eight directions, restore, preview width and temporary sidebar collapse, native web insets, popup typing focus")
+    print("WINDOW_RESIZE_UI_OK: eight directions, restore, compact preview width with sidebar, native web insets, popup typing focus")
 finally:
     backend.close()
     import shiboken6

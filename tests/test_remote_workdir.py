@@ -248,8 +248,9 @@ class RemotePluginsBehaviorTests(unittest.TestCase):
 
         opened = plugin.handle('preview', {'path': 'README.md'})
         self.assertTrue(opened.get('opened'))
-        self.assertIn(('previewFile', 'README.md'), calls)
-        self.assertTrue(any(c[0] == 'emit' and c[1].get('event') == 'preview.file' and c[1]['arguments']['path'] == '/cache/README.md' for c in calls))
+        # The host reads the server file after the plugin call has returned.
+        self.assertNotIn(('previewFile', 'README.md'), calls)
+        self.assertTrue(any(c[0] == 'emit' and c[1].get('event') == 'remote.preview' and c[1]['arguments']['relative'] == 'README.md' for c in calls))
 
         copied = plugin.handle('copyPath', {'path': 'README.md'})
         self.assertEqual(copied['path'], '/home/dev/repo/README.md')
@@ -337,6 +338,11 @@ class RemotePluginsBehaviorTests(unittest.TestCase):
         self.assertEqual(linux_argv[0], '/usr/bin/ssh')
         self.assertIn('-tt', linux_argv)
         self.assertIn('dev-host', linux_argv)
+        self.assertFalse(any(arg.startswith('Port=') for arg in linux_argv))
+        custom = tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=2222)
+        self.assertEqual(custom[-4:-1], ['-o', 'Port=2222', 'dev@host'])
+        with self.assertRaises(ValueError):
+            tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=65536)
         self.assertIn('exec "${SHELL:-/bin/bash}" -l', linux_argv[-1])
 
         win_argv = tm._remote_ssh_argv('C:\\Program Files\\Git\\usr\\bin\\ssh.exe', 'win-host', 'windows', 'C:\\work\\app')
@@ -371,6 +377,7 @@ class WorkspacePickerQmlTests(unittest.TestCase):
                 self._envs = [{'name': 'dev-box', 'host': 'dev-box', 'platform': 'linux', 'state': 'connected'}]
                 self._hosts = [{'alias': 'dev-box', 'hostName': '10.0.0.10', 'user': 'dev', 'port': 22}]
                 self._browse_calls = []
+                self._asset_failure = ''
                 self._fail_once = True
                 self._chosen = None
 
@@ -421,11 +428,23 @@ class WorkspacePickerQmlTests(unittest.TestCase):
                     rid, {'ok': True, 'environment': {'name': alias, 'host': alias, 'platform': platform or 'linux'}}))
                 return rid
 
+            @Slot(str, str, str, result=str)
+            def addRemoteEnvironment(self, name, host, platform):
+                self._added = host
+                return 'add-test'
+
+            @Slot(str, str, str, 'QVariantMap', result=str)
+            def addRemoteEnvironmentWithAuth(self, name, host, platform, auth):
+                self._auth_target = (host, auth['mode'])
+                return 'auth-test'
+
             @Slot(str, str, result=str)
             def browseRemoteDirectory(self, name, path):
                 rid = f'b-{len(self._browse_calls) + 1}'
                 self._browse_calls.append((name, path, rid))
-                if self._fail_once:
+                if self._asset_failure:
+                    res = {'ok': False, 'error': self._asset_failure, 'code': 'REMOTE_ASSET_DOWNLOAD', 'name': name, 'host': name, 'path': path}
+                elif self._fail_once:
                     self._fail_once = False
                     res = {'ok': False, 'error': 'temporary network blip', 'name': name, 'host': name, 'path': path}
                 else:
@@ -516,6 +535,79 @@ ApplicationWindow {
         backend.remoteEnvironmentsChanged.emit()
         QTest.qWait(30)
         self.assertTrue(picker.property('isReconnecting'))
+        label = picker.findChild(QObject, 'remoteReconnectingLabel')
+        self.assertEqual(label.property('text'), '正在重新连接')
+
+        # A first connection prepares the remote component: its own text.
+        backend._envs[0]['state'] = 'connecting'
+        backend.remoteEnvironmentsChanged.emit()
+        QTest.qWait(30)
+        self.assertTrue(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '正在连接并准备远程组件…')
+
+        # While the component downloads, the list shows how much has arrived
+        # and where a file placed by hand is picked up.
+        backend._envs[0]['download'] = {'asset': 'codex-exec-server-x86_64-unknown-linux-musl.tar.gz', 'cacheDir': 'C:/cache',
+                                         'received': 4520355, 'total': 30198989}
+        backend.remoteEnvironmentsChanged.emit()
+        QTest.qWait(30)
+        self.assertTrue(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '正在下载远程组件…')
+        self.assertEqual(picker.findChild(QObject, 'remoteBrowserStatusText').property('text'),
+                         '正在下载远程组件…\n已下载 4.3 MB / 28.8 MB\n'
+                         '也可将 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 放到本机缓存目录 C:/cache，放好后自动继续。')
+        del backend._envs[0]['download']
+
+        # A failure stops the busy state and shows the connection message.
+        failure = '下载远程组件 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 失败：下载连接超时。可将该文件放到本机缓存目录 C:/cache 后重新连接。'
+        backend._envs[0].update(state='error', message=failure)
+        backend.remoteEnvironmentsChanged.emit()
+        picker.setProperty('browserError', '')
+        QTest.qWait(30)
+        self.assertFalse(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '连接失败')
+        self.assertEqual(picker.property('connectionErrorText'), failure)
+        status = picker.findChild(QObject, 'remoteBrowserStatusText')
+        self.assertEqual(status.property('text'), failure)
+
+        # A failed component download is not retried by the picker: the
+        # transport already spent its whole time limit on it.
+        backend._asset_failure = failure
+        calls = len(backend._browse_calls)
+        picker.requestDirListing('/home/dev/again', {'fresh': True, 'purpose': 'browse'})
+        QTest.qWait(120)
+        self.assertEqual(len(backend._browse_calls), calls + 1)
+        self.assertEqual(picker.property('browserError'), failure)
+
+        picker.openAddHostView()
+        host = picker.findChild(QObject, 'remotePickerAddHostInput')
+        port = picker.findChild(QObject, 'remotePickerAddPortInput')
+        add = picker.findChild(QObject, 'remotePickerAddHostConfirm')
+        backend._hosts[0]['port'] = 2223
+        backend.remoteHostsChanged.emit()
+        host.setProperty('text', 'me@dev-box')
+        self.assertEqual(port.property('placeholderText'), '2223')
+        self.assertEqual(port.property('endpoint'), 'me@dev-box')
+        host.setProperty('text', 'me@dev-box:2222')
+        self.assertEqual(port.property('endpoint'), 'me@dev-box:2222')
+        port.setProperty('text', '2223')
+        self.assertFalse(add.property('enabled'))
+        host.setProperty('text', 'me@dev-box')
+        for invalid in ('0', '65536', '123456', '-1', 'abc', '2.5'):
+            port.setProperty('text', invalid)
+            self.assertFalse(add.property('enabled'))
+            picker.submitNewHost()
+            self.assertFalse(hasattr(backend, '_added'))
+        port.setProperty('text', '2222')
+        self.assertTrue(add.property('enabled'))
+        picker.submitNewHost()
+        self.assertEqual(backend._added, 'me@dev-box:2222')
+        backend.remoteAddHostFinished.emit('add-test', {'ok': False, 'code': 'REMOTE_AUTH_REQUIRED'})
+        picker.findChild(QObject, 'remotePickerAuthPasswordInput').setProperty('text', 'fixture')
+        picker.submitNewHost()
+        self.assertEqual(backend._auth_target, ('me@dev-box:2222', 'password'))
+        backend.remoteAddHostFinished.emit('auth-test', {'ok': True, 'environment': {}})
+        self.assertEqual(port.property('text'), '')
 
         import shiboken6
         shiboken6.delete(engine)

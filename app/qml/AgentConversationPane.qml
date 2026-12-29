@@ -12,12 +12,14 @@ Item {
     property url replyPortrait: ""
     property int roleSlot: -1
     property bool active: visible
+    property var turnStatusOverride: null
     property alias view: chat.view
     property alias selection: chat.selection
     ConversationPane {
         id: chat
-        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+        anchors.fill: parent; anchors.leftMargin: 22; anchors.rightMargin: 12
         controller: root.controller
+        turnStatusOverride: root.turnStatusOverride
         viewKey: root.controller ? root.controller.viewKey : ""
         viewName: root.viewName; messagePrefix: root.messagePrefix
         assistantName: root.assistantName; portrait: root.portrait; replyPortrait: root.replyPortrait
@@ -30,7 +32,17 @@ Item {
         Component.onCompleted: activate()
 
     }
-    Connections { target: root.controller; function onViewChanged() { chat.selection.clear(); chat.view.restoreViewport() } }
+    Connections {
+        target: root.controller
+        ignoreUnknownSignals: true
+        function onViewChanged() { chat.selection.clear(); chat.view.restoreViewport() }
+        function onPreviewRequested(item) {
+            const window = root.Window.window
+            if (!window) return
+            if (item.kind === "web") window.previewChatWeb(item, root.controller)
+            else window.previewChatDocument(item, "", root.controller)
+        }
+    }
     Column {
         anchors.centerIn: parent; width: parent.width - 40; spacing: 12
         visible: !!root.controller.loading || !!root.controller.error
@@ -39,7 +51,8 @@ Item {
     }
     QuestionNavigator {
         objectName: root.viewName + "Questions"
-        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 20
+        anchors.left: parent.left; anchors.leftMargin: 2; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 20
+        side: "left"
         view: chat.view; messageModel: root.controller.messageModel; enabled: root.active
     }
     ActionButton {

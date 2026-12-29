@@ -13,6 +13,11 @@ import time
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from .process_fixture import ProcessDirectory
+else:
+    from process_fixture import ProcessDirectory
+
 ROOT = Path(__file__).resolve().parents[1]
 SYNCHRONIZE_AND_TERMINATE = 0x00100001
 
@@ -800,8 +805,8 @@ time.sleep(60)
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Job Object")
 class WindowsDesktopJobTests(unittest.TestCase):
-    def _run_host_scenario(self, mode: str, *, extra_args=(), warning_error: bool = False):
-        with tempfile.TemporaryDirectory(prefix=f"umeko-job-{mode}-") as temp:
+    def _run_host_scenario(self, mode: str, *, restricted: bool = False, extra_args=(), warning_error: bool = False):
+        with ProcessDirectory(prefix=f"umeko-job-{mode}-") as temp:
             work = Path(temp)
             profile = work / "profile"
             marker = work / "plugin-marker.json"
@@ -858,7 +863,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
     def test_main_py_reaps_builtin_workers_and_plugin_descendant_on_terminate(self):
         import _winapi
 
-        with tempfile.TemporaryDirectory(prefix="umeko-job-main-") as temp:
+        with ProcessDirectory(prefix="umeko-job-main-") as temp:
             work = Path(temp)
             profile = work / "profile"
             marker = work / "main-plugin-marker.json"
@@ -910,7 +915,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
     def test_pi_session_and_nested_jobs_reaped_on_desktop_terminate(self):
         import _winapi
 
-        with tempfile.TemporaryDirectory(prefix="umeko-job-nested-") as temp:
+        with ProcessDirectory(prefix="umeko-job-nested-") as temp:
             work = Path(temp)
             env = {
                 **os.environ,
@@ -1104,7 +1109,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
     def test_restricted_outer_job_without_breakaway_allows_startup_reap_and_handoff(self):
         import _winapi
 
-        with tempfile.TemporaryDirectory(prefix="umeko-job-restricted-") as temp:
+        with ProcessDirectory(prefix="umeko-job-restricted-") as temp:
             work = Path(temp)
             profile = work / "profile"
             _write_blocking_plugin(profile, "job-probe", work / "plugin-marker.json", lifecycle="session")
@@ -1175,7 +1180,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
     def _assert_supervise_session(self, *, stdin_open: bool):
         import _winapi
 
-        with tempfile.TemporaryDirectory(prefix=f"umeko-job-session-{int(stdin_open)}-") as temp:
+        with ProcessDirectory(prefix=f"umeko-job-session-{int(stdin_open)}-") as temp:
             work = Path(temp)
             env = {
                 **os.environ,
@@ -1254,7 +1259,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
             windows_job._managed_job_unavailable = prev_unavail
 
         # End-to-end main.py --smoke startup when CreateJobObjectW raises PermissionError.
-        with tempfile.TemporaryDirectory(prefix="umeko-job-denied-") as temp:
+        with ProcessDirectory(prefix="umeko-job-denied-") as temp:
             work = Path(temp)
             profile = work / "profile"
             diag = work / "diagnostics.log"

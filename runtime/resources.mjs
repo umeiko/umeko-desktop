@@ -32,9 +32,9 @@ export function extensionInfo(row) {
   const builtin = row.path.startsWith("builtin:"), name = row.path.slice(8), required = false;
   let root = row.metadata?.packageRoot || row.metadata?.baseDir || "";
   let origin = "local", updateKind = "none", manifest = {};
-  if (builtin && ["chatbox", "umeko-control", "background-jobs"].includes(name)) {
-    const descriptions = {chatbox:"向聊天和侧栏展示文件、图片、文档与网页。", "umeko-control":"管理 Umeko 的桌面设置，并通过 pi.run 使用当前内嵌 Pi 的命令。", "background-jobs":"运行后台命令、读取独立日志、等待结果或只停止该任务的进程树；阻止按名称批量结束进程。"};
-    return {icon:name, required, origin:"desktop", bundled:true, description:descriptions[name], homepage:desktopRepository, repository:desktopRepository, version:"", package:"", updateKind:"desktop"};
+  if (builtin && ["chatbox", "umeko-control", "widget-tools", "background-jobs"].includes(name)) {
+    const descriptions = {"widget-tools":"运行当前会话已启用的 Widget 提供的独立工具。", chatbox:"向聊天和侧栏展示文件、图片、文档与网页。", "umeko-control":"管理 Umeko 的桌面设置，并通过 pi.run 使用当前内嵌 Pi 的命令。", "background-jobs":"运行后台命令、读取独立日志、等待结果或只停止该任务的进程树；阻止按名称批量结束进程。"};
+    return {icon:name === "widget-tools" ? "puzzle" : name, required, origin:"desktop", bundled:true, description:descriptions[name], homepage:desktopRepository, repository:desktopRepository, version:"", package:"", updateKind:"desktop"};
   }
   if (builtin) {
     const dependency = name === "subagents" ? "@gotgenes/pi-subagents" : "@earendil-works/pi-coding-agent";
@@ -99,7 +99,7 @@ export async function checkExtensionUpdate(row, {cwd, lookup = npmVersion} = {})
   return {id:row.id,status:"unsupported",message:"本地扩展没有可检查的更新源"};
 }
 
-export const builtins = ["codemode", "tool-search", "mcp", "chatbox", "generation", "umeko-control", "background-jobs", "subagents"];
+export const builtins = ["codemode", "tool-search", "mcp", "chatbox", "generation", "umeko-control", "widget-tools", "background-jobs", "subagents"];
 const target = entry => entry.replace(/^[!+-]/, "");
 const canonical = (value, base) => value.startsWith("builtin:") ? value : resolve(base, value);
 export function extensionName(path, metadata = {}) {
@@ -120,11 +120,38 @@ function checkErrors(settings) {
   const errors = settings.drainErrors();
   if (errors.length) throw new Error(errors.map(e => e.error?.message || e.message || "Pi 设置无法读写").join("; "));
 }
+// The allowed .pi/settings.json fields of a remote project's server folder, per
+// settings manager. Pi's applyOverrides merges them over the user's settings with
+// Pi's own deepMergeSettings; a reload or a save recomputes the merged settings
+// without them, so they are applied again after a reload.
+const remoteProjectSettings = new WeakMap();
+function keepRemoteProjectSettings(settings, project) {
+  if (!project || !Object.keys(project).length) return settings;
+  remoteProjectSettings.set(settings, project);
+  settings.applyOverrides(project);
+  const reload = settings.reload.bind(settings);
+  settings.reload = async () => { await reload(); settings.applyOverrides(project); };
+  return settings;
+}
+
+/**
+ * ``input.remoteProject`` is the server resources of a remote project
+ * (remote-project-resources.mjs) or ``{}`` while they are not read yet.
+ */
 export async function prepareNativeSettings(Pi, input) {
+  const settings = await prepareLocalSettings(Pi, input);
+  if (input.pluginSessionPolicy?.isolatedContext) return settings;
+  return input.remoteProject ? keepRemoteProjectSettings(settings, input.remoteProject.settings) : settings;
+}
+
+async function prepareLocalSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
-  if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
-  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+  if (agent.safeMode || input.pluginSessionPolicy?.isolatedContext) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
+  // A remote project's cwd is a local mirror folder, not the project: Pi must not
+  // read its .pi folder or treat local folders above it as project folders. The
+  // server project's resources come from remote-project-resources.mjs instead.
+  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: !input.remoteProject });
   checkErrors(settings);
   // Import the desktop's extra paths once. Native pi config then owns their
   // +/- filters, so reopening a session never re-enables a disabled resource.
@@ -201,15 +228,17 @@ export async function sessionExtensionPaths(Pi,input,settings) {
 }
 export async function sessionResourceSettings(Pi, input, native) {
   const overrides = input.sessionExtensions;
-  if (input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
+  if (input.pluginSessionPolicy?.isolatedContext || input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
   const rows = await discover(Pi, input, native);
   const selected = rows.filter(row=>typeof overrides[row.path] === "boolean");
   if(!selected.length) return native;
   const data = {global:JSON.stringify(native.getGlobalSettings()), project:JSON.stringify(native.getProjectSettings())};
   const storage = {withLock(scope, fn) { const next=fn(data[scope]); if(typeof next === "string") data[scope]=next; }};
-  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:true});
+  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
   await settings.flush(); checkErrors(settings);
+  const project=remoteProjectSettings.get(native);
+  if(project) settings.applyOverrides(project);
   const reload=settings.reload.bind(settings);
   settings.reload=async()=>{
     await native.reload(); checkErrors(native);
@@ -219,13 +248,16 @@ export async function sessionResourceSettings(Pi, input, native) {
     await reload();
     for(const row of rows) if(typeof overrides[row.path] === "boolean") selectExtension(settings,input,row,overrides[row.path]);
     await settings.flush(); checkErrors(settings);
+    // Saving recomputes the merged settings without overrides (settings-manager.js save).
+    const project=remoteProjectSettings.get(native);
+    if(project) settings.applyOverrides(project);
   };
   return settings;
 }
 export function extensionDocument(row) {
   const info=extensionInfo(row);
   const name=row.path.startsWith("builtin:") ? row.path.slice(8) : row.name;
-  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "analyze_image"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
+  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "super_agent", "analyze_image"], "widget-tools":["启用的 Widget 提供的工具"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
   const summary=`# ${name}
 
 ${info.description || "本地 Pi 扩展。"}

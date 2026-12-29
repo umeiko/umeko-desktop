@@ -123,9 +123,7 @@ def run():
 
             def open_video_settings():
                 window.setProperty('page', 'settings')
-                window.setProperty('settingsTab', 0)
-                if not find(window, 'multimodalSettings').isVisible():
-                    assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+                window.setProperty('settingsTab', 13)
                 until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
                 category = find(window, 'multimodalCategory_video')
                 if category.isVisible():
@@ -157,10 +155,12 @@ def run():
                 assert picker.property('count') == 2
                 assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
                 find(window, 'videoGenerationSeconds').setProperty('text', '8')
+                QMetaObject.invokeMethod(find(window, 'videoGenerationSeconds'), 'editingFinished')
                 find(window, 'videoGenerationSize').setProperty('text', '1280x720')
-                QMetaObject.invokeMethod(find(window, 'saveMultimodalSettings'), 'clicked')
+                QMetaObject.invokeMethod(find(window, 'videoGenerationSize'), 'editingFinished')
                 assert backend.store.data['multimodal']['video'] == {
-                    'providerId': provider['id'], 'model': 'test-video-model', 'seconds': '8', 'size': '1280x720'}
+                    'providerId': provider['id'], 'model': 'test-video-model', 'seconds': '8',
+                    'size': '1280x720', 'toolEnabled': True}
                 assert Store(profile).data['multimodal'] == backend.store.data['multimodal']
                 capture = '--screenshots' in sys.argv
                 images = ROOT / 'docs/images'
@@ -202,7 +202,7 @@ def run():
                     FakeProvider.release.set()
                     until(lambda: not backend.busy, lambda: backend.toolStatus + '; ' + str(warnings))
                     saved = media(backend)
-                    assert len(saved) == 1 and saved[0]['kind'] == 'file', saved
+                    assert len(saved) == 1 and saved[0]['kind'] == 'video', saved
                     path = Path(saved[0]['path'])
                     assert path.parent == workspace and path.read_bytes() == VIDEO
                     assert path.name == ('garden.mp4' if language == 'zh' else 'garden-2.mp4')
@@ -213,6 +213,8 @@ def run():
                     backend.chatChanged.emit()
                     assert [i['path'] for i in media(backend)] == [str(path)]
                     assert find(window, 'chatboxCard_video-call_0').isVisible()
+                    assert find(window, 'chatboxIcon_video-call_0').property('artwork') == 'file-video'
+                    assert not window.property('mediaOverlayActive'), 'A delivered video should wait for a click'
                     if capture:
                         screenshot(window, images / f'multimodal-video-finished-{language}.png')
                     window.resize(1320, 2000)
@@ -249,7 +251,7 @@ def run():
                 assert FakeProvider.polls == poll_count
                 assert not any(url.endswith('/content') for _, url, _ in FakeProvider.requests)
                 assert not open_file.called, 'No file or player may open automatically'
-                # Explicit open follows the existing file-card system association path.
+                # The player's explicit external button still uses the system association.
                 backend.openChatboxPath(str(workspace / 'garden.mp4'), False)
                 assert open_file.call_count == 1
                 assert not warnings, warnings

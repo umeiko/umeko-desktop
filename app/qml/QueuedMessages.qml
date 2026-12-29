@@ -7,9 +7,9 @@ Item {
     property string objectPrefix: ""
     property string primaryActionText: I18n.t("引导")
     property string primaryActionGlyph: "steer"
-    property bool primaryActionVisible: true
     property bool editEnabled: true
     property bool showSourceNames: false
+    property string messageHoverHint: ""
     signal inspected(var message)
     property real heightLimit: Theme.control(170)
     height: implicitHeight
@@ -31,12 +31,27 @@ Item {
                     width: parent.width; height: Theme.control(32); radius: 5
                     color: editArea.containsMouse ? Theme.accentBg : "transparent"
                     Glyph { x: 2; width: Theme.icon(13); height: Theme.icon(13); name: "queue"; anchors.verticalCenter: parent.verticalCenter; opacity: 0.65 }
-                    Text { font.family: Theme.fontFamily; x: 12 + Theme.icon(13); width: Math.max(20, parent.width - Theme.control(150)); anchors.verticalCenter: parent.verticalCenter; text: [(root.showSourceNames && row.modelData.sourceTitle ? row.modelData.sourceTitle + "：" : "") + row.modelData.text.replace(/\n/g, " "), ...(row.modelData.attachments || []).map(item => item.name)].filter(part => part.length).join(" · "); textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: Theme.font(13, visible); color: Theme.ink }
-                    MouseArea { id: editArea; objectName: root.objectPrefix + "editQueued_" + row.index; x: 0; width: parent.width - Theme.control(122); height: parent.height; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { if(root.editEnabled) root.controller.editQueued(row.modelData.id); else root.inspected(row.modelData) } }
+                    // Steering rows reach the model after the current tool round;
+                    // follow-up and deferred rows wait for the whole task.
+                    Text { id: modeTag; objectName: root.objectPrefix + "queuedMode_" + row.index; visible: !!row.modelData.mode; font.family: Theme.fontFamily; x: 12 + Theme.icon(13); anchors.verticalCenter: parent.verticalCenter; text: row.modelData.mode === "steering" && !row.modelData.deferred ? I18n.t("工具后") : I18n.t("任务后"); font.pixelSize: Theme.font(11, visible); color: Theme.muted }
+                    Text { font.family: Theme.fontFamily; x: 12 + Theme.icon(13) + (modeTag.visible ? modeTag.implicitWidth + 6 : 0); width: Math.max(20, parent.width - Theme.control(150) - (modeTag.visible ? modeTag.implicitWidth + 6 : 0)); anchors.verticalCenter: parent.verticalCenter; text: [(root.showSourceNames && row.modelData.sourceTitle ? row.modelData.sourceTitle + "：" : "") + row.modelData.text.replace(/\n/g, " "), ...(row.modelData.attachments || []).map(item => item.name)].filter(part => part.length).join(" · "); textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: Theme.font(13, visible); color: Theme.ink }
+                    MouseArea {
+                        id: editArea
+                        objectName: root.objectPrefix + "editQueued_" + row.index
+                        width: parent.width - Theme.control(122)
+                        height: parent.height
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { if (root.editEnabled) root.controller.editQueued(row.modelData.id); else root.inspected(row.modelData) }
+                        HoverTip {
+                            objectName: root.objectPrefix + "queuedMessageHint_" + row.index
+                            active: editArea.containsMouse
+                            text: root.messageHoverHint
+                        }
+                    }
                     Row {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 5
                         Item {
-                            visible: root.primaryActionVisible
                             width: Theme.control(62); height: Theme.control(28)
                             Row { anchors.centerIn: parent; spacing: 4; Glyph { name: root.primaryActionGlyph; width: Theme.icon(13); height: Theme.icon(13); anchors.verticalCenter: parent.verticalCenter } Text { font.family: Theme.fontFamily; text: root.primaryActionText; font.pixelSize: Theme.font(12, visible); color: Theme.muted } }
                             MouseArea { objectName: root.objectPrefix + "steerQueued_" + row.index; anchors.fill: parent; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.controller.steerQueued(row.modelData.id) }

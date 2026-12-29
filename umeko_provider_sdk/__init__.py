@@ -136,6 +136,15 @@ class Provider:
         cancellation, and attempt remote cleanup when the provider supports it.
         """
         raise ProviderError('该供应商不支持视频生成')
+    def transcribe_audio(self, model: str, audio: bytes, parameters: dict) -> dict:
+        """Return {text: str}. Advertise 'transcription' in generationCapabilities."""
+        raise ProviderError('该供应商不支持语音转写')
+    def open_transcription_stream(self, model: str, parameters: dict):
+        """Return a session with start(), push(), finish(), cancel(), and close()."""
+        return None
+    def embeddings(self, model: str, inputs: str | list, parameters: dict) -> dict:
+        """Return an OpenAI embeddings response. Advertise 'embedding' as the sole capability."""
+        raise ProviderError('该供应商不支持向量嵌入')
     def close(self): self.context.cancelled.set()
 
 
