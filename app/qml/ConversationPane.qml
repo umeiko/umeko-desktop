@@ -1403,6 +1403,7 @@ Item {
                                 id: activityHistory
                                 width: parent.width
                                 activityModel: pane.messageModel
+                                sessionRouter: pane.controller === backend ? backend.desktopPlugins : null
                                 viewKey: pane.viewKey
                                 activity: modelData.activity || []
                                 messageId: modelData?.entryId || ""

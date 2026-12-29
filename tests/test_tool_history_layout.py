@@ -26,6 +26,14 @@ def check_tool_icons(history, backend, descendants):
     calls += [{"name": "super_agent", "id": action, "arguments": {"action": action}} for action in actions]
     calls += [{"name": LONG_NAME, "id": "mcp"}, {"name": "read", "id": "short", "source": "builtin:mcp"},
               {"name": "../file", "id": "extension"}, {"name": "constructor", "id": "reserved"}]
+    for key, arguments in (
+            ("toSession", {"action": "chat", "targetId": "session:other"}),
+            ("toAgent", {"action": "chat", "targetId": "agent:other"}),
+            ("sessionReply", {"action": "reply", "requestId": "peer"}),
+            ("agentReply", {"action": "reply", "requestId": "global"})):
+        calls.append({"name": "super_agent", "id": key, "arguments": arguments})
+    for op in ("send", "reply"):
+        calls.append({"name": "umeko_desktop", "id": op + "Direct", "arguments": {"operation": "sessions." + op}})
     backend.insert("tools", [dict(state="running", arguments={}) | call for call in calls])
     history.setProperty("expanded", True)
     QTest.qWait(100)
@@ -48,6 +56,19 @@ def check_tool_icons(history, backend, descendants):
         texts = {item.property("text") for item in icons["chat"].parentItem().childItems() if item.isVisible()}
         assert {title, label} <= texts, texts
         assert title in history.property("runningNames")
+        session = "会话消息" if locale == "zh" else "Session message"
+        assert session in history.property("runningNames")
+        for key in ("toSession", "sessionReply", "sendDirect", "replyDirect"):
+            send = key in ("toSession", "sendDirect")
+            verb = ("发送" if send else "回复") if locale == "zh" else ("Send" if send else "Reply")
+            texts = {item.property("text") for item in icons[key].parentItem().childItems() if item.isVisible()}
+            assert {session, "· " + verb} <= texts and title not in texts, (key, texts)
+            assert icons[key].property("iconName") == "chat"
+            assert not icons[key].property("badgeName")
+        for key in ("toAgent", "agentReply"):
+            texts = {item.property("text") for item in icons[key].parentItem().childItems() if item.isVisible()}
+            assert title in texts and session not in texts, (key, texts)
+            assert icons[key].property("iconName") == "tool-agent"
     row = icons["mcp"].parentItem()
     label = next(item for item in row.childItems() if item.property("text") == LONG_NAME and item.width() > 0)
     assert label.x() + label.width() <= items["toolRowAffordance_mcp"].x()
@@ -87,7 +108,10 @@ ApplicationWindow {
     Rectangle { x: 20; y: 50; width: 410; height: 52; color: "transparent"; border.color: "#bd6464" }
     Column {
         x: 20; y: 64; width: 410
-        Umeko.ToolHistory { objectName: "layoutHistory"; width: parent.width; tools: backend.tools }
+        Umeko.ToolHistory {
+            objectName: "layoutHistory"; width: parent.width; tools: backend.tools
+            sessionRouter: QtObject { function isGlobalAgentRequest(id) { return id === "global" } }
+        }
     }
 }'''.replace("QML_DIRECTORY", QUrl.fromLocalFile(str(ROOT / "app/qml")).toString())
     engine.loadData(source.encode("utf-8"))

@@ -6,8 +6,9 @@ from itertools import islice
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .chat_state import ScopeKey
+from .legacy_history import is_history_only
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, composer_selection, model_choices, select_route
-from .pi_sessions import SessionState, is_stopping
+from .pi_sessions import SessionState, can_receive_during_turn, is_stopping
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
 from .message_attachments import attachment_prompt
@@ -314,10 +315,10 @@ class GlobalAgents(QObject):
     def ordinary_session(self, key, record):
         meta = self.b.store.data.get('sessionMeta', {}).get(key, {})
         return (not meta.get('pluginSession') and
-                not (record and (record.global_agent or record.history_only or record.terminal_owned)))
+                not (record and (record.global_agent or record.history_only or record.terminal_owned or record.im_channel)))
 
     def valid_pair(self, source, target):
-        return (source is not target and bool(source.global_agent or target.global_agent)
+        return (self.identifier(source) != self.identifier(target)
                 and all(not r.global_agent or r.global_agent in self.agents for r in (source, target)))
     def can_route(self, source, target):
         try:return self.valid_pair(self.record(source),self.record(target))
@@ -356,10 +357,9 @@ class GlobalAgents(QObject):
                 raise ValueError('目标不是可用的普通会话')
             info = next((v for v in self.b._sessions if v['id']==key),None)
             if not info: raise ValueError('目标会话不存在')
-            if info.get('cowork'):
-                record = self.b._saved_pi_record(info, read_transcript=False)
-            else:
-                record = SessionState(id=key, file=info.get('file',''), workspace=info.get('workspace',''), title=info.get('title',''), model=info.get('model') or self.b.store.data.get('selectedModel',''), provider=info.get('provider','umeko'))
+            if is_history_only(info):
+                raise ValueError('目标仅支持查看历史')
+            record = self.b._saved_pi_record(info, read_transcript=False)
             self.b._pool.touch(record)
         if not self.ordinary_session(record.id, record):
             raise ValueError('目标不是可用的普通会话')
@@ -747,20 +747,22 @@ class GlobalAgents(QObject):
 
     def overview(self, caller):
         rows = {}
-        if caller.global_agent:
-            for source in self.b._sessions:
-                record = self.b._pool.find(source['id'])
-                if not source['id'] or not self.ordinary_session(source['id'], record):
-                    continue
-                key = 'session:' + source['id']
-                rows[key] = dict(id=key, kind='session', title=source.get('title', ''),
-                                 workspace=source.get('workspace', ''), busy=bool(record and record.busy))
-            for record in self.b._pool.records.values():
-                if not self.ordinary_session(record.id, record):
-                    continue
-                key = self.identifier(record)
-                rows[key] = dict(id=key, kind='session', title=record.title,
-                                 workspace=record.workspace, busy=record.busy)
+        # Include saved sessions even after their Pi worker has been retired.
+        # An active record wins over the last persisted title and status.
+        live = {r.id for r in self.b._pool.records.values() if r.id}
+        for source in self.b._sessions:
+            sid = source['id']
+            if not sid or sid in live or is_history_only(source) or not self.ordinary_session(sid, None):
+                continue
+            key = 'session:' + sid
+            rows[key] = dict(id=key, kind='session', title=source.get('title', ''),
+                             workspace=source.get('workspace', ''), busy=False)
+        for record in self.b._pool.records.values():
+            if not self.ordinary_session(record.id, record):
+                continue
+            key = self.identifier(record)
+            rows[key] = dict(id=key, kind='session', title=record.title,
+                             workspace=record.workspace, busy=record.busy)
         identity = self.self_info(caller)
         for identifier, agent in self.agents.items():
             key = 'agent:' + identifier
@@ -1018,6 +1020,18 @@ class GlobalAgents(QObject):
         return dict(status='created', id=identifier, targetId='agent:' + identifier,
                     name=row['name'], model=row['model'], character=row['character'])
 
+    def _trim_history(self):
+        # History capacity must never reject a new task or evict an in-flight reply.
+        if len(self.requests) < 128:
+            return
+        pending = {item['requestId'] for item in self.outbox.values()}
+        for key, row in list(self.requests.items()):
+            if len(self.requests) < 128:
+                break
+            if row['status'] in TERMINAL and key not in pending and (
+                    not row.get('worktree') or row.get('worktreeState') == 'removed'):
+                self.requests.pop(key)
+
     def execute(self, operation, args, caller, *, reply=None, timer_run_id=''):
         if not self.active: raise ValueError('全局智能体服务未启用')
         if not caller or (caller.global_agent and caller.global_agent not in self.agents):
@@ -1065,21 +1079,12 @@ class GlobalAgents(QObject):
         if operation=='chat':
             target_id = self.text(args, 'targetId', 80)
             text = self.text(args, 'text')
-            if not caller.global_agent and not target_id.startswith('agent:'):
-                raise ValueError('普通会话只能联系全局智能体')
             target = self.record(target_id)
-            if target_id==identity: raise ValueError('不能向自己委派任务')
-            if not self.valid_pair(caller,target):
-                raise ValueError('请选择全局智能体，普通会话之间不能直接通信')
+            if not self.valid_pair(caller, target):
+                raise ValueError('不能向自己委派任务')
             target_id = self.identifier(target)
             scope = self.task_scope(caller, target, args.get('access', ''))
-            live=[r for r in self.requests.values() if r['status'] not in TERMINAL]
-            if len(live)>=32 or sum(r['target']==target_id for r in live)>=4: raise ValueError('全局智能体队列已满，请等待已有结果')
-            if sum(r['source']==identity and time.time()-r['created']<60 for r in self.requests.values())>=16: raise ValueError('委派过于频繁，请等待结果')
-            while len(self.requests)>=128:
-                key=next((k for k,v in self.requests.items() if v['status'] in TERMINAL and (not v.get('worktree') or v.get('worktreeState')=='removed') and not any(item['requestId']==k for item in self.outbox.values())),None)
-                if key is None: raise ValueError('全局智能体记录已满')
-                self.requests.pop(key)
+            self._trim_history()
             identifier=uuid.uuid4().hex; row={'id':identifier,'source':identity,'target':target_id,'text':text,'status':'queued','sourceTitle':self.self_info(caller)['name'],'queueOrder':max([v.get('queueOrder',v['created']) for v in self.requests.values()]+[time.time()])+1,'created':time.time(),'deadline':time.time()+1800,'result':''}
             row.update(scope)
             if timer_run_id:
@@ -1298,9 +1303,9 @@ class GlobalAgents(QObject):
         self.save()
         return {'removed':True}
 
-    def shared_writer_busy(self, workspace):
-        return any(other['status'] in ('sending', 'running') and paths_overlap(workspace, other.get('sharedWorkspace'))
-                   for other in self.requests.values())
+    def shared_writer_busy(self, workspace, *, except_target=None):
+        return any(other['status'] in ('sending', 'running') and other['target'] != except_target
+                   and paths_overlap(workspace, other.get('sharedWorkspace')) for other in self.requests.values())
 
     def finish(self, row, status, result):
         if row['status'] == 'merging' and row.get('worktreeState') == 'merging':
@@ -1387,7 +1392,6 @@ class GlobalAgents(QObject):
         self.changed()
     def enqueue(self, target, row, message, wake):
         self.outbox={k:v for k,v in self.outbox.items() if not(v['requestId']==row['id'] and v['target']==target)}
-        if len(self.outbox)>=256: raise ValueError('全局智能体投递队列已满')
         identifier=uuid.uuid4().hex
         try:sender=self.self_info(self.record(row['source'] if target==row['target'] else row['target']))['name']
         except (ValueError,OSError):sender=''
@@ -1396,6 +1400,9 @@ class GlobalAgents(QObject):
         self.outbox[identifier]['data'].update(sender=sender, senderId=row['source'] if target == row['target'] else row['target'])
         if target != row['target']:
             row['replyDelivery'] = 'queued'
+        # Route on the next event loop pass, before a short tool finishes.
+        if self.active:
+            self.timer.start(0)
         if target == row['target'] and row.get('timerRunId'):
             self.outbox[identifier]['data']['timerRunId'] = row['timerRunId']
         if row.get('access'):
@@ -1456,6 +1463,8 @@ class GlobalAgents(QObject):
 
     def tick(self):
         if not self.active: return
+        if self.timer.interval() == 0:
+            self.timer.setInterval(500)
         self.im_channel.expire()
         for identifier, queue in list(self.after_stop.items()):
             if identifier not in self.agents:
@@ -1489,15 +1498,36 @@ class GlobalAgents(QObject):
         before=dict(self.busy_since)
         for identifier in self.agents:self.activity(identifier)
         if before!=self.busy_since:self.changed(False)
+        # Keep isolated worktrees and cold starts serialized. An active chat
+        # can receive more messages while an earlier reply is outstanding.
+        # An outstanding reply alone does not occupy a runtime. The agent
+        # may have ended its turn to wait for a follow-up from the sender.
+        scheduled = {row['target'] for row in self.requests.values()
+                     if row['status'] in ('sending', 'merging')
+                     or (row['status'] == 'running' and row.get('access'))}
+        blocked = set()
         for identifier, item in sorted(list(self.outbox.items()),key=lambda pair:self.requests[pair[1]['requestId']].get('queueOrder',pair[1]['created']) if pair[1]['target']==pair[1]['data']['target'] and self.requests.get(pair[1]['requestId'],{}).get('status')=='queued' else pair[1].get('queueOrder',pair[1]['created'])):
             if identifier not in self.outbox:continue
             if item['sent']:
                 if now-item['sent']>60:
+                    receiver = self.b._pool.records.get(item.get('sessionKey'))
+                    if item.get('accepted') and receiver and receiver.busy:
+                        continue
                     self._delivery_result(item, 'failed', '投递回执超时；请先检查目标上下文再重试。')
+                continue
+            row = self.requests.get(item['requestId'])
+            task = bool(row and item['target'] == row['target'] and row['status'] == 'queued')
+            if task and item['target'] in blocked:
                 continue
             try:
                 record=self.record(item['target'])
-                if is_stopping(record):
+                live = can_receive_during_turn(record)
+                if task and (not live or row.get('access') or record.agent_task_id):
+                    blocked.add(item['target'])
+                    if record.busy or item['target'] in scheduled:
+                        continue
+                if is_stopping(record) or (not record.busy and (
+                        record.approval or record.async_compaction_running or getattr(self.b, 'kernelBusy', False))):
                     continue
                 continuation = self.im_channel.continuation(record, item)
                 if self.im_channel.owns(record) and not continuation:
@@ -1506,15 +1536,14 @@ class GlobalAgents(QObject):
                 group_chat = item.get('groupChat')
                 if group_chat is None and not self.can_route(item['data']['source'],item['data']['target']):
                     raise ValueError('来源或目标已不可用')
+                if record.busy and group_chat is None and not continuation and not live:
+                    continue
                 if record.global_agent and item['wake'] and (
-                    (record.busy and group_chat is None)
-                    or (record.agent_task_id and item['requestId'] != record.agent_task_id and group_chat is None)
-                    or any(other['id'] != item['id'] and other['target'] == item['target'] and other['sent'] for other in self.outbox.values())
+                    (record.agent_task_id and item['requestId'] != record.agent_task_id and group_chat is None)
+                    or (not live and any(other['target'] == item['target'] and other['sent']
+                                         for other in self.outbox.values()))
                 ): continue
-                row=self.requests.get(item['requestId'])
-                task=bool(row and item['target']==row['target'] and row['status']=='queued')
-                if task and (record.busy or any(value['id']!=row['id'] and value['target']==row['target'] and value['status'] in ('sending','running','merging') for value in self.requests.values())):continue
-                if task and row.get('sharedWorkspace') and (self.shared_writer_busy(row['sharedWorkspace']) or
+                if task and row.get('sharedWorkspace') and (self.shared_writer_busy(row['sharedWorkspace'], except_target=row['target'] if live else None) or
                         any(paths_overlap(row['sharedWorkspace'], repository) for repository in self.merging)):
                     continue
                 if not record.global_agent and not record.busy and sum(r.busy and not r.global_agent for r in self.b._pool.records.values())>=8: continue
@@ -1536,6 +1565,8 @@ class GlobalAgents(QObject):
                     self.im_channel.resume_result(continuation, notification)
                     item['sent'] = now
                 elif record.busy or not item['wake'] and record.process and not record.cancelled:
+                    if live and group_chat is None:
+                        notification['afterTools'] = True
                     self.b._pool.write(record,{'type':'widget-notify','notification':notification}); item['sent']=now
                 elif self.b._command_pi('widget-notify',record,notification=notification): item['sent']=now
                 else: raise ValueError('目标内核或模型不可用')
@@ -1590,7 +1621,7 @@ class GlobalAgents(QObject):
         if (kind=='exit' or kind=='done' and (record.failed or record.cancelled)) and not (member and member.get('quotaPaused')):
             identity=self.identifier(record)
             for row in list(self.requests.values()):
-                if record.cancelled and row['status'] == 'queued':
+                if row['status'] == 'queued' and (record.cancelled or event.get('stopped')):
                     continue  # The stopped turn never owned this request.
                 if row['target']==identity and row['status'] not in TERMINAL and row['status'] != 'merging' and (not row.get('access') or record.agent_task_id==row['id']):
                     self.finish(row,'cancelled' if record.cancelled else 'failed','目标代理已停止或执行失败，请检查其上下文。')
@@ -1610,6 +1641,9 @@ class GlobalAgents(QObject):
             elif (item.get('groupChat') is None or status != 'delivered'
                   or (self.member_sessions.get(record.global_agent) or self.records.get(record.global_agent)) is not record):
                 return
+            if status == 'queued' and item.get('sessionKey') == record.key:
+                # Long tools can run well past the bridge acknowledgement timeout.
+                item['accepted'] = True
             if status == 'delivered' and item.get('groupChat') is not None:
                 self.group_chat.delivered(record, item)
             if status in ('delivered','failed','cancelled'):

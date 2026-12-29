@@ -551,7 +551,7 @@ class GlobalAgentTests(unittest.TestCase):
         loaded.start()
         other = SessionState(id=caller.id)
         self.assertEqual(loaded.execute('create', {'requestKey':'first'}, other), created)
-        self.assertEqual({row['id'] for row in loaded.execute('list', {}, other)['targets']},
+        self.assertEqual({row['id'] for row in loaded.execute('list', {}, other)['targets'] if not row['isSelf']},
                          {'agent:'+self.id, created['targetId']})
         self.assertEqual(loaded.execute('delete', {'targetId':created['targetId']}, other)['status'], 'deleted')
         self.assertNotIn(created['id'], loaded.agents)
@@ -608,6 +608,59 @@ class GlobalAgentTests(unittest.TestCase):
         self.g.tick();self.assertEqual(self.g.requests[first]['status'],'sending');self.assertEqual(self.g.requests[second]['status'],'cancelled')
         self.g.handle('cancelRequest', {'id':first})
         self.assertEqual(self.g.requests[first]['status'],'cancelled')
+    def test_live_agents_take_messages_progress_and_results_without_interrupting(self):
+        self.b._pool.write = Mock()
+        for receiver in (self.source, self.b._view):
+            receiver.phase, receiver.action = 'running', 'prompt'
+            receiver.ready, receiver.process = True, Mock()
+        requests = [self.dispatch()['requestId'] for _ in range(2)]
+        self.g.tick()
+        def receive(index, record, rid, wake):
+            receiver, payload = self.b._pool.write.call_args_list[index].args
+            self.assertIs(record, receiver)
+            self.assertEqual(payload['type'], 'widget-notify')
+            update = payload['notification']
+            self.assertEqual(update['requestId'], rid)
+            self.assertTrue(update['afterTools'])
+            self.assertEqual(update['wake'], wake)
+            self.g.observe(receiver, dict(type='widget_delivery', id=update['id'], status='queued'))
+            item = self.g.outbox[update['id']]
+            item['sent'] -= 80
+            self.g.tick()
+            self.assertIn(update['id'], self.g.outbox)
+            self.g.observe(receiver, dict(type='widget_delivery', id=update['id'], status='delivered'))
+            self.assertNotIn(update['id'], self.g.outbox)
+        for n, rid in enumerate(requests):
+            receive(n, self.b._view, rid, True)
+            self.assertEqual(self.g.requests[rid]['status'], 'running')
+        for n, status in enumerate(('progress', 'completed'), 2):
+            self.g.execute('reply', dict(requestId=requests[0], result='response', status=status), self.b._view)
+            self.g.tick()
+            receive(n, self.source, requests[0], status == 'completed')
+        reverse = self.g.execute('chat', dict(targetId='agent:'+self.id, text='check'), self.b._view)
+        self.g.tick()
+        receive(4, self.source, reverse['requestId'], True)
+        self.assertEqual(self.b._pool.write.call_count, 5)
+        self.b._command_pi.assert_not_called()
+        self.assertEqual(self.g.requests[requests[0]]['replyDelivery'], 'delivered')
+        for receiver in (self.source, self.b._view):
+            self.assertTrue(receiver.busy)
+            self.assertFalse(receiver.cancelled)
+            self.assertEqual(receiver.action, 'prompt')
+            receiver.process = None
+
+    def test_unanswered_request_does_not_lock_an_idle_conversation(self):
+        request = self.dispatch()['requestId']
+        self.g.tick()
+        record = self.b._view
+        first = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(record, dict(type='widget_delivery', id=first['id'], status='delivered'))
+        self.g.observe(record, dict(type='done', action='widget-notify'))
+        self.assertEqual(self.g.requests[request]['status'], 'running')
+        second = self.dispatch()['requestId']
+        self.g.tick()
+        self.assertEqual(self.b._command_pi.call_args.kwargs['notification']['requestId'], second)
+
     def test_results_to_busy_global_use_the_same_queue_without_changing_completed_work(self):
         request=self.dispatch()['requestId'];self.g.tick()
         self.source.busy=True;self.g.execute('reply',{'requestId':request,'result':'finished'},self.b._view)
@@ -696,15 +749,68 @@ class GlobalAgentTests(unittest.TestCase):
     def test_restart_does_not_replay_pending_requests(self):
         request=self.dispatch()['requestId'];self.g.save();loaded=GlobalAgents(self.m)
         self.assertEqual(loaded.requests[request]['status'],'interrupted');self.assertFalse(loaded.outbox);loaded.close()
-    def test_ordinary_can_only_address_global_agents(self):
-        result=self.g.execute('chat',{'targetId':'agent:'+self.id,'text':'hello'},self.b._view)
-        self.assertEqual(result['status'],'accepted')
-        other=SessionState();self.b._pool.touch(other)
-        with self.assertRaises(ValueError):self.g.execute('chat',{'targetId':self.g.identifier(other),'text':'test'},self.b._view)
-        with self.assertRaises(ValueError):self.g.handle('create',{'name':'forged'},agent=True)
-    def test_queue_bounds_and_transcript_budget(self):
-        for _ in range(4):self.dispatch()
-        with self.assertRaises(ValueError):self.dispatch()
+    def test_ordinary_can_wake_a_stopped_peer_and_receive_its_reply_after_stop(self):
+        caller = self.b._view
+        target = SessionState(id='peer', title='Peer', cancelled=True, phase='running', stop_token='old')
+        self.b._pool.touch(target)
+        listing = self.g.execute('list', {}, caller)
+        peers = {row['id'] for row in listing['targets'] if not row['isSelf']}
+        self.assertEqual(peers, {'session:peer', 'agent:'+self.id})
+        with self.assertRaises(ValueError):
+            self.g.execute('chat', {'targetId':listing['self']['id'], 'text':'self'}, caller)
+        with self.assertRaises(ValueError):
+            self.g.handle('create', {'name':'forged'}, agent=True)
+
+        request = self.g.execute('chat', {'targetId':'session:peer', 'text':'new task'}, caller)['requestId']
+        self.g.tick()
+        self.b._command_pi.assert_not_called()
+        target.phase, target.stop_token, target.stop_state = 'idle', '', 'stopped'
+        self.g.observe(target, {'type':'done'})
+        self.g.tick()
+        send = self.b._command_pi.call_args
+        self.assertIs(send.args[1], target)
+        update = send.kwargs['notification']
+        self.assertTrue(update['wake'])
+        self.assertEqual(update['data']['task'], 'new task')
+        target.cancelled = False
+        self.g.observe(target, {'type':'widget_delivery','id':update['id'],'status':'delivered'})
+        caller.cancelled, caller.stop_state = True, 'stopped'
+        self.g.execute('reply', {'requestId':request, 'result':'answer'}, target)
+        self.g.tick()
+        reply = self.b._command_pi.call_args
+        self.assertIs(reply.args[1], caller)
+        self.assertTrue(reply.kwargs['notification']['wake'])
+        self.assertEqual(reply.kwargs['notification']['data']['result'], 'answer')
+        self.assertEqual(self.b._command_pi.call_count, 2)
+
+    def test_saved_peer_uses_its_own_settings_and_waits_for_kernel_after_stop(self):
+        row = {'id':'saved', 'title':'Saved session', 'file':'saved.jsonl'}
+        self.b._sessions = [row, {'id':'history', 'backend':'dsh'}]
+        self.b._saved_pi_record = Mock(return_value=SessionState(id='saved'))
+        caller = self.b._view
+        targets = {r['id'] for r in self.g.execute('list', {}, caller)['targets']}
+        self.assertIn('session:saved', targets)
+        self.assertNotIn('session:history', targets)
+        self.b.kernelBusy = True
+        request = self.g.execute('chat', {'targetId':'session:saved', 'text':'new task'}, caller)['requestId']
+        self.b._saved_pi_record.assert_called_once_with(row, read_transcript=False)
+        target = self.b._pool.find('saved')
+        self.g.observe(target, {'type':'exit', 'stopped':True})
+        self.g.tick()
+        self.assertEqual(self.g.requests[request]['status'], 'queued')
+        self.b._command_pi.assert_not_called()
+        self.b.kernelBusy = False
+        self.g.tick()
+        self.assertIs(self.b._command_pi.call_args.args[1], target)
+
+    def test_rapid_dispatch_waits_in_order_without_sender_or_target_quotas(self):
+        requests = [self.dispatch()['requestId'] for _ in range(130)]
+        self.g.tick()
+        self.assertEqual(self.b._command_pi.call_count, 1)
+        self.assertEqual(self.b._command_pi.call_args.kwargs['notification']['requestId'], requests[0])
+        self.assertTrue(all(self.g.requests[key]['status']=='queued' for key in requests[1:]))
+
+    def test_transcript_budget(self):
         rows=self.g.messages([{'role':'assistant','text':'x'*10000,'thinking':'y'*10000}]*100)
         self.assertLessEqual(len(rows),64);self.assertLessEqual(sum(len(v['text'])+len(v['thinking']) for v in rows),96000)
     def test_target_crash_is_reported_without_waiting_for_timeout(self):

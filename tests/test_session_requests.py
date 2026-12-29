@@ -76,7 +76,58 @@ class SessionRequestsTests(unittest.TestCase):
         self.emit('widget_delivery', id=identifier, status='delivered')
         return identifier
 
-    def test_queue_does_not_steer_a_busy_target_and_wait_is_nonblocking(self):
+    def test_live_messages_need_individual_replies_and_never_capture_unrelated_text(self):
+        self.b.phase, self.b.action = 'running', 'prompt'
+        self.b.process, self.b.ready = Mock(), True
+        self.host._pool.write = Mock()
+        first, second = self.send(), self.send('second')
+        self.api.drain()
+        self.host._command_pi.assert_not_called()
+        self.assertEqual(self.host._pool.write.call_count, 2)
+        for call, rid in zip(self.host._pool.write.call_args_list, (first, second)):
+            record, payload = call.args
+            self.assertIs(record, self.b)
+            self.assertEqual(payload['type'], 'widget-notify')
+            note = payload['notification']
+            self.assertTrue(note['afterTools'])
+            self.assertEqual(note['id'], rid)
+            self.assertIn('sessions.reply', note['message'])
+            self.emit('widget_delivery', id=rid, status='queued')
+            self.api.requests[rid].started -= 125
+            self.api.drain()
+            self.assertEqual(self.call('status', requestId=rid)['status'], 'starting')
+            with self.assertRaises(ValueError):
+                self.call('reply', self.b, requestId=rid, result='too early')
+            self.emit('widget_delivery', id=rid, status='delivered')
+        with self.assertRaises(ValueError):
+            self.call('reply', self.other, requestId=first, result='foreign')
+        self.call('reply', self.b, requestId=first, result='separate reply')
+        with self.assertRaises(ValueError):
+            self.call('reply', self.b, requestId=first, result='late')
+        self.emit('message', role='assistant', text='original result', stopReason='stop')
+        self.emit('done', action='prompt')
+        self.assertEqual(self.call('result', requestId=first)['result'], 'separate reply')
+        self.assertEqual(self.call('result', requestId=second)['status'], 'interrupted')
+        self.assertNotIn('result', self.call('result', requestId=second))
+
+    def test_insert_stop_and_transport_failure_do_not_leave_pending_replies(self):
+        self.b.phase, self.b.action = 'running', 'prompt'
+        self.b.process, self.b.ready = Mock(), True
+        for outcome in ('failed', 'cancelled'):
+            rid = self.send()
+            self.api.drain()
+            if outcome == 'failed':
+                self.api.requests[rid].started -= 121
+                self.api.drain()
+            else:
+                self.emit('widget_delivery', id=rid, status='queued')
+                self.emit('done', action='prompt', stopped=True)
+            self.emit('widget_delivery', id=rid, status='delivered')
+            self.assertEqual(self.call('status', requestId=rid)['status'], outcome)
+            with self.assertRaises(ValueError):
+                self.call('reply', self.b, requestId=rid, result='late')
+
+    def test_unready_target_waits_and_result_wait_is_nonblocking(self):
         self.b.phase = 'running'
         first = self.send()
         second = self.send('second')
@@ -104,12 +155,38 @@ class SessionRequestsTests(unittest.TestCase):
         self.assertEqual(self.host._command_pi.call_args.kwargs['notification']['id'], second)
         self.assertNotIn('result', self.call('result', requestId=second))
 
-    def test_self_cycles_and_foreign_queries_are_rejected(self):
+    def test_reverse_request_can_wake_a_stopped_sender_with_outstanding_work(self):
+        original = self.start()
+        reply = Mock()
+        self.call('result', requestId=original, waitSeconds=30, reply=reply)
+        self.a.cancelled, self.a.stop_state = True, 'stopped'
+        self.api.observe(self.a, {'type':'done'})
+        self.assertFalse(self.api.waiters)
+        reverse = self.call('send', self.b, id='a', text='new work')
+        self.api.drain()
+        self.assertEqual(self.host._command_pi.call_args.args[1], self.a)
+        self.assertEqual(self.host._command_pi.call_args.kwargs['notification']['id'], reverse['requestId'])
+        self.assertEqual(self.call('status', requestId=original)['status'], 'running')
+
+    def test_reciprocal_messages_can_queue_but_do_not_block_each_other(self):
+        first = self.send()
+        second = self.call('send', self.b, id='a', text='new question')['requestId']
+        self.assertIsNone(self.call('result', requestId=first, waitSeconds=30, reply=Mock()))
+        result = self.call('result', self.b, requestId=second, waitSeconds=30, reply=Mock())
+        self.assertEqual(result['status'], 'queued')
+        self.assertEqual(len(self.api.waiters), 1)
+
+    def test_burst_does_not_drop_active_requests_at_history_limit(self):
+        identifiers = [self.send(str(i)) for i in range(130)]
+        self.api.drain()
+        self.assertEqual(self.host._command_pi.call_count, 1)
+        self.assertEqual(self.call('status', requestId=identifiers[0])['status'], 'starting')
+        self.assertEqual(self.call('status', requestId=identifiers[-1])['status'], 'queued')
+
+    def test_self_and_foreign_queries_are_rejected(self):
         identifier = self.send()
         with self.assertRaises(ValueError):
             self.call('send', id='a', text='self')
-        with self.assertRaises(ValueError):
-            self.call('send', self.b, id='a', text='cycle')
         with self.assertRaises(ValueError):
             self.call('result', self.other, requestId=identifier)
         self.b.terminal_owned = True

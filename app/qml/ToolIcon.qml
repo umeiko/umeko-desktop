@@ -6,7 +6,8 @@ StyledIcon {
     required property string toolName
     property string origin: ""
     property string action: ""
-    readonly property string iconName: Tools.icon(toolName, origin)
+    property bool sessionMessage: false
+    readonly property string iconName: sessionMessage ? "chat" : Tools.icon(toolName, origin)
     readonly property string badgeName: iconName === "tool-agent" ? Tools.badge(action) : ""
 
     width: Theme.icon(16)

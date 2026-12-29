@@ -4,6 +4,7 @@ Column {
     id: root
     property var activity: []
     property var activityModel: null
+    property var sessionRouter: null
     property int detailRevision: 0
     Connections {
         target: root.activityModel
@@ -328,6 +329,7 @@ Column {
             id: tools
             ToolHistory {
                 tools: step.entry.tools || []
+                sessionRouter: root.sessionRouter
                 describeBatch: !step.insideProcess
                 expansionState: step.fold
                 onFoldChanged: root.updateLayoutState()

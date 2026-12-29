@@ -58,6 +58,13 @@ def is_stopping(record):
                                   or getattr(record, 'stop_state', '') in ('stop_requested', 'stopping'))))
 
 
+def can_receive_during_turn(record):
+    """Only a live prompt can take a notification at the next Pi tool boundary."""
+    return bool(record.phase == 'running' and record.ready and record.process
+                and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue')
+                and not is_stopping(record))
+
+
 @dataclass(eq=False)
 class SessionState:
     search_leaf: str = ""

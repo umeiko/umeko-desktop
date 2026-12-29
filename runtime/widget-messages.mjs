@@ -149,8 +149,12 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
           manager.setSessionFile(file);
         }
       }
+      // Pi drains the custom-message queue after the current tool results.
+      // This never uses the desktop interrupt/abort action. A progress
+      // update may join an active run but must not start an idle one.
+      const triggerTurn = update.wake !== false || (update.afterTools === true && session.isStreaming === true);
       await session.sendCustomMessage({customType:'umeko-widget-update',content,display:true,details},
-        {deliverAs:'steer',triggerTurn:update.wake!==false});
+        {deliverAs:'steer',triggerTurn});
     } catch(error){undoPreparation?.();receipt(update.id,'failed',error.message);throw error;}
   }
   function cancelPending() {

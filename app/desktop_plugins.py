@@ -591,6 +591,13 @@ class DesktopPlugins(QObject):
     def agentConversation(self):
         return self.global_agents.presentation if self._page == 'global-agents' else None
 
+    @Slot(str, result=bool)
+    def isGlobalAgentRequest(self, request_id):
+        # Replies carry only a request ID. Use the original route, even
+        # when another sender's message arrived more recently.
+        row = self.global_agents.requests.get(request_id, {})
+        return any(str(row.get(key, '')).startswith('agent:') for key in ('source', 'target'))
+
     @Slot(str, result=QObject)
     def selectConversation(self, identifier):
         if self._page != 'global-agents' or not self.enabled('global-agents'):

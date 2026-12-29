@@ -125,3 +125,14 @@ test('ordinary sessions see a named agent bubble without exposing the Widget env
   assert.equal(project({groupChat:true}),null);
   assert.equal(project({},'unrelated'),null);
 });
+
+test('in-flight progress joins an active loop without waking an idle session', async () => {
+  const sent = [];
+  const session = {isStreaming:true, sendCustomMessage: async (_, options) => sent.push(options)};
+  const channel = createWidgetMessages({getSession:()=>session, emit:()=>{}});
+  await channel.deliver({...update('a'), wake:false, afterTools:true});
+  await channel.deliver({...update('b'), wake:false});
+  session.isStreaming = false;
+  await channel.deliver({...update('c'), wake:false, afterTools:true});
+  assert.deepEqual(sent.map(v=>v.triggerTurn), [true, false, false]);
+});

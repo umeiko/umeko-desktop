@@ -919,6 +919,8 @@ var strings = {
     "查看 Git 状态、历史与差异": "View Git status, history, and diffs",
     "采用 VS Code 源代码管理布局，浏览更改、暂存区、文件差异与真实提交图。支持初始化仓库、暂存、取消暂存和提交。": "View changes, staged files, diffs, and the commit graph in a source control layout. Initialize repositories, stage and unstage files, and commit changes.",
     "全局智能体": "Super Agent",
+    "会话消息": "Session message",
+    "会话与智能体": "Sessions and agents",
     "查看列表": "List",
     "请求记录": "Requests",
     "管理全局智能体": "Manage Super Agents",
