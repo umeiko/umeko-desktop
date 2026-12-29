@@ -16,7 +16,7 @@ class RuntimeReaderTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
     def test_cached_powershell_file_prefix_changes_when_source_changes(self):
-        from app.pi_runtime import patch_powershell_text_files
+        from app.pi_runtime import _bridge_source_entries, patch_powershell_text_files
 
         relative = Path("node_modules") / PACKAGE / "dist/core/tools/powershell.js"
         runtime = Path(__file__).resolve().parents[1] / "runtime"
@@ -29,6 +29,7 @@ class RuntimeReaderTests(unittest.TestCase):
             prefix.write_text("Write-Output 'old-prefix'\n", encoding="utf-8")
             patch_powershell_text_files(release, release / "bridge.mjs")
             old = tool.read_text(encoding="utf-8")
+            self.assertIn(prefix.name, [entry[0] for entry in _bridge_source_entries(release)])
             self.assertIn("old-prefix", old)
             prefix.write_text("Write-Output 'new-prefix'\n", encoding="utf-8")
             patch_powershell_text_files(release, release / "bridge.mjs")

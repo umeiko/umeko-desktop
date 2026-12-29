@@ -795,7 +795,7 @@ def _bridge_source_entries(runtime_dir: Path):
     except OSError:
         return entries
     for entry in top:
-        if entry.suffix in (".mjs", ".json") and entry.is_file():
+        if entry.suffix in (".mjs", ".json", ".ps1") and entry.is_file():
             sig = _stat_signature(entry)
             if sig is not None:
                 entries.append([entry.name, sig[0], sig[1]])
