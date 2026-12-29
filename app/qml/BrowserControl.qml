@@ -221,6 +221,9 @@ Item {
         }
         if (task.phase === "settling") {
             if (Date.now() < task.after) return
+            // A successful edit does not discard refs to the same document.
+            // BrowserDom checks node, route and hit point on each ref action.
+            if (!changed && params.ref) snapshot = task.previous
             if (action === "scroll") {
                 if (changed) return fail("Page changed while scrolling. Inspect the current viewport.")
                 return finish(Object.assign(info, {ok:true, action, scroll:task.scroll, moved:task.moved}))
@@ -261,11 +264,24 @@ Item {
             else view.reload()
             return
         }
-        if (!["snapshot", "scroll", "click", "fill", "press", "select"].includes(action))
+        if (!["snapshot", "scroll", "click", "fill", "press", "select", "type"].includes(action))
             return fail("Unsupported browser operation.")
         if (action !== "snapshot" && action !== "scroll") {
             if (backend.desktopSettings.browserUseReadOnly)
                 return fail("Browser is read-only.")
+            if (params.ref === undefined && ["click", "press", "type"].includes(action)) {
+                // Viewport input is entirely native. Never use coordinates,
+                // keys or text supplied by scripts running inside the page.
+                const result = bridge.viewportInput(task.id, view, params)
+                if (!result.ok) return fail(result.error)
+                if (result.point && pointer.item) {
+                    pointer.item.moveTo(result.point)
+                    pointer.item.click()
+                }
+                task.phase = "settling"
+                task.after = Date.now() + (action === "type" ? 160 : 300)
+                return
+            }
             const previous = task.previous
             if (!previous || previous.target !== tab || previous.epoch !== task.epoch
                     || previous.url !== task.url || params.url !== task.url
@@ -397,7 +413,9 @@ Item {
                 const rendering = state === "rendering" || result?.error === "Page body not ready."
                 if (state === "embedded") {
                     info.contentState = state
-                    info.hint = "An embedded frame is visible. Check a screenshot. Its controls may require user interaction."
+                    info.hint = Qt.platform.os === "windows"
+                        ? "Cross-origin or sandboxed frame. Use click(tabId,x,y) in browser viewport PNG pixels, then type(tabId,text) or press(tabId,key). No snapshot required."
+                        : "Cross-origin or sandboxed frame. Use authorized computer_use for visible controls."
                 } else if (rendering || state === "empty-panel" || empty) {
                     const now = Date.now()
                     const budget = rendering ? 35000 : state === "empty-panel" ? 12000 : 2500

@@ -314,11 +314,12 @@ test('desktop guidance advertises only available Windows controls', async t => {
   const root = await mkdtemp(join(tmpdir(), 'umeko-capabilities-'));
   t.after(() => rm(root, {recursive:true,force:true}));
   await mkdir(join(root,'dist'));
-  for (const version of ['legacy','taskbar','openApp','numbered']) {
+  for (const version of ['legacy','taskbar','openApp','numbered','direct']) {
     const enabled = version !== 'legacy';
-    const numbered = version === 'numbered';
+    const direct = version === 'direct';
+    const numbered = version === 'numbered' || direct;
     const openApp = version === 'openApp' || numbered;
-    const umekoFeatures = {captureAfterClick:true,windowsTaskbar:enabled,windowsForms:enabled,openApp,windowsReadScreen:numbered};
+    const umekoFeatures = {captureAfterClick:true,windowsTaskbar:enabled,windowsForms:enabled,openApp,windowsReadScreen:numbered,windowsRegion:enabled,windowsDirectInput:direct};
     await writeFile(join(root,'package.json'), JSON.stringify({name:'umeko-cua',umekoFeatures}));
     let tool;
     registerComputerUse({registerTool(v){ tool = v; }, on(){}}, {entry:join(root,'dist','cli.js')});
@@ -331,6 +332,10 @@ test('desktop guidance advertises only available Windows controls', async t => {
     for (const term of ['win.click(3)', 'win.click(id)', 'win.zoom('])
       assert.equal(tool.description.includes(term), numbered && process.platform==='win32');
     if (enabled && process.platform === 'win32') {
+      assert.equal(tool.description.includes('without screenshots or UIA'),direct);
+      assert.equal(tool.description.includes('{x,y,raw:true}'),direct);
+      assert.equal(tool.description.includes('once per frame'),!direct);
+      if (direct) assert.doesNotMatch(tool.description,/Recheck focus|focus loss|before each/);
       assert.ok(tool.description.length < 1600);
       assert.doesNotMatch(tool.description,/SearchHost|SearchApp|queryVerified|inspect\(buttons\)/);
     }
