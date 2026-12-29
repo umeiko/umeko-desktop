@@ -911,7 +911,8 @@ Item {
                 pane.controller.recentHistory.loadEarlier();
         }
         function scheduleRange() {
-            if (pane.current && !pagePrefetch.running)
+            // onHistoryPrepended schedules once with the final row numbers.
+            if (pane.current && !chatSelection.prependingHistory && !pagePrefetch.running)
                 pagePrefetch.start();
         }
         function requestVisibleRange() {
@@ -973,6 +974,8 @@ Item {
             }
         }
         onCountChanged: {
+            if (chatSelection.prependingHistory)
+                return;
             scheduleRange();
             if (pane.current && followTail && !restoring)
                 tailTimer.restart();
@@ -1114,7 +1117,7 @@ Item {
             // screen. Row numbers move by count; the loaded range covers old
             // and new numbers while ListView inserts, so no body unloads.
             function onHistoryAboutToPrepend(count) {
-                chatSelection.clear();
+                chatSelection.prependingHistory = true;
                 // Keep the first row on screen in place, accounting for only
                 // the visible part of the loading header when it disappears.
                 const slots = conversation.slotMap().slots;
@@ -1137,6 +1140,8 @@ Item {
                 }
             }
             function onHistoryPrepended(count) {
+                chatSelection.prependingHistory = false;
+                chatSelection.shiftRows(count);
                 if (conversation.activeLast >= 0)
                     conversation.activeFirst += count;
                 if (conversation.restoreIndex >= 0 && !conversation.jumpingOutsidePartial)
