@@ -66,6 +66,8 @@ from .theme_packages import export_theme_package, unpack_theme_package
 from .theme_catalog import ThemeMarketplace
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
+from .chat_state import ScopeKey, capture, resolve_viewport
+from .chat_state_store import ChatStateRepository
 from .session_files import SessionFiles
 from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
@@ -451,6 +453,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     chatChanged = Signal()
     messageCountChanged = Signal()
+    readingPositionReady = Signal(str, int)
     transcriptChanged = Signal()
     viewChanged = Signal()
     viewAboutToChange = Signal()
@@ -696,7 +699,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._vision_setup = VisionSetup(self)
         self._pool.event.connect(self._handle_pi_event)
         from .conversation_views import ConversationViews
-        self._conversation_views = ConversationViews(self, capacity=24)
+        self._chat_state = ChatStateRepository(self.store.directory, self)
+        self._conversation_views = ConversationViews(self, capacity=5)
         self._conversation_views.evicted.connect(self.conversationEvicted)
         self._pool.idleViewExpired.connect(self._discard_idle_view)
         self._view_open_generation = 0
@@ -738,6 +742,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._selection_epoch = 0
         self.viewChanged.connect(self._invalidate_chat_selection)
         self._session_preview = SessionPreview(self)
+        self._pool.bodyDiscarded.connect(self._on_body_discarded)
+        self._pool.trim_prefetch = self._session_preview.trim_warm
         self._active_open_trace = None
         from .transcript_history import RecentHistory
         self._recent_history = RecentHistory(self)
@@ -1139,6 +1145,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
             database_enabled=None)
 
+    def _on_body_discarded(self, key, epoch):
+        self._session_preview.invalidate_record(key, epoch)
+        if key != self._view.key:
+            self._conversation_views.discard(key)
+
     def _discard_idle_view(self, record):
         # Keep the snapshot, draft and live tail. Only the decoded pages and
         # presentation model are disposable; reopening can page the same index.
@@ -1158,7 +1169,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         for other in self._pool.records.values():
             if other is not record:
                 unused.difference_update(databases(other.transcript))
-        views.discard(record.key)
+        views.trim()
+        if record.key in views.models:
+            if record.key in list(views.models)[-3:]:
+                return
+            views.models[record.key].trimRetainedHistory()
         for database in unused:
             self.transcripts.cache.discard(database)
 
@@ -1177,15 +1192,34 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if previous is not record and voice is not None and voice.destination != 'global':
             voice.cancel()
         self.viewAboutToChange.emit()
+        self._chat_state.submit()
         previous_approval = self._dangerous_allowed(self._view)
         settings = self.store.data
         model_keys = ("selectedProvider", "selectedModel", "selectedModelGroup")
         previous_model = tuple(settings.get(key) for key in model_keys)
         previous_workspace = (settings["workspace"], settings["activeProject"])
         previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
+        if previous is not record and self.blankConversation():
+            self._conversation_views.discard(previous.key)
         self._view = record
         cached = self._conversation_views.models.get(record.key)
-        if not _can_restore_viewport(record, cached):
+        scope = ScopeKey.session(record)
+        saved_position = self._chat_state.get(scope)
+        record.pending_viewport = None
+        live = (record.loaded and record.transcript is None and record.scroll_source == id(record.messages)
+                and record.scroll_revision == record.live_revision
+                and 0 <= record.scroll_native < len(record.messages)
+                and id(record.messages[record.scroll_native]) == record.scroll_message
+                and (record.projection_dirty_from is None or record.projection_dirty_from > record.scroll_native))
+        if live and not saved_position and not record.follow_tail:
+            from .chat_state import ViewportState
+            saved_position = ViewportState(False, record.scroll_entry, record.scroll_segment,
+                                           record.scroll_index, record.scroll_y)
+        # A dirty indexed projection must not be revived from a persisted row.
+        if record.transcript is not None and record.projection_dirty_from is not None:
+            saved_position = None
+        restore = not _can_restore_viewport(record, cached)
+        if restore:
             record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
             record.scroll_body = None
         self._view_open_generation += 1
@@ -1243,6 +1277,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif workspace_changed or cowork_changed:
             self.workspaceChanged.emit()
         self.chatChanged.emit()
+        if restore and saved_position:
+            live = live and model.native_row(saved_position.row) == record.scroll_native
+            decision = resolve_viewport(saved_position, model, live=live, located=record.located_entry)
+            record.located_entry = None
+            if decision.mode == 'await_history':
+                record.pending_viewport = saved_position
+                record.history_wanted = True
+            elif decision.row >= 0:
+                self.saveViewport(decision.row, saved_position.offset, False)
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
         self.editorText.emit(record.draft)
@@ -1397,7 +1440,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         # Keep a row and its offset, since estimated heights can change offscreen.
         self._view.scroll_index, self._view.scroll_y, self._view.follow_tail = index, position, follow
-        self._view.scroll_body = None if follow else _indexed_viewport_body(self._chat_model.snapshot, index)
+        record = self._view
+        record.scroll_body = None if follow else _indexed_viewport_body(self._chat_model.snapshot, index)
+        record.scroll_source = id(record.messages)
+        record.scroll_revision = record.live_revision
+        record.scroll_native = self._chat_model.native_row(index)
+        record.scroll_message = (id(record.messages[record.scroll_native])
+                                 if 0 <= record.scroll_native < len(record.messages) else 0)
+        if record.pending_viewport:
+            if follow:
+                return
+            record.pending_viewport = None
+        state = capture(self._chat_model, index, position, follow)
+        record.scroll_entry, record.scroll_segment = state.anchor_entry_id, state.anchor_segment
+        if record.id not in self._session_files.deleted:
+            self._chat_state.put(ScopeKey.session(record), state)
 
     @Slot(str, float)
     def recordConversationImages(self, key, size):
@@ -3016,6 +3073,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(str, notify=viewChanged)
     def conversationToken(self):
         return self._view.key
+
+    @Slot(str, result=QObject)
+    def cachedConversationModel(self, key):
+        return self._conversation_views.models.get(key)
+
+    @Slot(str, result=int)
+    def conversationBodyEpoch(self, key):
+        record = self._pool.records.get(key)
+        return record.body_epoch if record and record.loaded else -1
+
+    @Slot(result=bool)
+    def blankConversation(self):
+        record = self._view
+        return not (self._cowork.active or record.cowork or record.id or record.file or record.transcript or record.messages or record.busy
+                    or self.messageCount or self.loading)
 
     @Slot(str, result=str)
     def cachedConversationToken(self, session_id):
@@ -5416,6 +5488,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 snapshot, captured = value['snapshot'], value['captured']
                 self._chat_model.viewportAboutToChange.emit() if record is self._view else None
                 record.transcript = snapshot
+                if (not record.follow_tail and value.get('anchor_row', -1) >= 0
+                        and value['anchor'] == record.scroll_entry):
+                    row = value['anchor_row'] + record.scroll_segment
+                    if row < snapshot.count:
+                        record.scroll_index = row
+                        record.scroll_body = _indexed_viewport_body(snapshot, row)
+                        record.located_entry = (value['anchor'], value['anchor_row'])
                 record.messages = [message for message in record.messages if id(message) not in captured]
                 record.history, record.tree, record.loaded = [], [], True
                 record.tail_characters = sum(len(message.get('text', '')) + len(message.get('thinking', '')) for message in record.messages)
@@ -5943,6 +6022,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_preview.cancel()
         self._recent_history.close()
         self.conversationViewsClosing.emit()
+        self._chat_state.close()
         self._conversation_views.close()
         self._browser_control.finish()
         self._document_preview.close()

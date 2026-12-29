@@ -316,6 +316,33 @@ def exercise():
     assert tail(host.property("currentPane"), "b row 499")
     assert c.activeSession == "b" and max(counts) == 3
     check_lifecycle()
+    c._sessions = [seed(name) for name in "xyz"]
+    c.chatChanged.emit()
+    panes = {name: switch(name)[0] for name in "xyz"}
+    host.releaseBodies(panes["x"])
+    window.selectSidebar(dict(kind="session", id="x", title="x"))
+    assert window.findChild(QObject, "chatLoadingOverlay").property("loading")
+    wait(lambda: c.activeSession == "x" and not host.property("revealPending"), "cold reattach")
+    assert panes["x"].property("firstPaintReady")
+    for _ in range(4):
+        c.newSession()
+        drain(30)
+        assert host.property("currentPane") is None
+        assert host.property("retainedCount") == 3 and all(map(shiboken6.isValid, panes.values()))
+    for name in "xyz":
+        assert switch(name)[0] is panes[name]
+    # A parked target is prepared synchronously but committed on the next
+    # turn. Drop its resident body in that gap and require a fresh first paint.
+    target = c._pool.find("x")
+    host.releaseBodies(panes["x"])
+    window.selectSidebar(dict(kind="session", id="x", title="x"))
+    assert c.sessionPreview.prepared["source"] == "resident"
+    c._pool._clear_body(target)
+    assert not target.loaded and target.key not in c._conversation_views.models
+    wait(lambda: c.activeSession == "x" and not host.property("revealPending")
+         and tail(host.property("currentPane"), "x row 499"), "discarded preview reloaded")
+    assert c.messageCount == 500 and not window.property("sidebarSwitching")
+    assert not shiboken6.isValid(panes["x"])
     assert not warnings, warnings[:5]
     print("RECENT_SESSION_PANES_UI_OK")
 

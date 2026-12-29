@@ -131,6 +131,12 @@ Item {
     property bool openAtBottom: false
     property bool showInternalScrollBar: true
     property bool renderReady: true
+    property bool firstPaintReady: false
+    property int attachedBodyEpoch: -1
+    property int positionedGeneration: -1
+    property bool restoreTimedOut: false
+    onRenderReadyChanged: if (!renderReady) firstPaintReady = false
+    onLayoutDirtyChanged: if (layoutDirty) firstPaintReady = false
     readonly property int renderGeneration: openAtBottom && messageModel ? messageModel.openGeneration : 0
     readonly property int firstFrameRows: openAtBottom && messageModel ? messageModel.firstFrameRows : 0
     function finishOpening(generation) {
@@ -158,6 +164,7 @@ Item {
         // released also disables the body loaders synchronously.
         chatSelection.releaseControls();
         released = true;
+        renderReady = false;
         conversation.model = null;
     }
     ListView {
@@ -749,6 +756,12 @@ Item {
             // A retained tail can include a neighbouring group. Narrowing it to
             // the cold-start range destroys bodies that updateGroups immediately reloads.
             const retainedTail = !pane.firstFrameRows && activeLast === count - 1;
+            if (retainedTail && firstScreenReady()) {
+                // Restoring an already positioned tail must not widen the
+                // delegate range and then immediately narrow it again.
+                finishPosition();
+                return;
+            }
             activeFirst = retainedTail ? Math.min(activeFirst, first) : first;
             activeLast = count - 1;
             activeEnd = count - 1;
@@ -971,6 +984,12 @@ Item {
                 }
                 conversation.forceLayout();
                 conversation.restoreAttempts++;
+                if (conversation.restoreAttempts === 200) {
+                    pane.restoreTimedOut = true;
+                    pane.firstPaintReady = false;
+                    if (pane.openAtBottom)
+                        backend.toast(I18n.t("聊天定位超时，请重新打开聊天"));
+                }
                 if (conversation.followTail || conversation.restoreIndex < 0) {
                     conversation.pinTail();
                     if (pane.openAtBottom && conversation.urgentLast >= 0)
@@ -1051,6 +1070,7 @@ Item {
                 restoreTimer.stop();
             }
             function onModelReset() {
+                pane.firstPaintReady = false;
                 // Replacing a live transcript with its indexed snapshot is a
                 // structural reset. Preserve its reading anchor; ordinary page
                 // arrivals below only refresh viewport demand.
@@ -1873,7 +1893,7 @@ Item {
         retainedView: true
         sessionActive: pane.current
         renderGeneration: pane.renderGeneration
-        onDecodedImageBytesChanged: if (pane.openAtBottom && !pane.released) imageBudget.restart()
+        onDecodedImageBytesChanged: if (!pane.released && pane.controller.recordConversationImages) imageBudget.restart()
         Connections {
             target: pane.messageModel
             function onModelAboutToBeReset() { chatSelection.releaseControls() }

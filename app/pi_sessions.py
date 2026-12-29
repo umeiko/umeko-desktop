@@ -164,6 +164,16 @@ class SessionState:
     scroll_y: float = -1
     scroll_index: int = -1
     scroll_body: tuple | None = None
+    body_epoch: int = 0
+    live_revision: int = 0
+    scroll_revision: int = -1
+    scroll_source: int = 0
+    pending_viewport: object = None
+    located_entry: tuple | None = None
+    scroll_native: int = -1
+    scroll_message: int = 0
+    scroll_entry: str = ''
+    scroll_segment: int = 0
     follow_tail: bool = True
     loaded: bool = True
     transcript: object = None
@@ -240,7 +250,7 @@ class _Activation:
 class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
-    bodyDiscarded = Signal(str)
+    bodyDiscarded = Signal(str, int)
     recordRetiring = Signal(str)
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
@@ -252,6 +262,7 @@ class PiSessionPool(QObject):
         super().__init__(parent)
         self.limit = limit
         self.body_limit = body_limit
+        self.trim_prefetch = None
         self.records = OrderedDict()
         self.current = None
         self._warm_previous = None
@@ -1055,13 +1066,17 @@ class PiSessionPool(QObject):
         self._evict(record)
         if not (record.file or record.history_only):
             return  # Unsaved messages are authoritative, not a replayable cache.
-        self.bodyDiscarded.emit(record.key)
+        record.pending_viewport = None
+        record.body_epoch += 1
+        record.index_request += 1
+        record.index_pending = record.history_pending = None
         record.messages, record.history, record.tree = [], [], []
         record.resources = {"tools": [], "skills": [], "extensions": [], "diagnostics": [], "toolCatalog":record.resources.get("toolCatalog",[])}
         record.transcript, record.loaded, record.body_bytes = None, False, 0
         record.body_dirty = False
         record.tail_characters = 0
         record.projection_dirty_from = None
+        self.bodyDiscarded.emit(record.key, record.body_epoch)
 
     def request_trim(self):
         """Share one capacity check across a burst, using live LRU and protection state."""
@@ -1094,9 +1109,13 @@ class PiSessionPool(QObject):
         from .transcript_index import memory_weight
         for record in self.records.values():
             if record.body_dirty:
-                record.body_bytes = memory_weight((record.messages, record.history, record.tree, record.resources))
+                record.body_bytes = memory_weight((
+                    record.messages, record.history, record.tree, record.resources, record.attachments,
+                    getattr(record.transcript, 'row_metadata', ()), getattr(record.transcript, 'subagent_rows', ())))
                 record.body_dirty = False
         total = sum(record.body_bytes for record in self.records.values())
+        if self.trim_prefetch:
+            self.trim_prefetch(self.body_limit - total)
         for record in self.records.values():
             if total <= self.body_limit:
                 break

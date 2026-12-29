@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
 from shiboken6 import isValid
 
+from .chat_state import ScopeKey
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
@@ -90,7 +91,7 @@ class Subagents(QObject):
         self._deadline.timeout.connect(self._expire)
         self._deadline.start()
         self.loaded.connect(self._loaded)
-        self._history_cache = {}
+        self._history_cache = self.presentation.file_cache
         self._file_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="child-history")
         self._file_job = None
         controller.viewChanged.connect(self._view_changed)
@@ -429,7 +430,7 @@ class Subagents(QObject):
             return
         self.closeView()
         self.owner, self.selected_id = record, agent_id
-        self.presentation.switch_to(record.key + "/" + agent_id)
+        self.presentation.switch_to(record.key + "/" + agent_id, ScopeKey.session(record, "subagent", agent_id))
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
         self._notify_changed(immediate=True)
@@ -501,6 +502,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
+        self.presentation.views.file_weights.clear()
         self._notify_changed(immediate=True)
         self.queueChanged.emit()
 
@@ -795,8 +797,9 @@ class Subagents(QObject):
                     raise OSError("子代理的会话文件已不存在")
                 stat = Path(file).stat()
                 signature = (str(file), stat.st_size, stat.st_mtime_ns, leaf)
-                if signature in self._history_cache:
-                    result.update(self._history_cache[signature])
+                cached = self._history_cache.get(signature)
+                if cached is not None:
+                    result.update(cached)
                 elif self.controller.transcripts.large(file):
                     result["snapshot"] = self.controller.transcripts.open(file, leaf=leaf, cancelled=lambda: generation != self._generation or self._closed)
                 else:
@@ -817,9 +820,8 @@ class Subagents(QObject):
         self._full_history = True
         self.error = result.get("error", "")
         if 'signature' in result:
-            self._history_cache[result['signature']] = {k:result[k] for k in ('snapshot','messages') if k in result}
-            while len(self._history_cache) > 3:
-                self._history_cache.pop(next(iter(self._history_cache)))
+            self.presentation.views.remember_file(result['signature'], {
+                k: result[k] for k in ('snapshot', 'messages') if k in result})
         self.model.set_snapshot(result.get("snapshot"))
         self.messages = copy.deepcopy(result.get("messages", []))
         for live in self._pending_live:

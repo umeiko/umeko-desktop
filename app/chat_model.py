@@ -79,6 +79,7 @@ class ChatModel(QAbstractListModel):
         self._group_height = 0.0
         self._group_starts, self._group_next, self._group_open = [], 0, None
         self._live_hints = []
+        self._previous_open = -1
         self._open_generation = 0
         self._first_frame = False
         self._inflight_snapshot = None
@@ -114,11 +115,16 @@ class ChatModel(QAbstractListModel):
 
     def begin_open(self, generation, cold=True):
         """Identify the current attachment without changing public row numbers."""
+        self._previous_open = self._open_generation
         self._open_generation = int(generation)
         self._generation += 1
         self._pending.clear()
         self._first_frame = bool(cold)
         self.sourceChanged.emit()
+
+    @Property(int, notify=sourceChanged)
+    def previousOpenGeneration(self):
+        return self._previous_open
 
     @Property(int, notify=sourceChanged)
     def openGeneration(self):
@@ -846,25 +852,41 @@ class ChatModel(QAbstractListModel):
             self._questions = questions
             self.questionsChanged.emit()
 
+    def native_row(self, row):
+        local = row - self.base_count
+        return self._source_starts[local] if 0 <= local < len(self._source_starts) else -1
+
+    def live_anchor(self, row):
+        local = row - self.base_count
+        if not 0 <= local < len(self.rows):
+            return '', 0
+        entry = self.rows[local].get('entryId') or ''
+        first = bisect_left(self._source_starts, self._source_starts[local])
+        return entry, local - first
+
     def row_for_entry(self, entry_id):
-        if self.snapshot:
+        return self.find_entry(self.snapshot, self.rows, entry_id)
+
+    @staticmethod
+    def find_entry(snapshot, rows, entry_id):
+        if snapshot:
             import sqlite3
             from .transcript_index import connect
             try:
-                with connect(self.snapshot.database, readonly=True) as db:
+                with connect(snapshot.database, readonly=True) as db:
                     revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
-                    if revision is None or int(revision[0]) != self.snapshot.revision:
+                    if revision is None or int(revision[0]) != snapshot.revision:
                         return -1
                     row = db.execute('''SELECT d.seq FROM native n JOIN display d
                         ON n.pos BETWEEN d.first_native AND d.last_native WHERE n.id=? ORDER BY d.seq LIMIT 1''', (entry_id,)).fetchone()
                     if row is not None:
-                        local = row[0] - self.snapshot.row_offset
-                        return local if 0 <= local < self.snapshot.count else -1
+                        local = row[0] - snapshot.row_offset
+                        return local if 0 <= local < snapshot.count else -1
             except sqlite3.Error:
                 return -1
-        for row, message in enumerate(self.rows):
+        for row, message in enumerate(rows):
             if entry_id in message.get('_entries', []) or entry_id == message.get('entryId'):
-                return self.base_count + row
+                return (snapshot.count if snapshot else 0) + row
         return -1
 
     @Slot(result='qlonglong')

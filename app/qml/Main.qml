@@ -309,7 +309,8 @@ ApplicationWindow {
         window.page = "chat"
         // Warm panes already contain their controls and text layouts.
         const cached = backend.cachedConversationToken(row.id)
-        if (cached && conversationHost.panes[cached]) chatCover.cancel()
+        if (cached && conversationHost.canReusePane(cached, backend.cachedConversationModel(cached),
+                                                     backend.conversationBodyEpoch(cached), false)) chatCover.cancel()
         else chatCover.begin()
         if (pendingSidebarKind === "project") {
             backend.sessionPreview.cancel()
@@ -327,6 +328,11 @@ ApplicationWindow {
         const project = pendingSidebarProject
         const ok = project ? backend.openProject(pendingSidebarId) : backend.sessionPreview.activate(token)
         if (token !== sidebarToken) return
+        if (!ok && !project && backend.sessionPreview.reloading(token)) {
+            sidebarPrepared = false
+            chatCover.begin()
+            return
+        }
         pendingSidebarId = ""
         pendingSidebarProject = null
         if (!ok && project) {
@@ -349,7 +355,7 @@ ApplicationWindow {
                 if (!chatCover.loading) window.commitSidebarSelection()
                 else Qt.callLater(window.commitSidebarSelection)
             }
-            else { window.pendingSidebarId = ""; chatCover.contentReady() }
+            else { window.pendingSidebarId = ""; chatCover.cancel() }
         }
     }
     Timer {
@@ -2477,27 +2483,58 @@ ApplicationWindow {
                     heldPane = null
                     heldWelcome = false
                 }
+                function canReusePane(key, model, epoch, opening) {
+                    const p = panes[key]
+                    return !!p && !!model && !p.released && p.initialized && p.renderReady
+                        && p.firstPaintReady && !p.layoutDirty && !p.concealed && !p.view.restoring
+                        && p.messageModel === model && epoch >= 0 && p.attachedBodyEpoch === epoch
+                        && p.positionedGeneration === (opening ? model.previousOpenGeneration : model.openGeneration)
+                }
                 function reveal() {
                     if (currentPane) {
+                        if (currentPane.released || currentPane.viewKey !== backend.conversationToken
+                                || currentPane.messageModel !== backend.messageModel
+                                || currentPane.renderGeneration !== stagedGeneration
+                                || currentPane.attachedBodyEpoch !== backend.conversationBodyEpoch(currentPane.viewKey))
+                            return
                         currentPane.view.forceLayout()
                         if (currentPane.view.followTail)
                             currentPane.view.pinTail()
+                        currentPane.positionedGeneration = stagedGeneration
+                        currentPane.firstPaintReady = !currentPane.restoreTimedOut
                         currentPane.concealed = false
                         fillKey = currentPane.viewKey
                         fillGeneration = currentPane.renderGeneration
                     }
                     release()
                 }
+                property int stagedGeneration: -1
                 function stage() {
+                    if (backend.blankConversation()) {
+                        release()
+                        if (currentPane) park(currentPane)
+                        currentPane = null
+                        stagedGeneration = pendingGeneration = fillGeneration = -1
+                        return
+                    }
+                    stagedGeneration = backend.messageModel.openGeneration
                     const key = backend.conversationToken
                     if (key === parkedTailKey) parkedTailKey = ""
                     const previous = currentPane
                     let pane = panes[key]
-                    const wasCached = !!pane && pane.initialized && pane.renderReady
+                    const epoch = backend.conversationBodyEpoch(key)
+                    const wasCached = canReusePane(key, backend.messageModel, epoch, true)
+                    if (pane && pane.messageModel !== backend.messageModel) {
+                        evict(key)
+                        pane = null
+                    }
                     if (!pane) {
                         // Bound native controls even if rapid switches interrupt
                         // staging before reveal(). Models have a separate budget.
-                        if (paneOrder.length >= paneLimit) evict(paneOrder[0])
+                        if (paneOrder.length >= paneLimit) {
+                            const victim = paneOrder.find(k => panes[k] !== previous && panes[k] !== heldPane)
+                            evict(victim || paneOrder[0])
+                        }
                         pane = conversationComponent.createObject(conversationHost, {
                             viewKey:key, messageModel:backend.messageModel, renderReady:false, officeMode:backend.cowork.active
                         })
@@ -2515,6 +2552,9 @@ ApplicationWindow {
                     pane.holding = false
                     heldWelcome = welcomeShown && previous !== pane
                     currentPane = pane
+                    pane.firstPaintReady = false
+                    pane.restoreTimedOut = false
+                    pane.attachedBodyEpoch = epoch
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
@@ -2535,7 +2575,8 @@ ApplicationWindow {
                     if (backend.conversationToken !== key || backend.messageModel.openGeneration !== generation)
                         return
                     const pane = panes[key]
-                    if (!pane || pane !== currentPane)
+                    if (!pane || pane !== currentPane || pane.messageModel !== backend.messageModel
+                            || pane.attachedBodyEpoch !== backend.conversationBodyEpoch(key))
                         return
                     pane.renderReady = true
                     pane.activate()
@@ -2563,6 +2604,9 @@ ApplicationWindow {
                         }
                     }
                 }
+                function promote() {
+                    if (!currentPane && !backend.blankConversation()) stage()
+                }
                 function evict(key) {
                     const pane = panes[key]
                     if (!pane) return
@@ -2584,6 +2628,15 @@ ApplicationWindow {
                 Connections { target: backend
                     function onViewAboutToChange() { conversationHost.deactivate() }
                     function onViewChanged() { conversationHost.stage() }
+                    function onMessageCountChanged() {
+                        if (!conversationHost.currentPane && backend.messageCount > 0)
+                            Qt.callLater(conversationHost.promote)
+                    }
+                    function onReadingPositionReady(key, generation) {
+                        const p = conversationHost.currentPane
+                        if (p && p.viewKey === key && p.renderGeneration === generation && !p.view.explicitJump)
+                            p.view.restoreViewport()
+                    }
                     function onConversationEvicted(key) { conversationHost.evict(key) }
                     function onConversationViewsClosing() {
                         for (const key of Object.keys(conversationHost.panes)) conversationHost.evict(key)

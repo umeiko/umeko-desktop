@@ -540,6 +540,8 @@ class SessionFiles(QObject):
             ids = {row['id'] for row in value['deleted']}
             clear_current = b._view.id in ids or bool(context['project'] and not value['errors'] and b.store.data['activeProject'] == context['project'])
             self.deleted.update(ids)
+            for identifier in ids:
+                b._chat_state.delete_owner(identifier)
             b.quoteMem.clear_injections(ids)
             if getattr(b, '_task_recovery', None) is not None:
                 b._task_recovery.clear_sessions(ids)

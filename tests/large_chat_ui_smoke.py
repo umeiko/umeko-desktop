@@ -114,10 +114,12 @@ try:
  assert selected_text(script,None,[{'role':'user','text':'甲🙂乙𠮷尾'}],{'row':0,'block':0,'offset':1},{'row':0,'block':0,'offset':3},{})=='🙂'
  print('FRAGMENT_COPY_OK',flush=True)
  c.newSession();QTest.qWait(50)
- view=find('conversation')
+ view=w.property('conversation')
  assert not view.isVisible()
+ assert find('conversationHost').property('currentPane') is None
  c._view.messages=[{'role':'user','text':'A new question'},{'role':'assistant','text':'A new reply'}]
  c.chatChanged.emit();c.viewChanged.emit();QTest.qWait(150)
+ view=find('conversation')
  assert view.isVisible() and find('messageBubble_1').isVisible()
  assert not warnings,warnings[:10]
  print('PAGED_UI_OK',flush=True)

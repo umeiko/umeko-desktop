@@ -46,6 +46,114 @@ class ControllerCacheTests(unittest.TestCase):
         self.controller._pool.touch(record)
         return record
 
+    def test_resident_preview_eviction(self):
+        c = self.controller
+        path = self.root / 'resident.jsonl'
+        path.write_text(history('resident', self.root, messages=4), encoding='utf-8')
+        record = self.session('resident', file=str(path))
+        c.openSession(record.id)
+        c.openSession(self.session('other').id)
+        preview = c.sessionPreview
+        preview.prepare(record.id, 77)
+        events = []
+        c._pool.bodyDiscarded.connect(lambda *args: events.append((record.loaded, args)))
+        c._pool._clear_body(record)
+        self.assertEqual(events, [(False, (record.key, 1))])
+        self.assertNotIn(record.key, c._conversation_views.models)
+        self.assertFalse(preview.activate(77))
+        self.assertFalse(record.loaded)
+        wait(lambda: preview.prepared and preview.prepared.get('snapshot'))
+        self.assertTrue(preview.activate(77))
+        self.assertEqual(c.messageCount, 4)
+
+    def test_live_viewport_and_restart(self):
+        c = self.controller
+        record = self.session('live')
+        record.messages[0]['entryId'] = 'first'
+        other = self.session('other')
+        c.openSession(record.id)
+        c.saveViewport(0, 7.25, False)
+        c.openSession(other.id)
+        record.messages.append({'role': 'user', 'text': 'more'})
+        c.openSession(record.id)
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (0, 7.25, False))
+        c._chat_state.flush()
+        fresh = Controller(ROOT)
+        self.addCleanup(fresh.close)
+        fresh._activate(SessionState(id='live', messages=record.messages))
+        self.assertEqual((fresh.scrollAnchor, fresh.scrollPosition, fresh.followTail), (0, 7.25, False))
+
+    def test_live_entry_relocated_by_preview_worker(self):
+        from app.chat_state import ScopeKey, ViewportState
+        c = self.controller
+        path = self.root / 'indexed.jsonl'
+        path.write_text(history('indexed', self.root, messages=8), encoding='utf-8')
+        c._sessions.append(dict(id='indexed', file=str(path), title='Indexed'))
+        c._chat_state.put(ScopeKey('session', 'indexed'), ViewportState(False, 'm3', row=1, offset=2.25))
+        c.sessionPreview.prepare('indexed', 42)
+        wait(lambda: c.sessionPreview.prepared is not None)
+        self.assertTrue(c.sessionPreview.activate(42))
+        self.assertEqual((c.scrollAnchor, c.scrollPosition, c.followTail), (3, 2.25, False))
+
+    def test_shared_auxiliary_pressure_keeps_active_models(self):
+        from app.conversation_state import ConversationState
+        states = [ConversationState(self.controller) for _ in range(2)]
+        for state in states:
+            self.addCleanup(state.close)
+            state.switch_to('first')
+            state.switch_to('second')
+        self.assertIs(states[0].views.budget, states[1].views.budget)
+        states[0].views.budget.limit = 1
+        states[0].views.remember_file(('agent',), {'messages': ['body']})
+        for state in states:
+            self.assertEqual(list(state.views.models), ['second'])
+            self.assertFalse(state.file_cache)
+
+    def test_idle_retains_recent_model(self):
+        c = self.controller
+        path = self.root / 'recent.jsonl'
+        path.write_text(history('recent', self.root, messages=4), encoding='utf-8')
+        record = self.session('recent', file=str(path), transcript=c.transcripts.open(path),
+                              process=CachedKernel(c._pool), ready=True)
+        c.openSession(record.id)
+        model = c.messageModel
+        c.saveViewport(1, 6.5, False)
+        c.openSession(self.session('other').id)
+        c._pool._expire_idle(record.key)
+        self.assertIsNone(record.process)
+        self.assertIs(c._conversation_views.models.get(record.key), model)
+        self.assertEqual(record.scroll_y, 6.5)
+        for i in range(8):
+            c.openSession(self.session(str(i)).id)
+            self.assertLessEqual(len(c._conversation_views.models), 5)
+
+    def test_agent_rebind_and_warm_load(self):
+        from app.conversation_state import ConversationState
+        state = ConversationState(self.controller)
+        self.addCleanup(state.close)
+        state.switch_to('global/a')
+        old = state.model
+        state.switch_to('global/b')
+        spy = QSignalSpy(state.chatChanged)
+        state.model.update([{'role': 'user', 'text': 'hello'}])
+        self.assertGreater(spy.count(), 0)
+        count = spy.count()
+        old.update([{'role': 'user', 'text': 'old'}])
+        self.assertEqual(spy.count(), count)
+        path = self.root / 'agent.jsonl'
+        path.write_text(history('agent', self.root, messages=4), encoding='utf-8')
+        state.load(path)
+        wait(lambda: not state.loading)
+        state.switch_to('global/a')
+        state.switch_to('global/b')
+        shown = []
+        state.chatChanged.connect(lambda: shown.append(state.showLoading))
+        state.load(path)
+        wait(lambda: not state.loading)
+        self.assertTrue(shown)
+        self.assertFalse(any(shown))
+        self.assertLessEqual(len(state.views.models), 2)
+
     def test_capacity_persists_and_failed_save_keeps_previous_policy(self):
         c = self.controller
         self.assertEqual(c._pool.limit, 3)
@@ -75,6 +183,7 @@ class ControllerCacheTests(unittest.TestCase):
         record.staged_starter = ('unsent', 'sales', 'project')
         c.saveViewport(27, 4.5, False)
         c.openSession(self.session('other').id)
+        c._conversation_views.byte_limit = 1
         c.store.data['sessionMeta'].setdefault('large', {})['unread'] = True
         c._pool._expire_idle(record.key)
         self.assertTrue(c.store.data['sessionMeta']['large']['unread'])
@@ -106,6 +215,8 @@ class ControllerCacheTests(unittest.TestCase):
         record = self.session('reading', file=str(path), transcript=c.transcripts.open(path))
         other = self.session('other')
         c.openSession(record.id)
+
+        c._conversation_views.byte_limit = 1
 
         def evict(index):
             c.saveViewport(index, 4.5, False)
