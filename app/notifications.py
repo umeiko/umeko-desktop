@@ -49,7 +49,10 @@ class NativeCenter:
 
 
 class TaskNotifications(QObject):
-    NATIVE_TTL_SECONDS = 120
+    FAST_POLL_SECONDS = 120
+    NATIVE_TTL_SECONDS = 24 * 60 * 60
+    FAST_POLL_MS = 150
+    SLOW_POLL_MS = 2000
     _post_requested = Signal(str, str, str, str)
     activated = Signal(str)
     reminderActivated = Signal(str)
@@ -71,7 +74,6 @@ class TaskNotifications(QObject):
         self.native_pending = {}
         self._post_requested.connect(self.post)
         self.timer = QTimer(self)
-        self.timer.setInterval(150)
         self.timer.timeout.connect(self.poll)
         tray.messageClicked.connect(self.fallback_clicked)
         window.installEventFilter(self)
@@ -137,16 +139,26 @@ class TaskNotifications(QObject):
             return True
         if not result:
             self.native_pending.pop(identifier)
+        self._sync_poll_timer()
+        if not result:
             self.fallback = identifier
             self.tray.showMessage(heading, body, self.tray.icon(), 8000)
-        elif not self.timer.isActive():
-            self.timer.start()
         return True
+
+    def _sync_poll_timer(self):
+        if not self.native_pending:
+            self.timer.stop()
+            return
+        # Older banners remain clickable in Notification Center.
+        newest = next(reversed(self.native_pending.values()))
+        recent = monotonic() - newest < self.FAST_POLL_SECONDS
+        interval = self.FAST_POLL_MS if recent else self.SLOW_POLL_MS
+        if not self.timer.isActive() or self.timer.interval() != interval:
+            self.timer.start(interval)
 
     def _take(self, identifier):
         self.native_pending.pop(identifier, None)
-        if not self.native_pending:
-            self.timer.stop()
+        self._sync_poll_timer()
         return self.pending.pop(identifier, None)
 
     def activate(self, identifier):
@@ -165,13 +177,14 @@ class TaskNotifications(QObject):
 
     @Slot()
     def poll(self):
+        cutoff = monotonic() - self.NATIVE_TTL_SECONDS
+        for identifier, created in list(self.native_pending.items()):
+            if created <= cutoff:
+                self._take(identifier)
+        self._sync_poll_timer()
         for _ in range(128):
             value = self.native.poll()
             if not value: break
             kind, _, identifier = value.partition(':')
             if kind == 'clicked': self.activate(identifier)
             else: self._take(identifier)
-        cutoff = monotonic() - self.NATIVE_TTL_SECONDS
-        for identifier, created in list(self.native_pending.items()):
-            if created <= cutoff:
-                self._take(identifier)

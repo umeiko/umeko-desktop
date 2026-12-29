@@ -87,12 +87,68 @@ class NativePollingTests(unittest.TestCase):
         self.assertFalse(self.client.native_pending)
         self.assertFalse(self.client.timer.isActive())
 
+    def test_no_notifications_never_poll(self):
+        self.assert_idle()
+        self.app.processEvents()
+        self.native.poll.assert_not_called()
+
+    def test_action_center_click_after_fast_polling(self):
+        opened = []
+        self.client.activated.connect(opened.append)
+        with patch('app.notifications.monotonic', return_value=0) as clock:
+            self.post()
+            identifier = self.native.send.call_args.args[0]
+            self.assertEqual(self.client.timer.interval(), 150)
+            clock.return_value = 120
+            self.client.poll()
+            clock.return_value = 121
+            self.native.poll.side_effect = ['clicked:' + identifier, None]
+            self.client.poll()
+            self.assertEqual(opened, ['session'])
+            self.assert_idle()
+
+    def test_aged_polling_resumes_fast_then_stops_on_dismissal(self):
+        with patch('app.notifications.monotonic', return_value=0) as clock:
+            self.post()
+            old = self.native.send.call_args.args[0]
+            clock.return_value = 120
+            self.client.poll()
+            self.assertTrue(self.client.timer.isActive())
+            self.assertEqual(self.client.timer.interval(), 2000)
+            self.post()
+            self.assertEqual(self.client.timer.interval(), 150)
+            self.client.activate(self.native.send.call_args.args[0])
+            self.assertEqual(self.client.timer.interval(), 2000)
+            self.native.poll.side_effect = ['dismissed:' + old, None]
+            self.client.poll()
+            self.assert_idle()
+
+    def test_old_click_inside_send_then_tray_fallback(self):
+        opened = []
+        self.client.activated.connect(opened.append)
+        self.post()
+        old = self.native.send.call_args.args[0]
+
+        def send(identifier, title, body):
+            self.client.activate(old)
+            return 0
+
+        self.native.send.side_effect = send
+        self.assertTrue(self.client.post('task', 'new', 'title', 'body'))
+        self.tray.showMessage.assert_called_once()
+        self.assertEqual(opened, ['session'])
+        self.assertFalse(self.client.native_pending)
+        self.assertFalse(self.client.timer.isActive())
+        self.client.fallback_clicked()
+        self.assertEqual(opened, ['session', 'new'])
+        self.assert_idle()
+
     def test_lost_events_expire_independently(self):
         with patch('app.notifications.monotonic', return_value=0) as clock:
             self.post()
             clock.return_value = 1
             self.post()
-            clock.return_value = self.client.NATIVE_TTL_SECONDS
+            clock.return_value = 24 * 60 * 60
             self.client.poll()
             self.assertEqual(list(self.client.pending), [self.native.send.call_args.args[0]])
             self.assertTrue(self.client.timer.isActive())

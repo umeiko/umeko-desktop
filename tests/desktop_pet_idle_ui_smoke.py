@@ -13,7 +13,7 @@ os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                   PI_CODING_AGENT_DIR=str(Path(profile.name) / "agent"))
 
 import shiboken6
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QDateTime, QObject
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -37,10 +37,12 @@ try:
     rig = pet.findChild(QObject, "desktopPetAnimation")
     assert pet.isVisible()
     wait_for(lambda: rig.property("resting"))
-    # Drain the paint queued by the final pose before measuring idle swaps.
-    QTest.qWait(100)
     frames = []
     pet.frameSwapped.connect(lambda: frames.append(1))
+    # Request a frame even if the final pose has already been presented.
+    pet.update()
+    wait_for(lambda: bool(frames))
+    frames.clear()
     QTest.qWait(1000)
     assert not frames, len(frames)
     assert rig.property("resting")
@@ -51,12 +53,13 @@ try:
 
     rig.setProperty("soulState", {"enabled": True, "state": {"last_emotion": "worry", "mood": 32}})
     wait_for(lambda: rig.property("face") == "sad")
-    QTest.qWait(3200)
 
     def falling_drop():
         pose = rig.property("pose").toVariant()
         assert not rig.property("resting"), pose["tearCycleL"]
-        return pose["tear"] > 0.8 and 0.4 < pose["tearCycleL"] < 0.8
+        # Observe a moving tear beyond the rig's normal idle threshold.
+        elapsed = QDateTime.currentMSecsSinceEpoch() - rig.property("lastMotionMs")
+        return elapsed >= 2400 and pose["tear"] > 0.8 and 0.4 < pose["tearCycleL"] < 0.8
 
     wait_for(falling_drop)
     cycle = rig.property("pose").toVariant()["tearCycleL"]
