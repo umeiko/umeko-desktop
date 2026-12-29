@@ -38,7 +38,9 @@ try:
     about = backend.appAbout
     window.setProperty("page", "settings")
     window.setProperty("settingsTab", 6)
-    assert QMetaObject.invokeMethod(window, "toggleSidebar")
+    # Open the settings-only sidebar before checking its update badge.
+    assert window.property("sidebarLayoutCollapsed") is True
+    window.toggleSidebar()
     notes = "# Release overview\n\n**Stable selection** with [release details](https://example.invalid/release).\n\n"
     notes += "| Feature | Result |\n| --- | --- |\n| Download | Stable<br>progress |\n\n"
     notes += "```python\nprint('release notes')\n```\n\n"
@@ -178,10 +180,7 @@ try:
     # and headerUpdateReadyButton / workspacePageTitle never overflow at 1060px width.
     window.resize(1060, 700)
     window.setProperty("sidebarPreferredWidth", 200)
-    motion = find("sidebarWidthMotion")
-    if motion.property("moving"):
-        assert QSignalSpy(motion.movingChanged).wait(5000)
-    assert not motion.property("moving")
+    QTest.qWait(80)
     settings_label = find("sidebarSettingsLabel")
     header_title = find("workspacePageTitle")
     for lang in ("zh", "en"):

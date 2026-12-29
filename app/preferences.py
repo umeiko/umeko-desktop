@@ -270,13 +270,12 @@ class PreferencesMixin:
             return False
         if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
             self._notify_deferred_apply(self._restart_pi())
-        elif any(old[kind].get(key) != field
-                 for kind, row in value.items() for key, field in row.items()
-                 if kind != 'transcription' or (key not in ('microphoneId', 'voiceInputEnabled')
-                                                 and not key.startswith('correction'))):
+        elif (any(old[kind] != row for kind, row in value.items() if kind != 'transcription')
+              or (tools[0].get('transcription') and
+                  old['transcription']['providerId'] != value['transcription']['providerId'])):
+            # Mic capture and correction take their own snapshot per recording.
+            # A chat only has a pending ASR change if its tool was configured.
             self._notify_deferred_apply(sum(1 for r in self._pool.records.values() if self._pool.protected(r)))
-        if hasattr(self, '_voice_input') and self._voice_input is not None:
-            self._voice_input.settings_changed()
         self.changed.emit()
         return True
 

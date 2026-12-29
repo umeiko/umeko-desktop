@@ -463,6 +463,19 @@ class KernelUpdateTests(unittest.TestCase):
                     controller.saveMcp("project", '{"mcpServers":{"broken":{"args":42}}}')
                     self.assertEqual(json.loads(controller.readMcp("project")), project_config)
                     self.assertFalse(controller.busy)
+                    # Validate and write while the Pi session keeps its original MCP tools.
+                    record = controller._view
+                    record.phase = 'running'
+                    controller._command_pi.reset_mock()
+                    updated = {"mcpServers": {"fixture": {"enabled": True}}}
+                    controller.saveMcp("project", json.dumps(updated))
+                    self.assertEqual(json.loads(controller.readMcp("project")), updated)
+                    self.assertFalse(controller.mcpSaving)
+                    self.assertEqual(record.phase, 'running')
+                    self.assertTrue(record.stale and record.mcp_reload_pending)
+                    controller._command_pi.assert_not_called()
+                    controller._handle_pi_event(record, {'type': 'done', 'action': 'prompt'})
+                    self.assertFalse(record.stale or record.mcp_reload_pending)
                 self.assertTrue((workspace / ".pi/mcp.json").is_file())
             finally:
                 controller.close()

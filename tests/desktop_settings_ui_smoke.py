@@ -78,9 +78,7 @@ def submit(media):
 try:
     assert webview.configuration().get('disabled') and not webview._libraries
     assert not backend.webviewAvailable
-    window.setProperty('settingsTab',11);window.setProperty('page','settings')
-    js('toggleSidebar()')
-    wait(lambda:find('openLocalCapabilities') and find('projectList').isEnabled(),'settings sidebar ready')
+    window.setProperty('settingsTab',11);window.setProperty('page','settings');QTest.qWait(150)
     assert find('openLocalCapabilities').isVisible()
     with patch.object(cli_path, 'configure_path') as configure:
         button = find('configureUmekoCliPath')
@@ -90,6 +88,15 @@ try:
         assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
     window.grabWindow().save(str(output/'cli-path.png'))
     assert find('desktopCoworkEnabled').property('checked')
+    # Settings collapses the project sidebar until the user explicitly opens it.
+    window.toggleSidebar()
+    wait(lambda: find('openCoworkButton').isVisible(), 'Settings sidebar did not expand')
+    assert not find('desktopWorkbenchEnabled').property('checked')
+    click('desktopWorkbenchEnabled')
+    assert Store(store.directory).data['desktop']['workbenchEnabled'] is True
+    assert find('openWorkbenchButton').isVisible()
+    click('desktopWorkbenchEnabled')
+    assert not find('openWorkbenchButton').isVisible()
     assert find('openCoworkButton').isVisible()
     assert find('teamCollaborationSettings') is None
     assert find('desktopRemoteWorkspaceEnabled').property('checked')
@@ -118,6 +125,7 @@ try:
     click('desktopCoworkEnabled')
     assert find('openCoworkButton').isVisible()
     assert find('coworkSidebarExperimentalBadge') is None
+    window.toggleSidebar()
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert not find('remoteEngineStartupHint').isVisible()
@@ -162,6 +170,12 @@ try:
     assert not find('desktopAutoOpenSubmissions').property('checked')
     assert find('desktopChatWidthHints').property('checked')
     window.setProperty('settingsTab',12);QTest.qWait(150)
+    click('voiceShortcutButton')
+    QTest.keyClick(window, Qt.Key_F8)
+    wait(lambda: find('voiceShortcutButton').property('text') == 'F8', 'Shortcut was not updated')
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'F8'
+    click('voiceShortcutReset')
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
     assert find('desktopQuickWake').property('checked')
     click('desktopQuickWake')
     assert not find('desktopQuickWake').property('checked')
