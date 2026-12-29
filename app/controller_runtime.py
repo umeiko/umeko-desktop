@@ -20,6 +20,7 @@ from .database import TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
 from .task_recovery import is_batch_prompt, sanitize_queued_inputs
+from .workbench import save_scope
 
 log = logging.getLogger(__name__)
 STOP_RECEIPT_DEADLINE_MS = 6500
@@ -546,6 +547,7 @@ class PiControllerMixin:
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
+        save_scope(record, metadata)
         metadata["reasoningEffort"] = record.reasoning_effort
         metadata["extensionModes"] = record.extension_modes
         metadata["skillModes"] = record.skill_modes
@@ -856,7 +858,8 @@ class PiControllerMixin:
             computerUseEnabled=self.store.data['desktop'].get('computerUseEnabled', True),
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
-            mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
+            mcpEnv={} if getattr(record, 'workbench', None) or (plugin_policy and plugin_policy.get('isolatedContext'))
+            else self._mcp_environment(record.workspace),
             browserUseSession=self.store.data.get('sessionMeta', {}).get(record.id, {}).get('browserUseSession', ''),
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
@@ -914,7 +917,9 @@ class PiControllerMixin:
                 petSoulEnabled=bool(service.m._pet.assistant.soul_enabled and service.m._pet.assistant.owns(record)),
                 reminderBinding=service.m.reminders.binding_for(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
-        if record.cowork:
+        if getattr(record, 'workbench', None):
+            self._workbenches.configure(record, payload, agent)
+        elif record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
             if self._cowork.image_paths_only(record):
                 payload['auxiliaryVision']['ocrFallback']['allowed'] = 'analyze_image' in payload['cowork']['allowedTools']
@@ -1469,6 +1474,8 @@ class PiControllerMixin:
         prev_optimistic = record.optimistic_user
         if not record.id:
             record.id = "pending-" + record.key
+            if getattr(record, 'workbench', None):
+                save_scope(record, self.store.data['sessionMeta'].setdefault(record.id, {}))
         if record.database_enabled is not None:
             self.store.data["sessionMeta"].setdefault(record.id, {})["databaseEnabled"] = bool(record.database_enabled)
         if getattr(record, "data_qa_id", ""):
