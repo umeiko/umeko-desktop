@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QProcess
 
@@ -366,6 +366,37 @@ lines.on('line',line=>{
         self.assertEqual((old.draft, old.messages), ('draft', [{'text': 'a'}]))
         self.pool.touch(old, current=True)
         self.assertNotIn(old.key, self.pool._idle_timers)
+
+    def test_early_reap_keeps_remaining_view_deadline(self):
+        old, recent, current = [self.kernel_record(name, ready=True, transcript=object())
+                                for name in ('a', 'b', 'c')]
+        self.pool.touch(old, current=True)
+        self.pool.touch(recent, current=True)
+        # Simulate a view already idle for 18s, then fire the early timer.
+        timer = self.pool._idle_timers[old.key]
+        timer.start(12_000)
+        with patch('app.pi_sessions.time.monotonic', return_value=100) as clock:
+            self.pool.touch(current, current=True)
+            clock.return_value = 108
+            timer.stop()
+            timer.timeout.emit()
+        self.assertIsNone(old.process)
+        remaining = self.pool._idle_timers[old.key].remainingTime()
+        self.assertGreater(remaining, 0)
+        self.assertLessEqual(remaining, 4_001)
+
+    def test_database_owners_wait_for_normal_expiry(self):
+        for field in ('data_grant', 'data_lease'):
+            with self.subTest(field=field):
+                record = self.kernel_record(field, ready=True)
+                owner = Mock()
+                setattr(record, field, (owner, 'session', 'generation'))
+                self.pool.touch(record)
+                self.assertFalse(self.pool.retire_if_idle(record))
+                self.assertIsNotNone(getattr(record, field))
+                self.pool._expire_idle(record.key)
+                self.assertIsNone(record.process)
+                self.assertIsNone(getattr(record, field))
 
     def test_switch_back_disarms_early_deadline_and_rechecks_busy_owners(self):
         old, recent, current = [self.kernel_record(name, ready=True) for name in ('a', 'b', 'c')]

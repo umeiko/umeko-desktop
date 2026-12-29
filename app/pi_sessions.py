@@ -333,8 +333,8 @@ class PiSessionPool(QObject):
                 if older is not None and older is not record and older.process and older.file:
                     timer = self._idle_timers.get(older.key)
                     if (timer is not None and shiboken6.isValid(timer)
-                            and timer.remainingTime() > self.BACKGROUND_IDLE_MS):
-                        timer.setProperty('kernelOnly', True)
+                            and (remaining := timer.remainingTime()) > self.BACKGROUND_IDLE_MS):
+                        timer.setProperty('viewDeadline', time.monotonic() + remaining / 1000)
                         timer.start(self.BACKGROUND_IDLE_MS)
                 self._schedule_idle(previous)
         elif record is not self.current and record.process:
@@ -354,7 +354,7 @@ class PiSessionPool(QObject):
                 and not record.id.startswith('pending-')
                 and (record.transcript is not None or (record.process is not None and bool(record.file))))
 
-    def _schedule_idle(self, record):
+    def _schedule_idle(self, record, *, view_deadline=None):
         if not self._idle_candidate(record):
             return
         key = record.key
@@ -365,10 +365,14 @@ class PiSessionPool(QObject):
             timer.setSingleShot(True)
             timer.setProperty('sessionKey', key)
             timer.timeout.connect(self._idle_timeout)
-        kernel_only = (timer.property('kernelOnly') and key != self._warm_previous
-                       and record.process is not None and bool(record.file))
-        timer.setProperty('kernelOnly', bool(kernel_only))
-        timer.start(self.BACKGROUND_IDLE_MS if kernel_only else self.IDLE_TIMEOUT_MS)
+        if timer.property('viewDeadline') and key != self._warm_previous and record.process and record.file:
+            # New activity restarts both grace periods.
+            timer.setProperty('viewDeadline', time.monotonic() + self.IDLE_TIMEOUT_MS / 1000)
+            timer.start(self.BACKGROUND_IDLE_MS)
+        else:
+            timer.setProperty('viewDeadline', None)
+            timer.start(self.IDLE_TIMEOUT_MS if view_deadline is None
+                        else max(0, round((view_deadline - time.monotonic()) * 1000)))
 
     def _idle_timeout(self):
         timer = self.sender()
@@ -376,16 +380,19 @@ class PiSessionPool(QObject):
             return
         key = timer.property('sessionKey')
         if self._idle_timers.get(key) is timer and not timer.isActive():
-            if timer.property('kernelOnly'):
+            if (deadline := timer.property('viewDeadline')) is not None:
                 record = self.records.get(key)
                 self._cancel_idle(key)
                 if self._idle_candidate(record):
                     self.retire_if_idle(record)
-                    self._schedule_idle(record)
+                    self._schedule_idle(record, view_deadline=deadline)
             else:
                 self._expire_idle(key)
 
     def retire_if_idle(self, record):
+        # Retiring revokes Database access. Leave active owners to normal eviction.
+        if getattr(record, 'data_grant', None) or getattr(record, 'data_lease', None):
+            return False
         if (not self.closing and self.records.get(record.key) is record and record is not self.current
                 and record.process and record.ready and not record.terminal_owned and not record.im_channel
                 and not record.agent_task_id and not record.acp_session and not self._eviction_blocked(record)):
