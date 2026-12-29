@@ -37,10 +37,33 @@ try:
     rig = pet.findChild(QObject, "desktopPetAnimation")
     assert pet.isVisible()
     wait_for(lambda: rig.property("resting"))
+    # Drain the paint queued by the final pose before measuring idle swaps.
+    QTest.qWait(100)
     frames = []
     pet.frameSwapped.connect(lambda: frames.append(1))
     QTest.qWait(1000)
     assert not frames, len(frames)
+    assert rig.property("resting")
+    for mode in ("low", "balanced"):
+        rig.setProperty("performanceMode", mode)
+        assert not rig.property("resting"), mode
+        wait_for(lambda: rig.property("resting"))
+
+    rig.setProperty("soulState", {"enabled": True, "state": {"last_emotion": "worry", "mood": 32}})
+    wait_for(lambda: rig.property("face") == "sad")
+    QTest.qWait(3200)
+
+    def falling_drop():
+        pose = rig.property("pose").toVariant()
+        assert not rig.property("resting"), pose["tearCycleL"]
+        return pose["tear"] > 0.8 and 0.4 < pose["tearCycleL"] < 0.8
+
+    wait_for(falling_drop)
+    cycle = rig.property("pose").toVariant()["tearCycleL"]
+    wait_for(lambda: rig.property("pose").toVariant()["tearCycleL"] != cycle)
+    rig.setProperty("soulState", {"enabled": False})
+    wait_for(lambda: rig.property("resting"))
+    frames.clear()
     rig.tap(0.5, 0.3)
     assert not rig.property("resting")
     wait_for(lambda: len(frames) >= 3)

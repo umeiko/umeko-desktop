@@ -1004,6 +1004,8 @@ Item {
     // performance mode explicitly opts into continuous motion.
     readonly property bool canRest: performanceMode !== "high" && action === "idle"
         && !dragging && !tracking && !reaction && !selectedFace && !reply && !hasLiveAudio
+    // Both tear cycles, eye glints and all comic effects advance with the pose.
+    readonly property bool emotionAnimating: pose.tear > 0.01 || pose.star > 0.001 || !!pose.fxName
     property bool resting: false
     property double lastMotionMs: 0
     property point sampledCursor: Qt.point(0, 0)
@@ -1011,6 +1013,7 @@ Item {
         lastMotionMs = Date.now()
         resting = false
     }
+    onPerformanceModeChanged: wakeRig()
     onCanRestChanged: wakeRig()
     onReadyChanged: wakeRig()
     onVisibleChanged: wakeRig()
@@ -1070,7 +1073,7 @@ Item {
             puppet.stepRig(dt)
             // Allow the rig's 3.2 s gaze hold and 1.4 s return to finish.
             // Never hold a partially closed blink or a recovering tap.
-            if (puppet.canRest && now - puppet.lastMotionMs >= 2400
+            if (puppet.canRest && !puppet.emotionAnimating && now - puppet.lastMotionMs >= 2400
                     && (!puppet.rigState.gazeActive || puppet.rigState.gazeIdleAge >= 4.9)
                     && puppet.rigState.blinkPhase < 0 && puppet.rigState.blinkTimer > 0.4
                     && puppet.tapTime < 0)
