@@ -60,6 +60,7 @@ class RuntimeReaderTests(unittest.TestCase):
             bridge=Path(__file__).resolve().parents[1]/'runtime/bridge.mjs'
             for relative in (
                 'node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js',
+                'node_modules/@earendil-works/pi-mcp/dist/output-limit.js',
                 'node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts',
             ):
                 adapter = release / relative

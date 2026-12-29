@@ -30,6 +30,7 @@ _PATCHED_RUNTIME_TARGETS = (
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js",
     "node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js",
+    "node_modules/@earendil-works/pi-mcp/dist/output-limit.js",
     "node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
     "node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
 )
@@ -657,6 +658,19 @@ def patch_child_mcp(release: Path):
     extension = modules / '@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js'
     builtins = modules / '@gotgenes/pi-subagents/src/session/builtin-extensions.ts'
     for path, replacements in (
+        # Pi's byte cuts precede the desktop UTF-16 preview. Move both cuts
+        # inward on the original text before Pi counts the omitted code points.
+        (modules / '@earendil-works/pi-mcp/dist/output-limit.js', {
+            'const head = buf.subarray(0, headEnd).toString("utf-8");': '''const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text);
+    const headUnits = buf.subarray(0, headEnd).toString("utf-8").length;
+    const tailIndex = text.length - buf.subarray(tailStart).toString("utf-8").length;
+    const end = segments.containing(headUnits).index;
+    const { index, segment } = segments.containing(tailIndex);
+    const start = index === tailIndex ? index : index + segment.length;
+    headEnd = Buffer.byteLength(text.slice(0, end));
+    tailStart = buf.length - Buffer.byteLength(text.slice(start));
+    const head = buf.subarray(0, headEnd).toString("utf-8");''',
+        }),
         (extension, {
             'const connection = new runtime.McpServerConnection({': 'const connectionOptions = {',
             '});\n            server.connection = connection;': '''};

@@ -1682,6 +1682,28 @@ class PiTests(unittest.TestCase):
                     self.assertLessEqual(len(preview.encode('utf-16-le')) // 2, 8192)
                     self.assertEqual(preview, head + marker + tail)
 
+    def test_native_mcp_stdio_graphemes_at_twenty_kib(self):
+        self.configure_stdio_mcp('graphemes')
+        state = next(e for e in self.command(self.payload) if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        side = '漢' * 3412  # Each 10 KiB half has room for just one more four-byte code point.
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦'):
+            with self.subTest(cluster=cluster):
+                middle = cluster + 'M' * 3000 + cluster
+                text = side + middle + side
+                (self.path / 'preview.txt').write_text(text, encoding='utf-8')
+                events = self.command({'type': 'prompt', 'text': 'Call the fixture MCP tool'})
+                done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                for preview in (self.calls[-1][1][-1]['content'], done['result']):
+                    self.assertLessEqual(len(preview.encode('utf-16-le')) // 2, 8192)
+                    body = preview.split('\n\n', 2)[1]
+                    self.assertEqual(body, side + f'…{len(middle)} chars truncated…' + side)
+                path = Path(self.calls[-1][1][-1]['content'].split('[Full output: ', 1)[1].split(' (read it with')[0])
+                self.assertEqual(path.parent.resolve(), Path(tempfile.gettempdir()).resolve())
+                self.assertTrue(path.match('pi-mcp-*.txt'))
+                self.addCleanup(path.unlink, missing_ok=True)
+                self.assertEqual(path.read_text(encoding='utf-8'), text)
+
     def test_native_mcp_archive_recovers_9000_character_text(self):
         self.configure_stdio_mcp()
         events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
