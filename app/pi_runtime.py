@@ -186,6 +186,14 @@ def project_runtime(source: Path, destination: Path, *, typebox_bundle: Path | N
     if destination.exists():
         raise ValueError("内核目标目录已存在")
     _project_modules(source, destination, typebox_bundle=typebox_bundle)
+    if typebox_bundle:
+        # Build only from the patched release. Downloaded kernels have no
+        # build toolchain and continue to load their TypeScript via jiti.
+        patch_subagent_admission(destination)
+        patch_child_mcp(destination)
+        subprocess.run([node_executable(), str(ordinary_path(source / "bundle-typebox.mjs")),
+                        "--release", str(ordinary_path(destination))],
+                       check=True, env=node_environment(), creationflags=CREATE_NO_WINDOW)
 
 
 def _project_modules(source: Path, destination: Path, *, typebox_bundle: Path | None = None):
@@ -202,7 +210,12 @@ def _project_modules(source: Path, destination: Path, *, typebox_bundle: Path | 
         # installed without the build toolchain retain their native modules.
         if typebox_bundle and Path(directory).is_relative_to(modules / "typebox/build"):
             return [name for name in entries if name.endswith(".mjs")]
-        return build_only(directory, entries) if build_only else []
+        ignored = build_only(directory, entries) if build_only else []
+        if typebox_bundle:
+            # Exclude only sidecar source maps, never arbitrary .map assets.
+            ignored.extend(name for name in entries if name.endswith(
+                (".js.map", ".cjs.map", ".mjs.map", ".d.ts.map", ".d.cts.map", ".d.mts.map")))
+        return ignored
 
     shutil.copytree(modules, destination / "node_modules", ignore=ignore)
     if typebox_bundle:

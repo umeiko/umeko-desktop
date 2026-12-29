@@ -93,8 +93,10 @@ function configureEnvironment() {
 }
 configureEnvironment();
 installProviderPolicy();
-const Pi = await import("@earendil-works/pi-coding-agent");
-const undici = await import("undici");
+const [Pi, undici] = await Promise.all([
+  import("@earendil-works/pi-coding-agent"),
+  import("undici"),
+]);
 const originalFetch = globalThis.fetch;
 let gatewayOrigin = "";
 let gatewayDispatcher = null;
@@ -537,7 +539,7 @@ const batch = createBatch({emit, english:() => permissionPolicy.language !== "zh
   ask:(title, detail, signal, limit, total) => ask(false, "confirm", title, detail, [], undefined, undefined,
     {signal, desktopOnly:true, batchLimit:limit, batchTotal:total})});
 const gatewayRecovery = createGatewayRecovery(() => closing);
-const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
+const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
   childSessionFinished(id) {
@@ -548,7 +550,9 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
     if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
   },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
-  getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
+  getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null };
+const nativeSubagents = createSubagentExtension(subagentOptions);
+let subagents = nativeSubagents;
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
@@ -1703,6 +1707,12 @@ async function init(input, testExtensions = []) {
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
+  // Cowork has its own module aliases and worktrees load a second factory.
+  // Keep their native loader, as well as the fallback for updated kernels.
+  const bundled = new URL("./subagents-bundled.mjs", import.meta.url);
+  subagents = !input.cowork && !input.agent?.automaticWorktrees && existsSync(bundled)
+    ? createSubagentExtension({ ...subagentOptions, loadPackage: () => import(bundled) })
+    : nativeSubagents;
   pendingDatabaseSwitch = undefined;
   const isRemoteWorkspace = !!(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath);
   const databaseSupported = !isRemoteWorkspace && !input.externalPi;
