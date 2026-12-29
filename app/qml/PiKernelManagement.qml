@@ -21,7 +21,7 @@ SectionCard {
             Text { font.family: Theme.fontFamily; text: I18n.t("恢复模式：仅加载内置能力"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
             HelpButton { help: I18n.t("暂时跳过个人与项目中的第三方扩展、Skills、提示模板、主题和项目指令，便于从损坏的配置中恢复。关闭后可逐步重新启用扩展。原文件始终保留。") }
             Item { Layout.fillWidth: true }
-            Toggle { objectName: "piRecoveryModeToggle"; checked: backend.config.agent.safeMode; enabled: !root.manager.busy && !backend.kernelBusy; onClicked: { const nextState = checked; checked = Qt.binding(() => backend.config.agent.safeMode); root.manager.setRecoveryMode(nextState) } }
+            Toggle { objectName: "piRecoveryModeToggle"; checked: UiSettings.agent.safeMode; enabled: !root.manager.busy && !backend.kernelBusy; onClicked: { const nextState = checked; checked = Qt.binding(() => UiSettings.agent.safeMode); root.manager.setRecoveryMode(nextState) } }
         }
         ActionButton { objectName: "openPiBackupButton"; visible: root.manager.backupPath.length > 0; text: I18n.t("打开配置备份"); glyph: "folder"; quiet: true; onClicked: root.manager.openBackup() }
     }

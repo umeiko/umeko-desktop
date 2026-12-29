@@ -36,6 +36,7 @@ def build(output):
         (ROOT / "provider_dev/examples", "examples")])
     archive(output / "develop-umeko-provider.zip", [(ROOT / "provider_dev/skills/develop-umeko-provider", "develop-umeko-provider")])
     archive(output / "create-umeko-character.zip", [(ROOT / "character_dev/skills/create-umeko-character", "create-umeko-character")])
+    archive(output / "create-umeko-pet.zip", [(ROOT / "character_dev/skills/create-umeko-pet", "create-umeko-pet")])
     providers = []
     # Adding a source directory alone must never opt users into a new provider.
     for plugin_id in selected:

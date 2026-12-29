@@ -19,6 +19,97 @@ class KernelUpdateTests(unittest.TestCase):
         from PySide6.QtCore import QCoreApplication
         cls.app = QCoreApplication.instance() or QCoreApplication([])
 
+    def test_worker_notices_run_on_controller_thread_and_stop_at_close(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import get_ident
+        from PySide6.QtCore import QCoreApplication, QEvent, Qt
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            diagnostics = controller.gateway.diagnostics
+            deliveries = []
+            controller.providerCompatibilityChanged.connect(
+                lambda: deliveries.append(get_ident()), Qt.DirectConnection)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    report = pool.submit(diagnostics.compatibility, {'id': 'sample'}, {},
+                                         [{'parameterRetry': True}]).result(timeout=5)
+                    self.assertFalse(deliveries)
+                    QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                    self.assertEqual(deliveries, [get_ident()])
+                    self.assertEqual(controller.providerCompatibility['sample']['compatibilityReportId'], report)
+                    pool.submit(diagnostics.compatibility, {'id': 'sample'}, {}, []).result(timeout=5)
+                finally:
+                    controller.close()
+                QCoreApplication.sendPostedEvents(controller, QEvent.MetaCall)
+                self.assertEqual(deliveries, [get_ident()])
+
+    def test_cached_chat_and_follow_up_do_not_refresh_config(self):
+        import copy
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlComponent, QQmlEngine
+        from app.composer_assist import follow_up
+        from tests.test_gateway_compat import MESSAGES, OK, Service
+
+        def reply(body, count):
+            if 'stream_options' in body and count == 1:
+                return 400, {'error': {'message': 'stream_options is not supported', 'param': 'stream_options'}}, {}
+            return 200, OK, {}
+
+        service = Service(reply)
+        self.addCleanup(service.close)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                controller.store.data['ui']['language'] = 'zh'
+                controller.store.data['providers'] = [{
+                    'id': 'fixture', 'name': 'Fixture', 'api': 'openai', 'baseUrl': service.base,
+                    'key': 'fixture-key', 'proxy': {'mode': 'direct'},
+                    'models': [{'alias': 'fixture', 'upstream': 'fixture'}],
+                }]
+                gateway = controller.gateway
+                params = {'stream_options': {'include_usage': True}, '_umeko_auto_parameters': ['stream_options']}
+                gateway.complete('fixture', MESSAGES, parameters=params)
+                self.assertEqual(len(service.requests), 2)
+                engine = QQmlEngine()
+                engine.rootContext().setContextProperty('backend', controller)
+                component = QQmlComponent(engine)
+                component.setData(b'import QtQml\nQtObject { property var settings: backend.config }', QUrl())
+                binding = component.create()
+                self.assertIsNotNone(binding, component.errorString())
+                changes = []
+                controller.changed.connect(lambda: changes.append(True))
+                with patch('app.controller.copy', wraps=copy) as copies:
+                    def counts():
+                        return len(changes), sum(isinstance(call.args[0], dict) and 'providers' in call.args[0]
+                                                 for call in copies.deepcopy.call_args_list)
+
+                    gateway.complete('fixture', MESSAGES, parameters=params)
+                    chat = counts()
+                    latest = gateway.diagnostics.latest_compatibility('fixture')
+                    self.assertIn('stream_options', latest['compatibilityNotice'])
+                    self.assertEqual(follow_up(gateway, 'fixture', 'fixture', 'en', [('user', 'hello')]), 'OK')
+                    total = counts()
+                    preserved = gateway.diagnostics.latest_compatibility('fixture') == latest
+                    print('changed/config copies: chat', chat, 'with follow-up', total, 'preserved', preserved)
+                self.assertEqual(['stream_options' in body for body in service.requests], [True, False, False, False])
+                self.assertEqual(total, (0, 0))
+                self.assertTrue(preserved)
+                self.assertEqual(controller.providerCompatibility, {'fixture': latest})
+                for provider in (controller.config['providers'][0], controller.apiProviderSettings[0]):
+                    self.assertNotIn('compatibilityNotice', provider)
+                    self.assertNotIn('compatibilityReportId', provider)
+                controller.store.data['ui']['language'] = 'en'
+                controller.appearanceChanged.emit()
+                self.assertIn('omitted stream_options', controller.providerCompatibility['fixture']['compatibilityNotice'])
+                gateway.compatibility.clear_provider('fixture')
+                gateway.complete('fixture', MESSAGES, parameters=params)
+                self.assertIn('stream_options', service.requests[-1])
+                self.assertEqual(controller.providerCompatibility, {})
+                self.assertFalse(changes)
+            finally:
+                controller.close()
+
     def test_live_partial_failure_keeps_error_report_independent_from_prose(self):
         from app.chat_model import ChatModel
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": temp}):
@@ -46,6 +137,12 @@ class KernelUpdateTests(unittest.TestCase):
         bundles = patch("app.provider_plugins.BundledProviders.sync", return_value=[])
         bundles.start()
         self.addCleanup(bundles.stop)
+        # First sends should never create a workspace on the developer's own drives.
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        roots = patch("app.platform_support._conversation_workspace_roots", return_value=[Path(root.name)])
+        roots.start()
+        self.addCleanup(roots.stop)
 
     def test_delete_session_removes_only_recent_image_sidecar(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": temp}):
@@ -265,17 +362,21 @@ class KernelUpdateTests(unittest.TestCase):
                     command.return_value = True
                     self.assertTrue(controller._send("Look at the fixture"))
                     self.assertEqual(command.call_args.kwargs["images"], [])
-                    self.assertIn("- file: fixture.png", command.call_args.kwargs["text"])
+                    # Keep paths available to analyze_image without sending pixels to a text model.
+                    self.assertIn("- image: fixture.png", command.call_args.kwargs["text"])
+                    self.assertNotIn("未启用视觉，降级为普通文件路径", notices)
                     self.assertNotIn("synthetic-pixels", command.call_args.kwargs["text"])
                     controller.chatChanged.emit()
                     self.assertEqual(controller.displayMessages[0]["text"], "Look at the fixture")
                     self.assertEqual(controller.displayMessages[0]["attachments"][0]["name"], "fixture.png")
                     self.assertFalse(record.attachments)
                     record.phase = "running"
+                    record.blocked_tools.append("analyze_image")
                     for steering in (False, True):
                         record.attachments = [{"kind": "image", "path": "fixture.png", "mime": "image/png", "data": "synthetic-pixels"}]
                         self.assertTrue(controller._send("Look at the fixture", steering=steering))
                         self.assertEqual(write.call_args.args[0]["images"], [])
+                        self.assertIn("- file: fixture.png", write.call_args.args[0]["text"])
                         self.assertEqual(write.call_args.args[0]["type"], "steer" if steering else "follow-up")
                     record.phase = "idle"
                     controller.store.data["providers"][0]["models"][0].update(vision=True, visionAuto=False)
@@ -286,11 +387,30 @@ class KernelUpdateTests(unittest.TestCase):
                     controller.store.data["providers"][0]["models"][0].update(vision=False, visionAuto=False)
                     record.attachments = [{"kind": "image", "path": "fixture.png", "mime": "image/png", "data": "synthetic-pixels"}]
                     record.draft = "Keep this draft"
+                    record.blocked_tools.append("analyze_image")
                     self.assertFalse(controller._send("Look at the fixture"))
+                    self.assertIn("- file: fixture.png", command.call_args.kwargs["text"])
+                    self.assertEqual(command.call_args.kwargs["images"], [])
                     self.assertEqual(record.draft, "Keep this draft")
                     self.assertEqual(record.attachments[0]["data"], "synthetic-pixels")
                 self.assertIn("未启用视觉，降级为普通文件路径", notices)
                 self.assertFalse(any(p["api"] == "internal" for p in controller.config["providers"]))
+            finally:
+                controller.close()
+
+    def test_first_terminal_only_message_uses_display_name_as_title(self):
+        from app.message_attachments import terminal_attachment
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": str(Path(temp) / "data")}):
+            controller = Controller(ROOT)
+            try:
+                record = controller._view
+                ref = terminal_attachment(dict(terminalId="terminal-ID-0123456789ab", name="Build", initialFolder="app"))
+                record.attachments = [{**ref, "id":"fixture"}]
+                with patch.object(controller, "_command_pi", return_value=True) as command:
+                    self.assertTrue(controller._send(""))
+                    self.assertIn(ref["path"], command.call_args.kwargs["text"])
+                self.assertEqual(record.title, "Build")
+                self.assertFalse(record.attachments)
             finally:
                 controller.close()
 
@@ -300,7 +420,8 @@ class KernelUpdateTests(unittest.TestCase):
             controller = Controller(ROOT)
             try:
                 record = controller._view
-                raw = attachment_prompt("Please inspect", [{"kind":"image", "path":"/tmp/screenshot.png"}])
+                terminal = {"kind":"terminal", "name":"zsh", "path":"terminal-ID-0123456789ab", "initialFolder":"app"}
+                raw = attachment_prompt("Please inspect", [{"kind":"image", "path":"/tmp/screenshot.png"}, terminal])
                 controller._handle_pi_event(record, {"type":"queue", "steering":[], "followUp":[raw]})
                 self.assertEqual(controller.queuedMessages[0]["text"], "Please inspect")
                 self.assertEqual(controller.queuedMessages[0]["attachments"][0]["name"], "screenshot.png")
@@ -309,7 +430,9 @@ class KernelUpdateTests(unittest.TestCase):
                 self.assertEqual(record.attachments[0]["path"], "/tmp/screenshot.png")
                 self.assertEqual(record.attachments[0]["kind"], "file")
                 controller._handle_pi_event(record, {"type":"queue_rejected", "text":raw, "message":"fixture rejection"})
-                self.assertEqual(len(record.attachments), 1)
+                self.assertEqual(len(record.attachments), 2)
+                self.assertEqual({key: record.attachments[1][key] for key in terminal}, terminal)
+                self.assertNotIn("terminal-ID-", record.draft)
                 self.assertNotIn("用户提供的路径", record.draft)
             finally:
                 controller.close()
@@ -379,7 +502,7 @@ class KernelUpdateTests(unittest.TestCase):
             old.save()
             old.save_sessions([{"id":"fixture", "title":"fixture", "messages":[], "history":[]}])
             original = old.path.read_bytes()
-            with patch("app.storage.data_directory", return_value=Path(temp)/"home/.umeko/desktop"), patch("app.storage.legacy_data_directory", return_value=Path(temp)/"Umeko"):
+            with patch("app.data_location.data_directory", return_value=Path(temp)/"home/.umeko/desktop"), patch("app.storage.legacy_data_directory", return_value=Path(temp)/"Umeko"):
                 migrated = Store()
             self.assertEqual(migrated.directory.name, "desktop")
             self.assertEqual(migrated.data["password"], "synthetic-password")
@@ -399,6 +522,8 @@ class KernelUpdateTests(unittest.TestCase):
                     command.assert_not_called()
                 self.assertEqual(controller._view.messages, [])
                 self.assertIn('检查点', controller._last_send_error)
+                self.assertEqual(controller._view.workspace, '')
+                self.assertFalse(controller.store.data['projects'])
             finally:
                 controller.close()
 

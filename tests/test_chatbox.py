@@ -42,6 +42,23 @@ class ChatboxTests(unittest.TestCase):
                 if active:
                     self.assertEqual((cards[0]['toolName'], cards[0]['toolId']), (name, 'call'))
 
+    def test_new_and_legacy_video_cards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for ext in ('MP4', 'mov', 'webm', 'mkv', 'avi', 'mpeg', 'mpg', 'm4v', 'wmv', 'flv', 'm2ts'):
+                path = Path(temp) / ('早报 #1.' + ext)
+                path.write_bytes(b'file metadata only')
+                for kind in ('video', 'file'):
+                    item = {'kind': kind, 'path': str(path), 'title': '早报', 'url': 'https://example.invalid'}
+                    row, = media_view([item])
+                    self.assertEqual(row['kind'], 'video')
+                    self.assertTrue(row['preview'])
+                    self.assertTrue(row['url'].startswith('file:'))
+                    self.assertIn('%23', row['url'])
+                    self.assertEqual(item['kind'], kind)
+                self.assertEqual(Controller.chatboxFileInfo(None, str(path))['kind'], 'video')
+            self.assertEqual(media_view([{'kind': 'folder', 'path': str(path)}])[0]['kind'], 'folder')
+            self.assertEqual(media_view([{'kind': 'video', 'path': str(path.with_suffix('.zip'))}])[0]['kind'], 'file')
+
     def test_new_and_legacy_audio_cards(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / '听写 #1.WAV'
@@ -72,6 +89,20 @@ class ChatboxTests(unittest.TestCase):
                 self.assertEqual(media_view(items), delivered)
             self.assertEqual(messages,original)
             self.assertEqual(media_view([{"kind":"image","path":"https://example.invalid/a.png"}]),[])
+
+    def test_card_follows_a_replaced_image_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "chart.png"
+            def png(width, height):
+                def chunk(kind, data): return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+                return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\0')) + chunk(b'IEND', b'')
+            path.write_bytes(png(640, 360))
+            item = {"path": str(path), "kind": "image", "modified": "2026-12-14T10:00:00Z"}
+            self.assertEqual(media_view([item])[0]["pixelWidth"], 640)
+            # The tool result keeps its old `modified`; the card must still show the new file.
+            path.write_bytes(png(1200, 300) + b'\0' * 16)
+            row = media_view([item])[0]
+            self.assertEqual((row["pixelWidth"], row["pixelHeight"], row["bytes"]), (1200, 300, path.stat().st_size))
 
     def test_open_actions_are_explicit_and_local(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(__import__('os').environ,{"UMEKO_DATA_DIR":temp}):

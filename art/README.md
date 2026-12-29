@@ -2,8 +2,8 @@
 
 这里保留当前发行素材的制作源文件、参考图、许可、提示词和生成记录。运行时只读取 `app/icons/` 与 `umeko-plugins/desktop-pet/assets/`；本次清理不改动这些资源。
 
-- 当前主角色源稿：`characters/doubao-v1`、`characters/whale-girl-v1`、`characters/tiara-v2`；温水和彦使用 `characters/kazuhiko-v2`。
-- 当前主页彩蛋：`rare-scenes/v5/generation.json` 选定的五张原稿，以及豆包主角色目录中的独立彩蛋。v6 保留天爱星脸部修订原稿，v7 的重复输出引用 v5 的同一份手部修订原稿。
+- 当前主角色源稿：`characters/whale-girl-v1`、`characters/tiara-v2`；温水和彦使用 `characters/kazuhiko-v2`。
+- 当前主页彩蛋：`rare-scenes/v5/generation.json` 选定的五张原稿。v6 保留天爱星脸部修订原稿，v7 的重复输出引用 v5 的同一份手部修订原稿。
 - 桌宠源稿和所有仍使用的动画、参考及许可保留在 `desktop-pets/`。目录中的 `v1` 不代表废弃，不能按版本号批量删除。
 - 子智能体源稿、预览 HTML、生成与授权记录保留；预览截图等可再生成的导出不重复保存。
 

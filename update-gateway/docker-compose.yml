@@ -1,0 +1,16 @@
+services:
+  umeko-update-gateway:
+    build: .
+    container_name: umeko-update-gateway
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      UMEKO_GATEWAY_ADMIN_USER: "${UMEKO_GATEWAY_ADMIN_USER:-admin}"
+      UMEKO_GATEWAY_ADMIN_PASS: "${UMEKO_GATEWAY_ADMIN_PASS:-change-me-strong-password}"
+      # Optional: set if ALB forwards a path prefix such as /umeko-update
+      UMEKO_GATEWAY_BASE_PATH: "${UMEKO_GATEWAY_BASE_PATH:-}"
+      # Optional: force an explicit public ALB URL, e.g. https://alb.example.com/umeko-update
+      UMEKO_GATEWAY_PUBLIC_URL: "${UMEKO_GATEWAY_PUBLIC_URL:-}"
+    volumes:
+      - ./data:/data

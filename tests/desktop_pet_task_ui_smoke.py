@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -75,6 +75,42 @@ try:
             QTest.qWait(20)
         raise AssertionError('No visible pet silhouette inside the current mouse area')
 
+    lifts = []
+    window.speechLiftChanged.connect(lambda: lifts.append(window.property('speechLift')))
+    assert pet.config['speechSoundEnabled'], 'Speech is not enabled in a fresh profile'
+    with patch.object(pet._voice, 'play', return_value=[]) as speak:
+        pet.configure({'speechSoundEnabled': True})
+        with patch('app.desktop_pet.random.random', return_value=0):
+            pet.idleCycle()
+        QTest.qWait(80)
+        assert not pet.state['rareIdle'], 'Live 2.5D Yanami should not swap into rareIdle GIF'
+        assert not window.property('caption'), 'Live 2.5D Yanami should not emit rareIdle caption'
+        assert not any(lifts)
+        speak.assert_not_called()
+
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, pet_click_point())
+        QTest.qWait(80)
+        assert not window.property('caption'), 'Live 2.5D Yanami should not emit legacy mouse reaction bubble'
+        assert not window.property('assistantCaption')
+        assert not any(lifts), 'Mouse tap bounced'
+        speak.assert_not_called()
+
+        reply = '我已经检查完这项任务，结果已经准备好了。'
+        pet.assistantSpeech.emit(reply)
+        wait(lambda: window.property('speechLift') < 0, 'Assistant reply did not bounce')
+        puppet = window.findChild(QObject, 'desktopPetAnimation')
+        wait(lambda: puppet.property('viseme'), 'Speech did not animate the mouth')
+        speak.assert_called_once_with(reply, pet.speechBoundaries(reply), 'fish', 0, 95)
+        pet.configure({'speechSoundEnabled': False})
+        assert window.property('speechLift') == 0, 'Muting did not stop the active bounce'
+        lifts.clear()
+        speak.reset_mock()
+        wait(lambda: window.property('revealedCaption') == reply, 'Muted reply stopped revealing text')
+        assert not any(lifts), 'Muted reply bounced'
+        speak.assert_not_called()
+        pet.assistantSpeech.emit('')
+        wait(lambda: not puppet.property('viseme'), 'Mouth stayed open after clearing speech')
+
     composer = window.findChild(QObject, 'desktopPetTaskComposer')
     field = composer.findChild(QObject, 'desktopPetTaskInput')
     send = composer.findChild(QObject, 'desktopPetTaskSend')
@@ -87,6 +123,23 @@ try:
     identifier = pet.assistantStatus['id']
     bus = backend.desktopPlugins.global_agents
     record = bus.ensure(identifier)
+    from app.integration import Completion, ProviderError
+    class Fixture:
+        ready = True
+        fail = False
+
+        def complete(self, model, messages, tools, max_tokens):
+            if self.fail:
+                raise ProviderError('Fixture model service failed')
+            if messages[-1]['role'] == 'tool':
+                return Completion('验收链路已完成。')
+            return Completion(tool_calls=[{'id':'pet-task-receipt', 'name':'send_to_user',
+                'arguments':{'text':'收到，派活链路已接通。','followups':['接下来验证连续播报。']}}])
+    backend.store.data.update(selectedProvider='internal', selectedModel='pet-fixture', providers=[{
+        'id':'internal', 'name':'Local fixture', 'api':'internal', 'baseUrl':'', 'key':'', 'streamMaxRetries':0,
+        'models':[{'upstream':'pet-fixture', 'alias':'pet-fixture'}]}])
+    backend.adapter = backend.gateway.adapter = Fixture()
+    record.model = bus.agents[identifier]['model'] = 'pet-fixture'
     before_view = backend._view
     selected = bus.selected_conversation
     command = Mock(return_value=True)
@@ -121,9 +174,11 @@ try:
     assert not send.property('enabled'), 'Empty input can be sent'
     check_newline_and_ime(native, field)
     assert not command.called
-    first = window.findChild(QObject, 'desktopPetAnimation').property('currentFrame')
-    wait(lambda: window.findChild(QObject, 'desktopPetAnimation').property('currentFrame') != first,
-         'Opening task input stopped the animation')
+    puppet = window.findChild(QObject, 'desktopPetAnimation')
+    assert window.property('usePuppet')
+    evaluate(puppet, 'tap(.3,.5)')
+    wait(lambda: 0 < puppet.property('tapTime') < .68, 'Opening task input stopped bone playback')
+    wait(lambda: puppet.property('tapTime') < 0, 'Tap did not return to the setup pose')
     field.setProperty('text', '检查项目状态')
     assert native.grabWindow().save(str(out / 'composer-zh.png'))
     send.setProperty('down',True);QTest.qWait(30)
@@ -166,16 +221,53 @@ try:
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: not composer.property('visible'), 'Enter did not close the successful input')
     assert field.property('text') == ''
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n检查项目状态')
+    assert command.call_count == 1
+    args, kwargs = command.call_args
+    assert args == ('prompt', record)
+    assert kwargs.get('text') == '检查项目状态' and kwargs.get('fromPet') is True
+    assert isinstance(kwargs.get('petSoulPrompt', ''), str) and len(kwargs.get('petSoulPrompt', '')) > 0
     assert backend._view is before_view and bus.selected_conversation == selected
 
+    pet.ui('configure', {'soulEnabled': False})
     command.reset_mock()
     native = open_composer()
     field.setProperty('text', '发送按钮验证')
     click_point = send.mapToScene(QPointF(send.width() / 2, send.height() / 2)).toPoint()
     QTest.mouseClick(native, Qt.LeftButton, Qt.NoModifier, click_point)
     wait(lambda: not composer.property('visible'), 'Send button did not submit')
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n发送按钮验证')
+    command.assert_called_once_with('prompt', record, text='发送按钮验证', fromPet=True)
+
+    # Attachment UI button + pasting image, file, and folder path into companion composer
+    command.reset_mock()
+    native = open_composer()
+    attach_btn = composer.findChild(QObject, 'desktopPetTaskAttach')
+    assert attach_btn is not None and attach_btn.isVisible(), 'Companion composer attachment button missing'
+    assert attach_btn.property('glyph') == 'paperclip', 'Expected a paperclip for attachments'
+    sample_dir = Path(os.environ['UMEKO_DATA_DIR']).parent / 'pet-attach-folder'
+    sample_dir.mkdir(exist_ok=True)
+    sample_file = sample_dir / 'notes.txt'
+    sample_file.write_text('hello pet attachment', encoding='utf-8')
+    sample_img = QImage(32, 32, QImage.Format_ARGB32)
+    sample_img.fill(QColor('#3b82f6'))
+    QGuiApplication.clipboard().setImage(sample_img)
+    assert pet.pasteTaskAttachments(), 'Pasting clipboard image failed'
+    QGuiApplication.clipboard().setText(str(sample_dir))
+    assert pet.pasteTaskAttachments(), 'Pasting folder path text failed'
+    assert pet.addTaskAttachments([str(sample_file)]), 'Adding local file attachment failed'
+    wait(lambda: len(pet.taskAttachments) == 3, 'Task attachments did not stage all 3 items')
+    kinds = {row['kind'] for row in pet.taskAttachments}
+    assert kinds == {'image', 'folder', 'file'}, kinds
+    assert send.property('enabled'), 'Send should enable for attachments even without text'
+    with patch.object(backend.gateway, 'supports_vision', return_value=True):
+        QTest.keyClick(native, Qt.Key_Return)
+        wait(lambda: not composer.property('visible'), 'Attachment-only send did not submit')
+    assert len(pet.taskAttachments) == 0, 'Task attachments did not clear after submit'
+    assert command.call_count == 1
+    args, kwargs = command.call_args
+    assert args == ('prompt', record)
+    assert str(sample_dir) in kwargs.get('text', '') and str(sample_file) in kwargs.get('text', '')
+    assert len(kwargs.get('images', [])) == 1 and kwargs['images'][0]['type'] == 'image'
+    QGuiApplication.clipboard().clear()
 
     command.reset_mock()
     native = open_composer()
@@ -188,7 +280,7 @@ try:
     wait(lambda: not field.property('inputMethodComposing'), 'IME commit did not finish')
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: not composer.property('visible'), 'Committed Chinese task was not sent')
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n中文任务')
+    command.assert_called_once_with('prompt', record, text='中文任务', fromPet=True)
 
     command.reset_mock()
     native = open_composer()
@@ -308,27 +400,15 @@ try:
 
     # Complete one real native Pi turn through the normal private gateway and
     # its bound send_to_user tool. Only the paid upstream model is a fixture.
-    from app.integration import Completion
-    class Fixture:
-        ready = True
-        def complete(self, model, messages, tools, max_tokens):
-            if messages[-1]['role'] == 'tool':
-                return Completion('验收链路已完成。')
-            return Completion(tool_calls=[{'id':'pet-task-receipt', 'name':'send_to_user',
-                'arguments':{'text':'收到，派活链路已接通。'}}])
-    backend.store.data.update(selectedProvider='internal', selectedModel='pet-fixture', providers=[{
-        'id':'internal', 'name':'Local fixture', 'api':'internal', 'baseUrl':'', 'key':'',
-        'models':[{'upstream':'pet-fixture', 'alias':'pet-fixture'}]}])
-    backend.adapter = backend.gateway.adapter = Fixture()
     backend._command_pi = native_command
-    record = bus.ensure(pet.assistantStatus['id'])
-    record.model = bus.agents[record.global_agent]['model'] = 'pet-fixture'
     speech = []; pet.assistantSpeech.connect(speech.append)
     native = open_composer()
     field.setProperty('text', '验证真实派发链路')
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: '收到，派活链路已接通。' in speech, 'Native Pi did not deliver the bound assistant reply')
     wait(lambda: not record.busy, 'Native Pi turn did not complete')
+    wait(lambda: '接下来验证连续播报。' in speech, 'Native Pi followup was lost')
+    assert [text for text in speech if text][:2] == ['收到，派活链路已接通。', '接下来验证连续播报。']
     assert record.file and Path(record.file).is_file(), 'No independent agent transcript was persisted'
     assert backend._view is before_view
     native = open_composer()
@@ -341,6 +421,57 @@ try:
     wait(lambda: not composer.property('visible'), 'Desktop action did not close composer')
     restored.assert_called_once()
     assert field.property('text') == '打开主窗口后保留草稿'
+
+    backend.adapter.fail = True
+    pet.configure({'speechSoundEnabled': True})
+    go_to_settings = window.findChild(QObject, 'desktopPetModelSettings')
+    with patch.object(pet._voice, 'play', return_value=[]) as speak:
+        native = open_composer()
+        field.setProperty('text', '验证模型服务失败')
+        QTest.keyClick(native, Qt.Key_Return)
+        wait(lambda: go_to_settings.property('visible'), 'Failed model turn did not show a settings button')
+        caption = window.property('caption')
+        assert '模型服务暂时不可用' in caption
+        speak.assert_called_once_with(caption, pet.speechBoundaries(caption), 'fish', 0, 95)
+        wait(lambda: window.property('speechLift') < 0, 'The failure bubble did not bounce while speaking')
+        wait(lambda: not record.busy, 'Failed model turn did not finish')
+        pet.assistantSpeech.emit('')
+        assert not go_to_settings.property('visible')
+
+        backend.store.data['providers'] = []
+        native = open_composer()
+        draft = '无模型也保留这段输入'
+        field.setProperty('text', draft)
+        speak.reset_mock()
+        QTest.keyClick(native, Qt.Key_Return)
+        wait(lambda: not composer.property('visible'), 'Missing model did not close the composer')
+        assert field.property('text') == draft
+        assert go_to_settings.property('visible') and go_to_settings.property('text') == '去设置'
+        caption = window.property('caption')
+        assert '没有可用的模型' in caption
+        speak.assert_called_once_with(caption, pet.speechBoundaries(caption), 'fish', 0, 95)
+        wait(lambda: window.property('revealedCaption') == caption, 'Fallback did not reveal all text')
+        assert window.grabWindow().save(str(out / 'missing-model-with-settings.png'))
+        point = go_to_settings.mapToScene(QPointF(go_to_settings.width()/2, go_to_settings.height()/2)).toPoint()
+        assert window.mask().contains(point), 'The pet mask excluded the settings button'
+        main.hide()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+        wait(lambda: main.isVisible(), 'The settings action did not restore the main window')
+        wait(lambda: backend.desktopPlugins.page.get('id') == 'global-agents', 'Super Agents did not open')
+        def settings_open():
+            dialog = main.findChild(QObject, 'createGlobalAgentDialog')
+            return dialog is not None and dialog.property('opened')
+        wait(settings_open, 'Floating assistant settings dialog did not open')
+        page = main.findChild(QObject, 'globalAgentsPage')
+        assert page.property('editing') == identifier and page.property('editingPetAssistant')
+        model_chooser = page.findChild(QObject, 'globalAgentSettingsModelPopup')
+        wait(lambda: model_chooser.property('opened') and not model_chooser.property('animating'),
+             'The model chooser did not automatically open')
+        assert model_chooser.findChild(QObject, 'manageProvidersButton').property('visible')
+        assert not go_to_settings.property('visible'), 'The failure bubble stayed after opening settings'
+        assert main.grabWindow().save(str(out / 'assistant-model-settings.png'))
+        backend.desktopPlugins.closePage()
+
     native = open_composer()
     pet.ui('hide', {})
     wait(lambda: not isValid(composer) or not composer.property('visible'), 'Hiding pet left a floating input')

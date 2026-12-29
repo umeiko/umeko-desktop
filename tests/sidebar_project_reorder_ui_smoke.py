@@ -15,7 +15,7 @@ if not RESTORE:
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QMetaObject, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -105,7 +105,7 @@ def row_point(name, height=None):
 
 
 def drag(source, destination, before_release=None, steps=6):
-    start = row_point(source)
+    start = row_point(source) if isinstance(source, str) else source
     QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
     QTest.qWait(30)
     for step in range(1, steps + 1):
@@ -115,6 +115,45 @@ def drag(source, destination, before_release=None, steps=6):
     if before_release: before_release()
     QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, destination)
     QTest.qWait(120)
+
+
+def session_order():
+    return [row["id"] for row in backend.projectRows if row["kind"] == "session"
+            and row["id"] in ("fixture-a1", "fixture-a2")]
+
+
+def session_point(identifier, y):
+    item = wait(lambda: find("sidebarRow_" + identifier), "missing session " + identifier)
+    return item.mapToScene(QPointF(item.width() / 2, y)).toPoint()
+
+
+def test_session_drag():
+    window.requestActivate()
+    wait(window.isActive, "acceptance window did not receive focus")
+    original = session_order()
+    first, last = original
+    def assert_pending():
+        assert session_order() == original
+        assert window.property("draggedSession") is not None
+        capture("sidebar-session-order-dragging")
+    capture("sidebar-session-order-before")
+    drag(session_point(last, 16), session_point(first, 3),
+         lambda: QTest.keyClick(window, Qt.Key_Escape))
+    assert session_order() == original
+    drag(session_point(last, 16), session_point("fixture-b1", 3))
+    assert session_order() == original
+    drag(session_point(last, 16), session_point(first, 3), assert_pending)
+    wait(lambda: session_order() == [last, first], "session drop did not reorder")
+    capture("sidebar-session-order-after")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, session_point(first, 16))
+    wait(lambda: backend.activeSession == first, "session click did not select")
+    assert session_order() == [last, first]
+    item = find("sidebarRow_" + first)
+    drag(session_point(last, 16), session_point(first, item.height() + 1))
+    wait(lambda: session_order() == original, "session drop in the row gap was lost")
+    drag(session_point(last, 16), session_point(first, 3))
+    wait(lambda: session_order() == [last, first], "session order before restart")
+    (PROFILE / "session-order.json").write_text(json.dumps(session_order()), encoding="utf-8")
 
 
 def capture(name):
@@ -135,16 +174,25 @@ try:
     if RESTORE:
         expected = json.loads((PROFILE / "reorder.json").read_text(encoding="utf-8"))
         settle(expected)
+        assert session_order() == json.loads((PROFILE / "session-order.json").read_text())
         assert stored_names() == expected, stored_names()
         assert not warnings, "\n".join(warnings)
         print("PROJECT_REORDER_RESTORE_OK")
     else:
         settle(NAMES)
+        test_session_drag()
         capture("sidebar-project-order-before")
         # Dragging a folder above the first folder inserts it at the top.
         def first_drag_state():
             source = next(row["id"] for row in rows() if row["name"] == NAMES[2])
             assert window.property("draggingProjectId") == source, window.property("draggingProjectId")
+            visual = find("sidebarRowVisual_" + source)
+            preview = find("sidebarSessionDragPreview")
+            assert visual.parentItem() == preview and visual.size() == row_item(NAMES[2]).size()
+            assert find("newProjectSession_" + source).parentItem() == visual
+            assert find("toggleProject_" + source).parentItem() == visual
+            center = visual.mapToScene(QPointF(visual.width() / 2, visual.height() / 2)).toPoint()
+            assert (center - row_point(NAMES[0], 3)).manhattanLength() <= 2
             line = window.property("projectDropLine")
             target = row_item(NAMES[0])
             assert abs(line - target.y()) < 1, (line, target.y())
@@ -152,6 +200,10 @@ try:
             assert names() == list(NAMES), "Dragging reordered folders before release"
             assert stored_names() == list(NAMES), "Dragging persisted before release"
             capture("sidebar-project-order-dragging")
+        drag(NAMES[2], row_point(NAMES[0], 3), lambda: QTest.keyClick(window, Qt.Key_Escape))
+        assert not window.property("draggingProjectId") and stored_names() == list(NAMES)
+        drag(NAMES[2], row_point(NAMES[0], 3) + QPoint(500, 0))
+        assert not window.property("draggingProjectId") and stored_names() == list(NAMES)
         drag(NAMES[2], row_point(NAMES[0], 3), first_drag_state)
         settle((NAMES[2], NAMES[0], NAMES[1]))
         assert stored_names() == [NAMES[2], NAMES[0], NAMES[1]], stored_names()
@@ -181,7 +233,10 @@ try:
         # clamps to the head of the unpinned group instead of reordering across.
         pinned = next(row["id"] for row in rows() if row["name"] == NAMES[1])
         backend.togglePinned("project", pinned)
-        wait(lambda: names() == [NAMES[1], NAMES[2], NAMES[0]], "pin did not float the folder")
+        settle((NAMES[1], NAMES[2], NAMES[0]))
+        # Drag against the new on-screen positions after the Qt Quick layout.
+        wait(lambda: row_point(NAMES[1]).y() < row_point(NAMES[2]).y() < row_point(NAMES[0]).y(),
+             "pinned folder did not reach the top onscreen")
         drag(NAMES[0], row_point(NAMES[1], 3))
         settle((NAMES[1], NAMES[0], NAMES[2]))
         assert names()[0] == NAMES[1], "Pinned folder did not stay above the unpinned group"
@@ -190,7 +245,7 @@ try:
         QTest.qWait(120)
         capture("sidebar-project-order-pinned")
         backend.togglePinned("project", pinned)
-        wait(lambda: names()[0] != NAMES[1], "unpin did not restore the manual order")
+        settle((NAMES[0], NAMES[2], NAMES[1]))
 
         # A long list keeps scrolling while the pointer rests on an edge, so
         # folders below the viewport stay reachable in one gesture.
@@ -206,10 +261,16 @@ try:
         backend.chatChanged.emit()
         wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
         listing = find("projectList")
-        bottom = listing.property("contentHeight") - listing.property("height")
-        assert bottom > 100, "long-list fixture did not overflow the sidebar"
-        listing.setProperty("contentY", bottom)
-        QTest.qWait(150)
+        wait(lambda: listing.property("contentHeight") > listing.height() + 100, "long sidebar did not lay out")
+
+        def position_at_end():
+            # ListView refines the scroll extent as it lays out the new delegates.
+            assert QMetaObject.invokeMethod(listing, "forceLayout")
+            assert QMetaObject.invokeMethod(listing, "positionViewAtEnd")
+            return listing.property("atYEnd")
+
+        wait(position_at_end, "sidebar did not reach the end")
+        bottom = listing.property("contentY")
         edge = listing.mapToScene(QPointF(listing.width() / 2, 6)).toPoint()
         start = row_point(extras[-1]["name"])
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
@@ -218,7 +279,7 @@ try:
         QTest.qWait(40)
         QTest.mouseMove(window, edge)
         wait(lambda: listing.property("contentY") < bottom - 40, "edge drag did not scroll the list")
-        wait(lambda: listing.property("contentY") <= 0.5, "auto-scroll stopped before the top")
+        wait(lambda: listing.property("atYBeginning"), "auto-scroll stopped before the top")
         QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, edge)
         QTest.qWait(200)
         assert names()[0] == extras[-1]["name"], names()[:3]

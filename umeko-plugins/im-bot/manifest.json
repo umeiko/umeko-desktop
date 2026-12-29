@@ -1,0 +1,18 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "im-bot",
+  "version": "1.0.0",
+  "name": "消息接入",
+  "summary": "从微信、飞书、QQ 等私聊全局智能体",
+  "description": "多个私聊渠道可同时连接，各自选择全局智能体，共用该智能体的桌面会话和工作区。支持文字、图片和文件。",
+  "author": "Umeko",
+  "icon": {"path": "assets/bot.svg"},
+  "lifecycle": "application",
+  "entrypoint": "scripts/plugin.py:create_plugin",
+  "page": "qml/Main.qml",
+  "readme": "README.md",
+  "permissions": ["sessions.manage", "process.execute"],
+  "executables": {"node": {"runtime": "node"}},
+  "agent": {"document": "README.md", "methods": {}}
+}

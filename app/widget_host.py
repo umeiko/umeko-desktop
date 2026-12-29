@@ -15,7 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
-from .im_widget_channel import OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
+from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
+from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
@@ -44,6 +45,7 @@ OPERATIONS = {
        for name in TASK_FIELDS},
     **{name: ('sessions.manage', None) for name in (*SESSION_OPERATIONS, *IM_OPERATIONS)},
     'widgetTools.bind': ('sessions.manage', None),
+    **{name: ('workflows.run', None) for name in WORKFLOW_OPERATIONS},
     'scheduledTasks.profiles': ('sessions.manage', None),
     'scheduledTasks.openSession': ('sessions.manage', None),
     **{name: ('sessions.manage', None) for name in ('scheduledTasks.targets', 'scheduledTasks.trigger', 'scheduledTasks.status', 'scheduledTasks.openTarget')},
@@ -56,6 +58,10 @@ OPERATIONS = {
     'market.open': ('pi.read', None),
     'market.browse': ('pi.read', None),
     'market.importLocal': ('pi.read', None),
+    'market.importGit': ('pi.read', None),
+    'market.sources': ('pi.read', None),
+    'market.addSource': ('pi.manage', None),
+    'market.removeSource': ('pi.manage', None),
     'pi.status': ('pi.read', None),
     'pi.network': ('pi.read', None),
     'pi.preset': ('pi.manage',None),
@@ -78,6 +84,10 @@ OPERATIONS = {
     'pi.remove': ('pi.manage', 'extensions.remove'),
     'pi.job': ('pi.read', None),
     'pi.cancel': ('pi.manage', None),
+    # Hook inspection is intentionally read-only. The backend filters the
+    # result to this Widget's own versioned source and strips approval state.
+    'hooks.list': ('pi.read', None),
+    'hooks.lastRuns': ('pi.read', None),
     'skills.list': ('skills.read', None),
     'skills.details': ('skills.read', None),
     'skills.job': ('skills.read', None),
@@ -121,7 +131,7 @@ DIRECT_SKILL_IMPORTS = frozenset(('skills.paste', 'skills.importLocal'))
 def requires_confirmation(name):
     if name.startswith('systemPrompt.'):
         return False  # Restore is confirmed in the built-in page before dispatch.
-    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable') and name not in DIRECT_SKILL_IMPORTS
+    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable', 'market.addSource', 'market.removeSource') and name not in DIRECT_SKILL_IMPORTS
 
 
 class WidgetHost(QObject):
@@ -144,6 +154,7 @@ class WidgetHost(QObject):
         self._skills = None
         self._market = None
         self._sessions = None
+        self._workflows = None
         self._system_prompt = None
         self.activity_timer = QTimer(self)
         self.activity_timer.setSingleShot(True)
@@ -274,20 +285,31 @@ class WidgetHost(QObject):
         if request['operation'] in IM_OPERATIONS:
             registry = getattr(self.m, 'widget_tools', None)
             channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
-            if (identifier != IM_WIDGET_ID and not channel) or request['page'] or not self.m.application(identifier):
+            direct = identifier == DIRECT_WIDGET_ID and self.m.entries[identifier].get('builtin') is True
+            service = getattr(getattr(self.m, 'global_agents', None), 'im_channel', None)
+            trusted = getattr(service, 'is_trusted_direct_widget', lambda _: False)(identifier)
+            if direct:
+                authorized = request['operation'] in ('im.agents', 'im.link', 'im.startDirect', 'im.status', 'im.cancel', 'im.sent')
+            elif request['operation'] == 'im.link':
+                authorized = False
+            elif request['operation'] == 'im.startDirect':
+                authorized = trusted
+            else:
+                authorized = identifier == IM_WIDGET_ID or channel or trusted
+            if not authorized or request['page'] or not self.m.application(identifier):
                 raise ValueError('IM host operations require the authorized application Widget worker')
             return identifier
         if request['operation'] == 'widgetTools.bind':
             if request['page'] or not self.m.application(identifier):
                 raise ValueError('Tool bindings require an application Widget worker')
             return identifier
-        if request['operation'] in SESSION_OPERATIONS:
+        if request['operation'] in SESSION_OPERATIONS or request['operation'] in WORKFLOW_OPERATIONS:
             if not self.m.application(identifier):
                 raise ValueError('Session service requires an application lifecycle Widget')
             return identifier
         if request['operation'] in ('scheduledTasks.trigger', 'scheduledTasks.status') and identifier == 'scheduled-tasks' and self.m.entries[identifier].get('builtin') and self.m.application(identifier):
             # This built-in service revalidates the captured persistent source
-            # and Agent Bus relation, independently of the displayed chat.
+            # and global agent identity, independently of the displayed chat.
             return identifier
         if request['operation'] in WORKSPACE_OPERATIONS and self.m.application(identifier):
             session = request['session']
@@ -359,6 +381,18 @@ class WidgetHost(QObject):
                     raise ValueError('Widget permission is required: ' + permission)
             if getattr(self.b._view, 'cowork', '') and operation.startswith('pi.') and permission == 'pi.manage':
                 raise ValueError('请在 Coworker 编辑器中调整角色工具')
+            if operation in ('hooks.list', 'hooks.lastRuns'):
+                if args:
+                    raise ValueError('Hook inspection does not accept arguments')
+                manager = getattr(self.b, 'user_hooks', None)
+                view = getattr(manager, 'widget_view', None)
+                if not callable(view):
+                    raise ValueError('Hook inspection is unavailable')
+                result = view(identifier, operation)
+                if not isinstance(result, dict):
+                    raise ValueError('Hook inspection returned invalid data')
+                self._reply(request, {'ok': True, 'result': result})
+                return
             if operation in WORKSPACE_OPERATIONS:
                 executor = getattr(self.b, '_workspace_executor', None)
                 if executor is None:
@@ -422,13 +456,18 @@ class WidgetHost(QObject):
                 result = self.m.widget_tools.bind(identifier, args)
                 self._reply(request, {'ok': True, 'result': result})
                 return
+            if operation in WORKFLOW_OPERATIONS:
+                if self._workflows is None: self._workflows = WorkflowChats(self)
+                self._workflows.request(request)
+                return
             if operation in SESSION_OPERATIONS:
                 if self._sessions is None: self._sessions = PluginSessions(self)
                 self._sessions.request(request)
                 return
-            fields = {'market.list': {'force'}, 'market.prepare': {'id'}, 'market.install': {'token'},
+            fields = {'market.list': {'force', 'sourceId'}, 'market.prepare': {'id', 'sourceId'}, 'market.install': {'token'},
                       'market.discard': {'token'}, 'market.uninstall': {'id'}, 'market.enable': {'id'},
-                      'market.open': {'id'}, 'market.browse': {'target','id'}, 'market.importLocal': set(),
+                      'market.open': {'id'}, 'market.browse': {'target', 'id', 'sourceId'}, 'market.importLocal': set(),
+                      'market.importGit': set(), 'market.sources': set(), 'market.addSource': {'url', 'name'}, 'market.removeSource': {'id'},
                       'pi.status': {'offset', 'limit', 'query', 'details', 'toolOffset'}, 'pi.inventory': set(), 'pi.toolVisibility': {'id','name','visible'}, 'pi.network': set(), 'pi.scan': set(), 'pi.refresh': set(),
                       'pi.enable': {'id', 'enabled'}, 'pi.install': {'source', 'project'},
                       'pi.mcpCheck': {'text', 'project', 'name', 'replace', 'probe'}, 'pi.mcpAdd': {'id', 'replace'},
@@ -450,6 +489,15 @@ class WidgetHost(QObject):
                     raise ValueError('Open the built-in Widget market to use this operation')
                 if 'force' in args and type(args['force']) is not bool:
                     raise ValueError('force must be boolean')
+                if 'sourceId' in args and (not isinstance(args['sourceId'], str) or (args['sourceId'] and not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['sourceId']))):
+                    raise ValueError('A valid market source id is required')
+                if operation == 'market.addSource':
+                    if not isinstance(args.get('url'), str) or not args['url'].strip() or len(args['url']) > 4096:
+                        raise ValueError('A valid Git repository URL is required')
+                    if 'name' in args and (not isinstance(args['name'], str) or len(args['name']) > 80):
+                        raise ValueError('Invalid repository name')
+                if operation == 'market.removeSource' and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
+                    raise ValueError('A valid market source id is required')
                 if (operation in ('market.prepare', 'market.uninstall', 'market.enable', 'market.open') or operation=='market.browse' and args.get('target')=='readme') and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
                     raise ValueError('A valid Widget id is required')
                 if operation=='market.browse' and (args.get('target') not in ('repository','readme') or args.get('target')=='repository' and 'id' in args):

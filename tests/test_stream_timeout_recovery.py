@@ -617,6 +617,58 @@ class ProviderTimeoutPreferenceTests(unittest.TestCase):
             finally:
                 backend.close()
 
+    def test_http_524_is_classified_as_gateway_timeout(self):
+        from app.request_diagnostics import RequestDiagnostics
+
+        with tempfile.TemporaryDirectory() as temp:
+            diagnostics = RequestDiagnostics(Path(temp))
+            failure = diagnostics.failure(
+                {"id": "p1", "name": "P1", "key": ""},
+                {"model": "m"},
+                {"status": 524, "body": "Cloudflare 524 timeout", "headers": {}},
+                ValueError("HTTP 524"),
+                [{"response": {"status": 524, "body": "Cloudflare 524 timeout", "headers": {}}}],
+            )
+            self.assertTrue(failure.retryable)
+            self.assertTrue(failure.gateway_timeout)
+
+    def test_transcript_renders_interrupted_write_card_without_error_bubble(self):
+        from app.transcripts import present
+
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp) / "ws"
+            workspace.mkdir()
+            entries = [
+                {"type": "session", "id": "sess-1", "cwd": str(workspace), "timestamp": 1000},
+                {"type": "message", "id": "u1", "timestamp": 1001, "message": {"role": "user", "content": "写一个大文件"}},
+                {"type": "message", "id": "a-err", "timestamp": 1002, "message": {
+                    "role": "assistant", "stopReason": "error", "errorMessage": "stream interrupted",
+                    "content": [{"type": "toolCall", "id": "w1", "name": "write", "arguments": {"path": "big.html"}}],
+                }},
+                {"type": "context_edit", "id": "ce1", "timestamp": 1003, "targetId": "a-err", "replacement": None},
+                {"type": "custom", "id": "wi1", "timestamp": 1003, "customType": "umeko-write-interrupted", "data": {
+                    "version": 1, "id": "w1", "name": "write", "args": {"path": "big.html"}, "path": "big.html",
+                    "bytes": 73728, "result": "单次 write 写入内容过长（big.html）（已传输约 72 KiB），被网关中断，文件未写入。",
+                    "timestamp": 1002,
+                }},
+                {"type": "custom_message", "id": "cm1", "timestamp": 1004, "customType": "umeko-write-too-large-recovery",
+                 "display": False, "content": "[Tool Error: write(big.html) failed — single write too large]"},
+                {"type": "message", "id": "a-ok", "timestamp": 1005, "message": {
+                    "role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "已分段写入完成。"}],
+                }},
+            ]
+            messages, _ = present(entries, str(workspace))
+            self.assertEqual(len(messages), 3)
+            self.assertFalse(any(m.get("error") for m in messages))
+            tool_row = messages[1]
+            self.assertEqual(len(tool_row.get("tools", [])), 1)
+            tool = tool_row["tools"][0]
+            self.assertEqual(tool["name"], "write")
+            self.assertEqual(tool["state"], "error")
+            self.assertEqual(Path(tool["path"]), (workspace / "big.html").resolve())
+            self.assertIn("72 KiB", tool["result"])
+            self.assertEqual(messages[2]["text"], "已分段写入完成。")
+
 
 if __name__ == "__main__":
     unittest.main()

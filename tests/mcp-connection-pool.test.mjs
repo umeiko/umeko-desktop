@@ -267,7 +267,8 @@ test('MCP child resource tools only reach allowlisted servers', async t => {
   const names = ['mcp__fixture__identify', 'list_mcp_resources', 'read_mcp_resource'];
   const selected = mcpEntriesForTools(loaded, names);
   assert.deepEqual(selected.map(entry => entry.name), ['fixture']);
-  assert.deepEqual(mcpEntriesForTools(loaded, ['list_mcp_resources']), []);
+  for (const name of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
+    assert.deepEqual(mcpEntriesForTools(loaded, [name]), []);
   const child = acquire({ entry: selected[0] });
   await child.getClient();
   const tools = createMcpResourceToolDefinitions({ exposure: 'direct', servers: () => [child] });

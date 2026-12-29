@@ -72,6 +72,13 @@ class Sessions:
         return self._call('sessions.acquire', {'namespace': namespace, 'externalKey': external_key,
             'createIfMissing': create_if_missing, 'profile': profile}, timeout)
 
+    def start_workflow(self, key, run, title, text, *, timeout=30):
+        """Start or continue a visible normal chat for this widget and key."""
+        return self._call('workflows.start', dict(key=key, run=run, title=title, text=text), timeout)
+
+    def workflow_status(self, run, *, timeout=10):
+        return self._call('workflows.status', {'run': run}, timeout)
+
     def submit(self, handle, request_id, content, *, timeout=None):
         """Submit one normal prompt; returns a runId and started/queued disposition."""
         return self._call('sessions.submit', {'handle': handle, 'requestId': request_id, 'content': content}, timeout)
