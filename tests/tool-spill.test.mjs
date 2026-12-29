@@ -407,6 +407,22 @@ test('bounded desktop text keeps valid Unicode and ignores malformed blocks', as
   assert.equal(await spill(event(big + '\ud800'), fixture(t)), undefined);
 });
 
+test('structured spill keeps raw paths only in the source and archive', async t => {
+  const ctx = fixture(t);
+  const source = 'C:\\vault folder\\SECRET46.txt';
+  const nested = { files: [source, { source }], label: 'ok' };
+  const payload = { nested, padding: big };
+  const details = { umekoMcp: { structuredContent: nested }, extra: [source] };
+  const result = await spill(event('ok', { toolName: 'mcp__fixture__list', details,
+    structuredContent: { structuredContent: payload } }), ctx);
+  assert.equal(disk(ctx, result), JSON.stringify(payload));
+  assert.equal(nested.files[0], source);
+  assert.deepEqual(result.details.extra, ['[path]']);
+  assert.deepEqual(result.details.umekoMcp.structuredContent,
+    { files: ['[path]', { source: '[path]' }], label: 'ok' });
+  assert.doesNotMatch(stub(result), /vault|SECRET46/);
+});
+
 test('private envelope metadata never becomes an archive source or preview', async t => {
   const ctx = fixture(t);
   const structuredContent = { _meta: { private: big }, structuredContent: { rows: [big] } };

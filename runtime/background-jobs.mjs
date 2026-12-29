@@ -294,23 +294,31 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           const legacy = tryGbk(buffer.subarray(0, legacyCount));
           if (legacy !== undefined) return page(legacy, legacyCount);
         }
-        if (count && count < bytesRead && isUtf8(utf8)) {
-          const text = buffer.toString("utf8", 0, bytesRead);
-          const prefix = clipText(text, utf8.toString("utf8").length);
+        if (count && (!finished || count < bytesRead) && isUtf8(utf8)) {
+          const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+          const decodeWindow = () => new TextDecoder("utf-8", { ignoreBOM: true })
+            .decode(buffer.subarray(0, bytesRead), { stream: !finished || offset + bytesRead < size });
+          const text = decodeWindow();
+          let prefix = clipText(text, utf8.toString("utf8").length);
+          // A live EOF (even before a partial UTF-8 sequence) is not a
+          // boundary. LF and other controls except CR cannot be extended.
+          if (!finished && prefix === text && !/[\x00-\x0c\x0e-\x1f\x7f]$/.test(text)) {
+            prefix = text.slice(0, segments.segment(text).containing(text.length - 1).index);
+            if (!prefix && offset + bytesRead >= size) return page("", 0);
+          }
           if (prefix) return page(prefix, Buffer.byteLength(prefix));
           // One cluster may exceed a tiny page request. Read through its end
           // before advancing the cursor, up to the existing maximum page size.
-          const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
           for (;;) {
             // A code point split by the lookahead is not a replacement
             // character. It might still extend the first grapheme.
             const atEnd = offset + bytesRead >= size;
-            const window = new TextDecoder("utf-8", { ignoreBOM: true })
-              .decode(buffer.subarray(0, bytesRead), { stream: !atEnd });
+            const window = decodeWindow();
             const first = segments.segment(window).containing(0).segment;
             const length = Buffer.byteLength(first);
             if (length > 1048576) throw new Error("Output grapheme exceeds maximum page size");
-            if (first.length < window.length || atEnd) return page(first, length);
+            if (first.length < window.length || (atEnd && finished)) return page(first, length);
+            if (atEnd) return page("", 0);
             const next = Math.min(size - offset, bytesRead * 2, 1048576 + 4);
             if (next <= bytesRead) throw new Error("Output grapheme exceeds maximum page size");
             buffer = Buffer.alloc(next);

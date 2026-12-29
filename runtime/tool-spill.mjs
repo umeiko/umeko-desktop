@@ -316,14 +316,24 @@ function preview(text) {
   const quoted = text.replace(/(["'\x60])(?:[A-Za-z]:[\\/]|\\\\|\/(?![/*]))[^\r\n]*?\1/g, '$1[path]$1');
   // A drive with a backslash can touch a log prefix. Guard the forward
   // slash form so a URL scheme cannot be mistaken for a drive.
-  const unquoted = /(?:[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))(?:[^\s"',;<>()\[\]{}|\x60]| (?![a-z]+:\/|[a-z]:\\))*/gi;
-  return quoted.replace(unquoted, path => {
-    // Keep spaces in directory names and in filenames with an extension.
-    // Preserve prose after the last component.
+  // Spaces alone do not terminate a filename. Stop at sentence breaks,
+  // explicit separators, a new path or a link introduced by prose.
+  const unquoted = /(?:[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'(\[={:,;>\x60])\/(?![/*]))(?:[^\s"',;<>|\x60.!?。！？]|[.!?](?!\s|$)| (?![(\[]?(?:[a-z]:[\\/]|\\\\|\/)|(?:at )?[a-z]+:\/\/))*/gi;
+  return quoted.replace(unquoted, (path, index) => {
     const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-    const end = leaf.match(/^.*\.\S+|^\S*/u)[0].length;
-    return '[path]' + leaf.slice(end);
+    const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);
+    const closer = { '(': ')', '[': ']', '{': '}' }[quoted[index - 1]];
+    const end = closer ? leaf.lastIndexOf(closer) : -1;
+    if (end >= 0 && (end === leaf.length - 1 || leaf[end + 1] === ' ')) return '[path]' + leaf.slice(end);
+    return '[path]' + (prose?.[1] ?? '');
   });
+}
+
+function previewDetails(value) {
+  if (typeof value === 'string') return preview(value);
+  if (Array.isArray(value)) return value.map(previewDetails);
+  if (object(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, previewDetails(v)]));
+  return value;
 }
 
 function boundedPreview(value, bytes) {
@@ -367,8 +377,7 @@ function mergeDetails(details, ref) {
   const result = plain ? { ...details } : details === undefined ? {} : { originalDetails: details };
   delete result.fullOutputPath;
   delete result.structuredContent;
-  result[ARCHIVE_DETAILS_KEY] = ref;
-  return result;
+  return { ...previewDetails(result), [ARCHIVE_DETAILS_KEY]: ref };
 }
 
 export async function handleToolResultSpill(event, ctx) {

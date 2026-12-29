@@ -578,6 +578,37 @@ test("completed output consumes incomplete or invalid UTF-8 instead of holding i
   }
 });
 
+test("running output holds an extending cluster until its boundary arrives", async t => {
+  const jobs = await createJobManager();
+  t.after(() => jobs.dispose({ removeDirectory: true }));
+  const initial = "e" + "\u0301".repeat(59);
+  const job = await jobs.start({ stdinOpen: true, background: true,
+    shellConfig: { shell: process.execPath, args: ["-e"] },
+    command: "process.stdout.write('e'+'\\u0301'.repeat(59));" +
+      "process.stdin.once('data',()=>{process.stdout.write('\\u0301!');" +
+      "process.stdin.once('data',()=>process.exit(0))})" });
+  const deadline = Date.now() + 5000;
+  while ((await stat(job.stdoutPath)).size < 119 && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(await readFile(job.stdoutPath, "utf8"), initial);
+  for (const maxBytes of [2, 119, 512]) {
+    const first = await jobs.read(job.id, { maxBytes });
+    assert.equal(first.status, "running");
+    assert.equal(first.stdout, "");
+    assert.equal(first.stdoutOffset, 0);
+  }
+  await jobs.write(job.id, "continue\n");
+  while ((await stat(job.stdoutPath)).size < 122 && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const second = await jobs.read(job.id, { maxBytes: 2 });
+  assert.equal(second.status, "running");
+  assert.equal(second.stdout, initial + "\u0301");
+  assert.equal(second.stdoutOffset, 121);
+  await jobs.write(job.id, "finish\n");
+  assert.equal((await jobs.wait(job.id, { timeoutMs: 10000 })).exitCode, 0);
+  assert.equal((await jobs.read(job.id, second)).stdout, "!");
+});
+
 test("running output retains a partial UTF-8 character until its remaining bytes arrive", async () => {
   const jobs = await createJobManager();
   try {

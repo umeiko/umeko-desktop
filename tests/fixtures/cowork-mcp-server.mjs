@@ -17,6 +17,7 @@ for await (const line of requests) {
   } else if (request.method === 'tools/call') {
     const text = process.argv[2] ? await readFile(process.argv[2], 'utf8') : 'MCP note: ' + request.params.name;
     result = {content: [{type: 'text', text}]};
+    if (process.argv[3]) result.structuredContent = JSON.parse(await readFile(process.argv[3], 'utf8'));
   }
   process.stdout.write(JSON.stringify({jsonrpc: '2.0', id: request.id, result}) + '\n');
 }

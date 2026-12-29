@@ -1,5 +1,15 @@
 """Keep desktop previews within their code point budgets at grapheme boundaries."""
 
+import re
+
+
+_SURROGATES = re.compile(r'[\ud800-\udfff]')
+
+
+def display_text(text):
+    """Replace unpaired surrogate escapes decoded from legacy JSON."""
+    return text if text.isascii() else _SURROGATES.sub('�', text)
+
 
 def _boundary(text, cut, forward):
     if text[cut - 1:cut + 1].isascii() and text[cut - 1:cut + 1] != '\r\n':
@@ -28,6 +38,7 @@ def _boundary(text, cut, forward):
 def clip_text(text, limit, *, tail=False):
     if limit <= 0:
         return ''
+    text = display_text(text)
     if len(text) <= limit:
         return text
     if tail:
@@ -37,6 +48,7 @@ def clip_text(text, limit, *, tail=False):
 
 def text_chunks(text, limit):
     """Lossless display paging. A single oversized cluster gets its own page."""
+    text = display_text(text)
     start = 0
     while start + limit < len(text):
         part = clip_text(text[start:start + limit + 1], limit)

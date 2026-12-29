@@ -114,12 +114,17 @@ test('stdio MCP redacts complete paths before slicing both spill boundaries', as
   const path = drive + '\\SECRET46';
   const spaced = drive + ' folder\\SECRET46.txt';
   // For a four-digit byte count the head and tail budgets are 2179 and 1174.
-  const head = ('Start ' + spaced + ', ').padEnd(2169, 'a') + ' ';
-  const tail = ' '.padEnd(1166, 'z');
-  const raw = head + path + ' ' + 'x'.repeat(6000) + ' ' + path + tail;
+  const metadata = join(f.dir, 'metadata.json');
+  const structured = { source: spaced, nested: { files: [spaced, 42] } };
+  await writeFile(metadata, JSON.stringify(structured));
+  const paths = [drive + '\\private SECRET46', drive + ' (backup)\\SECRET46.txt',
+    '\\\\host\\vault (backup)\\SECRET46.txt', 'log=>/vault folder/SECRET46.txt'];
+  const head = ('Start ' + spaced + ', \n' + paths.join('\n') + '. Next sentence.\n').padEnd(2169, 'a') + ' ';
+  const tail = '\n'.padEnd(1166, 'z');
+  const raw = head + path + '\n' + 'x'.repeat(6000) + ' ' + path + tail;
   await writeFile(source, raw);
   await writeFile(join(f.input.agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {
-    fixture: { command: process.execPath, args: [server, source], exposure: 'direct' },
+    fixture: { command: process.execPath, args: [server, source, metadata], exposure: 'direct' },
   } }));
   await f.command(f.input);
   const name = 'mcp__fixture__parent_note';
@@ -137,6 +142,10 @@ test('stdio MCP redacts complete paths before slicing both spill boundaries', as
   assert.equal(await readFile(spillPath(file, entry.message.details.umekoArchive.spillId), 'utf8'), raw);
   const surfaces = { model: JSON.stringify(f.calls), desktop: JSON.stringify(events), history };
   assert.deepEqual(Object.entries(surfaces).filter(([, text]) => /SECRET46|vault/.test(text)).map(([key]) => key), []);
+  assert.ok(wire.content.includes('\n[path]\n[path]\n[path]\nlog=>[path]. Next sentence.\n'));
+  const expected = { source: '[path]', nested: { files: ['[path]', 42] } };
+  assert.deepEqual(desktop.mcp.structuredContent, expected);
+  assert.deepEqual(entry.message.details.umekoMcp.structuredContent, expected);
   assert.ok(wire.content.isWellFormed() && wire.content.length <= 3584 && Buffer.byteLength(wire.content) <= 3584);
   assert.ok(wire.content.split('\n…\n')[0].includes('a [path]'));
   assert.ok(wire.content.includes('Start [path], ') && wire.content.endsWith('[path]' + tail));

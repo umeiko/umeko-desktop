@@ -11,7 +11,7 @@ import re
 import stat
 from pathlib import Path
 from uuid import UUID
-from .text_limits import clip_text
+from .text_limits import clip_text, display_text
 from .chatbox import result_media
 from . import remote_paths
 
@@ -93,7 +93,6 @@ def _local_tool_path(raw, cwd, cache):
     return resolved
 
 
-_SURROGATES = re.compile(r'[\ud800-\udfff]')
 _CSP_ORIGIN = re.compile(r'(?:https?|wss?)://(?:\*\.)?[\w.-]+(?::\d+)?/?', re.ASCII | re.I)
 
 
@@ -101,13 +100,13 @@ def _desktop_json(value, depth=0):
     if depth > 24:
         raise ValueError('MCP nesting limit')
     if isinstance(value, str):
-        return _SURROGATES.sub('�', value)
+        return display_text(value)
     if isinstance(value, int) and abs(value) >= 2**53:
         return str(value)
     if isinstance(value, list):
         return [_desktop_json(v, depth + 1) for v in value]
     if isinstance(value, dict):
-        return {_SURROGATES.sub('�', k): _desktop_json(v, depth + 1) for k, v in value.items()}
+        return {display_text(k): _desktop_json(v, depth + 1) for k, v in value.items()}
     return value
 
 
@@ -122,7 +121,7 @@ def desktop_mcp(metadata):
         safe = {}
         uri = ui.get('resourceUri')
         if (isinstance(uri, str) and re.fullmatch(r'ui://[^\s@/?#]+(?:/[^\s?#]*)?', uri)
-                and not _SURROGATES.search(uri)):
+                and display_text(uri) == uri):
             safe['resourceUri'] = uri
         visibility = ui.get('visibility')
         if isinstance(visibility, list) and len(visibility) <= 2 and all(v in ('model', 'app') for v in visibility):
