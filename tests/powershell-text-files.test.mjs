@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -98,6 +98,53 @@ test("Windows PowerShell writes UTF-8 and appends using the existing file encodi
   skip: process.platform !== "win32",
 }, async t => {
   await t.test("Windows PowerShell 5.1", t => checkTextFiles(t, powershell, true));
+  await t.test("Out-File pins relative paths and distinguishes null, no input and empty strings", t => {
+    const cwd = mkdtempSync(join(tmpdir(), "powershell-output-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    mkdirSync(join(cwd, "sub"));
+    const read = name => readFileSync(join(cwd, name));
+    const untouched = Buffer.from("untouched");
+    writeFileSync(join(cwd, "sub", "out.txt"), untouched);
+    writeFileSync(join(cwd, "preview.txt"), untouched);
+    const script = prefix + `
+$ErrorActionPreference = 'Stop'
+function Move-WhileWriting {
+    1..3 | ForEach-Object {
+        if ($_ -eq 2) { Set-Location sub }
+        $_
+    }
+}
+Move-WhileWriting | Out-File out.txt -Encoding UTF8
+Set-Location ..
+Move-WhileWriting | Out-File -LiteralPath 'new[1].txt' -NoClobber
+Set-Location ..
+Move-WhileWriting | Out-File preview.txt -WhatIf
+Set-Location ..
+'old' > existing.txt
+$null > existing.txt
+'old' > empty.txt
+@() > empty.txt
+'old' > blank.txt
+"" > blank.txt
+$null | Out-File explicit.txt -Encoding Unicode
+`;
+    writeFileSync(join(cwd, "output.ps1"), "\uFEFF" + script);
+    const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+      "-File", "output.ps1"], { cwd, encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    const lines = Buffer.from("\uFEFF1\r\n2\r\n3\r\n");
+    assert.deepEqual(read("out.txt"), lines);
+    assert.deepEqual(read("new[1].txt"), lines);
+    assert.deepEqual(read("preview.txt"), untouched);
+    assert.deepEqual(readdirSync(join(cwd, "sub")), ["out.txt"]);
+    assert.deepEqual(read("sub/out.txt"), untouched);
+    assert.deepEqual(read("existing.txt"), Buffer.from("efbbbf", "hex"));
+    assert.deepEqual(read("empty.txt"), Buffer.alloc(0));
+    assert.deepEqual(read("blank.txt"), Buffer.from("efbbbf0d0a", "hex"));
+    assert.deepEqual(read("explicit.txt"), Buffer.from("fffe", "hex"));
+  });
   await t.test("an upstream throw releases Out-File before the next append", t => {
     const cwd = mkdtempSync(join(tmpdir(), "powershell-unlock-"));
     t.after(() => {
@@ -194,6 +241,8 @@ if ([IO.File]::ReadAllText((Join-Path $PWD 'foo[1].txt')) -cne ('甲' + [Environ
 '丙' | Out-File -Append -LiteralPath 'foo[1].txt'
 ${matrix.map(entry => entry.command).join("\n")}
 $target = Join-Path $PWD 'locked.txt'
+# Exercise the repeated-call path in Windows PowerShell before denying reads.
+1..40 | ForEach-Object { $_ | Out-File warmup.txt }
 $lock = [IO.File]::Open($target, 'Open', 'Write', 'Write')
 try {
     foreach ($action in @({ '追加' >> 'locked.txt' }, { '追加' | Out-File locked.txt -Append }, { Add-Content locked.txt '追加' })) {
