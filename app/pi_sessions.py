@@ -225,6 +225,7 @@ class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
     bodyDiscarded = Signal(str)
+    recordRetiring = Signal(str)
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
 
@@ -746,6 +747,7 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        self.recordRetiring.emit(record.key)
         from .database import release
         self._release_runtime_owner(record)
         self._release_generation_contexts(record)

@@ -1911,7 +1911,12 @@ class PiControllerMixin:
                 self.user_hooks.record(record.workspace or str(self.store.default_workspace), event['rows'])
             return
         if kind == 'umeko_request':
+            widget_call = event.get('operation') == 'widgets.call'
+            process = record.process if widget_call else None
+
             def respond(result):
+                if widget_call and record.process is not process:
+                    return
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
@@ -2862,6 +2867,8 @@ class PiControllerMixin:
         if hasattr(self, "_titles"):
             self._titles.cancel(record)
         record.cancelled = True
+        if hasattr(self, '_desktop_plugins'):
+            self._desktop_plugins.bridge.discard_call_replies(record.key)
         record.preparing_tools = []
         if getattr(record, "active_tool_ids", None):
             record.active_tool_ids.clear()

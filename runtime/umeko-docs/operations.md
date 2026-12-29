@@ -208,6 +208,10 @@ reasoningEffort 省略或空字符串时保留当前配置；inherit 删除配�
 
 Widget 只读查询：`widgets.list`、`widgets.status`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。自定义 Widget 实时开发与导出使用 `widgets.hotReload`、`widgets.reload`、`widgets.export`、`widgets.scaffold`。
 
+`widgets.call`：收到 completed 或 failed 时直接读取 result 和 updates；收到 accepted 时用 requestId 调用 widgets.result。
+
+`widgets.result`：用 accepted 回复中的 requestId 查询 Widget 调用结果及 updates。
+
 `generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。
 
 `wallpaper.*` 管理聊天背景。`themes.import` 导入 ZIP 时会同时应用配色与背景图片。详见 [主题和聊天背景](themes.md)。
