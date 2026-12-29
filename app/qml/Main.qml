@@ -3069,12 +3069,24 @@ ApplicationWindow {
     // Compile the shared dialog with Main so an approval never waits for
     // asynchronous QML compilation. Create each instance synchronously from
     // pending state (also covers requests already present at startup).
+    // Close the previous popup before opening its successor, even when all
+    // three loaders are warm and receive their notifications in a different order.
+    readonly property var nextApproval: backend.pendingApproval.id !== undefined ? mainApprovalLoader.item
+        : backend.desktopPlugins.hostServices.pendingApproval.id !== undefined ? widgetApprovalLoader.item
+        : backend.sideChat.pendingApproval.id !== undefined ? sideApprovalLoader.item : null
+    property var displayedApproval: null
+    onNextApprovalChanged: {
+        if (displayedApproval) displayedApproval.close()
+        displayedApproval = nextApproval
+        if (displayedApproval) displayedApproval.open()
+    }
     component ApprovalLoader: Loader {
         required property var service
         active: service.pendingApproval.id !== undefined
         onLoaded: active = true // Keep the instance for subsequent requests.
     }
     ApprovalLoader {
+        id: mainApprovalLoader
         service: backend
         sourceComponent: ApprovalDialog {
             parent: Overlay.overlay
@@ -3083,15 +3095,15 @@ ApplicationWindow {
         }
     }
     ApprovalLoader {
+        id: sideApprovalLoader
         service: backend.sideChat
         sourceComponent: ApprovalDialog {
             objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
             approvalBackend: backend.sideChat
-            visible: backend.sideChat.pendingApproval.id !== undefined && backend.pendingApproval.id === undefined
-                     && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
         }
     }
     ApprovalLoader {
+        id: widgetApprovalLoader
         service: backend.desktopPlugins.hostServices
         sourceComponent: ApprovalDialog {
             objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay

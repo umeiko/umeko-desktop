@@ -49,6 +49,19 @@ def run():
             backend.approvalChanged.emit()
         dialog = find("toolApproval")
         assert dialog.property("visible")
+        backend._view.approval = dict(request, id="a", method="editor", detail="text A")
+        backend.approvalChanged.emit()
+        editor = find("approvalInput")
+        assert editor.property("text") == "text A"
+        editor.setProperty("text", "typed A")
+        editor.selectAll()
+        backend.approvalChanged.emit()
+        assert editor.property("text") == "typed A"
+        backend._view.approval = dict(request, id="b", method="editor", detail="text B")
+        backend.approvalChanged.emit()
+        assert editor.property("text") == "text B"
+        assert editor.property("selectionStart") == editor.property("selectionEnd")
+        assert dialog.property("visible")
         side = backend.sideChat
         side._state(backend._view).approval = dict(request, id="side")
         side.changed.emit()
@@ -61,9 +74,24 @@ def run():
         host.changed.emit()
         assert find("widgetHostApproval").property("visible")
         assert not find("sideChatApproval").property("visible")
+        dialogs = (dialog, find("widgetHostApproval"), find("sideChatApproval"))
+
+        def visible_dialogs():
+            return [item.objectName() for item in dialogs if item.property("visible")]
+
+        transitions = []
+        for item in dialogs:
+            item.visibleChanged.connect(lambda: transitions.append(visible_dialogs()))
+        backend._view.approval = dict(request, id="main")
+        backend.approvalChanged.emit()
+        assert visible_dialogs() == ["toolApproval"]
+        backend._view.approval = {}
+        backend.approvalChanged.emit()
+        assert visible_dialogs() == ["widgetHostApproval"]
         host._approval = {}
         host.changed.emit()
         assert find("sideChatApproval").property("visible")
+        assert all(len(state) <= 1 for state in transitions), transitions
         side._state(backend._view).approval = {}
         side.changed.emit()
         backend._view.approval = dict(request, id="second")
