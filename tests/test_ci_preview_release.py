@@ -100,7 +100,11 @@ class CiPreviewReleaseTests(unittest.TestCase):
         archive = self.package/f'Umeko-0.6.9-windows-x64-{COMMIT[:7]}.zip'
         archive.write_bytes(b'offline Windows package')
         archive.with_name(archive.name+'.sha256').write_text(digest(archive)+'  '+archive.name+'\n')
-        self.report = dict(platform='windows-x64', archive=archive.name, sha256=digest(archive),
+        msi = archive.with_suffix('.msi')
+        msi.write_bytes(b'offline installer')
+        msi.with_suffix('.msi.sha256').write_text(f'{digest(msi)}  {msi.name}\n')
+        self.report = dict(windowsInstaller=dict(name=msi.name, sha256=digest(msi), bytes=msi.stat().st_size),
+                           platform='windows-x64', archive=archive.name, sha256=digest(archive),
                            build=dict(commit=COMMIT, version='0.6.9'), gui='passed',
                            pi='passed', terminal='passed', https='passed')
         (self.package/'build.json').write_text(json.dumps(self.report))
@@ -112,6 +116,13 @@ class CiPreviewReleaseTests(unittest.TestCase):
     def publish(self):
         return publish(self.env, self.client, self.root/'staging')
 
+    def test_missing_msi_metadata_stops_before_creating_release(self):
+        del self.report['windowsInstaller']
+        (self.package/'build.json').write_text(json.dumps(self.report))
+        with self.assertRaisesRegex(ValueError, 'Windows MSI metadata'):
+            self.publish()
+        self.assertFalse(any(call[0] in ('POST', 'PATCH', 'DELETE') for call in self.client.calls))
+
     def test_replaces_only_preview_after_all_uploaded_assets_are_verified(self):
         stable = copy.deepcopy(self.client.releases[1])
         result = self.publish()
@@ -122,7 +133,7 @@ class CiPreviewReleaseTests(unittest.TestCase):
         self.assertEqual(result['make_latest'], 'false')
         self.assertEqual(self.client.releases[1], stable)
         self.assertNotIn(2, self.client.releases)
-        self.assertEqual(len(result['assets']), 4)
+        self.assertEqual(len(result['assets']), 6)
         self.assertTrue(all('windows-x64' in row['name'] or row['name'] == 'SHA256SUMS.txt'
                             for row in result['assets']))
         calls = self.client.calls
@@ -227,7 +238,7 @@ class CiPreviewReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'Publication failed'):
             self.publish()
         self.assertTrue(self.client.releases[3]['draft'])
-        self.assertEqual(len(self.client.releases[3]['assets']),4)
+        self.assertEqual(len(self.client.releases[3]['assets']),6)
         self.assertIn(1,self.client.releases)
 
     def test_immutable_or_stable_release_is_not_deleted(self):
