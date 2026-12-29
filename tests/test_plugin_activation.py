@@ -111,9 +111,49 @@ class ActivationTests(unittest.TestCase):
         m = self.start()
         m.prepareSessionMenu()
         self.assertFalse(m.page)
+        self.assertTrue({'terminal', 'change-review'}.isdisjoint(m.workers))
+        self.until(lambda: {'terminal', 'change-review'}.issubset(m.workers))
         for name in ('terminal', 'change-review'):
             m.workers[name]['idle_timer'].setInterval(100)
         self.until(lambda: not {'terminal', 'change-review'}.intersection(m.workers))
+        self.assertFalse(m._failed_services)
+
+    def test_menu_click_starts_worker_before_delayed_warmup(self):
+        m = self.start()
+        m.prepareSessionMenu()
+        self.assertTrue(m.openPage('terminal'))
+        worker = m.workers['terminal']
+        self.until(lambda: 'change-review' in m.workers and worker['ready'])
+        self.assertIs(m.workers['terminal'], worker)
+        self.assertFalse(worker['idle_timer'].isActive())
+
+    def test_session_updates_do_not_extend_idle_or_cancel_probe(self):
+        m = self.start()
+        self.result(m.call_for('terminal', 'list', '{}'))
+        worker = m.workers['terminal']
+        timer = worker['idle_timer']
+        timer.start(200)
+        deadline = timer.timerId()
+        for i in range(3):
+            self.host._view.title = f'chat {i}'
+            m.synchronize()
+            self.assertEqual(timer.timerId(), deadline)
+        key = m.call_for('terminal', 'list', '{}')
+        self.assertNotEqual(timer.timerId(), deadline)
+        self.result(key)
+        self.assertIs(m.workers['terminal'], worker)
+        self.assertTrue(timer.isActive())
+
+        def update_chat():
+            self.host._view.title += '.'
+            m.synchronize()
+
+        updates = QTimer(m)
+        updates.timeout.connect(update_chat)
+        updates.start(20)
+        timer.timeout.connect(update_chat)  # Also sync while awaiting the idle reply.
+        self.until(lambda: 'terminal' not in m.workers)
+        updates.stop()
         self.assertFalse(m._failed_services)
 
     def test_open_close_reclaim_and_wake(self):

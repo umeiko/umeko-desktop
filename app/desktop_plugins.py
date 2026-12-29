@@ -159,14 +159,23 @@ class DesktopPlugins(QObject):
 
     @Slot()
     def prepareSessionMenu(self):
-        # Warm the passive application workers on explicit launcher demand.
-        # No page is opened, so the usual idle deadline starts at readiness.
+        # Give the popup a frame before each spawn. Page and RPC entry points
+        # still start their worker immediately if a click wins the race.
         if self._on_demand and not self.closed:
-            for identifier in ('terminal', 'change-review'):
-                if (identifier in self.entries and self.is_builtin(identifier)
-                        and self.enabled(identifier) and self.session_enabled(identifier)
-                        and allowed_widget(self.b._view, identifier)):
-                    self.start(identifier)
+            QTimer.singleShot(16, self, lambda: self._warm_menu_worker('terminal'))
+
+    def _warm_menu_worker(self, identifier):
+        if self.closed:
+            return
+        if (identifier in self.entries and self.is_builtin(identifier)
+                and self.enabled(identifier) and self.session_enabled(identifier)
+                and allowed_widget(self.b._view, identifier)):
+            self.start(identifier)
+            worker = self.workers.get(identifier)
+            if worker and worker['ready']:
+                self._touch_idle(identifier, worker)
+        if identifier == 'terminal':
+            QTimer.singleShot(16, self, lambda: self._warm_menu_worker('change-review'))
 
     def _start_deferred_workers(self):
         if self.closed:
@@ -1344,20 +1353,24 @@ class DesktopPlugins(QObject):
         if not self._can_reclaim(identifier, w):
             return
         # This barrier runs behind every earlier command on the worker thread.
-        # Any later write invalidates the answer, even a visibility event.
+        # Only actual activity invalidates the answer. Session snapshots are passive.
         w['probe'] = uuid.uuid4().hex
         w['process'].write(self.frame({'operation': 'idle', 'id': w['probe']}))
 
     def frame(self,request):return (json.dumps(request,ensure_ascii=True)+'\n').encode()
-    def send(self,identifier,request):
-        w=self.workers.get(identifier)
-        if not w or 'service' in w:return False
+    def _touch_idle(self, identifier, w):
         if 'idle_timer' in w:
             w.pop('probe', None)
             if self._page == identifier:
                 w['idle_timer'].stop()
             else:
                 w['idle_timer'].start()
+
+    def send(self,identifier,request):
+        w=self.workers.get(identifier)
+        if not w or 'service' in w:return False
+        if request.get('operation') != 'session':
+            self._touch_idle(identifier, w)
         if not w['ready']:
             # Keep chronological order, with independent capacity for calls and state.
             slot = _startup_slot(request)
