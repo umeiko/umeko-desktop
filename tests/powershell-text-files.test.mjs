@@ -98,6 +98,7 @@ test("Windows PowerShell writes UTF-8 and appends using the existing file encodi
   skip: process.platform !== "win32",
 }, async t => {
   await t.test("Windows PowerShell 5.1", t => checkTextFiles(t, powershell, true));
+  await t.test("formatted output, literal targets and append bytes", checkRedirects);
   await t.test("Windows PowerShell 5.1 with ConstrainedLanguage", t => {
     const cwd = mkdtempSync(join(tmpdir(), "powershell-restricted-text-files-test-"));
     t.after(() => {
@@ -119,3 +120,73 @@ test("Windows PowerShell writes UTF-8 and appends using the existing file encodi
   const available = version.status === 0 && Number(version.stdout.trim()) >= 7;
   await t.test("PowerShell 7", {skip: !available}, t => checkTextFiles(t, "pwsh.exe", false));
 });
+
+function checkRedirects(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "powershell-redirect-"));
+  t.after(() => {
+    for (const name of readdirSync(cwd)) unlinkSync(join(cwd, name));
+    rmdirSync(cwd);
+  });
+  const read = name => readFileSync(join(cwd, name));
+  const seed = "原文\r\n";
+  const encodings = {
+    utf8: s => Buffer.from("\uFEFF" + s),
+    bomless: s => Buffer.from(s),
+    le: s => Buffer.from("\uFEFF" + s, "utf16le"),
+    be: s => Buffer.from("\uFEFF" + s, "utf16le").swap16(),
+  };
+  const commands = {
+    redirect: p => "'追加' >> '" + p + "'",
+    add: p => "Add-Content -LiteralPath '" + p + "' -Value '追加'",
+    out: p => "'追加' | Out-File -Append -LiteralPath '" + p + "'",
+  };
+  const matrix = [];
+  for (const [encoding, encode] of Object.entries(encodings)) {
+    for (const [op, command] of Object.entries(commands)) {
+      const name = encoding + "-" + op;
+      writeFileSync(join(cwd, name), encode(seed));
+      matrix.push({name, command: command(name), expected: encode(seed + "追加\r\n")});
+    }
+  }
+  writeFileSync(join(cwd, "foo1.txt"), "untouched");
+  writeFileSync(join(cwd, "locked.txt"), encodings.be(seed));
+  const script = prefix + `
+$rows = 1..3 | ForEach-Object { [pscustomobject]@{Name = "item$_"; Value = $_} }
+$rows | Format-Table | Microsoft.PowerShell.Utility\\Out-File -Encoding UTF8 table.ref
+$rows | Format-List | Microsoft.PowerShell.Utility\\Out-File -Encoding UTF8 -Append table.ref
+$rows | Format-Table > table.txt
+$rows | Format-List >> table.txt
+$rows | Microsoft.PowerShell.Utility\\Out-File -Encoding UTF8 implicit.ref
+$rows | Write-Output > implicit.txt
+'甲' > 'foo[1].txt'
+if ([IO.File]::ReadAllText((Join-Path $PWD 'foo[1].txt')) -cne ('甲' + [Environment]::NewLine)) {
+    throw 'Redirection did not release the literal file'
+}
+'乙' >> 'foo[1].txt'
+'丙' | Out-File -Append -LiteralPath 'foo[1].txt'
+${matrix.map(entry => entry.command).join("\n")}
+$target = Join-Path $PWD 'locked.txt'
+$lock = [IO.File]::Open($target, 'Open', 'Write', 'Write')
+try {
+    foreach ($action in @({ '追加' >> 'locked.txt' }, { '追加' | Out-File locked.txt -Append }, { Add-Content locked.txt '追加' })) {
+        try { & $action } catch { $_.Exception.Message; continue }
+        throw 'Append succeeded without read access'
+    }
+} finally { $lock.Dispose() }
+`;
+  writeFileSync(join(cwd, "regression.ps1"), "\uFEFF" + script);
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    "-File", join(cwd, "regression.ps1")], {cwd, encoding: "utf8", windowsHide: true, timeout: 20_000});
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(result.stdout.match(/cannot determine.*encoding/gi)?.length, 3);
+  assert.deepEqual(read("locked.txt"), encodings.be(seed));
+  assert.deepEqual(read("table.txt"), read("table.ref"));
+  assert.deepEqual(read("implicit.txt"), read("implicit.ref"));
+  assert.equal(read("table.txt").toString().match(/Name\s+Value/g)?.length, 1);
+  assert.equal(read("implicit.txt").toString().match(/Name\s+Value/g)?.length, 1);
+  assert.deepEqual(read("foo[1].txt"), encodings.utf8("甲\r\n乙\r\n丙\r\n"));
+  assert.equal(read("foo1.txt").toString(), "untouched");
+  for (const {name, expected} of matrix) assert.deepEqual(read(name), expected, name);
+}

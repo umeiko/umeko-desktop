@@ -24,38 +24,47 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
     $path = $parameters['LiteralPath']
     if (!$path) {
         $path = if ($outFile) { $parameters['FilePath'] } else { $parameters['Path'] }
-        if (!$path -or @($path).Count -ne 1 -or
-            [System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters(@($path)[0])) { return }
+        if (!$path -or @($path).Count -ne 1) { return }
+        if ([System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters(@($path)[0])) {
+            if (!$outFile) { return }
+            $resolved = @(Resolve-Path -Path $path -ErrorAction Stop)
+            if ($resolved.Count -ne 1) { throw "Cannot determine a single append target for $path." }
+            $path = $parameters['LiteralPath'] = $resolved[0].Path
+            $null = $parameters.Remove('FilePath')
+        }
     }
     if (@($path).Count -ne 1) { return }
     $provider = $drive = $null
     try {
         $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
             @($path)[0], [ref]$provider, [ref]$drive)
-    } catch { return }
+    } catch { throw "Cannot determine append encoding for $path. $($_.Exception.Message)" }
     if ($provider.Name -ne 'FileSystem' -or $parameters.ContainsKey('Stream')) { return }
 
     $legacy = $PSVersionTable.PSVersion.Major -eq 5
     $encoding = if ($legacy) { 'UTF8' } else { [System.Text.UTF8Encoding]::new($false) }
-    if ([System.IO.File]::Exists($target)) {
+    # File.Exists also returns false for access errors. Only a missing file is safe to create.
+    try {
+        $reader = [System.IO.StreamReader]::new($target, [System.Text.UTF8Encoding]::new($false, $true), $true)
         try {
-            $reader = [System.IO.StreamReader]::new($target, [System.Text.UTF8Encoding]::new($false, $true), $true)
-            try {
-                $buffer = New-Object char[] 4096
-                while ($reader.Read($buffer, 0, $buffer.Length)) {}
-                if ($legacy) {
-                    $encoding = switch ($reader.CurrentEncoding.CodePage) {
-                        1200 { 'Unicode' }
-                        1201 { 'BigEndianUnicode' }
-                        12000 { 'UTF32' }
-                        12001 { if (!$outFile) { 'BigEndianUTF32' } }
-                        default { 'UTF8' }
-                    }
-                } else { $encoding = $reader.CurrentEncoding }
-            } finally { $reader.Dispose() }
-        } catch [System.Text.DecoderFallbackException] {
-            $encoding = if ($legacy) { 'Default' } else { [System.Text.CodePagesEncodingProvider]::Instance.GetEncoding(0) }
-        } catch { return }
+            $buffer = New-Object char[] 4096
+            while ($reader.Read($buffer, 0, $buffer.Length)) {}
+            if ($legacy) {
+                $encoding = switch ($reader.CurrentEncoding.CodePage) {
+                    1200 { 'Unicode' }
+                    1201 { 'BigEndianUnicode' }
+                    12000 { 'UTF32' }
+                    12001 { if (!$outFile) { 'BigEndianUTF32' } }
+                    default { 'UTF8' }
+                }
+            } else { $encoding = $reader.CurrentEncoding }
+        } finally { $reader.Dispose() }
+    } catch [System.Text.DecoderFallbackException] {
+        $encoding = if ($legacy) { 'Default' } else { [System.Text.CodePagesEncodingProvider]::Instance.GetEncoding(0) }
+    } catch [System.IO.FileNotFoundException] {
+        # Keep the new-file default.
+    } catch {
+        throw "Cannot determine append encoding for $path. $($_.Exception.Message)"
     }
     if ($encoding) { $parameters['Encoding'] = $encoding }
 }
@@ -79,27 +88,41 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
         $anchor = '$scriptCmd = {& $wrappedCmd @PSBoundParameters }'
         if (!$proxy.Contains($anchor)) { continue }
         $flag = if ($name -eq 'Out-File') { ' -outFile' } else { '' }
-        $setup = 'Set-UmekoAppendEncoding $PSBoundParameters' + $flag + "`n"
-        if ($name -eq 'Out-File' -and $PSVersionTable.PSVersion.Major -eq 5) {
-            # 5.1 的重定向没有调用行，也不执行代理的 end。逐条关闭文件，避免下一次 >> 被锁住。
-            $setup += @'
-        $redirect = !$MyInvocation.Line
+        $setup = ''
+        $pipeline = $anchor
+        if ($name -eq 'Out-File') {
+            # Redirection binds FilePath. Treat it literally, but keep explicit -FilePath
+            # wildcard expansion for callers who request native wildcard behaviour.
+            $setup = @'
+        $redirect = !$MyInvocation.Line -and $PSBoundParameters.ContainsKey('FilePath')
         if ($redirect) {
-            @() | & $wrappedCmd @PSBoundParameters
-            $PSBoundParameters['Append'] = $true
-            return
+            $PSBoundParameters['LiteralPath'] = $PSBoundParameters['FilePath']
+            $null = $PSBoundParameters.Remove('FilePath')
         }
 '@
-            $proxy = $proxy.Replace('$steppablePipeline.Process($_)', @'
+            if ($PSVersionTable.PSVersion.Major -eq 5) {
+                # Expression redirection skips End in 5.1. Open/truncate once, then use
+                # one streaming formatter for the entire pipeline. Each completed line
+                # is written without retaining a file handle that can block the next >>.
+                $pipeline = @'
         if ($redirect) {
-            & $wrappedCmd @PSBoundParameters
+            @() | & $wrappedCmd @PSBoundParameters
+            $destination = $PSBoundParameters['LiteralPath']
+            $fileEncoding = $PSBoundParameters['Encoding']
+            $scriptCmd = {
+                Microsoft.PowerShell.Utility\Out-String -Stream |
+                    ForEach-Object {
+                        Microsoft.PowerShell.Management\Add-Content -LiteralPath $destination -Encoding $fileEncoding -Value $_
+                    }
+            }
         } else {
-            $steppablePipeline.Process($_)
+            $scriptCmd = {& $wrappedCmd @PSBoundParameters }
         }
-'@)
-            $proxy = $proxy.Replace('$steppablePipeline.End()', 'if (!$redirect) { $steppablePipeline.End() }')
+'@
+            }
         }
-        $proxy = $proxy.Replace($anchor, ($setup + "`n        " + $anchor))
+        $setup += "`n        Set-UmekoAppendEncoding `$PSBoundParameters" + $flag
+        $proxy = $proxy.Replace($anchor, ($setup + "`n        " + $pipeline))
         Microsoft.PowerShell.Management\Set-Item -LiteralPath "Function:script:$name" -Value ([ScriptBlock]::Create($proxy))
     }
 }
