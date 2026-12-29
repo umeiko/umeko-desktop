@@ -6,6 +6,33 @@ import path from 'node:path';
 import {chatboxExtension, chatboxItems} from '../runtime/releases/coding-1.5.2/chatbox.mjs';
 import {componentSpec} from '../runtime/releases/coding-1.5.2/webview-component.mjs';
 
+test('chatbox videos support automatic types, kind video and remote workspace files', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'umeko-movie-'));
+  t.after(() => fs.rm(cwd, {recursive:true, force:true}));
+  const name = '每日 #1.MP4', local = path.join(cwd, name);
+  await fs.writeFile(local, 'fixture');
+  await fs.writeFile(path.join(cwd, 'item.txt'), 'text');
+  const entries = [];
+  let tool, remote;
+  chatboxExtension({registerTool(value){tool=value;}, appendEntry(_,entry){entries.push(entry);}},
+    undefined, undefined, () => remote);
+  const submit = items => tool.execute('movies', {items}, null, null, {cwd});
+  const result = await submit([{path:name}, {path:name,kind:'video'}, {path:name,kind:'file'}, {path:'item.txt',kind:'video'}]);
+  assert.deepEqual(chatboxItems(tool.name, result).map(row => row.kind), ['video','video','video']);
+  assert.equal(JSON.parse(result.content[0].text).errors.length, 1);
+  assert.deepEqual(entries[0].items, chatboxItems(tool.name,result));
+  await assert.rejects(submit([{path:'https://example.invalid/demo.mp4',kind:'video'}]), /工作区/);
+  remote = {
+    platform:'linux', resolve:async () => '/work/clip.webm', stat:async () => ({isFile:true,size:7}),
+    cachePath:() => path.join(cwd,'clip.webm'), download:async () => path.join(cwd,'clip.webm'),
+    sourceFields:serverPath => ({source:'remote',serverPath}),
+  };
+  const [row] = chatboxItems(tool.name, await submit([{path:'clip.webm',kind:'video'}]));
+  assert.equal(row.kind, 'video');
+  assert.equal(row.serverPath,'/work/clip.webm');
+  assert.equal(row.serverBytes, 7);
+});
+
 test('external browser policy bypasses embedded component guidance and manual delivery is reported',async()=>{
   let tool;
   chatboxExtension({registerTool(value){tool=value;},appendEntry(){}},()=>({display:'external',autoOpen:false,available:true,directory:'/does-not-exist'}));

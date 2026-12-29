@@ -292,7 +292,7 @@ def exercise(base, *, preview=None, complete_slides=False):
         study = cowork.study
         wait(lambda: find('studyBuddyWidget') and find('studyHomeSplit').property('visible'), 'Sidebar auto open')
         assert find('studySidebarToggle').property('visible')
-        assert not find('forkSessionButton').property('visible')
+        assert find('forkSessionButton') is None
         click('studySidebarToggle')
         wait(lambda: find('studyBuddyWidget') is None, 'Sidebar collapse')
         click('studySidebarToggle')

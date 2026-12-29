@@ -14,16 +14,16 @@ Click a task card in the main chat or choose a running subagent from the top-rig
 
 Each pane has its own input, draft, attachments and queue. **Enter** queues a message; **Ctrl+S** prioritizes an intervention. Stop interrupts only that subagent. Finished tasks can continue while their native context files and configured models are available.
 
-## Session subagents versus global agents {#session-subagents-versus-global-agents}
+## Session subagents versus Super Agents {#session-subagents-versus-global-agents}
 
 | Type | Purpose |
 | --- | --- |
 | Session subagents | Helpers delegated by the main agent for the current task |
-| Global agents Widget | Persistent coordinators with user-configured roles, models and conversation links |
+| Super Agent Widget | Persistent coordinators with user-configured roles, models and conversation links |
 
 Session delegation runs through the community package `@gotgenes/pi-subagents`; Umeko adapts its display and interaction. Concurrency has no default cap, and concurrency limits you set in the community package apply as configured. More concurrent agents use more model resources, so run as many as the task needs.
 
-Open Global agents from Widgets at the bottom-right of chat. It keeps up to 16 agents, with 4 running concurrently. Tasks go to the conversations you connect in the agent bus. Closing its page keeps agents running; disabling the Widget stops them.
+Open Super Agent from Widgets at the bottom-right of chat. It keeps up to 16 agents, with 4 running concurrently. Use `super_agent` to list, create or delete Super Agents and exchange messages with ordinary sessions. Closing its page keeps agents running; disabling the Widget stops them.
 
 ## Get better results {#get-better-results}
 

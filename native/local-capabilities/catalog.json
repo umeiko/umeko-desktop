@@ -2,6 +2,113 @@
   "schema": 1,
   "assets": [
     {
+      "id": "quotemem-service",
+      "capability": "quotemem",
+      "version": "0.6.5",
+      "kind": "engines",
+      "names": [
+        "QuoteMem 本地服务",
+        "QuoteMem service"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-windows-x64.zip",
+          "sha256": "f8d7e5ef8520bc6c430c02da66d51a39cec6b3ad6839366c9e61db8d9cb4d5f0",
+          "bytes": 128233083,
+          "format": "zip",
+          "paths": {
+            "engine": "python/python.exe",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "prefix": "QuoteMem",
+          "executable": [
+            "engine"
+          ]
+        },
+        "macos-arm64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.5/QuoteMem-0.6.5-macos-arm64.dmg",
+          "sha256": "2274238bb093f258f7c3e12869e2ac7f57953394a36af90c7fab17d06ed7f71e",
+          "bytes": 166708831,
+          "format": "quotemem-dmg",
+          "paths": {
+            "engine": "python/bin/python3",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "executable": [
+            "engine"
+          ]
+        }
+      }
+    },
+    {
+      "id": "quotemem-embedding-engine",
+      "capability": "quotemem-embedding",
+      "version": "1.0.1",
+      "kind": "engines",
+      "names": [
+        "Haidass Rust 向量引擎",
+        "Haidass Rust embedding engine"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/embedding-v1.0.1/haidass-embed-windows-x86_64.exe",
+          "sha256": "d760f0fb35ec4089171237e9c4efb715b3ab5c92fae5ad698b9f7ddd4f303423",
+          "bytes": 3658752,
+          "format": "file",
+          "paths": {
+            "engine": "haidass-embed-windows-x86_64.exe"
+          },
+          "executable": [
+            "engine"
+          ]
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/embedding-v1.0.1/haidass-embed-macos-arm64",
+          "sha256": "86e784c66962cd6cf28ba8ed1f4a1f622b77fb3b57bfadfb78f873b97f0f6311",
+          "bytes": 3898848,
+          "format": "file",
+          "paths": {
+            "engine": "haidass-embed-macos-arm64"
+          },
+          "executable": [
+            "engine"
+          ]
+        }
+      }
+    },
+    {
+      "id": "quotemem-embedding-qwen06",
+      "capability": "quotemem-embedding",
+      "version": "1.0.1",
+      "kind": "weights",
+      "names": [
+        "Qwen3-Embedding-0.6B · INT8",
+        "Qwen3-Embedding-0.6B · INT8"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/embedding-v1.0.1/qwen06-int8.zip",
+          "sha256": "166a987bd3f4cc5c15451df5d7abc6a2dfacdb819ed9d2ea66f6d32c77836445",
+          "bytes": 635581119,
+          "format": "zip",
+          "paths": {
+            "weights": "model.himg",
+            "tokenizer": "tokenizer.json"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/embedding-v1.0.1/qwen06-int8.zip",
+          "sha256": "166a987bd3f4cc5c15451df5d7abc6a2dfacdb819ed9d2ea66f6d32c77836445",
+          "bytes": 635581119,
+          "format": "zip",
+          "paths": {
+            "weights": "model.himg",
+            "tokenizer": "tokenizer.json"
+          }
+        }
+      }
+    },
+    {
       "id": "quick-ocr-engine",
       "capability": "quick-ocr",
       "version": "0.1.0",
@@ -299,6 +406,29 @@
       }
     },
     {
+      "id": "ffmpeg",
+      "capability": "presentation-video",
+      "version": "9.1.0",
+      "kind": "engines",
+      "names": [
+        "FFmpeg 视频编解码（含 ffprobe）",
+        "FFmpeg video tools (includes ffprobe)"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+          "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+          "bytes": 119467219,
+          "format": "zip",
+          "prefix": "ffmpeg-9.1-essentials_build",
+          "paths": {
+            "ffmpeg": "bin/ffmpeg.exe",
+            "ffprobe": "bin/ffprobe.exe"
+          }
+        }
+      }
+    },
+    {
       "id": "frontend-slides",
       "capability": "html-slides",
       "version": "1.0.0",
@@ -507,6 +637,337 @@
           "optionalPaths": [
             "manifest"
           ]
+        }
+      }
+    },
+    {
+      "id": "sovits-clone",
+      "capability": "speech-output",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "声音克隆 · 参考音频编码器",
+        "Voice cloning · Reference encoder"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/base-v2proplus.clonepack",
+          "sha256": "1d0899a7d917a206cab8f85b589e102023254f1a510328a61a22f7ec5e565218",
+          "bytes": 396862330,
+          "format": "file",
+          "paths": {
+            "encoder": "base-v2proplus.clonepack"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-engine",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "engines",
+      "names": [
+        "Irodori-TTS v5 引擎与供应商",
+        "Irodori-TTS v5 engine & provider"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-windows-x86_64-provider.zip",
+          "sha256": "9dd0ff8b6d1185a600086182216888c1dcd53fd7e519dcdef8ef4d0e6f7217ce",
+          "bytes": 4646603,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-windows-x86_64-provider.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-linux-x86_64-provider.zip",
+          "sha256": "6e4756e43d81e4a6653be891b0b84aa59d0a9bb564990aac6f71e77a59477cc2",
+          "bytes": 5279764,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-linux-x86_64-provider.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-tts-v0.1.0/haidass-irodori-tts-v0.1.0-macos-arm64-provider.zip",
+          "sha256": "eebaa6683392236f27eacbcbdf834e0b61e7d8edf1dfbf4904c15ed5c505cbf6",
+          "bytes": 5317354,
+          "format": "file",
+          "paths": {
+            "package": "haidass-irodori-tts-v0.1.0-macos-arm64-provider.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-tokenizer",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "中日文分词器",
+        "Chinese & Japanese tokenizer"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/tokenizer/tokenizer.json",
+          "sha256": "49db3a9c8fd42d33e573900414a3533867ba50119853cea8efeca9c451b2d785",
+          "bytes": 6721090,
+          "format": "irodori-tokenizer",
+          "paths": {
+            "tokenizer": "tokenizer.json",
+            "config": "tokenizer_config.json"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-codec",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "音频编解码器 · 48 kHz",
+        "Audio codec · 48 kHz"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/resolve/2ad9673b0a5e8c81a387e50fe5a83b5d9af97444/weights.pth",
+          "sha256": "db120339c5ee7eca1912cdf29bc612b947a0808e69c3cebfb4936b45a762c1d5",
+          "bytes": 429620065,
+          "format": "file",
+          "paths": {
+            "codec": "weights.pth"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-zh",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "中文语音权重 · RF",
+        "Mandarin weights · RF"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/songshua/Irodori-TTS-v5-Small-ZH/resolve/1b5ff09d6430274f6c9b566f5eca6f0df1d9d7df/model.safetensors",
+          "sha256": "d5637e4d3565687fa820082b65162513b7ea07decfce09d275a3d07927b45d72",
+          "bytes": 4747968826,
+          "format": "file",
+          "paths": {
+            "checkpoint": "model.safetensors"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-ja",
+      "capability": "speech-irodori",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "日语语音权重 · MeanFlow",
+        "Japanese weights · MeanFlow"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/model.safetensors",
+          "sha256": "0672748d5bde94c2a177e94a8cc78a3bdb1cc29ec518f57bf48cbd295a308b8f",
+          "bytes": 4776804970,
+          "format": "file",
+          "paths": {
+            "checkpoint": "model.safetensors"
+          }
+        }
+      }
+    },
+    {
+      "id": "irodori-sakiko",
+      "capability": "speech-irodori",
+      "version": "1.0.0",
+      "kind": "weights",
+      "names": [
+        "丰川祥子 · 参考音色",
+        "Sakiko Togawa · Reference voice"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/irodori-voices-v1.0.0/sakiko.irospk",
+          "sha256": "091d5b83ae228287c88eaad1421d88b99a293f8b342a6ffc8fde071b370d31a2",
+          "bytes": 8048,
+          "format": "file",
+          "paths": {
+            "reference": "sakiko.irospk"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-engine",
+      "capability": "speech-qwen3",
+      "version": "0.2.0",
+      "kind": "engines",
+      "names": [
+        "Qwen3-TTS 引擎与供应商",
+        "Qwen3-TTS engine & provider"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-windows-x86_64.zip",
+          "sha256": "a3bbe9fa84ec67322f7a2dc4c0534db374a3d5dc695785ca02da67c0e7bfcd3a",
+          "bytes": 686137,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-windows-x86_64.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-linux-x86_64.zip",
+          "sha256": "3ef771c3d6136bfbbe8470b8ef7db7e1ad7a2777f61339ee97183083c8e81596",
+          "bytes": 1410542,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-linux-x86_64.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-macos-arm64.zip",
+          "sha256": "267c3a64e324f3fe35cb5bc1154f27478e8be6a4d3b42a76c2caf87e0d092d9d",
+          "bytes": 1534035,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-macos-arm64.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-tokenizer",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "12Hz 音频编解码器 · Q8",
+        "12Hz audio codec · Q8"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-tokenizer-12hz-Q8_0.gguf",
+          "sha256": "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
+          "bytes": 291150624,
+          "format": "file",
+          "paths": {
+            "tokenizer": "qwen-tokenizer-12hz-Q8_0.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-base",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "克隆音色主模型 · Base 0.6B · Q4",
+        "Voice cloning model · Base 0.6B · Q4"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-talker-0.6b-base-Q4_K_M.gguf",
+          "sha256": "4b468ec7b1f62b90ef4ca316c0aa57deadfd54b2cf9651703ea753cedaf04226",
+          "bytes": 628905056,
+          "format": "file",
+          "paths": {
+            "talker": "qwen-talker-0.6b-base-Q4_K_M.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-voice-yanami-anna",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "八奈见杏菜",
+        "Yanami Anna"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/yanami-anna.qvoice",
+          "sha256": "bc4eac83aaf7febab875f9c36bda41982d0010e6bd28959673d98d47f9ee6c66",
+          "bytes": 5874,
+          "format": "file",
+          "paths": {
+            "voice": "yanami-anna.qvoice"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-custom",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "官方预设音色 · CustomVoice 0.6B · Q4",
+        "Official presets · CustomVoice 0.6B · Q4"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-talker-0.6b-customvoice-Q4_K_M.gguf",
+          "sha256": "b3a7e6613d80f8a703c06267fc1e94d48ce91932ab82ab6e31c50f4ca4868e1e",
+          "bytes": 604878080,
+          "format": "file",
+          "paths": {
+            "talker": "qwen-talker-0.6b-customvoice-Q4_K_M.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-bangdream",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "BanG Dream! · 丰川祥子、千早爱音、高松灯等 49 种音色 · 1.7B Q4",
+        "BanG Dream! · 49 voices incl. Sakiko, Anon and Tomori · 1.7B Q4"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-talker-1.7b-bangdream-Q4_K_M.gguf",
+          "sha256": "6a716674e68cdb11a6eeca7efcec40e86a9d70b9cc4e6f473d009af31855fde6",
+          "bytes": 1182632512,
+          "format": "file",
+          "paths": {
+            "talker": "qwen-talker-1.7b-bangdream-Q4_K_M.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-voice-fujian-xiaoge",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "福建小哥",
+        "Fujian Xiaoge"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/fujian-xiaoge.qvoice",
+          "sha256": "9769309b579fce8607c56918c594c239e312f492accb06ae6115e01e2eed438f",
+          "bytes": 5844,
+          "format": "file",
+          "paths": {
+            "voice": "fujian-xiaoge.qvoice"
+          }
         }
       }
     },
@@ -747,6 +1208,509 @@
       }
     },
     {
+      "id": "tts-yanami-anna",
+      "capability": "speech-output",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "八奈见杏菜",
+        "Yanami Anna"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/umeko-tts-voice-yanami-anna-v0.1.0.zip",
+          "sha256": "84267c82f0ede4f576e4c5d575bca3fc2294ec63da991f258a280b9002a303c6",
+          "bytes": 264335834,
+          "format": "zip",
+          "paths": {
+            "voice": "voices/yanami_anna.gsvpack"
+          },
+          "legacyFiles": {
+            "voices/yanami_anna.gsvpack": {
+              "bytes": 323268031,
+              "sha256": "3c37ac59d41de059295dbb4970711de8b482692cb3413d8d84edf8c64e482b3f"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-q8-engine",
+      "capability": "image-q8",
+      "version": "0.5.0",
+      "kind": "engines",
+      "names": [
+        "Haidass 生图引擎",
+        "Haidass image engine"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
+          "sha256": "eef862679c33757cb04cb3df6ac4542859b4e08e3099b3318c8c958a18dfb1dd",
+          "bytes": 5170418,
+          "format": "zip",
+          "prefix": "engines/windows-x86_64",
+          "paths": {
+            "engine": "haidass-infer.exe"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer.exe": {
+              "bytes": 3691008,
+              "sha256": "bc0e9af4ee3aacfbb3d441b0566fedd255d5bb923236947d86e38fe226dfd878"
+            }
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
+          "sha256": "eef862679c33757cb04cb3df6ac4542859b4e08e3099b3318c8c958a18dfb1dd",
+          "bytes": 5170418,
+          "format": "zip",
+          "prefix": "engines/linux-x86_64",
+          "paths": {
+            "engine": "haidass-infer"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 4993808,
+              "sha256": "858731c1dd2ab08a8581e560c98cc3cf689826b83edc993d8b0bd3c26774188f"
+            }
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
+          "sha256": "eef862679c33757cb04cb3df6ac4542859b4e08e3099b3318c8c958a18dfb1dd",
+          "bytes": 5170418,
+          "format": "zip",
+          "prefix": "engines/macos-arm64",
+          "paths": {
+            "engine": "haidass-infer"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 3951392,
+              "sha256": "c203567628d936c1c0e94c64e8b88e35bab25577f9c539aeb686cd2834915eb2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-q8-main",
+      "capability": "image-q8",
+      "version": "0.2.0",
+      "kind": "weights",
+      "names": [
+        "生图主模型",
+        "Image generation model"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/weights-v0.3.0/haidass-q8.zip",
+          "sha256": "3c2b3884227dd5359cf2e15f54bdd2ca6f0dcd8fc4dec596e0f2f2b2a8e819ef",
+          "bytes": 1580989207,
+          "format": "zip",
+          "paths": {
+            "model": "haidass-q8.himg"
+          },
+          "member": "haidass-q8.himg",
+          "legacyFiles": {
+            "haidass-q8.himg": {
+              "bytes": 1580953888,
+              "sha256": "85446c901fa4cbb94e749a6b6b63be94f9641e524493937654edd3cc8048efe0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-q8-writing",
+      "capability": "image-q8",
+      "version": "0.2.0",
+      "kind": "weights",
+      "names": [
+        "生图文字编码权重",
+        "Image text encoder"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/weights-v0.3.0/haidass-q8-writing.zip",
+          "sha256": "6ff99685b8767e42ffd0630db6b02459a24a91bdbcbee06573f7af99e328420b",
+          "bytes": 666989455,
+          "format": "zip",
+          "paths": {
+            "model": "haidass-q8-writing.himg"
+          },
+          "member": "haidass-q8-writing.himg",
+          "legacyFiles": {
+            "haidass-q8-writing.himg": {
+              "bytes": 666954112,
+              "sha256": "2a89aa9ff8994ea1fad247f09638a9c3ca17887aa33473fba91f7721bd27d6cd"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-bf16-engine",
+      "capability": "image-bf16",
+      "version": "0.5.0",
+      "kind": "engines",
+      "names": [
+        "Haidass 生图引擎",
+        "Haidass image engine"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-bf16-umeko-provider-latest.zip",
+          "sha256": "96e5006aff40eede1f088da244c59693bbe2cab6bfdc8c5c7531fc2dd90450a4",
+          "bytes": 5260992,
+          "format": "zip",
+          "prefix": "engines/windows-x86_64",
+          "paths": {
+            "engine": "haidass-infer.exe"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer.exe": {
+              "bytes": 3691008,
+              "sha256": "bc0e9af4ee3aacfbb3d441b0566fedd255d5bb923236947d86e38fe226dfd878"
+            }
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-bf16-umeko-provider-latest.zip",
+          "sha256": "96e5006aff40eede1f088da244c59693bbe2cab6bfdc8c5c7531fc2dd90450a4",
+          "bytes": 5260992,
+          "format": "zip",
+          "prefix": "engines/linux-x86_64",
+          "paths": {
+            "engine": "haidass-infer"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 4993808,
+              "sha256": "858731c1dd2ab08a8581e560c98cc3cf689826b83edc993d8b0bd3c26774188f"
+            }
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-bf16-umeko-provider-latest.zip",
+          "sha256": "96e5006aff40eede1f088da244c59693bbe2cab6bfdc8c5c7531fc2dd90450a4",
+          "bytes": 5260992,
+          "format": "zip",
+          "prefix": "engines/macos-arm64",
+          "paths": {
+            "engine": "haidass-infer"
+          },
+          "executable": [
+            "engine"
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 3951392,
+              "sha256": "c203567628d936c1c0e94c64e8b88e35bab25577f9c539aeb686cd2834915eb2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-bf16-part1",
+      "capability": "image-bf16",
+      "version": "0.2.0",
+      "kind": "weights",
+      "names": [
+        "BF16 主模型（1/2）",
+        "BF16 main model (1/2)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/weights-v0.3.0/haidass-bf16-part1.zip",
+          "sha256": "1099169e193b37889e27bff1725a63ba86e9d32615697e379fa884b5d55c02d6",
+          "bytes": 1718023583,
+          "format": "zip",
+          "paths": {
+            "part": "haidass-bf16.himg.part1"
+          },
+          "member": "haidass-bf16.himg.part1",
+          "legacyFiles": {
+            "haidass-bf16.himg.part1": {
+              "bytes": 1717986918,
+              "sha256": "3caaa6c4afd926d74893795741481ff8d79c88e828f38de3c4e197507ec9c033"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-bf16-part2",
+      "capability": "image-bf16",
+      "version": "0.2.0",
+      "kind": "weights",
+      "names": [
+        "BF16 主模型（2/2）",
+        "BF16 main model (2/2)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/weights-v0.3.0/haidass-bf16-part2.zip",
+          "sha256": "2fe7e1fd5f4955f6827cc2e0167e52710e4dcedff31192a2917c0f62b12709bb",
+          "bytes": 1721446131,
+          "format": "zip",
+          "paths": {
+            "part": "haidass-bf16.himg.part2"
+          },
+          "member": "haidass-bf16.himg.part2",
+          "legacyFiles": {
+            "haidass-bf16.himg.part2": {
+              "bytes": 1721409466,
+              "sha256": "3261eedf26ae2152634aeaa59a2eeecf68754315ac393deb2ff15ddc86daa91d"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "image-bf16-writing",
+      "capability": "image-bf16",
+      "version": "0.2.0",
+      "kind": "weights",
+      "names": [
+        "BF16 文字编码权重",
+        "BF16 text weights"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/weights-v0.3.0/haidass-bf16-writing.zip",
+          "sha256": "9215485730b7dbad6f8b8e2932dc05993a230612da0f0e2ee94a367643674c28",
+          "bytes": 1216908828,
+          "format": "zip",
+          "paths": {
+            "model": "haidass-bf16-writing.himg"
+          },
+          "member": "haidass-bf16-writing.himg",
+          "legacyFiles": {
+            "haidass-bf16-writing.himg": {
+              "bytes": 1216872640,
+              "sha256": "a3f1b3a0e0615a3e833d94740210e02118cfd1411f5f53a46c11f57a5665cdd0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "provider-tts",
+      "capability": "provider-package",
+      "version": "0.2.0",
+      "kind": "engines",
+      "names": [
+        "Umeko Local TTS",
+        "Umeko Local TTS"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/umeko-tts-provider-latest.zip",
+          "sha256": "455c74999ae7f69d25c3a977c1d736a181af58abf904e088aa769216541bb5ba",
+          "bytes": 8094,
+          "format": "file",
+          "paths": {
+            "package": "umeko-tts-provider-latest.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "provider-image-q8",
+      "capability": "provider-package",
+      "version": "0.2.0",
+      "kind": "engines",
+      "names": [
+        "Haidass 生图 0.2.0 · 轻量版",
+        "Haidass Image 0.2.0 · Lite"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
+          "sha256": "eef862679c33757cb04cb3df6ac4542859b4e08e3099b3318c8c958a18dfb1dd",
+          "bytes": 5170418,
+          "format": "file",
+          "paths": {
+            "package": "haidass-image-q8-umeko-provider-latest.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "provider-image-bf16",
+      "capability": "provider-package",
+      "version": "0.4.0",
+      "kind": "engines",
+      "names": [
+        "Haidass 生图 0.2.0 · BF16",
+        "Haidass Image 0.2.0 · BF16"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-bf16-umeko-provider-latest.zip",
+          "sha256": "96e5006aff40eede1f088da244c59693bbe2cab6bfdc8c5c7531fc2dd90450a4",
+          "bytes": 5260992,
+          "format": "file",
+          "paths": {
+            "package": "haidass-image-bf16-umeko-provider-latest.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "data-qa-engine",
+      "capability": "data-qa",
+      "kind": "engines",
+      "version": "0.4.0",
+      "names": [
+        "数据库本地数据引擎",
+        "Database local data engine"
+      ],
+      "variants": {
+        "windows-x64": {
+          "bytes": 140357745,
+          "sha256": "cf4bfbf7f203bcbc6e20fdc3f04597d35f5660924ec2e4337998fb63dbc7a9f6",
+          "format": "zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.4.0/rubik-0.4.0-windows-x64.zip",
+          "paths": {
+            "engine": "rubik/rubik.exe"
+          },
+          "executable": [
+            "engine"
+          ],
+          "mirrors": []
+        }
+      }
+    },
+    {
+      "id": "data-qa-bge-base-zh",
+      "capability": "data-qa",
+      "kind": "weights",
+      "version": "1.0.0",
+      "names": [
+        "数据库中文向量模型",
+        "Database Chinese embedding model"
+      ],
+      "variants": {
+        "all": {
+          "bytes": 77244262,
+          "sha256": "620da20987342cc62002a375c391eb378bbd966ad9e08e76fbd6b174cc7ffa33",
+          "format": "zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/weights-bge-base-zh-v1.5-r1/bge-base-zh-v1.5-r1.zip",
+          "paths": {
+            "weights": "bge-base-zh-v1.5",
+            "model": "bge-base-zh-v1.5/model.onnx",
+            "tokenizer": "bge-base-zh-v1.5/tokenizer.json"
+          },
+          "mirrors": []
+        }
+      }
+    },
+    {
+      "id": "remote-engine-linux-x64",
+      "capability": "remote-engine",
+      "version": "0.172.0",
+      "kind": "engines",
+      "names": [
+        "远程引擎 (Linux x64)",
+        "Remote engine (Linux x64)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/umeiko/umeko-desktop/releases/download/remote-engine/codex-exec-server-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "1276ea8882a5c96fbc35fdb57c169198fe95f845dab0be864a8a0bc026efa8d5",
+          "bytes": 28807304,
+          "format": "file",
+          "paths": {
+            "asset": "codex-exec-server-x86_64-unknown-linux-musl.tar.gz"
+          }
+        }
+      }
+    },
+    {
+      "id": "remote-engine-linux-arm64",
+      "capability": "remote-engine",
+      "version": "0.172.0",
+      "kind": "engines",
+      "names": [
+        "远程引擎 (Linux ARM64)",
+        "Remote engine (Linux ARM64)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/umeiko/umeko-desktop/releases/download/remote-engine/codex-exec-server-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "0e519e433a34a09dc774fc0a3c4fda6c68d9acb64b147bb79ce18f56230a566a",
+          "bytes": 28861969,
+          "format": "file",
+          "paths": {
+            "asset": "codex-exec-server-aarch64-unknown-linux-musl.tar.gz"
+          }
+        }
+      }
+    },
+    {
+      "id": "remote-engine-windows-x64",
+      "capability": "remote-engine",
+      "version": "0.172.0",
+      "kind": "engines",
+      "names": [
+        "远程引擎 (Windows x64)",
+        "Remote engine (Windows x64)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/umeiko/umeko-desktop/releases/download/remote-engine/codex-exec-server-x86_64-pc-windows-msvc.exe",
+          "sha256": "d38c0050e669c90579925b8645c8869ebad8283a7f29a681d1ea53620ee2eae6",
+          "bytes": 86473520,
+          "format": "file",
+          "paths": {
+            "asset": "codex-exec-server-x86_64-pc-windows-msvc.exe"
+          }
+        }
+      }
+    },
+    {
+      "id": "remote-engine-windows-arm64",
+      "capability": "remote-engine",
+      "version": "0.172.0",
+      "kind": "engines",
+      "names": [
+        "远程引擎 (Windows ARM64)",
+        "Remote engine (Windows ARM64)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/umeiko/umeko-desktop/releases/download/remote-engine/codex-exec-server-aarch64-pc-windows-msvc.exe",
+          "sha256": "49e55dae8fa5e3bd0e77890ee5f5b4e0246d4bc282f36f15ef103dd15dfdf31c",
+          "bytes": 73269040,
+          "format": "file",
+          "paths": {
+            "asset": "codex-exec-server-aarch64-pc-windows-msvc.exe"
+          }
+        }
+      }
+    }
+  ],
+  "previousAssets": [
+    {
       "id": "image-q8-engine",
       "capability": "image-q8",
       "version": "0.1.0",
@@ -872,46 +1836,86 @@
       }
     },
     {
-      "id": "provider-tts",
-      "capability": "provider-package",
-      "version": "0.2.0",
+      "id": "qwen3-tts-engine",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
       "kind": "engines",
       "names": [
-        "Umeko Local TTS",
-        "Umeko Local TTS"
+        "Qwen3-TTS 引擎与供应商",
+        "Qwen3-TTS engine & provider"
       ],
       "variants": {
-        "all": {
-          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/umeko-tts-provider-latest.zip",
-          "sha256": "455c74999ae7f69d25c3a977c1d736a181af58abf904e088aa769216541bb5ba",
-          "bytes": 8094,
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-windows-x86_64.zip",
+          "sha256": "253a9a50281539859d37dd94cda4efbcd1b4d515af6311ce9f7f2c8e2cb77033",
+          "bytes": 647398,
           "format": "file",
           "paths": {
-            "package": "umeko-tts-provider-latest.zip"
+            "package": "haidass-qwen3-tts-windows-x86_64.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-linux-x86_64.zip",
+          "sha256": "ee3fa89253a383df85ac70e09df131afbfcb18392794b186b668dbd585866034",
+          "bytes": 1357066,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-linux-x86_64.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-macos-arm64.zip",
+          "sha256": "9e3e7a35f92d3735fd48f4db4c4b688e0e5ca3e01c50ad9611dbb9c2317578d6",
+          "bytes": 703957,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-macos-arm64.zip"
           }
         }
       }
     },
     {
-      "id": "provider-image-q8",
-      "capability": "provider-package",
-      "version": "0.1.3",
+      "id": "quotemem-service",
+      "capability": "quotemem",
+      "version": "0.6.2",
       "kind": "engines",
       "names": [
-        "Haidass Image Q8",
-        "Haidass Image Q8"
+        "QuoteMem 本地服务",
+        "QuoteMem service"
       ],
       "variants": {
-        "all": {
-          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
-          "sha256": "a98d1281d6b7155600ed2833d658d91f49628d906cc290f9e268e0297420883e",
-          "bytes": 4949316,
-          "format": "file",
+        "windows-x64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-windows-x64.zip",
+          "sha256": "06bf644e060e9a1d4f6aace4fd922b046db9030088341df8bf91cb4d5a6609c0",
+          "bytes": 128112537,
+          "format": "zip",
           "paths": {
-            "package": "haidass-image-q8-umeko-provider-latest.zip"
-          }
+            "engine": "python/python.exe",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "prefix": "QuoteMem",
+          "executable": [
+            "engine"
+          ]
+        },
+        "macos-arm64": {
+          "url": "https://github.com/QuoteMem/QuoteMem/releases/download/v0.6.2/QuoteMem-0.6.2-macos-arm64.dmg",
+          "sha256": "9cd28d105d5f61731cf18cf29dd7041d92e1016d05c58d6683427bcf08647cf6",
+          "bytes": 165269848,
+          "format": "quotemem-dmg",
+          "paths": {
+            "engine": "python/bin/python3",
+            "hooks": "app/integrations/core/index.mjs"
+          },
+          "executable": [
+            "engine"
+          ]
         }
       }
     }
-  ]
+  ],
+  "imageBf16Model": {
+    "bytes": 3439396384,
+    "sha256": "a7b07f2727ac221737c930e2239050700558c21c873122e07c7aac137d81c86f"
+  }
 }

@@ -7,6 +7,8 @@ Rectangle {
     id: root
     objectName: "compactCommandMenu"
     property var entries: []
+    // True while the Skill list is still being read; an empty list is then not "no matches".
+    property bool loading: false
     property string query: ""
     property int selectedIndex: 0
     property real maximumHeight: 360
@@ -24,7 +26,8 @@ Rectangle {
     function matchedPinyin(entry) {
         if (!needle || !/^[a-z]+$/.test(needle)) return ""
         // Only the displayed title's pronunciation, never descriptions or aliases.
-        const syllables = entry.titlePinyin || []
+        if (/^[\x00-\x7f]*$/.test(entry.title)) return ""
+        const syllables = backend.slashCommands.titlePinyin(entry.title)
         const full = syllables.join("").toLowerCase()
         const initials = syllables.map(part => part.charAt(0)).join("").toLowerCase()
         return full.startsWith(needle) || initials.startsWith(needle) ? syllables.join(" ") : ""
@@ -128,17 +131,27 @@ Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 9; anchors.rightMargin: 20
                 spacing: 10
+                Loader {
+                    active: !!row.modelData.entry?.widgetIcon
+                    visible: active
+                    Layout.preferredWidth: Theme.icon(17)
+                    Layout.preferredHeight: Theme.icon(17)
+                    sourceComponent: WidgetIcon {
+                        plugin: row.modelData.entry?.widgetIcon || ({})
+                        color: row.selected ? Theme.ink : Theme.muted
+                    }
+                }
                 Glyph {
-                    visible: !!row.modelData.entry && row.modelData.entry.icon !== "skill" && !row.modelData.entry.iconSource
+                    visible: !!row.modelData.entry && !row.modelData.entry.widgetIcon && row.modelData.entry.icon !== "skill" && !row.modelData.entry.iconSource
                     name: row.modelData.entry && row.modelData.entry.icon !== "skill" ? row.modelData.entry.icon : ""
                     color: row.selected ? Theme.ink : Theme.muted
                     Layout.preferredWidth: Theme.icon(17)
                     Layout.preferredHeight: Theme.icon(17)
                 }
                 IconImage {
-                    visible: !!row.modelData.entry && (row.modelData.entry.icon === "skill" || !!row.modelData.entry.iconSource)
+                    visible: !!row.modelData.entry && !row.modelData.entry.widgetIcon && (row.modelData.entry.icon === "skill" || !!row.modelData.entry.iconSource)
                     source: visible ? row.modelData.entry.iconSource || Qt.resolvedUrl("skill.svg") : ""
-                    sourceSize: Qt.size(48, 48)
+                    sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(48, 48)
                     color: row.selected ? Theme.ink : Theme.muted
                     Layout.preferredWidth: Theme.icon(17)
                     Layout.preferredHeight: Theme.icon(17)
@@ -204,8 +217,9 @@ Rectangle {
     }
     Text {
         anchors.centerIn: parent
+        objectName: "compactCommandMenuEmpty"
         visible: root.matches.length === 0
-        text: I18n.t(root.skillScope ? (root.needle ? "没有匹配的技能" : "没有可用的技能或 Skills Widget") : "没有匹配项")
+        text: I18n.t(root.loading ? "正在读取技能…" : root.skillScope ? (root.needle ? "没有匹配的技能" : "没有可用的技能或 Skills Widget") : "没有匹配项")
         color: Theme.muted
         font.pixelSize: Theme.font(12)
     }

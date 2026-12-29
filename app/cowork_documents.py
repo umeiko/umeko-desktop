@@ -8,7 +8,6 @@ from .platform_support import shared_app_directory
 
 DOCUMENT_FORMATS = {'word': '.docx', 'excel': '.xlsx', 'powerpoint': '.pptx', 'html': '.html'}
 DOCUMENT_ROLES = {'office': tuple(DOCUMENT_FORMATS), 'papers': ('translate',)}
-WORKSPACE_ROLES = {'study', *DOCUMENT_ROLES}
 TRANSLATOR_NAME = 'haidass-pdf-translate'
 FRONTEND_SLIDES_SKILL = 'frontend-slides'
 OFFICE_SKILL = 'office-artifacts'

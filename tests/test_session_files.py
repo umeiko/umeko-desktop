@@ -148,13 +148,14 @@ class SessionFilesTests(unittest.TestCase):
     def test_in_process_new_leaves_saved_row_and_clears_the_live_file(self):
         source = self.session('source')
         metadata = self.b.store.data['sessionMeta']
-        metadata['source'] = {'reasoningEffort': 'high', 'archived': True}
+        metadata['source'] = {'reasoningEffort': 'high', 'archived': True, 'dataQaId': 'a' * 16}
         record = self.b._saved_pi_record(source, read_transcript=False)
         record.action = 'mcp-command'
         self.state(record, {'id': 'new', 'title': '新会话', 'workspace': source['workspace']})
         self.assertEqual(record.file, '')
         self.assert_index(['source'])
-        self.assertEqual(metadata['source'], {'reasoningEffort': 'high', 'archived': True})
+        self.assertEqual(metadata['source'], {'reasoningEffort': 'high', 'archived': True, 'dataQaId': 'a' * 16})
+        self.assertNotIn('dataQaId', metadata['new'])
         self.assertNotIn('archived', metadata['new'])
 
     def test_in_process_resume_preserves_existing_session_metadata(self):
@@ -195,6 +196,21 @@ class SessionFilesTests(unittest.TestCase):
         row = next(row for row in self.b.store.load_sessions() if row['id'] == 'shared')
         self.assertEqual(row['cowork'], 'room')
         self.assertNotIn('shared', [row['id'] for row in self.b.projectRows])
+
+    def test_active_file_is_read_only_after_its_process_retires(self):
+        row = self.session('live')
+        directory = Path(row['file']).parent
+        active = {os.path.normcase(row['file'])}
+        with patch('app.windows_job.run_managed') as worker:
+            previous, changed = self.files._read_native_index(directory, {}, active)
+            worker.assert_not_called()
+            self.assertEqual(changed, [])
+        current, changed = self.files._read_native_index(directory, previous, set())
+        self.assertEqual([session['id'] for session in changed], ['live'])
+        self.assertIn('fileModifiedAt', changed[0])
+        with patch('app.windows_job.run_managed') as worker:
+            self.assertEqual(self.files._read_native_index(directory, current, set()), (current, []))
+            worker.assert_not_called()
 
     def test_native_empty_session_title_matches_desktop_default(self):
         self.session('header', self.workspace)
@@ -402,6 +418,59 @@ class SessionFilesTests(unittest.TestCase):
         self.assertFalse(self.files.failure,self.files.failure)
         gaps=[b-a for a,b in zip(ticks,ticks[1:])];self.assertLess(max(gaps,default=0),.25)
         print('IMPORT_RESPONSIVENESS',{'bytes':source.stat().st_size,'dispatchMs':round(elapsed*1000,2),'ticks':len(ticks),'maxGapMs':round(max(gaps,default=0)*1000,2)})
+
+    def test_database_draft_state_survives_pending_uuid_promotion(self):
+        record = self.b._new_view(str(self.workspace))
+        record.id = 'pending-' + record.key
+        record.database_enabled = False
+        record.data_qa_id = 'a' * 16
+        self.b.store.data['sessionMeta'][record.id] = {
+            'databaseEnabled': False, 'dataQaId': record.data_qa_id,
+        }
+        transcript = self.profile / 'pi/sessions/promoted.jsonl'
+        record.action = 'prompt'
+        self.b._record_info(record, {
+            'id': 'promoted', 'file': str(transcript), 'title': 'Promoted',
+            'workspace': str(self.workspace),
+        })
+        metadata = self.b.store.data['sessionMeta']
+        self.assertNotIn('pending-' + record.key, metadata)
+        self.assertEqual(metadata['promoted']['databaseEnabled'], False)
+        self.assertEqual(metadata['promoted']['dataQaId'], 'a' * 16)
+        self.assertEqual(record.database_enabled, False)
+        self.assertEqual(record.data_qa_id, 'a' * 16)
+
+    def test_database_changed_emits_when_selected_chat_changes(self):
+        events = []
+        self.b.database.changed.connect(lambda: events.append(True))
+        record = self.b._new_view(str(self.workspace))
+        self.b._activate(record)
+        self.assertTrue(events)
+
+    def test_database_workspace_move_rebinds_loaded_record_scope(self):
+        source = self.session('database-move')
+        destination = self.root / 'destination-project'
+        destination.mkdir()
+        project = self.b._ensure_project(str(destination), reopen=False)
+        record = self.b._new_view(str(self.workspace))
+        record.id = source['id']
+        self.b._pool.touch(record)
+        updated = {**source, 'workspace': str(destination)}
+        self.files._complete_transfer('move', {
+            'session': dict(source), 'project': project['id'],
+        }, {'session': updated})
+        self.assertEqual(next(row for row in self.b._sessions if row['id'] == source['id'])['workspace'], str(destination))
+        self.assertEqual(record.workspace, str(destination))
+
+    def test_database_trace_and_private_home_are_purged_with_session(self):
+        row = self.session('database-delete')
+        self.b.store.data['sessionMeta'][row['id']] = {'dataQaId': 'b' * 16}
+        trace = Path(row['file']).with_name(Path(row['file']).stem + '.database-traces.json')
+        trace.write_text(json.dumps([{'sql': 'select 1'}]), encoding='utf-8')
+        self.b.sessionFiles.deleteSession(row['id'])
+        self.finished()
+        self.assertFalse(trace.exists())
+        self.assertNotIn(row['id'], self.b.store.data['sessionMeta'])
 
 def load_tests(loader, tests, pattern):
     if __name__ == '__main__': return tests

@@ -56,6 +56,35 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertIn('macos-arm64-abcdef0.dmg)', block)
         self.assertIn('windows-x64-abcdef0.zip)', block)
 
+    def test_windows_readme_prefers_only_matching_msi_and_falls_back_for_legacy_releases(self):
+        archive = 'Umeko-0.9.17-windows-x64-abcdef0.zip'
+        installer = archive.replace('.zip', '.msi')
+        for language in ('en', 'zh'):
+            with self.subTest(language=language):
+                def readme(names):
+                    return downloads.download_buttons('umeiko/umeko-desktop', 'v0.9.17', names,
+                        'standard', language=language, platforms={'windows-x64'})
+                legacy = readme([archive, 'Umeko-0.9.17-windows-x64-1234567.msi'])
+                self.assertIn(archive + ')', legacy)
+                self.assertNotIn('.msi)', legacy)
+                block = readme([archive, installer, installer + '.sha256'])
+                self.assertEqual(block.count('/releases/download/'), 1)
+                self.assertIn('Windows x64 MSI', block)
+                self.assertIn('windows-msi.svg)', block)
+                self.assertIn(installer + ')', block)
+                self.assertNotIn('ZIP', block)
+                self.assertNotIn('.zip)', block)
+
+    def test_msi_button_requires_the_same_commit_as_the_portable_zip(self):
+        names = ['Umeko-0.9.17-windows-x64-abcdef0.zip', 'Umeko-0.9.17-windows-x64-1234567.msi']
+        def buttons():
+            return downloads.download_buttons('umeiko/umeko-desktop', 'v0.9.17', names, platforms={'windows-x64'})
+        self.assertNotIn('.msi)', buttons())
+        names.append(names[0].replace('.zip', '.msi'))
+        self.assertIn('abcdef0.msi)', buttons())
+        self.assertIn('abcdef0.zip)', buttons())
+        self.assertNotIn('1234567.msi)', buttons())
+
     def test_minimal_links_never_resolve_to_standard_edition(self):
         names = assets('UmekoCpp-v0.5.0-minimal') + assets('UmekoCpp-v0.5.0')
         block = downloads.download_buttons('umeiko/umeko-desktop-cpp', 'v0.5.0-minimal', names)

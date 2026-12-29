@@ -2,8 +2,8 @@ import { lookup } from "node:dns/promises";
 import { registerHooks } from "node:module";
 import { BlockList, isIP } from "node:net";
 import { Agent, buildConnector, fetch as dispatchFetch } from "undici";
-import { desktopWebRoute, publicWebUrl, webCertificates, webDnsRoute, webToolPreferences } from "./cowork-tools.mjs";
-import { proxyTunnel } from "./update-engine.mjs";
+import { checkGatewayRedirect, desktopWebRoute, publicWebUrl, webCertificates, webDnsRoute, webToolPreferences } from "./cowork-tools.mjs";
+import { proxyTunnel, webTlsOptions } from "./update-engine.mjs";
 
 const syntheticDns = new BlockList();
 syntheticDns.addSubnet("198.18.0.0", 15, "ipv4");
@@ -38,17 +38,20 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
             target.hostname = resolved.family === 6 ? "[" + resolved.address + "]" : resolved.address;
           }
           try {
-            socket = await proxyTunnel(new URL(route.proxy), target, signal, 7000, ca);
+            socket = route.openTunnel ? await route.openTunnel(target, signal, 7000)
+              : await proxyTunnel(new URL(route.proxy), target, signal, 7000, ca, {}, route.tlsVersion);
           } catch (error) {
+            if (error.code === "PROXY_SSPI") throw error;
             if (error.proxyStatus === 407)
-              throw new Error("Proxy authentication failed (HTTP 407). Check saved credentials in Umeko web network settings");
+              throw new Error("Proxy authentication failed (HTTP 407). Offered: " + (error.authSchemes?.join(", ") || "unknown")
+                + ". Diagnose this URL with web_tools_config and check proxyAuth in Umeko web network settings");
             throw new Error(error.proxyStatus
               ? "Proxy refused the connection (HTTP " + error.proxyStatus + ")"
               : "Could not connect to the configured proxy. Check the proxy address and trusted CA");
           }
           if (url.protocol === "http:") return callback(null, socket);
         }
-        buildConnector({ca, timeout: 8000})({...options, httpSocket: socket}, (error, connected) => {
+        buildConnector({ca, timeout: 8000, ...webTlsOptions(route.tlsVersion)})({...options, httpSocket: socket}, (error, connected) => {
           if (error) socket?.destroy();
           callback(error, connected);
         });
@@ -65,7 +68,7 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       const deadline = AbortSignal.timeout(5000);
       const route = await routeFor(url, signal ? AbortSignal.any([deadline, signal]) : deadline);
-      if (route.mode === "system" && !route.proxy && !route.caFile && !route.dnsMode)
+      if (route.mode === "system" && !route.proxy && !route.caFile && !route.dnsMode && route.tlsVersion !== "1.2")
         return legacyFetch(input, init);
       const request = input instanceof Request ? {
         method:input.method, headers:[...input.headers], body:input.body, duplex:input.duplex,
@@ -74,7 +77,17 @@ export function createPiWebNetwork(config, { lookupHost = lookup } = {}) {
         mode:input.mode, referrer:input.referrer, referrerPolicy:input.referrerPolicy,
       } : {};
       try {
-        return await dispatchFetch(url, {...request, ...init, dispatcher});
+        const response = await dispatchFetch(url, {...request, ...init, dispatcher});
+        const location = response.headers.get("location");
+        try {
+          if (response.redirected) checkGatewayRedirect(new URL(response.url));
+          if (location && response.status >= 300 && response.status < 400)
+            checkGatewayRedirect(new URL(location, url));
+        } catch (error) {
+          await response.body?.cancel();
+          throw error;
+        }
+        return response;
       } catch (error) {
         if (error.cause?.message && !signal?.aborted)
           throw new Error("Umeko web network: " + error.cause.message, {cause: error});

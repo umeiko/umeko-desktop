@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "../../../app/qml" as Umeko
 ToolButton {
     id: control
     property string iconName: "ellipsis"
@@ -12,7 +13,12 @@ ToolButton {
     Accessible.name: hint
     HoverHandler { cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     contentItem: Item {
-        VsIcon { anchors.centerIn: parent; name: control.iconName; size: 16 * control.uiScale; color: control.foreground; opacity: control.enabled ? 1 : 0.4 }
+        opacity: control.enabled ? 1 : 0.4
+        VsIcon { visible: control.iconName !== "refresh"; anchors.centerIn: parent; name: control.iconName; size: 16 * control.uiScale; color: control.foreground }
+        Umeko.Glyph {
+            visible: control.iconName === "refresh"; name: visible ? "refresh" : ""
+            anchors.centerIn: parent; width: 16 * control.uiScale; height: width; color: control.foreground
+        }
     }
     background: Rectangle { radius: 3; color: control.down || control.hovered ? control.hoverColor : "transparent" }
     ToolTip.visible: hovered && !!hint; ToolTip.text: hint; ToolTip.delay: 500
