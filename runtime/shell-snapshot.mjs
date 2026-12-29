@@ -170,15 +170,18 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   const parents = new Map();
   const snapshotOwner = id => parents.get(id) ?? id;
   let previousPath = new Set();
-  let probeGen = 0;
+  let invalidateGen = 0;
+  let probeSeq = 0;
+  let registrySeq = 0;
   const inherited = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
   function refresh(id, shellPath, base = inherited()) {
     const owner = snapshotOwner(id);
     shellPath = id === owner ? shellPath ?? sessions.get(owner)?.shellPath : sessions.get(owner)?.shellPath;
-    const generation = ++probeGen;
-    const session = { shellPath, generation };
+    const generation = invalidateGen;
+    const sequence = ++probeSeq;
+    const session = { shellPath };
     sessions.set(owner, session);
-    const isCurrent = () => sessions.get(owner)?.generation === generation;
+    const isCurrent = () => sessions.get(owner) === session;
     const fallback = { base, bash: null, powershell: null };
     session.pending = (async () => {
       let failed = false;
@@ -202,9 +205,10 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
       const missed = (shell, env) => shell && shell.commandTransport !== "stdin" && !env;
       if (failed || updated.failed || missed(bash, bashEnv) || missed(powershell, powerShellEnv)) {
         sessions.set(owner, { shellPath });
-      } else if (updated.registryPath && generation === probeGen) {
-        // Different owners cache independently but share registry PATH history.
+      } else if (updated.registryPath && generation === invalidateGen && sequence > registrySeq) {
+        // Only a newer successful probe can supersede shared registry history.
         previousPath = updated.registryPath;
+        registrySeq = sequence;
       }
       return { base: updated.environment, bash: bashEnv, powershell: powerShellEnv };
     })().catch(() => {
@@ -225,15 +229,18 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   registerCleanup?.(forget);
   return {
     invalidate() {
-      ++probeGen;
+      ++invalidateGen;
       for (const [id, { shellPath }] of sessions) sessions.set(id, { shellPath });
     },
     begin(id, shellPath) {
       if (snapshotOwner(id) !== id) return;
-      if (sessions.has(id) && sessions.get(id).shellPath === shellPath) return;
+      if (sessions.has(id)) {
+        if (sessions.get(id).shellPath === shellPath) return;
+        ++invalidateGen;
+      }
       // Pin inherited state now, but don't run login profiles for read-only
       // sessions. The first consumer installs a single shared promise.
-      if (deferCapture) sessions.set(id, { shellPath, generation: ++probeGen, base: inherited() });
+      if (deferCapture) sessions.set(id, { shellPath, base: inherited() });
       else void refresh(id, shellPath);
     },
     linkChild(id, parentId) {
@@ -243,6 +250,7 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
     forget,
     shellPath(id) { return sessions.get(snapshotOwner(id))?.shellPath; },
     async refresh(id, shellPath) {
+      ++invalidateGen;
       const data = await refresh(id, shellPath);
       return { bash: data.bash ? "captured" : "inherited",
         ...(windows ? { powershell: data.powershell ? "captured" : "inherited" } : {}) };

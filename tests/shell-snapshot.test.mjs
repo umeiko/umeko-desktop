@@ -134,6 +134,35 @@ test("desktop registry values bypass the registry shell while preserving PATH an
   assert.equal(probes, 2);
 });
 
+test("starting another session preserves registry PATH history for explicit refresh", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const original = process.env.PATH;
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const reads = [first.promise, second.promise, { Path: "C:/Keep;C:/New" }];
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => null,
+    getPowerShellConfig: () => ({ commandTransport: "stdin" }),
+    readRegistry: () => reads.shift(),
+  });
+  try {
+    process.env.PATH = "C:/Removed;C:/Keep";
+    const a = snapshots.environment("bash", "a");
+    snapshots.begin("b");
+    const b = snapshots.environment("bash", "b");
+    first.resolve({ Path: process.env.PATH });
+    await a;
+    await snapshots.refresh("a");
+    second.resolve({ Path: process.env.PATH });
+    await b;
+    const env = await snapshots.environment("bash", "a");
+    assert.equal(env.Path ?? env.PATH, "C:/Keep;C:/New");
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
 test("a late registry probe cannot replace inherited PATH after invalidation", {
   skip: process.platform !== "win32",
 }, async () => {
