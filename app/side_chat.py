@@ -113,7 +113,8 @@ class SideChat(QObject):
             state.attachments = list(valid + [dict(item, unavailable=True) for item in missing])
             if missing:
                 self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
-            self._restore_remote_attachments(record, state)
+            if not any(item.get("retryable") for item in state.attachments):
+                self._restore_remote_attachments(record, state)
         for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
             if name in value:
                 setattr(state, name, value[name])
@@ -541,7 +542,7 @@ class SideChat(QObject):
             return False
         # Hydration normally starts this job.  Calling it here also covers a
         # draft opened before the remote workspace connection was available.
-        from .draft_attachments import restored_reference_unavailable
+        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable
         if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
             self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
@@ -552,6 +553,9 @@ class SideChat(QObject):
                 return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
+            return False
+        if not remote_dispatch_ready(self.controller, record, attachments):
+            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}
@@ -597,6 +601,10 @@ class SideChat(QObject):
             return
         switching = record.busy and record.action in ("open", "new", "reload", "fork", "navigate", "subagent-open", "side-open")
         if record.process and record.ready and not switching:
+            from .draft_attachments import remote_dispatch_ready
+            if not remote_dispatch_ready(self.controller, record, item.get("attachments")):
+                self._fail(record, item, "草稿附件不可用，请移除或重新添加")
+                return
             previous = [row for row in state.items if (row.get("state") == "done" and row.get("answer")) or row.get("redirected")]
             history = [self._history_turn(row) for row in previous[-HISTORY_LIMIT:]]
             item["state"] = "running"

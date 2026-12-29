@@ -23,8 +23,69 @@ MAX_IMAGE_EDGE = 2560
 PERSISTED_ATTACHMENT_FIELDS = frozenset({
     "id", "kind", "path", "name", "url", "localFile", "localPath",
     "source", "environment", "remotePath", "platform", "initialFolder", "host", "serverPath",
-    "databaseUsage", "databaseSource", "unavailable", "size", "mtimeNs",
+    "databaseUsage", "databaseSource", "unavailable", "uploadError", "retryable", "size", "mtimeNs",
 })
+
+
+def _server_path(path, platform):
+    if platform == "windows":
+        return PureWindowsPath(path).is_absolute()
+    if platform:
+        return PurePosixPath(path).is_absolute() and "\\" not in path and not path.startswith("//")
+    return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+
+
+def _consistent_reference(item, kind, path):
+    for key in ("path", "localPath", "serverPath", "remotePath", "url"):
+        if key not in item:
+            continue
+        value = item[key]
+        if (not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value)
+                or ".." in value.replace("\\", "/").split("/")):
+            return False
+    source = item.get("source")
+    if source not in (None, "local", "remote"):
+        return False
+    if kind in ("web", "terminal"):
+        return (not item.get("localFile") and not _is_remote(item)
+                and not any(k in item for k in ("remotePath", "serverPath", "localPath"))
+                and (item.get("url", path) == path if kind == "web" else "url" not in item))
+    if _is_remote(item):
+        if (source == "local" or item.get("localFile") or not _server_path(path, item.get("platform"))
+                or any(item.get(k, path) != path for k in ("serverPath", "remotePath", "url"))):
+            return False
+        # Uploaded files may retain a separate local preview beside the server path.
+        return "localPath" not in item or (item.get("serverPath") == path
+                                           and Path(item["localPath"]).is_absolute())
+    if ("remotePath" in item or "serverPath" in item or item.get("localPath", path) != path
+            or (item.get("platform") and not _server_path(path, item["platform"]))):
+        return False
+    if item.get("url", path) != path:
+        from PySide6.QtCore import QUrl
+        url = QUrl(item["url"])
+        return url.isLocalFile() and Path(url.toLocalFile()) == Path(path)
+    return True
+
+
+def remote_dispatch_ready(controller, record, items):
+    """Only resolved references belonging to this server may enter its prompt."""
+    if not items or not getattr(record, "workspace", ""):
+        return True
+    remote = controller._remote_project_for_workspace(record.workspace)
+    if not remote:
+        return True
+    platform = remote.get("platform", "linux")
+    for item in items:
+        ref = persistable_attachment(item)
+        if not ref or item.get("uploading") or item.get("uploadError") or item.get("unavailable"):
+            return False
+        if ref["kind"] in ("web", "terminal"):
+            continue
+        if (ref.get("source") != "remote" or ref.get("environment") != remote["environment"]
+                or ref.get("platform", platform) != platform or not _server_path(ref["path"], platform)
+                or item.get("path") != ref["path"]):
+            return False
+    return True
 
 
 def persistable_attachment(item, *, strict_local=False):
@@ -53,10 +114,13 @@ def persistable_attachment(item, *, strict_local=False):
         path = path or item.get("serverPath") or item.get("remotePath")
     if not isinstance(path, str) or not path.strip() or path.lower().startswith("data:"):
         return None
+    if not _consistent_reference(item, kind, path):
+        return None
     if kind == "web":
         try:
             url = urlsplit(path)
-            if url.scheme not in {"http", "https"} or not url.hostname:
+            if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+                    or any(c.isspace() for c in url.netloc) or "\\" in url.netloc):
                 return None
         except ValueError:
             return None
@@ -65,18 +129,13 @@ def persistable_attachment(item, *, strict_local=False):
         if not terminal_attachment({"terminalId": path, "name": item.get("name", path)}):
             return None
     else:
-        if ".." in path.replace("\\", "/").split("/"):
-            return None
-        if _is_remote(item):
-            if not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
-                return None
-        elif strict_local:
+        if not _is_remote(item) and strict_local:
             if not Path(path).is_absolute() or os.path.normpath(path) != path:
                 return None
     result = {}
     for key in PERSISTED_ATTACHMENT_FIELDS.intersection(item):
         value = item[key]
-        if key in ("localFile", "databaseSource", "unavailable"):
+        if key in ("localFile", "databaseSource", "unavailable", "retryable"):
             if type(value) is not bool:
                 return None
         elif key == "size":

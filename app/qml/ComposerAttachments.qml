@@ -128,11 +128,12 @@ Flickable {
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(chip.nameWidth, chip.showFolder ? Math.max(chip.available - chip.folderWidth, chip.available * 0.46) : chip.available)
-                    text: chip.modelData.indexing ? chip.modelData.name + " · " + I18n.t("索引中…")
+                    text: chip.modelData.uploadError ? I18n.t("上传失败，发送时重试") + " · " + chip.modelData.name
+                          : chip.modelData.indexing ? chip.modelData.name + " · " + I18n.t("索引中…")
                           : chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
-                    color: Theme.ink
+                    color: chip.modelData.uploadError ? Theme.danger : Theme.ink
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
                     font.weight: chip.terminal ? Font.DemiBold : Font.Normal

@@ -46,6 +46,13 @@ class DraftCoordinatorTests(unittest.TestCase):
         self.reopen()
         return self.repository.get_draft(scope)
 
+    def test_corrupt_rows_count_only_valid_attachments(self):
+        good = dict(id='file', kind='file', path=str(self.directory / 'note.txt'))
+        with self.assertLogs('app.chat_state_store', level='WARNING'):
+            row = self.corrupt_row(version=1, text='keep', attachments=[{}] * 20 + [good])
+        self.assertEqual(row['text'], 'keep')
+        self.assertEqual([ref['id'] for ref in row['attachments']], ['file'])
+
     def test_storage_clamps_utf16_without_sorting_selection(self):
         for scroll in (-50, float('nan'), float('inf')):
             with self.subTest(scroll=scroll):

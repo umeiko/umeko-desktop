@@ -189,6 +189,100 @@ class _PaneController(FakeController):
 
 
 class LocalFileUploadTests(Base):
+    def test_remote_dispatch_requires_matching_environment_and_path_type(self):
+        from app.draft_attachments import remote_dispatch_ready
+
+        controller = self.controller()
+        ref = dict(id='file', kind='file', source='remote', environment=LINUX['environment'],
+                   path='/srv/note.txt', platform='linux')
+        self.assertTrue(remote_dispatch_ready(controller, controller._view, [ref]))
+        for bad in (dict(ref, environment='other'), dict(ref, platform='windows', path=r'C:\tmp\note.txt'),
+                    dict(ref, path=r'C:\tmp\note.txt'), dict(ref, source='local')):
+            self.assertFalse(remote_dispatch_ready(controller, controller._view, [bad]))
+
+    def test_remote_panes_block_conflicting_local_reference(self):
+        from app.side_chat import SideChat
+        from app.subagents import Subagents
+
+        controller = _PaneController(self.folder, LINUX, {})
+        record = controller._view
+        side = SideChat(controller)
+        child = Subagents(controller)
+        self.addCleanup(child.close)
+        child.owner, child.selected_id = record, 'child'
+        bad = dict(id='file', kind='file', name='local.txt', path=r'C:\tmp\local.txt',
+                   source='remote', localFile=True, environment=LINUX['environment'], platform='linux')
+        side._state(record).attachments = [dict(bad)]
+        child._attachments[record.key, 'child'] = [dict(bad)]
+        with self.subTest('side'):
+            self.assertFalse(side._ask(record, 'question', send_attachments=True))
+        with self.subTest('child'):
+            self.assertFalse(child._send('question'))
+        controller._write_pi.assert_not_called()
+
+    def test_failed_background_reupload_is_retryable_on_reopen(self):
+        from app.side_chat import SideChat
+        from app.subagents import Subagents
+        from app.chat_state import ScopeKey
+        from app.chat_state_store import ChatStateRepository
+        from app.draft_coordinator import DraftCoordinator
+
+        local = self.local_file('retry.txt')
+        for subagent in (False, True):
+            with self.subTest(subagent=subagent):
+                scope = ScopeKey('subagent', 'key-1', 'child') if subagent else ScopeKey('side', 'key-1')
+                ref = dict(id='file', name=local.name, path=str(local), kind='file',
+                           localFile=True, source='local')
+                controller = _PaneController(self.folder, LINUX, {})
+                controller._draft_scope = lambda record, kind='session', child='': ScopeKey(kind, record.key, child or '')
+                repository = ChatStateRepository(self.folder)
+                self.addCleanup(repository.close)
+                cache = controller._draft_cache = DraftCoordinator(repository)
+                self.addCleanup(cache.close)
+                cache.update(scope, attachments=[ref])
+                service = remote_attachments.service(controller)
+                self.addCleanup(service.close)
+                record = controller._view
+                backend = controller._remote_service
+                backend.gate.clear()
+                backend.fail['upload'] = 'offline'
+                if subagent:
+                    pane = Subagents(controller)
+                    self.addCleanup(pane.close)
+                    pane.owner, pane.selected_id = record, 'child'
+                    pane._hydrate_draft((record.key, 'child'))
+                else:
+                    pane = SideChat(controller)
+                    pane._state(record)
+                self.assertTrue(service._uploads)
+                controller._view = controller.record('other')
+                backend.gate.set()
+                self.assertTrue(wait_until(self.app, lambda: not service._uploads))
+                controller._view = record
+                cache.flush(wait=True)
+                reopened = ChatStateRepository(self.folder)
+                self.addCleanup(reopened.close)
+                saved = reopened.get_draft(scope)
+                self.assertEqual(len(saved['attachments']), 1)
+                item = saved['attachments'][0]
+                self.assertEqual(item['path'], str(local))
+                self.assertTrue(item['retryable'])
+                if subagent:
+                    pane._attachments.clear()
+                    pane._hydrate_draft((record.key, 'child'))
+                else:
+                    pane.states.clear()
+                visible = pane.context['attachments'] if subagent else pane._state(record).attachments
+                self.assertIn('offline', visible[0]['uploadError'])
+                backend.fail.clear()
+                self.assertFalse(pane._send('retry') if subagent else
+                                 pane._ask(record, 'retry', send_attachments=True))
+                self.assertTrue(wait_until(self.app, lambda: not service._uploads))
+                cache.flush(wait=True)
+                cached = cache.get(scope)['attachments']
+                self.assertEqual(cached[0]['source'], 'remote')
+                self.assertNotIn('uploadError', cached[0])
+
     def test_restored_local_upload_is_reuploaded_after_restart(self):
         controller = self.controller()
         record = controller._view

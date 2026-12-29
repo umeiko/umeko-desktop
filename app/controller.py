@@ -5617,7 +5617,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if index is not None:
                 entry = pending.pop(index)
                 self._sync_legacy_prompt_after_stop(self._view)
-                self._restore_pending_prompts(self._view, [entry])
+                record = self._view
+                empty = not record.draft and not record.attachments
+                self._restore_pending_prompts(record, [entry])
+                if empty and record.draft == entry.get("text"):
+                    from .chat_state import DraftSubmission
+                    scope = self._draft_scope(record)
+                    record._queued_edit = DraftSubmission(
+                        scope, self._draft_cache.get(scope).get("revision"), item_id, text=record.draft)
                 self.chatChanged.emit()
                 return
         if any(row.get("id") == item_id for row in self._view.queue):

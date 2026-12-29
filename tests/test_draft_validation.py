@@ -22,6 +22,28 @@ def _payload(*, scroll, attachments=None):
 
 
 class DraftValidationTests(unittest.TestCase):
+    def test_reject_conflicting_sources_and_invalid_auxiliary_fields(self):
+        local = dict(id="file", kind="file", localFile=True, path=str(Path.cwd() / "note.txt"))
+        remote = dict(local, source="remote", environment="server", platform="linux",
+                      path=r"C:\tmp\note.txt")
+        web = dict(id="link", kind="web", path="https://example.org")
+        for ref in (remote, dict(remote, localFile=False), dict(remote, path="/srv/file"),
+                    dict(local, localPath="../outside"), dict(local, remotePath="a/../outside"),
+                    dict(local, localPath=str(Path.cwd() / "other.txt")),
+                    dict(remote, localFile=False, path="/srv/file", remotePath="/srv/other"),
+                    dict(web, url="../outside"), dict(local, url="https://example.org"),
+                    *(dict(local, path=local["path"] + char) for char in "\t\r\n\x00")):
+            with self.subTest(ref=ref):
+                self.assertEqual(_decode_draft(_payload(scroll=0, attachments=[ref]))["attachments"], [])
+
+    def test_valid_sibling_survives_twenty_corrupt_attachments(self):
+        good = dict(id="file", kind="file", path=str(Path.cwd() / "note.txt"))
+        with self.assertLogs("app.chat_state_store", level="WARNING"):
+            row = _decode_draft(_payload(scroll=0, attachments=[good] + [{}] * 20))
+        self.assertEqual(row["text"], "keep this draft")
+        self.assertEqual([ref["id"] for ref in row["attachments"]], ["file"])
+        self.assertIsNone(_decode_draft(_payload(scroll=0, attachments=[good] * 21)))
+
     def test_invalid_scroll_falls_back_without_dropping_draft(self):
         attachment = {"id": "good", "kind": "file", "path": str(Path.cwd() / "note.txt"),
                       "localFile": True}

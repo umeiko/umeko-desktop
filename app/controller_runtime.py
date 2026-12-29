@@ -17,7 +17,8 @@ from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .chat_state import DraftSubmission, ScopeKey
-from .draft_attachments import prepare_attachments_for_send, restored_reference_unavailable
+from .draft_attachments import prepare_attachments_for_send, remote_dispatch_ready, restored_reference_unavailable
+from .draft_coordinator import fits_draft
 from .remote_attachments import service as remote_attachment_service, uploading as remote_attachments_uploading
 from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
@@ -1271,12 +1272,20 @@ class PiControllerMixin:
                 restored = dict(item)
                 restored.setdefault('id', uuid.uuid4().hex)
                 additions.append(restored)
-            if len(record.attachments) + len(additions) > 20:
+            combined = "\n\n".join([*drafts, raw_text]) if raw_text else "\n\n".join(drafts)
+            if not fits_draft(combined, record.attachments + additions):
                 # Keep the entire submission together in its own workspace slot.
                 scope = ScopeKey.for_workspace(self, record.workspace, uuid.uuid4().hex,
                                                'external_pi' if record.external_pi else 'builtin')
-                self._draft_cache.update(scope, text=raw_text, attachments=saved_attachments)
-                self.toast.emit('附件数量超限，未发送的消息和附件已另存到工作区草稿')
+                cache = self._draft_cache
+                revision = cache.update(scope, text=raw_text, attachments=saved_attachments)
+                cache.flush(wait=True)
+                saved = cache.get(scope)
+                if (revision and not cache.pending(scope) and saved.get('text') == raw_text
+                        and len(saved.get('attachments', ())) == len(saved_attachments)):
+                    self.toast.emit('草稿超限，未发送的消息和附件已另存到工作区草稿')
+                else:
+                    self.toast.emit('未能保存工作区草稿，请在退出前复制未发送的内容')
                 continue
             if raw_text:
                 drafts.append(raw_text)
@@ -1381,6 +1390,7 @@ class PiControllerMixin:
         # unrelated editor draft remains available to the user.
         if current_text.strip() == str(submitted_text or '').strip():
             record.draft = ''
+        record._queued_edit = None
         record.attachments = []
         if record is getattr(self, '_view', None):
             self.attachmentsChanged.emit()
@@ -1431,9 +1441,12 @@ class PiControllerMixin:
                 return False
         attachments = list(_attachments) if _attachments is not None else (record.attachments if use_composer else [])
         submitted_text = text if use_composer else ''
-        # A queued edit can be submitted before the editor's last change
-        # reaches the draft. Only consume the draft present at enqueue time.
-        queued_draft = record.draft if use_composer else ''
+        queued_edit = getattr(record, '_queued_edit', None) if use_composer else None
+        consumed_text = submitted_text
+        if (queued_edit and queued_edit.scope == self._draft_scope(record)
+                and queued_edit.text == record.draft
+                and queued_edit.revision == self._draft_cache.get(queued_edit.scope).get('revision')):
+            consumed_text = queued_edit.text
         submitted_attachments = [dict(item) for item in attachments if isinstance(item, dict)] if use_composer else []
         # A local reference restored into a remote workspace needs a fresh
         # upload after restart.  Stage it before prompt construction and keep
@@ -1512,6 +1525,10 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self._restore_composer_after_failed_send(record)
             return False
+        if not remote_dispatch_ready(self, record, attachments):
+            self._last_send_error = '草稿附件不可用，请移除或重新添加'
+            self.toast.emit(self._last_send_error)
+            return False
         # The welcome composer can start the first chat without opening the picker.
         workspace = record.workspace
         if (sys.platform in ('win32', 'darwin') and use_composer and not self._cowork.active
@@ -1578,7 +1595,7 @@ class PiControllerMixin:
                 record.prompt_after_stop = self._pending_prompt_to_legacy(entry)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
-                self._consume_composer_snapshot(record, queued_draft, submitted_attachments)
+                self._consume_composer_snapshot(record, consumed_text, submitted_attachments)
             if record is self._view:
                 self.chatChanged.emit()
             return True
@@ -1681,7 +1698,7 @@ class PiControllerMixin:
                 self._sync_recovery_queue(record)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
-                self._consume_composer_snapshot(record, submitted_text, submitted_attachments)
+                self._consume_composer_snapshot(record, consumed_text, submitted_attachments)
             return True
         if record.prepared_task and not self._task_records.start(record, attachments):
             self._restore_composer_after_failed_send(record)
@@ -1773,7 +1790,7 @@ class PiControllerMixin:
             self._consume_database_starter(record, had_starter_target)
             if want_title:
                 self._titles.start(record, title_text)
-            if use_composer and self._consume_composer_snapshot(record, submitted_text, submitted_attachments):
+            if use_composer and self._consume_composer_snapshot(record, consumed_text, submitted_attachments):
                 record._composer_submission = submission
             self._save_session()
             self.transcriptChanged.emit()

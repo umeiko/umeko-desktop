@@ -30,6 +30,7 @@ def _render():
             self.calls = []
             self._counter = 0
             self._revision = 0
+            self.text = ""
 
         @Property('QVariantMap', constant=True)
         def colors(self): return colors
@@ -60,10 +61,11 @@ def _render():
             return token
 
         @Slot(str, result='QVariantMap')
-        def globalAgentDraft(self, identifier): return {'revision': self._revision}
+        def globalAgentDraft(self, identifier): return {'revision': self._revision, 'text': self.text}
 
         @Slot(str, 'QVariant', result=bool)
         def saveGlobalAgentDraft(self, identifier, snapshot):
+            self.text = snapshot.toVariant()['text'] if hasattr(snapshot, 'toVariant') else snapshot['text']
             self._revision += 1
             return True
 
@@ -130,7 +132,25 @@ def _render():
     assert second != request
     sdk.response.emit(second, {'ok': True, 'result': {}})
     QTest.qWait(30)
-    return {'text': result, 'afterMatchingAck': editor.property('text')}
+    matching = editor.property('text')
+    for navigate in (False, True):
+        editor.setProperty('text', 'repeat')
+        QMetaObject.invokeMethod(page, 'send', Q_ARG('QVariant', 'repeat'), Q_ARG('QVariant', False))
+        token = [key for key, method, _ in sdk.calls if method == 'send'][-1]
+        sdk._revision += 1
+        sdk.text = '' if navigate else 'newer'
+        if navigate:
+            QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', ''), Q_ARG('QVariant', 'agents'))
+        else:
+            QMetaObject.invokeMethod(page, 'restoreDraft', Q_ARG('QVariant', 'agent'))
+        sdk.response.emit(token, {'ok': True, 'result': {}})
+        QTest.qWait(30)
+        if navigate:
+            QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', 'agent'), Q_ARG('QVariant', 'agents'))
+        else:
+            restored = editor.property('text')
+    return {'text': result, 'afterMatchingAck': matching, 'restored': restored,
+            'reopened': editor.property('text')}
 
 
 class GlobalAgentQmlRevisionTests(unittest.TestCase):
@@ -148,6 +168,10 @@ class GlobalAgentQmlRevisionTests(unittest.TestCase):
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(payload['text'], 'repeat')
         self.assertEqual(payload['afterMatchingAck'], '')
+        with self.subTest('late restore'):
+            self.assertEqual(payload['restored'], 'newer')
+        with self.subTest('navigate before acknowledgement'):
+            self.assertEqual(payload['reopened'], '')
 
 
 if __name__ == '__main__':

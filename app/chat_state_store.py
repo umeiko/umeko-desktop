@@ -12,7 +12,9 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from .chat_state import ViewportState, ScopeKey
-from .draft_attachments import persistable_attachment
+from .draft_attachments import MAX_ATTACHMENTS, persistable_attachment
+
+MAX_DRAFT_BYTES = 512 * 1024
 
 _MISS = object()
 _DRAFT_MISS = object()
@@ -36,9 +38,9 @@ def _decode_draft(payload):
         return None
     text = value.get('text', '')
     attachments = value.get('attachments', [])
-    if not isinstance(text, str) or len(text.encode('utf-8')) > 512 * 1024:
+    if not isinstance(text, str) or len(text.encode('utf-8')) > MAX_DRAFT_BYTES:
         return None
-    if not isinstance(attachments, list) or len(attachments) > 20:
+    if not isinstance(attachments, list) or len(attachments) > 256:
         return None
     clean = []
     for item in attachments:
@@ -53,6 +55,8 @@ def _decode_draft(payload):
             logging.getLogger(__name__).warning('Skipped malformed draft attachment')
             continue
         clean.append(ref)
+        if len(clean) > MAX_ATTACHMENTS:
+            return None
     values = {}
     end = len(text.encode('utf-16-le')) // 2
     for key in ('cursorPosition', 'selectionStart', 'selectionEnd', 'updatedAt', 'revision'):
@@ -298,7 +302,7 @@ class ChatStateRepository(QObject):
                 if scope.kind == 'workspace_draft' and sum(
                         s.kind == scope.kind and s.owner == scope.owner for s in index) >= 20:
                     return False
-            if size > 512 * 1024 or size + sum(v[0] for s, v in index.items() if s != scope) > 16 * 1024 * 1024:
+            if size > MAX_DRAFT_BYTES or size + sum(v[0] for s, v in index.items() if s != scope) > 16 * 1024 * 1024:
                 return False
             index.pop(scope, None)
             index[scope] = (size, state['updatedAt'])

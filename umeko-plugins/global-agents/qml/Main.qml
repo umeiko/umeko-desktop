@@ -30,6 +30,7 @@ Rectangle {
         call("setModel", {id:selected, model:alias, reasoningEffort:effort})
     }
     property var drafts: ({})
+    property double editorRevision: 0
     property var pendingSends: ({})
     property var stagedAttachments: ({})
     property bool restoringDraft: false
@@ -46,23 +47,24 @@ Rectangle {
         stagedAttachments = next
         if (id && id === selected && !restoringDraft) captureDraft(id)
     }
-    function captureDraft(id) {
+    function captureDraft(id, passive) {
         if (!id || restoringDraft) return false
+        // Focus, cursor and navigation snapshots can arrive after backend consumption.
+        if (Object.values(pendingSends).some(sent => sent.agent === id
+                && sent.editorRevision === editorRevision && (passive ||
+                    (input.text === sent.value && currentAttachments.length === sent.files.length
+                     && currentAttachments.every((item, index) => item.id === sent.files[index]))))) return false
+        if (!passive) ++editorRevision
         const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
         Object.assign(snapshot, input.captureDraft())
         const saved = sdk.saveGlobalAgentDraft(id, snapshot)
-        // The backend may already have consumed the submission before the
-        // response reaches QML. Track the editor's own revision for this request.
-        for (const sent of Object.values(pendingSends)) {
-            if (sent.agent === id && sent.currentRevision === sent.revision)
-                sent.currentRevision = saved ? sdk.globalAgentDraft(id).revision : undefined
-        }
         const next = Object.assign({}, drafts, {[id]: snapshot.text})
         drafts = next
         return saved
     }
     function restoreDraft(id) {
         if (!id) return
+        ++editorRevision
         const saved = sdk.globalAgentDraft(id) || ({})
         restoringDraft = true
         const text = typeof saved.text === "string" ? saved.text : ""
@@ -160,7 +162,7 @@ Rectangle {
     }
     property string returnSection: "agents"
     function openAgentNow(id, fromSection) {
-        captureDraft(selected)
+        captureDraft(selected, true)
         sdk.flushGlobalAgentDrafts()
         if (!sdk.openConversation(id)) return
         chatModelPopup.close()
@@ -240,12 +242,12 @@ Rectangle {
         const revision = captureDraft(selected) ? sdk.globalAgentDraft(selected).revision : undefined
         const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
         if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {
-            agent:selected, value:value, revision:revision, currentRevision:revision, files:files.map(item => item.id)
+            agent:selected, value:value, revision:revision, editorRevision:editorRevision, files:files.map(item => item.id)
         }})
     }
     function persistDraft() {
         if (!sdk || typeof sdk.saveGlobalAgentDraft !== "function") return
-        captureDraft(selected)
+        captureDraft(selected, true)
         sdk.flushGlobalAgentDrafts()
     }
     Component.onCompleted: refresh()
@@ -317,8 +319,8 @@ Rectangle {
                 if(method==="create"){root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
                 if (sent) {
-                    if (Number.isInteger(sent.revision) && sent.currentRevision === sent.revision) {
-                        if (root.selected === sent.agent) input.text = ""
+                    if (Number.isInteger(sent.revision) && root.selected === sent.agent && root.editorRevision === sent.editorRevision) {
+                        input.text = ""
                         if (root.drafts[sent.agent] === sent.value) {
                             const nextDrafts = Object.assign({}, root.drafts)
                             delete nextDrafts[sent.agent]
@@ -326,7 +328,7 @@ Rectangle {
                         }
                         root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || [])
                             .filter(item => !sent.files.includes(item.id)))
-                        if (root.selected === sent.agent) root.captureDraft(sent.agent)
+                        root.captureDraft(sent.agent)
                     }
                 }
                 if (method === "clearHistory") clearHistoryDialog.close()

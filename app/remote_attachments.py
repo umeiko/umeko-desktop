@@ -90,7 +90,7 @@ class RemoteAttachments(QObject):
             return 0
 
     # ----- local files -------------------------------------------------------
-    def stage(self, record, holder, notify) -> bool:
+    def stage(self, record, holder, notify, *, restoring=False) -> bool:
         """Upload the local file entries just added to ``holder()`` (a remote record's list).
 
         Call after the existing code appended entries. Each new local entry
@@ -103,31 +103,41 @@ class RemoteAttachments(QObject):
         items = holder()
         changed = False
         source_revision = self._draft_revision(record)
+        def reject(item, message):
+            if restoring:
+                item.update(uploadError=message, retryable=True)
+            else:
+                items.remove(item)
+            self.b.toast.emit(message)
+
         for item in list(items):
             # A persisted upload has ``source=local`` and ``localFile=True``.
             # It must be staged again after restart.  Only server-backed
             # references are already usable by a remote runtime.
             if (not item.get('localFile') or item.get('uploading') or item.get('unavailable')
-                    or item.get('source') == 'remote'):
+                    or item.get('source') == 'remote' or item.get('environment')
+                    or (item.get('retryable') and not restoring)):
                 continue  # web links and server files stay as they are
             local = str(item.get('path') or '')
             if item.get('kind') == 'folder':
-                items.remove(item); changed = True
-                self.b.toast.emit(FOLDER_TEXT)
+                reject(item, FOLDER_TEXT)
+                changed = True
                 continue
-            if any(other is not item and other.get('localPath') == local for other in items):
+            if not restoring and any(other is not item and other.get('localPath') == local for other in items):
                 items.remove(item); changed = True
                 continue
             try:
                 size = os.path.getsize(local)
             except OSError:
-                items.remove(item); changed = True
-                self.b.toast.emit('无法读取附件')
+                reject(item, '无法读取附件')
+                changed = True
                 continue
             if size > UPLOAD_LIMIT_BYTES:
-                items.remove(item); changed = True
-                self.b.toast.emit(UPLOAD_LIMIT_TEXT)
+                reject(item, UPLOAD_LIMIT_TEXT)
+                changed = True
                 continue
+            item.pop('uploadError', None)
+            item.pop('retryable', None)
             item.update(uploading=True, source='local', localPath=local)
             changed = True
             name = Path(local).name
@@ -140,7 +150,7 @@ class RemoteAttachments(QObject):
 
             request = self._requests.submit('attachment-upload:' + item['id'], record.key, upload)
             self._uploads[request] = (record, holder, notify, item['id'], remote,
-                                      source_revision, local)
+                                      source_revision, local, restoring)
         if changed:
             notify()
         return changed
@@ -160,14 +170,14 @@ class RemoteAttachments(QObject):
         items = holder() if callable(holder) else getattr(record, 'attachments', ())
         if not any(isinstance(item, dict) and item.get('localFile') for item in items):
             return False
-        self.stage(record, holder if callable(holder) else lambda: record.attachments, notify)
+        self.stage(record, holder if callable(holder) else lambda: record.attachments, notify, restoring=True)
         return True
 
     def _finished(self, kind, request_id, session_key, result):
         job = self._uploads.pop(request_id, None)
         if job is None:
             return
-        record, holder, notify, item_id, remote, source_revision, local_path = job
+        record, holder, notify, item_id, remote, source_revision, local_path, restoring = job
         if session_key != record.key:
             return
         items = holder()
@@ -186,9 +196,14 @@ class RemoteAttachments(QObject):
             server = result['serverPath']
             item.pop('uploading', None)
             item.pop('localFile', None)
+            item.pop('url', None)
             item.update(path=server, localPath=item.get('localPath', ''), **remote_paths.source_fields(remote, server))
         else:
-            items.remove(item)
+            if restoring:
+                item.pop('uploading', None)
+                item.update(uploadError=str(result.get('error') or 'upload')[:240], retryable=True)
+            else:
+                items.remove(item)
             if record is self.b._view:
                 self.b.toast.emit(UPLOAD_FAILED_TEXT + str(result.get('error') or '')[:240])
         notify()

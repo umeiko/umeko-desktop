@@ -90,6 +90,51 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         self.assertEqual(restarted._view.draft, "first\n\nsecond")
         self.assertEqual([a["id"] for a in restarted._view.attachments], ["0", "1"])
 
+    def test_large_queued_messages_survive_start_failure_and_restart(self):
+        c = self._deferred()
+        for i, message in enumerate(("甲" * 90000, "乙" * 90000), 1):
+            c.setDraft(message)
+            c._view.attachments = [self._file(i)]
+            self.assertTrue(c.send(message))
+        c.newSession()
+        self._fail(c)
+        c.close()
+        restarted = self._controller(self.directory)
+        self.addCleanup(restarted.close)
+        recovered = {}
+        for row in restarted.workspaceDrafts(self.directory):
+            self.assertTrue(restarted.openDraft(self.directory, row["id"], row["runtime"]))
+            recovered[tuple(a["id"] for a in restarted._view.attachments)] = restarted._view.draft
+        self.assertEqual(set(recovered), {("0", "1"), ("2",)})
+        self.assertEqual(recovered["0", "1"], "first\n\n" + "甲" * 90000)
+        self.assertEqual(recovered["2",], "乙" * 90000)
+
+    def test_unrelated_text_does_not_consume_draft(self):
+        c = self._deferred()
+        c.setDraft("unrelated")
+        self.assertTrue(c.send("different"))
+        self.assertEqual(c._view.draft, "unrelated")
+
+    def test_failed_overflow_write_keeps_recovery_and_reports_failure(self):
+        c = self._deferred()
+        c.setDraft("next")
+        c._view.attachments = [self._file(i) for i in range(1, 21)]
+        notices = []
+        c.toast.connect(notices.append)
+        with patch.object(c._draft_cache.repository, "put_draft", return_value=False):
+            self._fail(c)
+        self.assertTrue(any("未能保存" in message for message in notices))
+        self.assertFalse(any("已另存" in message for message in notices))
+        self.assertIn("first", [row["title"] for row in c.workspaceDrafts(self.directory)])
+
+    def test_remote_main_blocks_conflicting_source(self):
+        c = self._workspace()
+        c._view.attachments = [dict(self._file(0), source="remote", environment="server", platform="linux")]
+        with patch.object(c, "_remote_project_for_workspace", return_value=dict(
+                environment="server", platform="linux", remotePath="/srv")), patch.object(c, "_command_pi") as send:
+            self.assertFalse(c.send("keep"))
+            send.assert_not_called()
+
     def test_attachment_overflow_saved_separately(self):
         c = self._deferred()
         record = c._view

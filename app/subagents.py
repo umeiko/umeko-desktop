@@ -380,7 +380,8 @@ class Subagents(QObject):
             self._attachments[key] = copy.deepcopy(valid + [dict(item, unavailable=True) for item in missing])
             if missing:
                 self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
-            self._restore_remote_attachments(key)
+            if not any(item.get("retryable") for item in self._attachments[key]):
+                self._restore_remote_attachments(key)
 
     def _restore_remote_attachments(self, key):
         """Re-upload local references restored into a remote sub-agent composer."""
@@ -720,7 +721,7 @@ class Subagents(QObject):
         if (not self.owner or self.loading or (not text and not attachments) or self.context["pending"]
                 or self.owner.subagents.get(self.selected_id, {}).get("recoveredDraft")):
             return False
-        from .draft_attachments import restored_reference_unavailable
+        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable
         if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
             self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
@@ -731,6 +732,9 @@ class Subagents(QObject):
                 return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
+            return False
+        if not remote_dispatch_ready(self.controller, self.owner, attachments):
+            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
         prompt = attachment_prompt(text, attachments)
         if len(prompt) > 65536:

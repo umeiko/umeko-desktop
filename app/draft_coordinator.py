@@ -15,12 +15,22 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .chat_state import ScopeKey, DraftSnapshot
-from .draft_attachments import persistable_attachment
+from .draft_attachments import MAX_ATTACHMENTS, persistable_attachment
+from .chat_state_store import MAX_DRAFT_BYTES
 
 
-_MAX_TEXT_BYTES = 512 * 1024
-_MAX_ATTACHMENTS = 20
 _MAX_ATTACHMENT_BYTES = 64 * 1024
+
+
+def fits_draft(text, attachments):
+    """Reserve room for the serialized references, escaped text and editor metadata."""
+    if len(attachments) > MAX_ATTACHMENTS or len(text.encode("utf-8")) > MAX_DRAFT_BYTES:
+        return False
+    end = len(text.encode("utf-16-le")) // 2
+    state = DraftSnapshot(text=text, attachments=_clean_attachments(attachments),
+                          cursor_position=end, selection_start=end, selection_end=end,
+                          composer_scroll_y=10000000.0, updated_at=2**63 - 1, revision=2**63 - 1)
+    return len(json.dumps(state.as_dict(), ensure_ascii=False, separators=(',', ':')).encode()) <= MAX_DRAFT_BYTES
 
 
 def _now_ms():
@@ -32,7 +42,7 @@ def _clean_attachments(value):
         return []
     if not isinstance(value, (list, tuple)):
         return None
-    if len(value) > _MAX_ATTACHMENTS:
+    if len(value) > MAX_ATTACHMENTS:
         return None
     result = []
     for item in value:
@@ -144,7 +154,7 @@ class DraftCoordinator(QObject):
         state['version'] = 1
         state['updatedAt'] = _now_ms()
         state['revision'] = int(state.get('revision', 0)) + 1
-        if len(state['text'].encode('utf-8')) > _MAX_TEXT_BYTES:
+        if len(state['text'].encode('utf-8')) > MAX_DRAFT_BYTES:
             self.failed.emit('text')
         self._memory[self._key(scope)] = state
         self._dirty[self._key(scope)] = (scope, state)
