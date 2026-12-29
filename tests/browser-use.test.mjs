@@ -49,7 +49,12 @@ test('browser permission is desktop-only, reused for every action in the same ch
   assert.match(approvals[0].detail, /只需授权一次.*点击、填写、选择和按键/);
   assert.equal(events.filter(e => e.type === 'browser_granted').length, 1);
   assert.deepEqual(events.at(-1).params, {...click,url});
+  await use({...click, action:'fill', text:'1871'});
+  await use({...click, action:'press', key:'Enter'});
+  state.result = {...page,navigated:true};
+  await use(click);
   await assert.rejects(use(click), /fresh snapshot/);
+  state.result = undefined;
   await use(snapshot);
   hooks.agent_end();
   assert.equal(events.at(-1).type,'browser_end');
@@ -237,6 +242,27 @@ test('diagnostics reuses session approval but requires a fresh exact tab, URL an
   state.result = page;
   await use(click);
   assert.equal(approvals.length, 1);
+});
+
+test('viewport input needs no screenshot or DOM snapshot, observes consent and read-only mode', async () => {
+  const {use,state,events,approvals} = setup();
+  const actions = [
+    {action:'click', tabId:'t1', x:10, y:12},
+    {action:'type', tabId:'t1', text:'1871'},
+    {action:'press', tabId:'t1', key:'Enter'},
+  ];
+  for (const action of actions) {
+    await use(action);
+    assert.deepEqual(events.at(-1).params,action);
+  }
+  assert.equal(approvals.length,1);
+  for (const invalid of [{...actions[0],ref}, {...actions[0],x:-1}, {...actions[0],y:undefined},
+      {...actions[1],ref}, {...actions[2],key:'F12'}]) {
+    await assert.rejects(use(invalid),/Invalid browser arguments/);
+  }
+  state.policy.browserUseReadOnly = true;
+  for (const action of actions) await assert.rejects(use(action),/read-only/);
+  assert.equal(events.filter(e => e.type === 'browser_request').length,3);
 });
 
 test('diagnostics read, clear and stop consume snapshots without a new prompt and work in read-only mode', async () => {

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
-_WRITES = {'click', 'fill', 'press', 'select'}
+_WRITES = {'click', 'fill', 'press', 'select', 'type'}
 _ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'resize', 'diagnostics', 'screenshot', 'text'}
 
 
@@ -192,6 +192,20 @@ class BrowserControl(QObject):
             self.activeChanged.emit()
         if self._pending == key:
             self.request.emit(key, params)
+
+    @Slot(str, QObject, 'QVariantMap', result='QVariantMap')
+    def viewportInput(self, key, view, params):
+        if (not key or key != self._pending or self._params.get('action') not in ('click', 'type', 'press')
+                or params.get('action') != self._params['action'] or 'ref' in params
+                or params.get('tabId') != self._params.get('tabId') or not self._allowed(self._owner, self._params)):
+            return _error('Browser input unavailable.')
+        from .browser_input import send_input
+        try:
+            return dict(ok=True, point=send_input(view, params))
+        except ValueError as error:
+            return _error(str(error))
+        except (OSError, RuntimeError, TypeError):
+            return _error('Browser input unavailable.')
 
     @Slot(str, QObject, 'QVariantMap')
     def captureTile(self, key, view, spec):
