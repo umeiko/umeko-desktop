@@ -314,16 +314,23 @@ export function findBranchPriorPage(sessionManager, signature) {
 const quotes = { '"': '"', "'": "'", '\x60': '\x60', '“': '”', '‘': '’' };
 const pairs = { '(': ')', '[': ']', '{': '}', '（': '）' };
 
-const NON_CJK_BASE_BEFORE_RE = /(?:(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})\p{L})\p{M}*$/u;
-const NON_CJK_LETTER_AFTER_RE = /^(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})\p{L}/u;
+const PATH_APOSTROPHE_BEFORE_RE = /[\p{L}\p{N}\p{M}]$/u;
+const PATH_APOSTROPHE_AFTER_RE = /^[\p{L}\p{N}\p{M}]/u;
+const NEW_PATH_START_RE = /^(?:[A-Za-z]:[\\/]|\\\\|\/(?=\S))/;
 
-function isPathApostrophe(text, idx, closingQuote) {
-  if (!NON_CJK_BASE_BEFORE_RE.test(text.slice(Math.max(0, idx - 16), idx)) ||
-      !NON_CJK_LETTER_AFTER_RE.test(text.slice(idx + 1, idx + 8))) return false;
-  // A matching delimiter can be internal only if the quote still closes on this line.
-  if (closingQuote !== text[idx]) return true;
-  const laterClose = closingQuote === '’' ? /^[^‘’\r\n]*’/ : /^[^'\r\n]*'/;
-  return laterClose.test(text.slice(idx + 1));
+function isPathApostrophe(text, idx, openQuote) {
+  if (!PATH_APOSTROPHE_BEFORE_RE.test(text.slice(Math.max(0, idx - 8), idx)) ||
+      !PATH_APOSTROPHE_AFTER_RE.test(text.slice(idx + 1, idx + 8))) return false;
+  const ch = text[idx];
+  if (ch === '’' && openQuote === '‘') return /^[^‘’\r\n]*’/.test(text.slice(idx + 1));
+  if (ch === "'" && openQuote === "'") {
+    const offset = text.slice(idx + 1).search(/['\r\n]/);
+    if (offset < 0) return false;
+    const nextQuoteIdx = idx + 1 + offset;
+    if (text[nextQuoteIdx] !== "'") return false;
+    return !NEW_PATH_START_RE.test(text.slice(nextQuoteIdx + 1));
+  }
+  return true;
 }
 
 function preview(text) {
@@ -333,13 +340,17 @@ function preview(text) {
   let output = '', cursor = 0;
   for (let match; (match = roots.exec(text));) {
     if (match[0].includes('://')) continue;
-    const quote = quotes[text[match.index - 1]];
+    const openQuote = text[match.index - 1];
+    const quote = quotes[openQuote];
     const stack = [];
     let end = roots.lastIndex;
     for (; end < text.length; end++) {
       const ch = text[end];
       if (ch === '\r' || ch === '\n') break;
-      if ((ch === "'" || ch === '’') && isPathApostrophe(text, end, quote)) continue;
+      // A separately quoted word after a sentence boundary belongs to the prose.
+      if (quote === "'" && ch === "'" &&
+          /^[\p{L}\p{N}\p{M}]+[。！？.!?]'[\p{L}\p{N}\p{M}]+'(?=\s|$)/u.test(text.slice(end + 1))) break;
+      if ((ch === "'" || ch === '’') && isPathApostrophe(text, end, openQuote)) continue;
       if (quote) {
         if (ch === quote) break;
         continue;

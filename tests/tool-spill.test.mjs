@@ -377,6 +377,16 @@ test('curly quotes end a path before surrounding prose', async t => {
 
 test('Unicode apostrophes stay inside paths in summaries, desktop previews and session JSONL', async t => {
   const cases = [
+    ["C:\\2026's\\PRIVATE79.txt", '[path]'],
+    ["'C:\\张'三\\PRIVATE80.txt'", "'[path]'"],
+    ['‘C:\\张’三\\PRIVATE80.txt’', '‘[path]’'],
+    ['‘C:\\A’\u0301s\\PRIVATE78.txt’', '‘[path]’'],
+    ["打开'C:\\vault\\file.txt'即可。", "打开'[path]'即可。"],
+    ["打开'C:\\vault\\a.txt'和'C:\\vault\\b.txt'", "打开'[path]'和'[path]'"],
+    ["'C:\\vault\\O'Brien.txt'and'C:\\vault\\b.txt'", "'[path]'and'[path]'"],
+    ['/.env', '[path]'],
+    ...['Press / to search.', 'Choose yes / no to continue.', '/help', 'https://example.com/a/b']
+      .map(line => [line, line]),
     ['‘C:\\Cafe\u0301’s\\PRIVATE72.txt’', '‘[path]’'],
     ["'C:\\Cafe\u0301's\\PRIVATE73.txt'", "'[path]'"],
     ['‘C:\\Лук’ян\\PRIVATE74.txt’', '‘[path]’'],
