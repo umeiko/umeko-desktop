@@ -323,6 +323,8 @@ def run(screenshot_dir=None):
             assert clock_timer.property("running") is False
             window.toggleSidebar()
             wait_for(lambda: clock_timer.property("running"), "settings sidebar clock did not resume")
+            wait_for(lambda: long_title.isVisible() and long_title.isEnabled(), "Settings sidebar did not expand")
+            assert clock_timer.property("running") is True
             window.setProperty("page", "chat")
             settle(40)
 
