@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import string
 import sys
 from pathlib import Path
 from .data_location import resolve_data_location
@@ -27,21 +28,79 @@ DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'we
             'databaseGuideDismissed': False, 'databaseFirstSuccess': False, 'soundVolume': 70}
 
 
+# Qt PortableText is also used before a GUI exists. Keep the reason next to each
+# reservation so the recorder and persisted settings use the same rules.
+_SHORTCUT_ACTIONS = {
+    'Ctrl+N': ('新建会话', 'New chat'),
+    'Ctrl+K': ('搜索会话', 'Search chats'),
+    'F2': ('重命名会话', 'Rename chat'),
+    'Ctrl+B': ('展开 / 收起左侧栏', 'Toggle sidebar'),
+    'Ctrl+;': ('打开 / 关闭侧边聊天', 'Toggle side chat'),
+    'Ctrl+,': ('打开设置', 'Open settings'),
+    'Ctrl+S': ('立即发送消息', 'Send immediately'),
+    'Ctrl+0': ('重置字体大小', 'Reset font size'),
+    'Ctrl+-': ('缩小字体', 'Decrease font size'),
+    'Ctrl++': ('放大字体', 'Increase font size'),
+    'Ctrl+A': ('全选', 'Select all'),
+    'Ctrl+C': ('复制', 'Copy'),
+    'Ctrl+V': ('粘贴', 'Paste'),
+    'Ctrl+Shift+V': ('终端粘贴', 'Paste in terminal'),
+    'Ctrl+X': ('剪切', 'Cut'),
+    'Ctrl+Y': ('重做', 'Redo'),
+    'Ctrl+Z': ('撤销', 'Undo'),
+    'Ctrl+Shift+Z': ('重做', 'Redo'),
+    'Ctrl+W': ('关闭浏览器标签页', 'Close browser tab'),
+    'Ctrl+Tab': ('下一个浏览器标签页', 'Next browser tab'),
+    'Ctrl+Shift+Tab': ('上一个浏览器标签页', 'Previous browser tab'),
+    'Tab': ('补全建议或切换焦点', 'Accept suggestion or move focus'),
+    'Up': ('上一条输入记录', 'Previous input'),
+    'Down': ('下一条输入记录', 'Next input'),
+    'Alt+F4': ('关闭窗口', 'Close window'),
+    'Alt+Space': ('窗口菜单', 'Window menu'),
+    'Ctrl+Q': ('退出应用', 'Quit application'),
+    'Ctrl+F': ('查找', 'Find'),
+}
+_VOICE_CHORD = re.compile(
+    r'(?P<mods>(?:Meta\+)?(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?)(?:Num\+)?'
+    r'(?P<key>F(?:[1-9]|1\d|2[0-4])|Space|[A-Z0-9' + re.escape(string.punctuation) + r'])')
+
+
+def voice_shortcut_error(value, *, english=False, label=None):
+    """Empty for a usable chord. Distinguish conflicts from typing and unsupported keys."""
+    if value in ('RightAlt', 'RightCtrl'):
+        return ''
+    if not isinstance(value, str) or not value:
+        return 'Key not recognized. Try F8.' if english else '未识别到按键，请试试 F8。'
+    label = label or value
+    # Font zoom ignores the keypad flag, and accepts both Ctrl and Cmd on macOS.
+    chord = value.replace('Num+', '')
+    zoom = chord.replace('Meta+', 'Ctrl+') if sys.platform == 'darwin' else chord
+    if zoom in ('Ctrl+=', 'Ctrl++', 'Ctrl+Shift+=', 'Ctrl+Shift++'):
+        chord = 'Ctrl++'
+    elif zoom in ('Ctrl+-', 'Ctrl+0'):
+        chord = zoom
+    if chord.endswith(('Return', 'Enter')):
+        action = (('换行', 'Insert line break') if '+' in chord else ('发送消息', 'Send message'))
+    else:
+        action = _SHORTCUT_ACTIONS.get(chord)
+    if action:
+        return (f'{label} is reserved for “{action[1]}”. Try another shortcut.' if english
+                else f'{label} 已为「{action[0]}」保留，请换一个快捷键。')
+    match = _VOICE_CHORD.fullmatch(value)
+    if match:
+        if match['mods'] not in ('', 'Shift+') or re.fullmatch(r'F\d+', match['key']):
+            return ''
+        return (f'{label} is for typing. Add Ctrl or Alt, or press F8.' if english
+                else f'{label} 用于输入文字，请搭配 Ctrl 或 Alt，或单独按 F8。')
+    if value in ('Ctrl', 'Alt', 'Shift', 'Meta', 'AltGr'):
+        return (f'{label} needs another key. For a single key, try Right Ctrl or Right Alt.' if english
+                else f'{label} 需要搭配其他按键。单键可用右 Ctrl 或右 Alt。')
+    return (f'{label} is not supported. Try F8 or Ctrl+Shift+M.' if english
+            else f'暂不支持 {label}，请试试 F8 或 Ctrl+Shift+M。')
+
+
 def valid_voice_shortcut(value):
-    """One Qt portable chord. Never intercept normal typing, editing or app shortcuts."""
-    if value == 'RightAlt':
-        return True
-    if not isinstance(value, str) or not re.fullmatch(
-            r'(?:Meta\+)?(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(F(?:[1-9]|1\d|2[0-4])|[A-Z0-9]|Space)', value):
-        return False
-    modifiers, _, key = value.rpartition('+')
-    if modifiers in ('', 'Shift') and not re.fullmatch(r'F\d+', key):
-        return False
-    return value not in {
-        'F2', 'Alt+F4', 'Alt+Space', 'Ctrl+0', 'Ctrl+A', 'Ctrl+B', 'Ctrl+C',
-        'Ctrl+F', 'Ctrl+K', 'Ctrl+N', 'Ctrl+Q', 'Ctrl+S', 'Ctrl+V', 'Ctrl+W', 'Ctrl+X',
-        'Ctrl+Y', 'Ctrl+Z', 'Ctrl+Shift+V', 'Ctrl+Shift+Z',
-    }
+    return not voice_shortcut_error(value)
 
 
 def custom_completion_sound_file(value):
@@ -121,8 +180,10 @@ def validate_patch(value):
         volume = value['soundVolume']
         if type(volume) is not int or not 0 <= volume <= 100:
             raise ValueError('soundVolume must be an integer between 0 and 100')
-    if 'voiceInputShortcut' in value and not valid_voice_shortcut(value['voiceInputShortcut']):
-        raise ValueError('请选择未占用的组合键或功能键')
+    if 'voiceInputShortcut' in value:
+        error = voice_shortcut_error(value['voiceInputShortcut'])
+        if error:
+            raise ValueError(error)
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
     if 'externalPiPath' in value and (not isinstance(value['externalPiPath'], str) or '\0' in value['externalPiPath']):

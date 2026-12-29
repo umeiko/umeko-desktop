@@ -20,7 +20,7 @@ For local inference, install the provider and weights in [local capabilities](/e
 
 ## Microphone or audio file {#speech-input}
 
-Save a transcription model. Enable voice input, select a device and test the microphone. The level meter should respond. Click the microphone in chat to start or stop transcription. You can also hold right Alt while Umeko is in the foreground.
+Save a transcription model. Enable voice input, select a device and test the microphone. The level meter should respond. Click the microphone in chat to start recording. Click it again to keep the draft, or click **Send** to send after transcription and optional correction. In **Shortcuts**, you can change the default push-to-talk key from Right Alt to Right Ctrl.
 
 Text correction applies only to dictation. It sends the transcript to the selected chat model. Choose no correction to keep the original transcription. Enable `audio_recognition` separately for recordings. It returns the transcription provider’s text directly.
 

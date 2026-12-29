@@ -72,7 +72,9 @@ Choose models by task under **Settings → Multimodal capabilities**. For exampl
 1. On **Speech transcription**, add a compatible transcription API or import a provider ZIP with transcription support. Choose its model under **Speech to text**.
 2. Under **Text correction**, optionally select a configured chat model to process the transcript after recording ends. Choose **No correction** to use the transcription directly.
 3. Turn on **Enable voice input** and select and test your microphone. In chat, click the microphone to start or stop, or hold Right Alt (Right Option on macOS) while Umeko is in the foreground. The transcript goes into the composer as a draft you can review and send.
-4. Click the current **Push to talk** shortcut and press a key combination or a function key such as F8. Press Esc to cancel. You can also change or reset the shortcut in **Settings → Shortcuts**.
+4. Click the current **Push to talk** shortcut. Press and release Right Ctrl or Right Alt on its own, or try F8 or Ctrl+/. If another action uses the shortcut, its name appears next to the button. Press another key to retry or Esc to keep your previous setting. You can also change or reset the shortcut in **Settings → Shortcuts**.
+
+Click **Send** or press Enter while recording to stop recording and send once transcription and any enabled correction finish. Editing the draft while you wait cancels the pending send. If correction fails, the transcript stays in the composer for review.
 
 You can save changes while an agent is running. Microphone, transcription and correction settings apply to the next recording. Active tasks keep their tool settings. New tasks use the latest saved configuration.
 

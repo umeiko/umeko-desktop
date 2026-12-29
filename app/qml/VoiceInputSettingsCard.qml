@@ -65,7 +65,7 @@ SectionCard {
                 Text {
                     Layout.fillWidth: true
                     text: root.hasModel
-                        ? I18n.t("点击输入框的麦克风开始转写，再次点击结束。")
+                        ? I18n.t("再点一次麦克风可停止录音并保留草稿。直接点发送会等转写和纠错完成。")
                         : I18n.t("请先在上方选择并保存语音转写模型，再开启语音输入。")
                     color: Theme.muted; wrapMode: Text.Wrap
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
@@ -95,9 +95,11 @@ SectionCard {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: voiceKeys.recording ? I18n.t("按下组合键或功能键，按 Esc 取消。")
+                    objectName: "voiceShortcutHint"
+                    textFormat: Text.PlainText
+                    text: voiceKeys.recording ? voiceKeys.recordingHint
                         : I18n.t("在聊天页按住快捷键说话，松开结束。")
-                    color: Theme.muted; wrapMode: Text.Wrap
+                    color: voiceKeys.hasError ? Theme.danger : Theme.muted; wrapMode: Text.Wrap
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
                 }
             }

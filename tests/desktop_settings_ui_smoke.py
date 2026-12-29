@@ -12,7 +12,8 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 temporary=tempfile.TemporaryDirectory(prefix='umeko-desktop-settings-');base=Path(temporary.name)
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
 from app.git_for_windows import find_git_bash
@@ -171,11 +172,39 @@ try:
     assert find('desktopChatWidthHints').property('checked')
     window.setProperty('settingsTab',12);QTest.qWait(150)
     click('voiceShortcutButton')
+    hint = find('voiceShortcutHint')
+    scale = backend.fontScale
+    for key, modifiers, action in (
+        (Qt.Key_F2, Qt.NoModifier, '重命名会话'),
+        (Qt.Key_Comma, Qt.ControlModifier, '打开设置'),
+        (Qt.Key_Semicolon, Qt.ControlModifier, '侧边聊天'),
+        (Qt.Key_Equal, Qt.ControlModifier, '放大字体'),
+    ):
+        QTest.keyClick(window, key, modifiers)
+        assert action in hint.property('text'), hint.property('text')
+        assert backend.fontScale == scale and window.property('settingsTab') == 12
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
+    QTest.keyClick(window, Qt.Key_Slash, Qt.ControlModifier)
+    wait(lambda: find('voiceShortcutButton').property('text') == 'Ctrl+/', 'Punctuation chord was not recorded')
+    assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'Ctrl+/'
+    click('voiceShortcutButton')
     QTest.keyClick(window, Qt.Key_F8)
     wait(lambda: find('voiceShortcutButton').property('text') == 'F8', 'Shortcut was not updated')
     assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'F8'
+    click('voiceShortcutButton')
+    assert find('voiceShortcutReset').isVisible()
     click('voiceShortcutReset')
+    assert not find('voiceShortcutButton').property('recordingVoiceShortcut')
     assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
+    if sys.platform == 'win32':
+        for down, up in ((Qt.Key_AltGr, Qt.Key_Alt), (Qt.Key_Alt, Qt.Key_AltGr), (Qt.Key_Alt, Qt.Key_Alt)):
+            assert backend.saveDesktopSettings('{"voiceInputShortcut":"RightCtrl"}')
+            click('voiceShortcutButton')
+            app.sendEvent(window, QKeyEvent(QEvent.KeyPress, down, Qt.ControlModifier | Qt.AltModifier, 0xE038, 0x12, 0))
+            assert find('voiceShortcutButton').property('text') == 'Right Alt'
+            app.sendEvent(window, QKeyEvent(QEvent.KeyRelease, up, Qt.NoModifier, 0xE038, 0x12, 0))
+            assert not find('voiceShortcutButton').property('recordingVoiceShortcut')
+            assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
     assert find('desktopQuickWake').property('checked')
     click('desktopQuickWake')
     assert not find('desktopQuickWake').property('checked')

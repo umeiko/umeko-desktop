@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication
 
 from umeko_provider_sdk import request_scope
 from . import haidass_assets
+from .desktop_preferences import voice_shortcut_error
 from .generation import GenerationCancelled
 from .multimodal_settings import normalize as normalize_multimodal
 from .transcription import transcribe, transcription_selection
@@ -338,6 +339,17 @@ def is_right_alt_key(key: int, native_vk: int, native_scancode: int, platform_na
     return False
 
 
+def is_right_ctrl_key(key: int, native_vk: int, native_scancode: int, platform_name: str | None = None) -> bool:
+    """Use the physical key: Qt's ControlModifier alone cannot distinguish sides."""
+    plat = platform_name or sys.platform
+    if plat == "win32":
+        return native_vk == 0xA3 or (key == Qt.Key_Control and native_vk in (0, 0x11)
+                                    and native_scancode in (0x11D, 0xE01D))
+    if plat == "darwin":
+        return native_vk == 0x3E  # kVK_RightControl (Qt maps physical Control to Meta)
+    return native_vk == 0xFFE4 or (key == Qt.Key_Control and native_scancode == 105)
+
+
 def _windows_key_down(vk: int) -> bool:
     if sys.platform != "win32":
         return False
@@ -363,6 +375,7 @@ class VoiceInputController(QObject):
     liveTextUpdated = Signal(str)
     finalTextReady = Signal(str, str)
     correctedTextReady = Signal(str, str)
+    transcriptionFinished = Signal(str, bool)
     sessionCancelled = Signal()
     shortcutChanged = Signal()
 
@@ -370,6 +383,7 @@ class VoiceInputController(QObject):
     _workerPartial = Signal(str, str)
     _workerFinal = Signal(str, str)
     _workerCorrected = Signal(str, str)
+    _workerFinished = Signal(str, bool)
     _workerError = Signal(str, str)
     _workerStatus = Signal(str, str)
     _workerNotice = Signal(str, str)
@@ -409,6 +423,7 @@ class VoiceInputController(QObject):
         self._workerPartial.connect(self._on_worker_partial)
         self._workerFinal.connect(self._on_worker_final)
         self._workerCorrected.connect(self._on_worker_corrected)
+        self._workerFinished.connect(self._on_worker_finished)
         self._workerError.connect(self._on_worker_error)
         self._workerStatus.connect(self._on_worker_status)
         self._workerNotice.connect(self._on_worker_notice)
@@ -426,6 +441,8 @@ class VoiceInputController(QObject):
 
     @Property(str, notify=shortcutChanged)
     def shortcutLabel(self):
+        if self.shortcut == 'RightCtrl':
+            return 'Right Ctrl'
         if self.shortcut == 'RightAlt':
             return 'Right Option' if sys.platform == 'darwin' else 'Right Alt'
         return QKeySequence.fromString(self.shortcut).toString(QKeySequence.NativeText)
@@ -670,7 +687,7 @@ class VoiceInputController(QObject):
         if self._closed or (self.active and destination != self._destination):
             return
         if self._listening:
-            self._finish_capture()
+            self.finishCapture()
             return
         if self._processing:
             return
@@ -688,7 +705,7 @@ class VoiceInputController(QObject):
     @Slot()
     def endHold(self):
         if self._listening and self._mode == "hold":
-            self._finish_capture()
+            self.finishCapture()
         elif self._permission_token is not None and not self.active:
             # The system prompt may finish after the key has already been released.
             self.cancel()
@@ -755,7 +772,8 @@ class VoiceInputController(QObject):
         if self._closed or self._listening or self._processing:
             return
         session_id = uuid.uuid4().hex
-        audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=512)
+        # Reserve one slot for the end marker even when the provider falls behind.
+        audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=513)
         cancel_event = threading.Event()
 
         def on_chunk(chunk: bytes):
@@ -766,10 +784,8 @@ class VoiceInputController(QObject):
             if abs(smoothed - self._level) >= 0.02:
                 self._level = smoothed
                 self.levelChanged.emit()
-            try:
+            if audio_queue.qsize() < audio_queue.maxsize - 1:
                 audio_queue.put_nowait(chunk)
-            except queue.Full:
-                pass
 
         def on_err(msg: str):
             self._workerError.emit(session_id, msg)
@@ -808,21 +824,20 @@ class VoiceInputController(QObject):
         self._worker_thread = worker
         worker.start()
 
-    def _finish_capture(self):
+    @Slot()
+    def finishCapture(self):
         if not self._listening:
             return
+        audio_queue = self._audio_queue
         self._stop_capture_device()
         self._listening = False
         self._processing = True
         self._level = 0.0
         self._status = "正在完成转写…"
+        if audio_queue is not None:
+            audio_queue.put_nowait(None)
         self.levelChanged.emit()
         self.stateChanged.emit()
-        if self._audio_queue is not None:
-            try:
-                self._audio_queue.put(None, timeout=1.0)
-            except Exception:
-                pass
 
     def _stop_capture_device(self):
         if self._capture is not None:
@@ -849,8 +864,11 @@ class VoiceInputController(QObject):
                 return
             final_text = (final_text or "").strip()
             self._workerFinal.emit(session_id, final_text)
+            ready = bool(final_text)
             if final_text and settings.get("correctionProviderId") and settings.get("correctionModel"):
-                self._run_correction(session_id, final_text, settings["correctionProviderId"], settings["correctionModel"])
+                ready = self._run_correction(session_id, final_text, settings["correctionProviderId"],
+                                             settings["correctionModel"], cancel_event)
+            self._workerFinished.emit(session_id, ready)
         except GenerationCancelled:
             return
         except Exception as exc:
@@ -984,15 +1002,15 @@ class VoiceInputController(QObject):
                 committed.append(tail)
         return join_segments(committed)
 
-    def _run_correction(self, session_id: str, raw_text: str, provider_id: str, model: str):
+    def _run_correction(self, session_id: str, raw_text: str, provider_id: str, model: str,
+                        cancel_event: threading.Event) -> bool:
         self._workerStatus.emit(session_id, "正在文本纠错…")
-        corr_cancel = threading.Event()
         # Reasoning models spend hundreds of tokens thinking before the answer.
-        timer = threading.Timer(CORRECTION_TIMEOUT_SECONDS, corr_cancel.set)
+        timer = threading.Timer(CORRECTION_TIMEOUT_SECONDS, cancel_event.set)
         timer.daemon = True
         timer.start()
         try:
-            with request_scope(corr_cancel):
+            with request_scope(cancel_event):
                 messages = [
                     {"role": "system", "content": CORRECTION_SYSTEM_PROMPT},
                     {"role": "user", "content": raw_text},
@@ -1004,22 +1022,23 @@ class VoiceInputController(QObject):
                 )
             finish_reason = getattr(completion, "finish_reason", "stop")
             corrected = (completion.text or "").strip()
-            if (finish_reason in ("", "stop", None)
-                    and corrected and corrected != raw_text
-                    and len(corrected) <= len(raw_text) * 3 + 60
-                    and not self._closed):
+            if (cancel_event.is_set() or finish_reason not in ("", "stop", None)
+                    or not corrected or len(corrected) > len(raw_text) * 3 + 60):
+                raise ValueError("Incomplete transcript correction")
+            if corrected != raw_text and not self._closed:
                 self._workerCorrected.emit(session_id, corrected)
+            return True
         except Exception:
             if not self._closed:
                 en = getattr(self.c, "language", "zh") == "en"
-                if corr_cancel.is_set():
+                if cancel_event.is_set():
                     msg = "Transcript correction timed out; kept original text" if en else "文本纠错超时，已保留原转写"
                 else:
                     msg = "Transcript correction unavailable; kept original text" if en else "文本纠错不可用，已保留原转写"
                 self._workerNotice.emit(session_id, msg)
+            return False
         finally:
             timer.cancel()
-            self._workerStatus.emit(session_id, "")
 
     @Slot(str, str)
     def _on_worker_partial(self, session_id: str, text: str):
@@ -1033,24 +1052,30 @@ class VoiceInputController(QObject):
     def _on_worker_final(self, session_id: str, text: str):
         if session_id != self._session_id:
             return
-        self._listening = False
-        self._processing = False
-        self._mode = ""
-        self._status = ""
         self._draft = text
-        self._level = 0.0
-        self.levelChanged.emit()
         self.textChanged.emit()
-        self.stateChanged.emit()
         self.finalTextReady.emit(text, session_id)
         if not text:
             self._say("未识别到语音", "No speech was recognized")
 
     @Slot(str, str)
     def _on_worker_corrected(self, session_id: str, text: str):
-        if self._closed:
+        if self._closed or session_id != self._session_id:
             return
         self.correctedTextReady.emit(text, session_id)
+
+    @Slot(str, bool)
+    def _on_worker_finished(self, session_id: str, ready: bool):
+        # The raw transcript is editable while correction runs, but only the
+        # completion of this exact utterance can release a pending send.
+        if self._closed or session_id != self._session_id:
+            return
+        self._session_id = ""
+        self._processing = False
+        self._mode = ""
+        self._status = ""
+        self.stateChanged.emit()
+        self.transcriptionFinished.emit(session_id, ready)
 
     @Slot(str, str)
     def _on_worker_status(self, session_id: str, status: str):
@@ -1104,6 +1129,10 @@ class VoiceHotkeyFilter(QObject):
         self._held_key = None
         self._held_modifiers = Qt.NoModifier
         self._held_vk = 0
+        self._modifier_delay = QTimer(self)
+        self._modifier_delay.setSingleShot(True)
+        self._modifier_delay.setInterval(160)
+        self._modifier_delay.timeout.connect(self._start_hold)
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(120)
         self._watchdog.timeout.connect(self._check_windows_release)
@@ -1133,12 +1162,20 @@ class VoiceHotkeyFilter(QObject):
 
     def _release_hold(self, *, cancel=False):
         self._watchdog.stop()
-        held = self._held_key is not None
+        held = self._held_key is not None and not self._modifier_delay.isActive()
+        self._modifier_delay.stop()
         self._held_key = None
         if cancel:
             self._voice.cancel()
         elif held:
             self._voice.endHold()
+
+    def _start_hold(self):
+        if self._held_key is None or not self._is_foreground_chat() or self._voice.active:
+            self._release_hold()
+            return
+        destination = self._window.property("voiceInputDestination") if self._window is not None else None
+        self._voice.beginHold(destination if destination in ("side", "subagent", "global") else "main")
 
     def _on_app_state(self, state):
         if state != Qt.ApplicationState.ApplicationActive:
@@ -1153,18 +1190,66 @@ class VoiceHotkeyFilter(QObject):
         if not down:
             self._release_hold()
 
+    @staticmethod
+    def _key(event):
+        # Qt can report the same physical key as AltGr on press and Alt on release.
+        return Qt.Key_Alt if event.key() == Qt.Key_AltGr else event.key()
+
+    def _right_modifier(self, event):
+        key, vk, sc = event.key(), event.nativeVirtualKey(), event.nativeScanCode()
+        modifiers = event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier | Qt.AltModifier)
+        if self._key(event) == Qt.Key_Alt:
+            # AltGr can carry a synthetic Ctrl flag. Never infer Right Alt from
+            # Ctrl+Alt alone: a real left Alt must still work in normal chords.
+            if not (is_right_alt_key(key, vk, sc) or (
+                    not sc and vk in (0, 0x12) and _windows_right_alt_down())):
+                return ""
+            if key == Qt.Key_AltGr or sys.platform == "win32" or event.modifiers() & Qt.GroupSwitchModifier:
+                modifiers &= ~Qt.ControlModifier
+            return "" if modifiers & ~Qt.AltModifier else "RightAlt"
+        if not modifiers & ~self._MODIFIERS.get(key, Qt.NoModifier):
+            if is_right_ctrl_key(key, vk, sc) or (
+                    key == Qt.Key_Control and not sc and vk in (0, 0x11) and _windows_key_down(0xA3)):
+                return "RightCtrl"
+        return ""
+
     def _record_shortcut(self, editor, event):
         # Consume ShortcutOverride before Qt can invoke an existing window shortcut.
         event.accept()
-        if event.type() != QEvent.KeyPress or event.isAutoRepeat():
+        if event.type() == QEvent.ShortcutOverride or event.isAutoRepeat():
             return
-        key = event.key()
-        if key == Qt.Key_Escape:
+        key = self._key(event)
+        label = None
+        if event.type() == QEvent.KeyRelease:
+            # Wait for release so a right modifier can still start a chord.
+            if not editor.property("pendingKey") or key != editor.property("pendingKey"):
+                return
+            shortcut = editor.property("pendingModifier") or self._right_modifier(event)
+            editor.setProperty("pendingKey", 0)
+            if not shortcut:
+                shortcut = {Qt.Key_Control: "Ctrl", Qt.Key_Alt: "Alt", Qt.Key_Meta: "Meta",
+                            Qt.Key_Shift: "Shift"}.get(key, "")
+                label = QKeySequence(key).toString(QKeySequence.NativeText)
+        elif key == Qt.Key_Escape:
             editor.setProperty("recordingVoiceShortcut", False)
-        elif key not in self._MODIFIERS and key != Qt.Key_AltGr:
-            shortcut = QKeySequence(event.keyCombination()).toString(QKeySequence.PortableText)
-            if self._voice.c.saveDesktopSettings(json.dumps({"voiceInputShortcut": shortcut})):
-                editor.setProperty("recordingVoiceShortcut", False)
+            return
+        elif key in self._MODIFIERS:
+            editor.setProperty("pendingKey", int(key))
+            editor.setProperty("pendingModifier", self._right_modifier(event))
+            return
+        else:
+            # Do not let releasing Ctrl after Ctrl+N replace the conflict message.
+            editor.setProperty("pendingKey", 0)
+            editor.setProperty("pendingModifier", "")
+            sequence = QKeySequence(event.keyCombination())
+            shortcut = sequence.toString(QKeySequence.PortableText)
+            label = sequence.toString(QKeySequence.NativeText)
+        error = voice_shortcut_error(shortcut, english=self._voice.c.language == "en", label=label)
+        editor.setProperty("shortcutError", error)
+        if error:
+            return
+        if self._voice.c.saveDesktopSettings(json.dumps({"voiceInputShortcut": shortcut})):
+            editor.setProperty("recordingVoiceShortcut", False)
 
     def eventFilter(self, receiver, event):
         etype = event.type()
@@ -1181,7 +1266,7 @@ class VoiceHotkeyFilter(QObject):
                 self._record_shortcut(editor, event)
                 return True
 
-        key = int(event.key())
+        key = self._key(event)
         if key == Qt.Key_Escape and (self._voice.active or self._held_key is not None):
             if self._window is not None and self._window.property("localCapabilitiesVisible"):
                 return False
@@ -1195,6 +1280,9 @@ class VoiceHotkeyFilter(QObject):
         # Release the original chord even if the preference changed while it was held.
         if self._held_key is not None:
             main_key = key == self._held_key
+            if self._modifier_delay.isActive() and not main_key and etype in (QEvent.ShortcutOverride, QEvent.KeyPress):
+                self._release_hold()
+                return False
             if etype == QEvent.KeyRelease and not event.isAutoRepeat() and (
                     main_key or self._held_modifiers & self._MODIFIERS.get(key, Qt.NoModifier)):
                 self._release_hold()
@@ -1203,13 +1291,10 @@ class VoiceHotkeyFilter(QObject):
             return False
         shortcut = self._voice.shortcut
         vk = event.nativeVirtualKey()
-        if shortcut == "RightAlt":
-            if not is_right_alt_key(key, vk, event.nativeScanCode()) and not (
-                    key == Qt.Key_Alt and vk in (0, 0x12) and _windows_right_alt_down()):
+        if shortcut in ("RightAlt", "RightCtrl"):
+            if self._right_modifier(event) != shortcut:
                 return False
-            if event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier):
-                return False
-            vk = 0xA5
+            vk = 0xA3 if shortcut == "RightCtrl" else 0xA5
         elif event.keyCombination() != QKeySequence.fromString(shortcut)[0]:
             return False
         if not self._is_foreground_chat():
@@ -1219,10 +1304,14 @@ class VoiceHotkeyFilter(QObject):
             return True
         if not self._voice.active:
             self._held_key = key
-            self._held_modifiers = event.modifiers()
+            self._held_modifiers = Qt.NoModifier if shortcut in ("RightAlt", "RightCtrl") else event.modifiers()
             self._held_vk = vk
-            destination = self._window.property("voiceInputDestination") if self._window is not None else None
-            self._voice.beginHold(destination if destination in ("side", "subagent", "global") else "main")
+            # Give Ctrl+C and AltGr typing a chance to claim the key.
+            if shortcut == 'RightCtrl' or (shortcut == 'RightAlt' and (
+                    event.key() == Qt.Key_AltGr or event.modifiers() & Qt.ControlModifier)):
+                self._modifier_delay.start()
+            else:
+                self._start_hold()
             if sys.platform == "win32" and vk and self._held_key is not None:
                 self._watchdog.start()
         return True
