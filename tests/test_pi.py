@@ -1629,7 +1629,7 @@ class PiTests(unittest.TestCase):
             if batch == 240:
                 self.assertNotIn('mcp', tools[0])
 
-    def configure_stdio_mcp(self):
+    def configure_stdio_mcp(self, mode="plain"):
         server = self.path / "mcp-fixture.mjs"
         server.write_text('''import { createInterface } from "node:readline";
           const rl = createInterface({input:process.stdin});
@@ -1641,10 +1641,19 @@ class PiTests(unittest.TestCase):
             else if (r.method === "tools/call") result = {
               content:[{type:"text",text:process.argv[2] + "x".repeat(4089) + "🌙" + "y".repeat(4900) + "END"}],
               _meta:{ui:{resourceUri:"ui://fixture/card",token:"token-fixture"},private:"private-fixture"}, structuredContent:{count:7}};
+            if (r.method === "tools/call" && process.argv[3] !== "plain") {
+              const text = "a".repeat(4493) + "MIDDLE_CANARY" + "b".repeat(4494);
+              if (process.argv[3] === "mixed") {
+                result.content = [{type:"text",text},{type:"resource_link",name:"card",uri:"fixture://card"}];
+              } else {
+                result.content = [];
+                result.structuredContent = text;
+              }
+            }
             process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:r.id,result})+"\\n");
           });''', encoding="utf-8")
         global_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "GLOBAL"], "exposure": "direct"}}}
-        project_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "PROJECT"], "exposure": "direct"}}}
+        project_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "PROJECT", mode], "exposure": "direct"}}}
         (self.path / "agent/mcp.json").write_text(json.dumps(global_config))
         (self.path / ".pi").mkdir()
         (self.path / ".pi/mcp.json").write_text(json.dumps(project_config))
@@ -1662,6 +1671,43 @@ class PiTests(unittest.TestCase):
         self.assertEqual(file.read_text(encoding='utf-8'), 'PROJECT' + 'x' * 4089 + '🌙' + 'y' * 4900 + 'END')
         tool = next(m for m in self.calls[-1][1] if m['role'] == 'tool')
         self.assertIn(file.stem, tool['content'])
+
+    def check_mcp_expansion(self, mode):
+        self.configure_stdio_mcp(mode)
+        events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
+        state = next(e for e in events if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        events = self.command({'type': 'prompt', 'text': 'Call the archive fixture'})
+        state = next(e for e in reversed(events) if e['type'] == 'state')
+        session = Path(state['session']['file'])
+        file, = Path(str(session) + '.spills').glob('*.txt')
+        archived = file.read_text(encoding='utf-8')
+        self.assertIn('a' * 4493 + 'MIDDLE_CANARY' + 'b' * 4494, archived)
+        done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+        self.assertEqual(done['mcp']['_meta'], {'ui': {'resourceUri': 'ui://fixture/card'}})
+        preview = next(m['content'] for m in self.calls[-1][1] if m['role'] == 'tool')
+        self.assertIn(file.stem, preview)
+        self.assertNotIn('MIDDLE_CANARY', preview)
+        self.assertNotIn('ui://fixture/card', preview)
+
+        def expand(model, messages, tools, max_tokens):
+            if messages[-1]['role'] == 'tool':
+                return Completion('expanded')
+            return Completion(tool_calls=[{'id': 'expand', 'name': 'session_archive_expand',
+                                           'arguments': {'spillId': file.stem, 'byteOffset': 4400}}])
+
+        self.response_fn = expand
+        events += self.command({'type': 'prompt', 'text': 'Expand the middle of the archived result'})
+        expanded = self.calls[-1][1][-1]['content']
+        self.assertIn('MIDDLE_CANARY', expanded)
+        for value in (archived, preview, expanded, str(events), session.read_text(encoding='utf-8')):
+            self.assertNotRegex(value, 'token-fixture|private-fixture')
+
+    def test_mixed_mcp_text_and_resource_link_expand(self):
+        self.check_mcp_expansion('mixed')
+
+    def test_string_structured_content_expands(self):
+        self.check_mcp_expansion('string')
 
     def test_native_mcp_stdio_project_override_and_tool_call(self):
         project_config = self.configure_stdio_mcp()

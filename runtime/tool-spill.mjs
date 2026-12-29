@@ -23,10 +23,10 @@ const remoteReads = new Map([
 export function shouldExemptTool(event) {
   if (event.parentToolCallId !== undefined) return { exempt: true, reason: 'nested' };
   if (event.isError === true) return { exempt: true, reason: 'error' };
-  if (!Array.isArray(event.content) || event.content.some(b => b?.type !== 'text'))
-    return { exempt: true, reason: 'media' };
   const name = event.toolName;
   if (typeof name !== 'string') return { exempt: true, reason: 'unknown' };
+  if (!Array.isArray(event.content) || (!name.startsWith('mcp__') && event.content.some(b => b?.type !== 'text')))
+    return { exempt: true, reason: 'media' };
   if (managed.has(name) || /skill/i.test(name) || name.startsWith('mcp__umeko_database__'))
     return { exempt: true, reason: 'managed' };
   if (remoteReads.get(name)?.includes(event.input?.action)) return { exempt: true, reason: 'remote' };
@@ -34,7 +34,10 @@ export function shouldExemptTool(event) {
 }
 
 const object = value => value !== null && typeof value === 'object';
-const joined = blocks => blocks.map(b => b.text).join('\n');
+// Project only explicit text fields. Never serialize media, links or an MCP
+// envelope (including private server and block metadata) as the spill source.
+const joined = blocks => blocks.map(b => b?.type === 'text' ? b.text :
+  b?.type === 'resource' ? b.resource?.text : undefined).filter(text => typeof text === 'string').join('\n');
 const size = text => Buffer.byteLength(text, 'utf8');
 
 // Keep previews bounded without joining the entire output or emitting half
@@ -95,20 +98,20 @@ export function resolveFullToolSource(event, { trustedTempDirs = [tmpdir()] } = 
     ((mcp || event.toolName === 'codemode') && visible.includes('Warning: truncated output'));
   const full = text => ({ recoverable: true, upstreamTruncated: truncated, text });
   const raw = event.structuredContent;
-  if (mcp && object(raw)) {
-    const blocks = Array.isArray(raw.content) && raw.content.every(b => b?.type === 'text' && typeof b.text === 'string');
-    const text = blocks ? joined(raw.content) : '';
-    if (blocks && raw.content.length && (truncated || size(text) > size(visible))) return full(text);
-    if (!blocks && Array.isArray(raw.content)) {
+  if (mcp && (object(raw) || typeof raw === 'string')) {
+    const blocks = Array.isArray(raw.content) ? raw.content : [];
+    const text = joined(blocks);
+    if (text && (truncated || size(text) > size(visible))) return full(text);
+    if (blocks.some(b => b?.type !== 'text')) {
       const decoded = trustedOutput(file, trustedTempDirs);
       if (decoded !== undefined) return full(decoded);
     }
     // An envelope with no text blocks can still carry private client metadata.
-    const payload = Array.isArray(raw.content) || '_meta' in raw ? raw.structuredContent : raw;
-    if (object(payload)) {
-      const serialized = JSON.stringify(payload);
-      if (blocks && raw.content.length ? size(serialized) > size(text) :
-          truncated || size(serialized) > size(visible)) return full(serialized);
+    const envelope = object(raw) && (Array.isArray(raw.content) || '_meta' in raw || 'structuredContent' in raw);
+    const payload = envelope ? raw.structuredContent : raw;
+    if (typeof payload === 'string' || object(payload)) {
+      const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      if (truncated || size(serialized) > size(visible)) return full(serialized);
     }
   }
   if (event.toolName === 'codemode' || mcp) {
@@ -337,7 +340,7 @@ export async function handleToolResultSpill(event, ctx) {
     const bytes = size(text);
     const data = detectDataset(text);
     // MCP previews can lose their middle before the generic token threshold.
-    const clippedMcp = event.toolName.startsWith('mcp__') && source.upstreamTruncated;
+    const clippedMcp = event.toolName.startsWith('mcp__') && (source.upstreamTruncated || text.length > 8192);
     if (!data && !clippedMcp && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
     const pageSignature = data && computePageSignature(event, data);
     const prior = findBranchPriorPage(sessionManager, pageSignature);
@@ -352,7 +355,8 @@ export async function handleToolResultSpill(event, ctx) {
       }
     }
     const result = {
-      content: [{ type: 'text', text: buildSpillStub(ref, text, data, prior) }],
+      content: [{ type: 'text', text: buildSpillStub(ref, text, data, prior) },
+        ...event.content.filter(block => block?.type === 'image')],
       details: mergeDetails(event.details, ref), structuredContent: event.structuredContent,
       isError: event.isError, usage: event.usage,
     };

@@ -43,6 +43,30 @@ test('9000-character MCP text retains the missing middle in the archive', async 
   assert.equal(disk(ctx, saved), text);
 });
 
+test('mixed MCP preserves model images and only archives text fields', async t => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const ctx = fixture(t);
+  const text = 'a'.repeat(4493) + 'MIDDLE_CANARY' + 'b'.repeat(4494);
+  const image = { type: 'image', mimeType: 'image/png', data: 'AQID' };
+  const name = 'mcp__fixture__mixed';
+  const raw = { content: [...blocks(text), { ...image, _meta: { private: 'secret' } },
+    { type: 'resource', resource: { uri: 'fixture://note', text: 'note', _meta: { private: 'secret' } } }],
+    _meta: { private: 'secret' } };
+  const tool = withDesktopMcpResult({ name, execute: () => convertMcpResult('fixture', 'mixed', raw) });
+  const saved = await spill({ toolName: name, ...await tool.execute() }, ctx);
+  assert.equal(disk(ctx, saved), text + '\nnote');
+  assert.deepEqual(saved.content.slice(1), [image]);
+  assert.doesNotMatch(JSON.stringify(saved.content), /secret|MIDDLE_CANARY/);
+});
+
+test('a short model label does not hide a long structured string from expansion', async t => {
+  const ctx = fixture(t);
+  const text = 'q'.repeat(9000);
+  const result = await spill(event('label', { toolName: 'mcp__fixture__text',
+    structuredContent: { content: blocks('label'), structuredContent: text, _meta: { private: 'secret' } } }), ctx);
+  assert.equal(disk(ctx, result), text);
+});
+
 test('8191/8192 bytes inclusive and short array samples by index', async t => {
   const ctx = fixture(t);
   const array = n => JSON.stringify(['x'.repeat(n - 4)]);
