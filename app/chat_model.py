@@ -6,7 +6,7 @@ import sys
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, Property, Signal, Slot
+from PySide6.QtCore import QAbstractListModel, QJsonValue, QModelIndex, Qt, Property, Signal, Slot
 from .message_attachments import split_attachments
 from .chatbox import media_view
 from .transcripts import desktop_mcp
@@ -38,6 +38,24 @@ def fork_entry_id(message):
     if '_logical' in message and message.get('_entries'):
         return message['_entries'][-1]
     return message.get('_lastEntryId', message.get('entryId')) or ''
+
+
+def _qml_tools(entry):
+    tools = entry.get('tools', ())
+    if not any('mcp' in tool for tool in tools):
+        return entry
+
+    def project(tool):
+        if 'mcp' not in tool:
+            return tool
+        mcp = desktop_mcp(tool['mcp'])
+        # An invalid QVariant (Python None) becomes undefined in JavaScript.
+        # Convert only the bounded JSON payload, leaving stored rows untouched.
+        if 'structuredContent' in mcp:
+            mcp['structuredContent'] = QJsonValue.fromVariant(mcp['structuredContent'])
+        return {**tool, 'mcp': mcp}
+
+    return {**entry, 'tools': [project(tool) for tool in tools]}
 
 
 class ChatModel(QAbstractListModel):
@@ -689,7 +707,9 @@ class ChatModel(QAbstractListModel):
                 value.pop('tools', None)
                 value.pop('thinking', None)
                 value['activity'] = [self._activity_preview(step) for step in activity]
-            return value
+            elif activity:
+                value['activity'] = [_qml_tools(step) for step in activity]
+            return _qml_tools(value)
 
     @staticmethod
     def _activity_preview(step):
@@ -711,12 +731,7 @@ class ChatModel(QAbstractListModel):
         activity = message.get('activity', ())
         if not 0 <= step < len(activity):
             return {}
-        detail = activity[step]
-        tools = detail.get('tools', ())
-        if any('mcp' in tool for tool in tools):
-            return {**detail, 'tools': [{**tool, 'mcp': desktop_mcp(tool['mcp'])} if 'mcp' in tool else tool
-                                       for tool in tools]}
-        return detail
+        return _qml_tools(activity[step])
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages

@@ -280,6 +280,25 @@ test('MCP child resource tools only reach allowlisted servers', async t => {
   await assert.rejects(read.execute('read-other', { server: 'other', uri: 'fixture://one' }), /MCP server "other" has no resources/);
 });
 
+test('limitModelText keeps whole graphemes at both MCP preview cuts', async () => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const tool = withDesktopMcpResult({ name: 'mcp__sample__read', execute: text => ({
+    content: [{ type: 'text', text }],
+  }) });
+  const marker = '\n… [truncated] …\n';
+  for (const cluster of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', '漢\u{E0100}', 'e\u0301']) {
+    for (let cut = 1; cut < cluster.length; cut++) {
+      const head = '前'.repeat(4096 - cut);
+      const tail = '後'.repeat(4096 - marker.length - (cluster.length - cut));
+      const result = await tool.execute(head + cluster + 'x'.repeat(1000) + cluster + tail);
+      const preview = result.content[0].text;
+      assert.ok(preview.isWellFormed() && preview.length <= 8192);
+      assert.equal(preview, head + marker + tail);
+      assert.equal(result.details.truncated, true);
+    }
+  }
+});
+
 test('desktop structured content preserves bounded JSON values and makes unsafe integers strings', async () => {
   const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
   const tool = withDesktopMcpResult({ name: 'mcp__sample__list', execute: value => ({

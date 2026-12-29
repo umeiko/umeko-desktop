@@ -1632,6 +1632,7 @@ class PiTests(unittest.TestCase):
     def configure_stdio_mcp(self, mode="plain"):
         server = self.path / "mcp-fixture.mjs"
         server.write_text('''import { createInterface } from "node:readline";
+          import { readFileSync } from "node:fs";
           const rl = createInterface({input:process.stdin});
           rl.on("line", line => {
             const r = JSON.parse(line); if (r.id === undefined) return;
@@ -1641,7 +1642,9 @@ class PiTests(unittest.TestCase):
             else if (r.method === "tools/call") result = {
               content:[{type:"text",text:process.argv[2] + "x".repeat(4089) + "🌙" + "y".repeat(4900) + "END"}],
               _meta:{ui:{resourceUri:"ui://fixture/card",token:"token-fixture"},private:"private-fixture"}, structuredContent:{count:7}};
-            if (r.method === "tools/call" && process.argv[3] !== "plain") {
+            if (r.method === "tools/call" && process.argv[3] === "graphemes") {
+              result.content[0].text = readFileSync(new URL("preview.txt", import.meta.url), "utf8");
+            } else if (r.method === "tools/call" && process.argv[3] !== "plain") {
               const text = "a".repeat(4493) + "MIDDLE_CANARY" + "b".repeat(4494);
               if (process.argv[3] === "mixed") {
                 result.content = [{type:"text",text},{type:"resource_link",name:"card",uri:"fixture://card"}];
@@ -1658,6 +1661,24 @@ class PiTests(unittest.TestCase):
         (self.path / ".pi").mkdir()
         (self.path / ".pi/mcp.json").write_text(json.dumps(project_config))
         return project_config
+
+    def test_native_mcp_stdio_graphemes_at_both_preview_cuts(self):
+        self.configure_stdio_mcp('graphemes')
+        state = next(e for e in self.command(self.payload) if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        marker = '\n… [truncated] …\n'
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', '漢\U000e0100', 'e\u0301'):
+            with self.subTest(cluster=cluster):
+                width = len(cluster[0].encode('utf-16-le')) // 2
+                head = '前' + 'a' * (4095 - width)
+                tail = 'b' * (4095 - len(marker) - len(cluster[1:].encode('utf-16-le')) // 2) + '後'
+                text = head + cluster + 'x' * 1000 + cluster + tail
+                (self.path / 'preview.txt').write_text(text, encoding='utf-8')
+                events = self.command({'type': 'prompt', 'text': 'Call the fixture MCP tool'})
+                done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                for preview in (self.calls[-1][1][-1]['content'], done['result']):
+                    self.assertLessEqual(len(preview.encode('utf-16-le')) // 2, 8192)
+                    self.assertEqual(preview, head + marker + tail)
 
     def test_native_mcp_archive_recovers_9000_character_text(self):
         self.configure_stdio_mcp()

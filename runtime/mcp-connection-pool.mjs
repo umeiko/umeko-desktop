@@ -1,6 +1,7 @@
 import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { resolve } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { clipText } from './tool-spill.mjs';
 
 // Pi removes _meta before exposing a result to scripts. Capture only UI data
 // in the matching desktop call, even for overlapping calls on one transport.
@@ -85,9 +86,9 @@ function limitModelText(result) {
   if (text.length <= 8192 && text.isWellFormed()) return result;
   const marker = '\n… [truncated] …\n';
   const clipped = text.length > 8192;
-  const preview = clipped ? text.slice(0, 4096).replace(/[\uD800-\uDBFF]$/, '') + marker +
-    text.slice(-(4096 - marker.length)).replace(/^[\uDC00-\uDFFF]/, '') : text;
-  return { ...result, content: [{ type: 'text', text: preview.toWellFormed() },
+  const preview = clipped ? clipText(text, 4096) + marker + clipText(text, 4096 - marker.length, true)
+    : text.toWellFormed();
+  return { ...result, content: [{ type: 'text', text: preview },
     ...result.content.filter(block => block.type !== 'text')],
     details: { ...result.details, ...(clipped && { truncated: true }) } };
 }
