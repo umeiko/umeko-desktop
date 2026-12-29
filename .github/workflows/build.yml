@@ -98,13 +98,14 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/command-host/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
-            cargo-checks-${{ runner.os }}-${{ runner.arch }}-
+            cargo-runtime-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Prepare JavaScript runtime
         run: |
@@ -254,13 +255,15 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/command-host/target
+            build/local-capabilities/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
-            cargo-checks-${{ runner.os }}-${{ runner.arch }}-
+            cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache Linux Qt IME SDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -280,7 +283,7 @@ jobs:
           .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
-          .venv/bin/python -m pip install unittest-parallel==1.8.6 Pillow==13.0.0
+          .venv/bin/python -m pip install unittest-parallel==1.8.6
 
       - name: PySide-backed Node tests
         run: node --test tests/pet-reminder-local-time.test.mjs
@@ -326,13 +329,15 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/command-host/target
+            build/local-capabilities/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
-            cargo-checks-${{ runner.os }}-${{ runner.arch }}-
+            cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache Linux Qt IME SDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -352,7 +357,6 @@ jobs:
           .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
-          .venv/bin/python -m pip install Pillow==13.0.0
 
       - name: Linux UI smokes (shard ${{ matrix.shard }}/4)
         run: bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/4" --jobs 2
@@ -403,6 +407,26 @@ jobs:
           node-version: ${{ needs.changes.outputs.node_version }}
           cache: npm
           cache-dependency-path: runtime/package-lock.json
+      # Restore the main package job's complete target set. A light PR
+      # must never populate the package key with a partial build.
+      - name: Restore Windows package Cargo targets
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/command-host/target
+            build/system-snapshot/target
+            build/local-capabilities/target
+            build/pet-speech/target
+            build/pet-soul/target
+            build/umeko-core/target
+            build/transcript-worker/target
+          key: cargo-pkg-windows-x64-${{ hashFiles('native/**/Cargo.lock', 'native/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-pkg-windows-x64-
+
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1

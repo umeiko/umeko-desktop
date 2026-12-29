@@ -123,26 +123,27 @@ if [[ -n $shard_spec ]]; then
   fi
 fi
 
-# Slowest scripts first, using timings from CI run 48983311628.
+# Interleave four balanced queues, starting a long smoke on each shard.
+# Two workers per shard, replayed against desktop run 52413862553.
 smokes=(
+  tests/composer_attachments_ui_smoke.py
+  tests/cowork_creation_ui_smoke.py
+  tests/cowork_sidebar_ui_smoke.py
   tests/scheduled_tasks_ui_smoke.py
-  tests/model_popup_ui_smoke.py
-  tests/global_agents_ui_smoke.py
-  tests/global_agent_self_ui_smoke.py
   tests/desktop_pet_task_ui_smoke.py
   tests/desktop_plugins_ui_smoke.py
-  tests/git_install_ui_smoke.py
+  tests/sidebar_project_workspace_ui_smoke.py
   tests/im_bot_ui_smoke.py
   tests/pet_catalog_ui_smoke.py
   tests/theme_marketplace_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
-  tests/cowork_creation_ui_smoke.py
+  tests/git_install_ui_smoke.py
   tests/cowork_builder_ui_smoke.py
-  tests/cowork_sidebar_ui_smoke.py
+  tests/global_agents_ui_smoke.py
   tests/multimodal_ui_smoke.py
   tests/steering_status_ui_smoke.py
-  tests/global_group_chat_ui_smoke.py
+  tests/large_chat_ui_smoke.py
   tests/cowork_widgets_ui_smoke.py
   tests/local_subagent_admission_ui_smoke.py
   tests/batch_ui_smoke.py
@@ -160,7 +161,7 @@ smokes=(
   tests/subagent_pane_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py
   tests/sidebar_animation_ui_smoke.py
-  tests/large_chat_ui_smoke.py
+  tests/scroll_oscillation_ui_smoke.py
   tests/characters_ui_smoke.py
   tests/provider_welcome_ui_smoke.py
   tests/local_project_creation_ui_smoke.py
@@ -171,16 +172,16 @@ smokes=(
   tests/codearts_plugin_ui_smoke.py
   tests/sidebar_project_reorder_ui_smoke.py
   tests/video_ui_smoke.py
-  tests/scroll_oscillation_ui_smoke.py
+  tests/global_group_chat_ui_smoke.py
   tests/sidebar_scrollbar_ui_smoke.py
-  scripts/smoke-plugin-sessions.py
+  tests/scroll_paging_ui_smoke.py
   tests/reasoning_detection_ui_smoke.py
   tests/change_review_ui_smoke.py
   tests/preview_resize_ui_smoke.py
   tests/desktop_settings_ui_smoke.py
   tests/hooks_settings_ui_smoke.py
   tests/chat_loading_ui_smoke.py
-  tests/subagent_report_status_ui_smoke.py
+  tests/global_agent_self_ui_smoke.py
   tests/subagent_reaction_ui_smoke.py
   tests/question_navigator_ui_smoke.py
   tests/grouped_loading_ui_smoke.py
@@ -190,8 +191,8 @@ smokes=(
   tests/api_proxy_layout_ui_smoke.py
   tests/recent_history_ui_smoke.py
   tests/sidebar_menu_position_ui_smoke.py
-  tests/sidebar_project_workspace_ui_smoke.py
-  tests/scroll_paging_ui_smoke.py
+  tests/model_popup_ui_smoke.py
+  scripts/smoke-plugin-sessions.py
   tests/large_markdown_ui_smoke.py
   tests/history_window_ui_smoke.py
   tests/selection_attachment_ui_smoke.py
@@ -217,7 +218,7 @@ smokes=(
   tests/login_startup_launch_smoke.py
   tests/input_method_ui_smoke.py
   tests/update_notes_ui_smoke.py
-  tests/composer_attachments_ui_smoke.py
+  tests/subagent_report_status_ui_smoke.py
   tests/third_party_update_ui_smoke.py
   tests/provider_login_cancel_ui_smoke.py
   tests/pid_thread_ui_smoke.py
