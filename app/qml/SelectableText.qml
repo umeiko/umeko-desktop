@@ -42,7 +42,12 @@ TextEdit {
         objectName: () => "conversationLinks",
         workspace: () => root.replyFiles ? (backend.replyFileWorkspace || "") : "",
         enabled: () => root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible),
-        active: () => !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive)),
+        active: () => {
+            if (!root.conversationLinks) return true
+            const selection = root.selectionController
+            if (selection && !selection.sessionActive) return false
+            return !(selection?.dataSource?.busy ?? backend.busy)
+        },
         color: () => Theme.accent
     })
     MouseArea {

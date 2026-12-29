@@ -127,6 +127,10 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-script', 'PowerShell transports nested quotes and keeps Windows PowerShell errors as text'),
+    ('powershell-script', 'Windows PowerShell 5.1 transports Pi scripts through the native command host'),
+    ('powershell-script', 'PowerShell chooses a BOM script using the final Windows launcher argv length'),
+    ('powershell-script', 'PowerShell command sessions delete a temporary script after killing the command'),
     ('background-jobs', 'Windows disposal after root exit accepts an empty tree'),
     ('background-jobs', 'Windows disposal after root exit reaps an orphaned writer'),
     ('background-jobs', 'Windows standalone disposal keeps logs if the host misses its three-second stop deadline'),

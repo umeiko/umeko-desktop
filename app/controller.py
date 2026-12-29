@@ -38,7 +38,7 @@ from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
 from .legacy_history import is_history_only
-from .transcripts import preview
+from .transcripts import apply_child_counts, counted_child, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel, fork_entry_id
 from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
@@ -1353,6 +1353,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _update_chat_model(self):
         count = self._chat_model.rowCount()
         active = frozenset({self._view.compaction_event_id}) if self._view.process and self._view.compaction_running else frozenset()
+        live = frozenset(identifier for identifier, row in self._view.subagents.items()
+                         if row.get("status") in ("queued", "running")) if self._view.process else frozenset()
         if self._view.transcript and self._view.transcript.active_compactions != active:
             self._view.transcript = replace(self._view.transcript, active_compactions=active)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
@@ -1360,6 +1362,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not stable or not self._chat_model.reconcile_snapshot(
                 snapshot, stable, consume_live=not self._view.messages):
             self._chat_model.set_snapshot(snapshot)
+        # Live children are view state: only the rows of the current snapshot
+        # that store them are re-read.
+        self._chat_model.set_live_subagents(live)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
@@ -1910,7 +1915,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if preserve_loaded and snapshot:
             first, last = sorted((selection['anchor']['row'], selection['cursor']['row']))
             for row in range(max(0, first), min(last + 1, snapshot.count)):
-                message = model._prepared.get(row) or snapshot.cached(row)
+                message = model._prepared.get(row) or snapshot.cached(row, None)
                 if message:
                     loaded[row] = message
         script_path = self.root / 'app/qml/markdown.js'
@@ -5067,12 +5072,52 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.messages = copy.deepcopy(session.get("messages", []))
         if record.file and read_transcript:
             try:
-                record.messages, record.tree = preview(record.file)
+                raw, record.tree = preview(record.file, live_subagents=None)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+            else:
+                record.messages = self._resolve_children(record, raw, lambda row, counts: subagent_status(row, (), counts))
         elif record.file and not read_transcript:
             record.loaded = False
         return record
+
+    def _resolve_children(self, record, rows, resolve):
+        """Resolve unfinished children without reading their transcripts on this thread.
+
+        Missing counts are read on a worker thread and then applied to the
+        record's rows as they are at that time.
+        """
+        messages, files = resolve_cached(rows, resolve)
+        if not files or self._closing:
+            return messages
+        if getattr(self, '_child_counts', None) is None:
+            from .child_counts import ChildCounts
+            self._child_counts = ChildCounts(self, self._children_counted)
+        self._child_counts.read(files, record)
+        return messages
+
+    def _children_counted(self, record, counts):
+        if self._closing:
+            return
+        # Tool and message events change rows in place and a state event
+        # replaces the list, so the counts go to the rows as they are now.
+        live = {identifier for identifier, row in record.subagents.items()
+                if row.get("status") in ("queued", "running")} if record.process else set()
+        first = None
+        for index, row in enumerate(record.messages):
+            value = apply_child_counts(row, counts, live)
+            if value is not row:
+                record.messages[index] = value
+                first = index if first is None else first
+        for child in record.subagents.values():
+            updated = counted_child(child, counts, live)
+            if updated is not None:
+                self._subagents.merge(record, updated)
+        if first is None:
+            return
+        record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
+        if record is self._view:
+            self.chatChanged.emit()
 
     @Slot(str)
     def deleteSession(self, session_id):
@@ -5907,6 +5952,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._browser_control.finish()
         self._document_preview.close()
         self._subagents.close()
+        if (child_counts := getattr(self, '_child_counts', None)) is not None:
+            child_counts.close()
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()

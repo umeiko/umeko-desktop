@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from PySide6.QtCore import QCoreApplication, QProcess
+from PySide6.QtCore import QCoreApplication, QEventLoop, QProcess, QTimer
 
 from app.pi_output import EVENTS_PER_TICK, OUTPUT_FAILURE, PiOutput
 from app.pi_runtime import node_executable
@@ -63,6 +63,22 @@ class PiSpoolTests(unittest.TestCase):
         self.assertEqual(self.received[-1]['type'], 'exit')
         self.assertFalse(output.path.exists())
 
+    def test_full_read_ending_on_newline_keeps_fast_timer_for_next_event(self):
+        output = self.setup_output()
+        output.notifies = True
+        template = b'{"type":"delta","text":"%s"}\n'
+        first = template % (b'x' * (524288 - len(template % b'')))
+        second = b'{"type":"next","text":"pending!"}\n'
+        self.assertEqual((len(first), len(second)), (524288, 34))
+        (output.path/'0').write_bytes(first + second)
+        self.pool._spool_timer.start(0)
+        self.pool._pump_spools()
+        self.assertEqual(len(self.received), 1)
+        self.assertLessEqual(self.pool._spool_timer.interval(), 25)
+        self.wait_for_event('next')
+        self.assertEqual(self.received[1]['text'], 'pending!')
+        self.assertEqual(self.pool._spool_timer.interval(), 250)
+
     def test_retiring_worker_does_not_remove_replacement_spool(self):
         old_output = self.setup_output()
         old_process = self.record.process
@@ -87,6 +103,90 @@ class PiSpoolTests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(.01)
         self.assertIsNone(self.record.process)
+
+    def wait_for_event(self, kind):
+        loop = QEventLoop()
+        timeout = QTimer(loop)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        timeout.start(3000)
+        self.pool.event.connect(loop.quit)
+        try:
+            while not any(event['type'] == kind for event in self.received):
+                self.assertTrue(timeout.isActive(), kind)
+                loop.exec()
+        finally:
+            self.pool.event.disconnect(loop.quit)
+
+    def test_idle_wakeup_without_polling_preserves_tool_cancel_and_exit_order(self):
+        process, _ = self.start_node('''
+import { createInterface } from 'node:readline';
+const send = desktopEventWriter();
+createInterface({input:process.stdin}).on('line', line => {
+  switch (JSON.parse(line).type) {
+    case 'init': send({type:'ready'}); break;
+    case 'run':
+      send({type:'delta',text:'a'});
+      send({type:'tool_execution_start'});
+      send({type:'tool_execution_end'});
+      send({type:'delta',text:'b'});
+      break;
+    case 'abort':
+      send({type:'done',cancelled:true});
+      process.exit(0);
+  }
+});
+''')
+        self.wait_for_event('ready')
+        output = self.pool._spools[process]
+        read = output._read = Mock(wraps=output._read)
+        loop = QEventLoop()
+        QTimer.singleShot(650, loop.quit)
+        loop.exec()
+        self.assertTrue(output.notifies)
+        self.assertGreaterEqual(self.pool._spool_timer.interval(), 200)
+        self.assertLessEqual(read.call_count, 4)
+        # Bypass pool.write and block fallback for longer than the deadline.
+        # Only an unsolicited notification can wake the first token.
+        self.pool._spool_timer.start(10000)
+        process.write(b'{"type":"run"}\n')
+        self.wait_for_event('tool_execution_end')
+        self.pool.write(self.record, {'type': 'abort'})
+        self.wait_for_exit()
+        self.assertEqual([e['type'] for e in self.received], [
+            'ready', 'delta', 'tool_execution_start', 'tool_execution_end', 'delta', 'done', 'exit'])
+        self.assertEqual([e['text'] for e in self.received if e['type'] == 'delta'], ['a', 'b'])
+        self.assertTrue(self.received[-2]['cancelled'])
+
+    def test_binary_diagnostics_do_not_advertise_wake_support(self):
+        output = self.setup_output()
+        self.record.process.readAllStandardOutput.return_value = b"A\x00B"
+        self.pool._spool_signal(self.record.process)
+        self.pool._pump_spools()
+        self.assertFalse(output.notifies)
+        self.assertEqual(self.pool._spool_timer.interval(), 25)
+
+    def test_split_wake_header_is_recognized_only_when_complete(self):
+        output = self.setup_output()
+        self.record.process.readAllStandardOutput.side_effect = [b"\0umeko-", b"wake-v1\0"]
+        self.pool._spool_signal(self.record.process)
+        self.assertFalse(output.notifies)
+        self.pool._spool_signal(self.record.process)
+        self.assertTrue(output.notifies)
+
+    def test_legacy_spool_keeps_fast_polling_and_ignores_stdout(self):
+        self.start_node('''
+const emit = createDesktopOutput(process.env.UMEKO_PI_OUTPUT_DIR);
+console.log(JSON.stringify({type:'untrusted'}));
+emit(JSON.stringify({type:'ready'}) + '\\n');
+process.stdin.resume();
+process.stdin.once('end', () => process.exit(0));
+''')
+        self.wait_for_event('ready')
+        self.assertEqual(self.received, [{'type': 'ready'}])
+        self.assertEqual(self.pool._spool_timer.interval(), 25)
+        self.record.process.closeWriteChannel()
+        self.wait_for_exit()
 
     def test_worker_flushes_while_qt_is_not_pumping_and_delivers_in_order(self):
         self.start_node('''

@@ -208,6 +208,7 @@ jobs:
             tests/im-bot.test.mjs \
             tests/widget-messages.test.mjs \
             tests/subagents.test.mjs \
+            tests/context-refresh-bridge.test.mjs \
             tests/batch.test.mjs \
             tests/subagent-context.test.mjs \
             tests/subagent-ui.test.mjs \
