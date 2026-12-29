@@ -17,7 +17,7 @@ const COWORK_UPDATE = "The source document changed during the review.";
 
 // A background subagent reports after its parent finished the turn, and Pi
 // starts a new parent run by itself. Returns once that run is streaming.
-async function reportRun(t, { cowork = false } = {}) {
+async function reportRun(t, { cowork = false, interrupt = false } = {}) {
   assert.deepEqual(readFileSync(join(release, "bridge.mjs")), readFileSync(join(root, "runtime/bridge.mjs")),
     "Run prepare_runtime.py before testing a changed bridge");
   const dir = mkdtempSync(join(tmpdir(), "umeko-subagent-report-")), agentDir = join(dir, "agent");
@@ -57,7 +57,9 @@ async function reportRun(t, { cowork = false } = {}) {
       res.end(chunk({ tool_calls: [{ index: 0, id: "call-subagent", type: "function", function: { name: "subagent",
         arguments: JSON.stringify({ prompt: "child task", description: "Background probe", subagent_type: cowork ? COWORK_REVIEWER : "general-purpose", run_in_background: true }) } }] })
         + chunk({}, "tool_calls") + "data: [DONE]\n\n");
-    } else if (number === 3) {
+    } else if (interrupt && number === 2) {
+      res.write(chunk({ content: "waiting for stop" }));
+    } else if (!interrupt && number === 3) {
       res.write(chunk({ content: "handling report" }));
       reportStreaming();
       await reportGate;
@@ -98,6 +100,18 @@ async function reportRun(t, { cowork = false } = {}) {
     model: "test-model", models: [{ id: "test-model", contextWindow: 128000 }], agent: { safeMode: true },
     ...(cowork ? { cowork: { allowedTools: [], skillPaths: [], subagents: [{ id: COWORK_REVIEWER,
       name: "Reviewer", prompt: "Review the document", context: "files", tools: [], skillPaths: [] }] } } : {}) });
+  if (interrupt) {
+    await until(e => e.type === "delta" && e.text.includes("waiting for stop"));
+    send({type:"abort"});
+    await until(e => e.type === "done" && e.action === "prompt");
+    send({type:"widget-notify", notification:{id:"a".repeat(32), widgetId:"inbox", message:"resume", data:{}, wake:true}});
+    await until(e => e.type === "done" && e.action === "widget-notify");
+    releaseChild();
+    await until(e => e.subagent?.result === "child report", "late child completion");
+    send({type:"prompt", text:"next explicit input"});
+    await until((e, i) => i > events.findIndex(row => row.subagent?.result === "child report") && e.type === "done");
+    return {events, parents};
+  }
   await until(e => e.type === "done" && e.action === "prompt", "the parent's own turn");
   assert.equal(parents.length, 2, "The parent finished its own turn before the child reported");
   const finished = events.length;
@@ -134,6 +148,26 @@ test("a background subagent report runs as a tracked desktop action and queues i
     "The desktop receives the refreshed transcript before done");
 });
 
+test("a prompt that crossed agent_run follows the running-input setting", { timeout: 90000 }, async t => {
+  const run = await reportRun(t);
+  run.send({ type: "prompt", text: "steer during report", runningDelivery: "afterTools" });
+  await run.until(e => e.type === "queue" && e.steering?.includes("steer during report"), "the steering row");
+  run.releaseReport();
+  const done = await run.until((e, index) => index > run.start && e.type === "done", "done for the report run");
+  assert.equal(done.action, "agent-run");
+  assert.deepEqual(run.events.slice(run.finished).filter(e => e.type === "error"), []);
+  assert.ok(run.parents.at(-1).some(text => text.includes("steer during report")));
+});
+
+test("a send-now prompt that crossed agent_run interrupts the report run", { timeout: 90000 }, async t => {
+  const run = await reportRun(t);
+  run.send({ type: "prompt", text: "send now during report", runningDelivery: "sendNow" });
+  const done = await run.until((e, index) => index > run.start && e.type === "done", "done after send-now");
+  assert.deepEqual(run.events.slice(run.finished).filter(e => e.type === "error"), []);
+  assert.ok(run.parents.at(-1).some(text => text.includes("send now during report")));
+  assert.equal(done.action, "agent-run", "The report run ended without releasing its stream");
+});
+
 test("Stop ends a background subagent report run and the next prompt starts normally", { timeout: 90000 }, async t => {
   const run = await reportRun(t);
   run.send({ type: "abort" });
@@ -144,4 +178,11 @@ test("Stop ends a background subagent report run and the next prompt starts norm
   await run.until((e, index) => index >= after && e.type === "done" && e.action === "prompt", "the next prompt");
   assert.deepEqual(run.events.slice(run.finished).filter(e => e.type === "error"), []);
   assert.ok(run.parents.at(-1).some(text => text.includes("next prompt")));
+});
+
+test("a child of an aborted turn cannot wake the parent after explicit widget input", {timeout:40000}, async t => {
+  const {events, parents} = await reportRun(t, {interrupt:true});
+  assert.equal(events.some(e => e.type === "agent_run"), false);
+  assert.equal(parents.length, 4);
+  assert.ok(parents.at(-1).some(text => text.includes("next explicit input")));
 });

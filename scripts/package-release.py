@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from app.sandbox_git_bash import COMPONENT_MANIFEST, component_metadata
 from macos_dmg import create_dmg
 from package_size import write_report, markdown
 from ora_plugin import build_ora_plugin
+from windows_msi import create_msi
 
 
 def verify_macos_update(archive, bundle, build, checksum):
@@ -49,13 +51,23 @@ def verify_macos_update(archive, bundle, build, checksum):
             if mode == 'install':
                 job.with_suffix('.json.commit').touch()
             result = subprocess.run([str(node), str(worker), mode, str(job)], stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=240)
+                                    capture_output=True, text=True, encoding='utf-8', timeout=420 if mode == 'install' else 240)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             if result.returncode or not any(event.get('state') == state for event in events):
                 raise RuntimeError(f'Mac update {mode} failed: {result.stdout[-1500:]}{result.stderr}')
         installed = json.loads((installed_resources / 'build-info.json').read_text(encoding='utf-8'))
         if installed['commit'] != build['commit']:
             raise RuntimeError('Mac updater installed a different build')
+
+
+def windows_archives(base):
+    # Both packagers only read the verified bundle. Wait for both outputs
+    # (including MSI extraction and verification) before recording success.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        portable = pool.submit(shutil.make_archive, str(base), "zip",
+                               root_dir=ROOT / "dist", base_dir="Umeko")
+        installer = create_msi(ROOT / "dist/Umeko", Path(str(base) + ".msi"), VERSION)
+        return Path(portable.result()), installer
 
 
 def main():
@@ -77,6 +89,8 @@ def main():
         archive = Path(str(base) + ".zip")
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(ROOT / "dist/Umeko.app"), str(archive)], check=True)
     elif sys.platform == "win32":
+        if architecture not in ('amd64', 'x86_64', 'x64'):
+            raise RuntimeError('Windows packages require an x64 build')
         report["oraPlugin"] = build_ora_plugin(output, VERSION)
         manifest = ROOT / "dist/Umeko/_internal/runtime" / COMPONENT_MANIFEST
         if manifest.is_file():
@@ -84,7 +98,7 @@ def main():
             for name in (component["name"], component["name"] + ".sha256"):
                 shutil.copy2(ROOT / "build/sandbox-git-component" / name, output / name)
             report["gitBash"] = component
-        archive = Path(shutil.make_archive(str(base), "zip", root_dir=ROOT / "dist", base_dir="Umeko"))
+        archive, report["windowsInstaller"] = windows_archives(base)
     else:
         archive = Path(str(base) + ".tar.gz")
         with tarfile.open(archive, "w:gz") as stream: stream.add(ROOT / "dist/Umeko", arcname="Umeko")
@@ -105,6 +119,9 @@ def main():
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"### {args.platform}\n\nGUI and Pi verification passed.\n\n- Package: `{archive.name}`\n- SHA-256: `{checksum}`\n")
             handle.write(markdown(size_report))
+            if "windowsInstaller" in report:
+                msi = report["windowsInstaller"]
+                handle.write(f"\n- Verified MSI: {msi['name']}\n- MSI SHA-256: {msi['sha256']}\n")
     print(archive)
 
 

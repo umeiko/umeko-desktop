@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NAME = "Umeko"
-VERSION = "0.9.1"
+VERSION = "0.10.2"
 AUTHOR = "umeiko"
 PROJECT_URL = "https://github.com/umeiko/umeko-desktop"
 AUTHOR_URL = "https://github.com/umeiko"
@@ -19,11 +19,18 @@ RELEASE_API = "https://api.github.com/repos/umeiko/umeko-desktop/releases/latest
 
 
 def git_output(root, *args):
+    from .windows_job import run_managed
+
     try:
-        return subprocess.check_output(
-            ["git", "-C", str(root), *args], text=True, stderr=subprocess.DEVNULL,
-            timeout=3, creationflags=0x08000000 if sys.platform == "win32" else 0,
-        ).strip()
+        return run_managed(
+            ["git", "-C", str(root), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+            check=True,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 

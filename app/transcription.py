@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from contextlib import nullcontext
 import json
 import uuid
 from pathlib import Path
@@ -51,14 +52,29 @@ def recognize(gateway, audio, filename, *, for_tool=False, selected=None, langua
     return result.strip()
 
 
-def transcribe(gateway, audio_wav, *, language=''):
-    selected = transcription_selection(gateway.store.data)
+def transcribe(gateway, audio_wav, *, language='', selected=None):
+    """Transcribe a recording using a frozen selection when one is supplied.
+
+    Voice input owns the lifetime of its selection.  Keeping the optional
+    argument here also lets gateway callers pass a GenerationContext snapshot
+    without making the legacy direct-call path resolve a context.
+    """
+    if selected is None:
+        selected = transcription_selection(gateway.store.data)
+    else:
+        # A recording keeps identity and options, never a stale credential.
+        from .generation_context import SNAPSHOT_PROVIDER_REMOVED
+        original, model, settings = selected
+        live = next((p for p in gateway.store.data['providers'] if p['id'] == original['id']), None)
+        if not live or any(live.get(k) != original.get(k) for k in ('api', 'baseUrl', 'pluginId')):
+            raise ValueError(SNAPSHOT_PROVIDER_REMOVED)
+        selected = (live, model, settings)
     provider, model, _ = selected
     text = recognize(gateway, audio_wav, 'audio.wav', selected=selected, language=language)
     return {'text': text, 'provider': provider.get('name', ''), 'model': model}
 
 
-def recognize_request(gateway, body):
+def recognize_request(gateway, body, *, selected=None):
     filename, data = body.get('filename'), body.get('audio')
     if (not isinstance(filename, str) or len(filename) > 180
             or not isinstance(data, str) or len(data) > (AUDIO_LIMIT + 2) // 3 * 4):
@@ -67,7 +83,7 @@ def recognize_request(gateway, body):
         audio = base64.b64decode(data, validate=True)
     except (ValueError, binascii.Error) as error:
         raise ValueError('音频数据编码无效') from error
-    return {'text': recognize(gateway, audio, filename, for_tool=True)}
+    return {'text': recognize(gateway, audio, filename, for_tool=True, selected=selected)}
 
 
 def _openai_transcription(gateway, provider, model, audio, extension, mime, language=''):
@@ -84,9 +100,12 @@ def _openai_transcription(gateway, provider, model, audio, extension, mime, lang
     headers, omitted = build(gateway.store.data.get('requestHeaders'), provider)
     headers = {name: value for name, value in headers.items() if name.lower() != 'content-type'}
     headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
-    with _Transport(provider.get('proxy'), current_request_cancelled(),
-                    omitted=omitted - {'content-type'}) as transport:
-        response, _ = transport.request(provider['baseUrl'].rstrip('/') + '/audio/transcriptions',
-                                        headers, [], payload)
+    occupancy = (gateway.http_multimodal(provider)
+                 if hasattr(gateway, 'http_multimodal') else nullcontext())
+    with occupancy:
+        with _Transport(provider.get('proxy'), current_request_cancelled(),
+                        omitted=omitted - {'content-type'}) as transport:
+            response, _ = transport.request(provider['baseUrl'].rstrip('/') + '/audio/transcriptions',
+                                            headers, [], payload)
     value = json.loads(response)
     return value.get('text') if isinstance(value, dict) else None

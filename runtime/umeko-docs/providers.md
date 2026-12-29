@@ -1,5 +1,7 @@
 # 供应商、模型和网络
 
+遇到连接失败、超时或上下文超限，请见[报错排查与会话恢复](sessions.md)（`help` 的 `troubleshooting` 主题）。
+
 Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers.*` 操作或设置界面添加（Pi 的 `/login`、`models.json` 和 provider 注册用不到）。
 
 先用 `providers.list` 查询实际供应商和常见供应商预设。普通 OpenAI/Anthropic 兼容接口使用 `providers.save`：
@@ -27,10 +29,10 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 
 `value` 为 `off` 或当前模型的 `reasoningLevels` 中的原始名称。空列表仅支持关闭。在供应商设置添加或刷新模型、打开模型弹窗或已保存模型的齿轮时，对未检测的自动模型后台排队检测。OpenAI 兼容路径先发送省略参数的基线，再逐档测量思考量。服务端元数据和错误枚举提供候选名称。同一模型有进行中的轮次时，探测等该轮结束再开始。尚未检测时可以直接以 `off` 聊天。结果按供应商和模型缓存，重启后保留。模型切换或打开会话时，失效的档位会调整到最近的可用档位。
 
-`apply_patch` 默认关闭。用以下操作为某个模型开启批量文件补丁，传 `enabled:false` 关闭。设置从下次聊天请求生效。
+`apply_patch` 默认开启。用以下操作为某个模型关闭批量文件补丁，传 `enabled:true` 可恢复。设置从下次聊天请求生效。旧版通过删除配置项保存关闭状态，升级后请重新关闭有此需要的模型。远程工作区使用 `edit` 在远端修改文件。
 
 ```json
-{"operation":"models.applyPatch","arguments":{"provider":"供应商ID","model":"模型alias","enabled":true}}
+{"operation":"models.applyPatch","arguments":{"provider":"供应商ID","model":"模型alias","enabled":false}}
 ```
 
 
@@ -46,9 +48,9 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 
 每个供应商的网络模式通过 `providers.network` 设置，参数 `id`、`mode`、`address`。模式 `system` 跟随系统，`direct` 不走代理，`custom` 使用指定的 HTTP/HTTPS 代理地址。非 custom 时 `address` 留空。网络模式是每个供应商的一项设置。
 
-### 多模态模型选项：图片理解、图片、语音与视频生成
+### 多模态能力
 
-在 **设置 → 账号与供应商 → 多模态模型选项** 中，分别选择图片、语音、视频生成使用的现有供应商账号和模型。可以从模型目录选择，也可以手填上游原始模型 ID。生成沿用该账号的凭据、代理、CA 与错误处理。
+在 **设置 → 多模态能力** 中，分别选择图片、语音、视频生成使用的现有供应商账号和模型。可以从模型目录选择，也可以手填上游原始模型 ID。生成沿用该账号的凭据、代理、CA 与错误处理。
 
 在“图片生成 → 供应商”中可选火山方舟、阿里云百炼和自定义 OpenAI 兼容服务。平台入口显示平台名称和 Logo；生图模型在图片生成卡片中单独选择。两家预设只需填写北京地域 API Key，并提供官方申请链接，保存后启用默认模型。已有密钥不会回填到输入框，留空保存时保留。图片账号与聊天模型分开，移除当前图片账号后只清空图片生成选择，语音、视频和聊天配置保留。
 
@@ -61,7 +63,7 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 
 图片默认生成 `1` 张，可选默认尺寸、质量和格式。语音音色使用供应商支持的 voice ID，插件可提供默认音色。通用语音生成默认格式为 `mp3`、速度为 `1`。具体参数由上游服务决定。
 
-`image_gen` 生成图片时必填 `prompt`，可选 `size`、`count`、`format` 和 `output_filename`。`voice_gen` 合成语音时必填 `text`，可选 `voice`、`format`、`speed` 和 `output_filename`。还可单独传 `config` 查询和切换默认音色。[语音生成工具配置](generation-providers.md#用-voice_gen-查询和切换音色)
+`image_gen` 生成图片时必填 `prompt`，可选 `size`、`count`、`format`、`output_filename` 和会话级 `seed`。参见[生图变化与延续](generation-providers.md#生图变化与延续)。`voice_gen` 合成语音时必填 `text`，可选 `voice`、`format`、`speed` 和 `output_filename`。还可单独传 `config` 查询和切换默认音色。[语音生成工具配置](generation-providers.md#用-voice_gen-查询和切换音色)
 
 自动模式下直接生成，询问模式下发送提示词或文本前会请求确认。文件写入当前聊天工作目录，只接受安全文件名，始终创建新文件，重名时追加后缀。聊天展示图片缩略图或音频文件卡片，用户点击后打开或播放。Agent 收到文件路径和文本。如需查看图片可另行读取，受最近图片数量限制（默认 `3`）。
 

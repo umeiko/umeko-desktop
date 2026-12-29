@@ -14,6 +14,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
+from app.cowork_catalog import COWORK_TOOLS
 from app.pi_management import resource_command
 from app.storage import Store
 from main import create_application
@@ -162,9 +163,12 @@ def test():
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Pi resource inventory')
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
-            unavailable = {'analyze_image', 'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
+            # Text-only Study Buddy offers auxiliary vision setup before a model
+            # is configured. Local computer control stays outside Cowork.
+            unavailable = {'image_gen', 'voice_gen', 'video_gen'}
             active = set(record.resources['tools'])
             assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
+            assert 'analyze_image' in active and 'computer_use' not in active
             assert active - {'powershell'} == (
                 set(cowork.role['tools']) | {'subagent', 'get_subagent_result', 'steer_subagent'}
             ) - unavailable - {'powershell'}
@@ -239,7 +243,8 @@ def test():
             assert not cowork.saveInstance('', 'office', 'Office', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
             assert 'private-guide' not in {row['name'] for row in prop(skills_widget, 'skills')}
-            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'office-artifacts', 'skill-creator'}
+            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {
+                'office-artifacts', 'frontend-slides', 'skill-creator'}
 
             assert not cowork.saveInstance('', 'ocr', 'Quick OCR', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
@@ -252,7 +257,8 @@ def test():
             assert {skill['name'] for skill in record.resources['skills']} == ocr_skills
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
-            assert 'analyze_image' in record.resources['tools']
+            assert 'ocr_image' in record.resources['tools']
+            assert 'analyze_image' not in record.resources['tools']
 
             image = workspace / 'sample text.png'
             fixture = QImage(24, 24, QImage.Format_RGB32)
@@ -264,8 +270,15 @@ def test():
             with patch.object(backend, '_command_pi', return_value=True) as command:
                 assert backend._send('Read this screenshot.')
                 assert command.call_args.kwargs['images'] == []
+                assert command.call_args.kwargs['ocrFiles'] == [str(image)]
                 assert str(image) in command.call_args.kwargs['text']
 
+            # An inherited role can opt in to a Cowork tool while disabling
+            # a Coding tool. Verify the actual Pi inventory, not just the form.
+            office = cowork.typeDetails('office')
+            office['tools'].append('read_pdf_text')
+            office['disabledInheritedTools'] = ['grep']
+            assert cowork.saveType(json.dumps(office)) == 'office'
             custom = cowork.saveType(json.dumps(cowork.typeDetails('')))
             assert custom.startswith('custom-')
             for role_id in ('office', 'papers', 'ocr', 'knowledge', 'media', 'data', custom):
@@ -275,6 +288,13 @@ def test():
                 current.provider = current.model = 'fixture'
                 assert backend._command_pi('inspect', current), role_id
                 wait(lambda: not current.busy and current.resources.get('allTools'), 'Inspect ' + role_id)
+                active = set(current.resources['tools'])
+                assert active & COWORK_TOOLS == set(cowork.typeDetails(role_id)['tools']) & COWORK_TOOLS, (role_id, active)
+                if role_id == 'data':
+                    assert {'standard-guide', 'office-artifacts'} <= {row['name'] for row in current.resources['skills']}
+                    assert {'edit', 'grep', 'find', 'ls', 'codemode'} <= active
+                if role_id == 'office':
+                    assert 'read_pdf_text' in active and 'grep' not in active
                 assert {'scheduled_task', 'subagent', 'get_subagent_result', 'steer_subagent', 'submit_to_chatbox',
                         'read', 'write', 'umeko_desktop'} <= set(current.resources['tools']), (role_id, current.resources['tools'])
             disabled = cowork.typeDetails(custom)

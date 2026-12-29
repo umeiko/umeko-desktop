@@ -4,6 +4,8 @@ import path from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as piTools from "@earendil-works/pi-coding-agent";
+import { createEditToolDefinition } from "./edit-tool.mjs";
+import { windowsAnsiCodePage } from "./editable-text.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { DEFAULT_RECONNECT_DELAYS_MS, RemoteConnection } from "./remote-transport.mjs";
@@ -140,7 +142,7 @@ function mountExtension(remote, { remotePath, host = "dev-host", platform = "lin
     getEntry: async () => remote.entry,
     emit: ev => statusEvents.push(ev),
     localCwd,
-    toolsApi: piTools,
+    toolsApi: {...piTools, createEditToolDefinition},
   });
   ext(pi);
   return { registered, events, statusEvents };
@@ -158,6 +160,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       homeDir: "/home/dev",
       initialFiles: {
         "/home/dev/app/hello.txt": "alpha\nbeta needle\ngamma\n",
+        "/home/dev/app/legacy.txt": Buffer.from("d6d0cec4cec4bcfe0d0a6f6c640d0a", "hex"),
         "/home/dev/app/sub/nested.js": "export const value = 'needle here';\n",
         "/home/dev/app/logo.png": pngBytes,
       },
@@ -201,6 +204,14 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       edits: [{ oldText: "beta needle", newText: "beta UPDATED" }],
     });
     assert.match(remote.files.get("/home/dev/app/hello.txt").toString("utf8"), /beta UPDATED/);
+    const legacyEdit = registered.get("edit").execute("legacy", {
+      path: "legacy.txt", edits: [{oldText: "old", newText: "new"}],
+    });
+    const legacyAllowed = windowsAnsiCodePage() === 936;
+    if (legacyAllowed) await legacyEdit;
+    else await assert.rejects(legacyEdit, /requires Windows ANSI code page 936/);
+    assert.deepEqual(remote.files.get("/home/dev/app/legacy.txt"),
+      Buffer.from(legacyAllowed ? "d6d0cec4cec4bcfe0d0a6e65770d0a" : "d6d0cec4cec4bcfe0d0a6f6c640d0a", "hex"));
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
@@ -224,12 +235,11 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
     const grepRes = await registered.get("grep").execute("8", { pattern: "needle" });
     assert.match(grepRes.content[0].text, /hello\.txt:2: beta needle/);
 
-    // before_agent_start rewrites cwd to remote host:remotePath
-    const promptRes = await events.get("before_agent_start")({
-      systemPrompt: `Intro\nCurrent working directory: ${localCwd}\nOutro`,
-    });
-    assert.match(promptRes.systemPrompt, /Current working directory: \/home\/dev\/app \(remote workspace dev-host:\/home\/dev\/app, platform: linux\)/);
-    assert.doesNotMatch(promptRes.systemPrompt, new RegExp(localCwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const options = { cwd: localCwd, sections: {} };
+    assert.equal(await events.get("before_agent_start")({ systemPromptOptions: options }), undefined);
+    assert.equal(options.cwd, "/home/dev/app");
+    assert.match(options.sections.remote_workspace, /dev-host \(linux\)/);
+    assert.equal(options.forceSystemPrompt, undefined);
   } finally {
     rmSync(localCwd, { recursive: true, force: true });
   }
@@ -268,6 +278,23 @@ test("grep falls back from rg to POSIX grep -rn and then to remote filesystem wa
     assert.match(resC.content[0].text, /one\.txt-1- first/);
     assert.match(resC.content[0].text, /one\.txt:2: NEEDLE line/);
     assert.match(resC.content[0].text, /one\.txt-3- last/);
+  } finally {
+    rmSync(localCwd, { recursive: true, force: true });
+  }
+});
+
+test("remote grep clips the original line at a grapheme boundary", async () => {
+  const localCwd = mkdtempSync(path.join(tmpdir(), "remote-grep-"));
+  try {
+    const prefix = "a".repeat(498);
+    const remote = makeMemoryRemote({
+      platform: "linux", homeDir: "/home/dev",
+      initialFiles: { "/home/dev/repo/a.txt": prefix + "👩‍💻end" },
+      processHandler: () => { throw new Error("ENOENT: search unavailable"); },
+    });
+    const { registered } = mountExtension(remote, { remotePath: "/home/dev/repo", platform: "linux", localCwd });
+    const result = await registered.get("grep").execute("grep", { pattern: "end" });
+    assert.ok(result.content[0].text.includes(prefix + "... [truncated]"));
   } finally {
     rmSync(localCwd, { recursive: true, force: true });
   }
@@ -333,10 +360,18 @@ test("RemoteConnection reconnects with growing intervals and reports plain-langu
   conn._bootstrap = async () => {
     throw Object.assign(new Error("Connection refused"), { transport: true, sshError: "Connection refused" });
   };
-  await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
-  const reconnecting = observed.filter(e => e.state === "reconnecting" && e.retryAfterMs !== undefined);
-  assert.ok(reconnecting.length >= 2);
-  assert.equal(reconnecting[0].retryAfterMs, 5);
-  assert.equal(reconnecting[1].retryAfterMs, 10);
-  conn.close();
+  // Close in finally: a failed assertion must not leave the retry loop
+  // running, or the test process never exits.
+  try {
+    await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
+    const retries = observed.filter(e => e.retryAfterMs !== undefined);
+    assert.ok(retries.length >= 2);
+    assert.equal(retries[0].retryAfterMs, 5);
+    assert.equal(retries[1].retryAfterMs, 10);
+    // This connection never had a session, so its retries are still
+    // connecting; reconnecting is reserved for a link that was up.
+    assert.ok(retries.every(e => e.state === "connecting"), JSON.stringify(retries.map(e => e.state)));
+  } finally {
+    conn.close();
+  }
 });

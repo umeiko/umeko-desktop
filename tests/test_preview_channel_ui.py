@@ -156,8 +156,13 @@ ApplicationWindow {
         self.render()
 
         def rows(item):
+            if not isinstance(item, QObject) or not hasattr(item, "childItems"):
+                return
             for child in item.childItems():
-                if "ItemDelegate" in child.metaObject().className() and child.property("visible") \
+                if not isinstance(child, QObject):
+                    continue
+                meta = child.metaObject()
+                if meta is not None and "ItemDelegate" in meta.className() and child.property("visible") \
                         and child.property("text") in ("正式版", "预览版"):
                     yield child
                 yield from rows(child)

@@ -246,6 +246,13 @@ class ProviderCardActionTests(unittest.TestCase):
         self.settle()
         self.assertNotIn("Private keyring diagnostic", json.dumps(self.notices))
 
+    def test_unrelated_chat_does_not_delay_background_refresh(self):
+        client = self.activate()
+        self.host._models_busy = lambda provider_id=None: provider_id in (None, 'other-chat')
+        client.context.notify({"message": "Imported", "refreshModels": True})
+        self.settle()
+        self.assertEqual(client.refreshes, [True])
+
     def test_notification_refresh_resumes_after_active_task_finishes(self):
         client = self.activate()
         self.host._models_busy = lambda _id=None: True

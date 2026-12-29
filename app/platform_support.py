@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import shutil
+import tempfile
 import uuid
 import hashlib
 from pathlib import Path
@@ -12,30 +13,46 @@ from pathlib import Path
 
 def normalize_projects(data):
     """Keep path-derived identities consistent after a move and merge duplicates."""
+    if not isinstance(data, dict):
+        return False
     previous = data.get('projects', [])
+    if not isinstance(previous, list):
+        previous = []
     projects, positions, identifiers = [], {}, {}
     for value in previous:
+        if not isinstance(value, dict):
+            continue
         project = dict(value)
-        if not project.get('path'):
+        raw_path = project.get('path')
+        if not isinstance(raw_path, str) or not raw_path or '\0' in raw_path:
+            if 'path' in project and not isinstance(raw_path, str):
+                project['path'] = ''
             projects.append(project)
             continue
-        path = str(Path(project['path']).expanduser().resolve())
-        identifier = hashlib.sha256(os.path.normcase(path).encode()).hexdigest()[:16]
-        if project.get('id'): identifiers[project['id']] = identifier
+        try:
+            path = str(Path(raw_path).expanduser().resolve())
+        except (OSError, ValueError, RuntimeError):
+            path = raw_path
+        identifier = hashlib.sha256(os.path.normcase(path).encode('utf-8', errors='replace')).hexdigest()[:16]
+        if isinstance(project.get('id'), str) and project.get('id'):
+            identifiers[project['id']] = identifier
         project.update(path=path, id=identifier)
         if identifier not in positions:
             positions[identifier] = len(projects)
             projects.append(project)
         else:
             merged = projects[positions[identifier]]
-            for key, value in project.items(): merged.setdefault(key, value)
+            for key, item in project.items(): merged.setdefault(key, item)
             for key in ('environment', 'remotePath', 'remoteHost', 'remotePlatform'):
                 if project.get(key): merged[key] = project[key]
             if project.get('pinned'): merged['pinned'] = True
             if not merged.get('name'): merged['name'] = project.get('name', '')
-    active = identifiers.get(data.get('activeProject', ''), data.get('activeProject', ''))
-    removed = list(dict.fromkeys(identifiers.get(value, value) for value in data.get('removedProjects', [])))
-    changed = projects != previous or active != data.get('activeProject', '') or removed != data.get('removedProjects', [])
+    raw_active = data.get('activeProject', '')
+    active = identifiers.get(raw_active, raw_active) if isinstance(raw_active, str) else ''
+    raw_removed = data.get('removedProjects', [])
+    removed_list = [v for v in raw_removed if isinstance(v, str)] if isinstance(raw_removed, list) else []
+    removed = list(dict.fromkeys(identifiers.get(value, value) for value in removed_list))
+    changed = projects != data.get('projects', []) or active != data.get('activeProject', '') or removed != data.get('removedProjects', [])
     if changed: data.update(projects=projects, activeProject=active, removedProjects=removed)
     return changed
 
@@ -46,6 +63,49 @@ def data_directory(platform=None, environment=None, home=None):
 
 def shared_app_directory():
     return data_directory().parent / 'shared'
+
+
+def _windows_workspace_roots():
+    """Prefer D:, then other fixed local volumes. Never use the root of C:."""
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    drives = kernel.GetLogicalDrives()
+    for letter in 'DEFGHIJKLMNOPQRSTUVWXYZAB':
+        if drives & (1 << (ord(letter) - ord('A'))):
+            root = f'{letter}:\\'
+            if kernel.GetDriveTypeW(root) == 3:  # DRIVE_FIXED
+                yield Path(root)
+
+
+def _conversation_workspace_roots(platform):
+    if platform == 'win32':
+        yield from _windows_workspace_roots()
+    yield Path.home()
+
+
+def conversation_workspace(profile_workspace, platform=None):
+    """Prepare a default for the New Conversation picker, separate from Pi's internal cwd."""
+    platform = platform or sys.platform
+    if platform not in ('win32', 'darwin'):
+        try:
+            profile_workspace.mkdir(parents=True, exist_ok=True)
+            return profile_workspace.resolve()
+        except OSError:
+            home = Path.home()
+            return home.resolve() if home.is_dir() else None
+
+    for root in _conversation_workspace_roots(platform):
+        path = root / 'umeko_workspace'
+        try:
+            path.mkdir(exist_ok=True)
+            # An existing directory may still be read-only under Windows ACLs.
+            with tempfile.NamedTemporaryFile(dir=path, prefix='.umeko-') as probe:
+                probe.write(b'1')
+            return path.resolve()
+        except (OSError, RuntimeError):
+            continue
+    return None
 
 
 def legacy_data_directory(platform=None, environment=None, home=None):
@@ -116,8 +176,12 @@ def rewrite_profile_paths(previous, target, staging, *, full=False):
     for name in ('settings.json', 'sessions.json'):
         path = staging / name
         if path.is_file() and not path.is_symlink():
-            data = rewrite_fields(json.loads(path.read_text(encoding='utf-8')))
-            if name == 'settings.json':
+            try:
+                loaded = json.loads(path.read_text(encoding='utf-8', errors='replace'))
+            except (OSError, ValueError):
+                continue
+            data = rewrite_fields(loaded)
+            if name == 'settings.json' and isinstance(data, dict):
                 normalize_projects(data)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 

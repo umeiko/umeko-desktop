@@ -38,11 +38,11 @@ Column {
             GridLayout {
                 Layout.fillWidth: true; columns: 2; columnSpacing: 24; rowSpacing: 13
                 Text { font.family: Theme.fontFamily; text: I18n.t("当前版本"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.preferredWidth: 100 }
-                TextEdit { font.family: Theme.fontFamily; objectName: "aboutVersion"; text: "v" + root.about.info.version; color: Theme.ink; font.pixelSize: Theme.font(13, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; objectName: "aboutVersion"; text: "v" + root.about.info.version; color: Theme.ink; font.pixelSize: Theme.font(13, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
                 Text { font.family: Theme.fontFamily; text: I18n.t("作者"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 ActionButton { objectName: "aboutAuthorButton"; text: root.about.info.author; glyph: "external-link"; quiet: true; implicitHeight: 26; onClicked: root.about.openAuthor() }
                 Text { font.family: Theme.fontFamily; text: I18n.t("项目地址"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
-                TextEdit { font.family: Theme.fontFamily; objectName: "aboutRepository"; Layout.fillWidth: true; text: root.about.info.projectUrl; color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; objectName: "aboutRepository"; Layout.fillWidth: true; text: root.about.info.projectUrl; color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建平台"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; objectName: "aboutPlatform"; text: root.about.info.buildPlatform; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建类型"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
@@ -50,7 +50,7 @@ Column {
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建时间"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: root.about.info.builtAt; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: I18n.t("提交版本"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
-                TextEdit { font.family: Theme.fontFamily; text: root.about.info.commit + (root.about.info.dirty ? I18n.t("（含未提交修改）") : ""); color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; text: root.about.info.commit + (root.about.info.dirty ? I18n.t("（含未提交修改）") : ""); color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
                 Text { font.family: Theme.fontFamily; text: I18n.t("Agent 内核"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: "Pi Coding Agent · " + backend.kernelVersion; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
             }
@@ -76,7 +76,7 @@ Column {
             }
             Text { font.family: Theme.fontFamily; objectName: "appUpdateStatus"; Layout.fillWidth: true; text: I18n.t(root.about.release.message) || (root.about.updateChannel === "custom" ? I18n.t("检查第三方更新通道的最新版本。") : I18n.t("检查 GitHub 上的最新正式发布版本。")); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.about.release.state === "error" ? Theme.danger : root.about.release.state === "available" ? Theme.accent : Theme.ink; font.pixelSize: Theme.font(12, visible) }
             Text { font.family: Theme.fontFamily; visible: root.about.checkedAt !== ""; text: I18n.t("上次检查：") + root.about.checkedAt; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-            Text { font.family: Theme.fontFamily; objectName: "appDownloadStatus"; Layout.fillWidth: true; visible: !!root.about.download.state; text: I18n.t(root.about.download.message) + (root.about.download.state === "downloading" ? " " + (root.about.download.progress || 0) + "%" : root.about.download.state === "ready" ? " · " + root.about.download.path : ""); color: root.about.download.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
+            Text { font.family: Theme.fontFamily; objectName: "appDownloadStatus"; Layout.fillWidth: true; visible: !!root.about.download.state; text: I18n.t(root.about.download.message) + (root.about.download.state === "downloading" ? " " + (root.about.download.progress || 0) + "%" : root.about.download.state === "ready" && root.about.download.path ? " · " + root.about.download.path : ""); color: root.about.download.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
             Text { font.family: Theme.fontFamily;
                 objectName: "appDownloadDetails"
                 Layout.fillWidth: true; visible: !!root.about.download.total && root.about.download.state !== "ready"
@@ -105,14 +105,217 @@ Column {
                     background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
                 }
             }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line; opacity: 0.7 }
+            Text {
+                objectName: "msiUpdateHint"
+                visible: root.about.msiManaged === true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: I18n.t("此版本由 Windows Installer 管理。发现新版本后，请退出 Umeko 并运行新版 MSI 安装包。")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(13, visible)
+                color: Theme.ink
+            }
+            RowLayout {
+                visible: root.about.msiManaged !== true
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 3
+                    Text { font.family: Theme.fontFamily; text: I18n.t("自动后台下载更新"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("发现新版本后在后台静默下载并校验，完成后提醒重启，不打断当前工作。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                }
+                Toggle {
+                    objectName: "autoDownloadUpdateToggle"
+                    checked: root.about.autoDownload
+                    Accessible.name: I18n.t("自动后台下载更新")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.about.autoDownload)
+                        root.about.setAutoDownload(value)
+                    }
+                }
+            }
+            RowLayout {
+                visible: root.about.msiManaged !== true
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 3
+                    Text { font.family: Theme.fontFamily; text: I18n.t("更新后自动删除安装包"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { font.family: Theme.fontFamily; text: I18n.t("安装完成后自动清理已下载的安装包，节省磁盘空间。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                }
+                Toggle {
+                    objectName: "deleteUpdatePackageToggle"
+                    checked: root.about.deletePackageAfterInstall
+                    Accessible.name: I18n.t("更新后自动删除安装包")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.about.deletePackageAfterInstall)
+                        root.about.setDeletePackageAfterInstall(value)
+                    }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "openAppReleasesButton"; visible: root.about.updateChannel !== "custom" || !!(root.about.release.url || root.about.customChannelUrl); text: root.about.updateChannel === "custom" ? I18n.t("打开通道地址") : I18n.t("查看发布页"); glyph: "external-link"; onClicked: root.about.openReleases() }
                 ActionButton { objectName: "downloadAppUpdateButton"; visible: !!root.about.release.asset && root.about.download.state !== "ready"; text: I18n.t(root.about.download.state === "paused" || root.about.download.resumable ? "继续下载" : "下载更新"); glyph: "download"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.downloadUpdate() }
-                ActionButton { objectName: "installAppUpdateButton"; visible: root.about.download.state === "ready"; text: I18n.t("安装新版本"); glyph: "refresh"; primary: true; enabled: !root.about.busy; onClicked: installConfirmation.open() }
+                ActionButton {
+                    objectName: "installAppUpdateButton"
+                    visible: root.about.download.state === "ready"
+                    text: I18n.t("重启更新")
+                    glyph: "refresh"
+                    primary: true
+                    enabled: !root.about.busy
+                    onClicked: {
+                        if (root.about.busy || root.about.download.state !== "ready") return
+                        if (!root.about.restartToUpdate()) installConfirmation.open()
+                    }
+                }
                 ActionButton { objectName: "cancelAppDownloadButton"; visible: root.transferring; text: I18n.t("暂停下载"); onClicked: root.about.cancelUpdate() }
                 ActionButton { visible: root.about.download.state === "ready"; glyph: "folder"; quiet: true; hint: I18n.t("在文件夹中查看"); onClicked: root.about.showDownloadedUpdate() }
+            }
+        }
+    }
+    SectionCard {
+        id: nativeFallbackCard
+        objectName: "aboutNativeFallbackCard"
+        visible: root.about.hasNativeFallbacks
+        width: parent.width
+        background: Rectangle { color: Theme.surface; radius: 12; border.color: Theme.dark ? "#7a5b24" : "#e3b341" }
+        property bool showDiagnostics: true
+        ColumnLayout {
+            width: parent.width; spacing: 12
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Glyph {
+                    objectName: "aboutNativeFallbackIcon"
+                    name: "alert-triangle"
+                    color: Theme.warning
+                    semanticTint: true
+                    Layout.preferredWidth: Theme.icon(18)
+                    Layout.preferredHeight: Theme.icon(18)
+                }
+                Text {
+                    objectName: "aboutNativeFallbackTitle"
+                    font.family: Theme.fontFamily
+                    text: I18n.t("原生模块已回退") + " (" + root.about.nativeFallbacks.length + ")"
+                    color: Theme.dark ? "#f0c36d" : "#9a6700"
+                    font.pixelSize: Theme.font(14, visible)
+                    font.weight: Font.DemiBold
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    objectName: "toggleNativeDiagnosticsButton"
+                    text: nativeFallbackCard.showDiagnostics ? I18n.t("收起调试信息") : I18n.t("展开调试信息")
+                    quiet: true
+                    onClicked: nativeFallbackCard.showDiagnostics = !nativeFallbackCard.showDiagnostics
+                }
+                ActionButton {
+                    objectName: "copyNativeDiagnosticsButton"
+                    text: I18n.t("复制调试信息")
+                    glyph: "copy"
+                    quiet: true
+                    onClicked: root.about.copyNativeDiagnostics()
+                }
+            }
+            Text {
+                font.family: Theme.fontFamily
+                Layout.fillWidth: true
+                text: I18n.t("检测到以下 Rust 原生模块加载失败或不可用，应用已自动回退至兼容实现以保障正常使用。如需协助排查，可复制下方调试信息提供给开发人员。")
+                color: Theme.muted
+                font.pixelSize: Theme.font(12, visible)
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: root.about.nativeFallbacks
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: itemCol.implicitHeight + 20
+                    radius: 8
+                    color: Theme.dark ? "#221d14" : "#fffaf0"
+                    border.color: Theme.dark ? "#564320" : "#edd8a5"
+                    ColumnLayout {
+                        id: itemCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Text {
+                                font.family: Theme.fontFamily
+                                text: backend.language === "en" ? (modelData.titleEn || modelData.id) : (modelData.title || modelData.id)
+                                color: Theme.ink
+                                font.pixelSize: Theme.font(12, visible)
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+                            Rectangle {
+                                radius: 4
+                                color: Theme.dark ? "#4a3714" : "#f7e3b0"
+                                implicitWidth: stageText.implicitWidth + 12
+                                implicitHeight: stageText.implicitHeight + 4
+                                Text {
+                                    id: stageText
+                                    anchors.centerIn: parent
+                                    font.family: Theme.monoFont
+                                    font.pixelSize: Theme.font(10, visible)
+                                    color: Theme.dark ? "#f0c36d" : "#7c5200"
+                                    text: modelData.stage || "fallback"
+                                }
+                            }
+                        }
+                        Text {
+                            font.family: Theme.fontFamily
+                            Layout.fillWidth: true
+                            text: backend.language === "en" ? (modelData.fallbackEn || "") : (modelData.fallback || "")
+                            color: Theme.ink
+                            font.pixelSize: Theme.font(11, visible)
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            visible: !!modelData.reason
+                            font.family: Theme.monoFont
+                            Layout.fillWidth: true
+                            text: I18n.t("原因：") + (modelData.reason || "")
+                            color: Theme.muted
+                            font.pixelSize: Theme.font(11, visible)
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                        }
+                        Text {
+                            visible: !!modelData.path
+                            font.family: Theme.monoFont
+                            Layout.fillWidth: true
+                            text: I18n.t("路径：") + (modelData.path || "")
+                            color: Theme.muted
+                            font.pixelSize: Theme.font(10, visible)
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                        }
+                    }
+                }
+            }
+            InlineScrollView {
+                visible: nativeFallbackCard.showDiagnostics
+                Layout.fillWidth: true
+                Layout.preferredHeight: 150
+                clip: true
+                TextArea {
+                    objectName: "aboutNativeDiagnosticsText"
+                    text: root.about.nativeDebugReport
+                    textFormat: TextEdit.PlainText
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    color: Theme.ink
+                    selectionColor: Theme.selectionBg
+                    selectedTextColor: Theme.selectionText
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.font(11, visible)
+                    padding: 10
+                    background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
+                }
             }
         }
     }

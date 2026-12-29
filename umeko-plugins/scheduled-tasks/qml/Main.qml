@@ -349,7 +349,7 @@ Rectangle {
                                 id: message; objectName: "scheduledTaskPrompt"
                                 wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
                                 font.family: Umeko.Theme.fontFamily; font.pixelSize: Umeko.Theme.font(13)
-                                color: root.c.ink; placeholderTextColor: root.c.muted; selectionColor: root.c.accentBg; selectedTextColor: root.c.ink
+                                color: root.c.ink; placeholderTextColor: root.c.muted
                                 padding: 12; placeholderText: root.tr("到点发送给 Pi 的完整消息", "Message to send to Pi at the scheduled time")
                                 background: Rectangle { radius: 8; color: root.c.surface; border.color: message.activeFocus ? root.c.accent : root.c.line }
                             }
@@ -358,7 +358,7 @@ Rectangle {
                         Umeko.Picker { id: targetBox; objectName: "scheduledTaskTarget"; Layout.fillWidth: true; Layout.minimumWidth: 0; model: root.targetOptions.map(p => p.id === "main" ? root.tr("本会话主 Agent", "This conversation’s main Agent") : p.name); font.family: Umeko.Theme.fontFamily }
                         ScheduleLabel {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; color: root.c.muted; font.pixelSize: Umeko.Theme.font(10)
-                            text: root.tr("沿用目标的模型与权限；仅显示本会话已关联的全局智能体。", "Uses the target’s model and permissions. Only connected global Agents are listed.")
+                            text: root.tr("沿用目标的模型与权限。", "Uses the target’s model and permissions.")
                         }
                         Rectangle { Layout.fillWidth: true; Layout.minimumWidth: 0; height: 1; color: root.c.line; Layout.topMargin: 8; Layout.bottomMargin: 4 }
                         ScheduleLabel { text: root.tr("计划时间", "Schedule"); color: root.c.muted; font.weight: Font.DemiBold }
@@ -540,7 +540,7 @@ Rectangle {
                     text: root.selectedRun ? root.selectedRun.snapshot.message : ""
                     readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
                     font.family: Umeko.Theme.fontFamily; font.pixelSize: Umeko.Theme.font(12); color: root.c.ink
-                    selectionColor: root.c.accentBg; selectedTextColor: root.c.ink; padding: 0; background: null
+                    padding: 0; background: null
                 }
             }
         }

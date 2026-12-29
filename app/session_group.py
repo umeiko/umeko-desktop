@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 from .group_chat import GroupChat
@@ -42,6 +43,7 @@ class WorkspaceGroupChat(GroupChat):
     def clear_history(self, store):
         result = super().clear_history(store, exclusive=_NONBLOCKING_WRITE.get())
         self.bus.outbox.clear()
+        self.bus.inflight.clear()
         self.bus.turns.clear()
         self.bus.generation += 1
         return result
@@ -58,6 +60,8 @@ class SessionGroup(QObject):
         self.database = self.root / 'group.sqlite3'
         self.aliases = {}
         self.outbox = OrderedDict()
+        self.inflight = {}
+        self.failed_deliveries = deque(maxlen=256)
         self._ui_writes = deque()
         self.turns = {}
         self.reload_pending = set()
@@ -165,8 +169,9 @@ class SessionGroup(QObject):
                 db.execute('INSERT OR REPLACE INTO members VALUES (?, ?)', (identifier, alias))
         if remove:
             self.aliases.pop(identifier, None)
-            self.outbox = OrderedDict((key, item) for key, item in self.outbox.items()
-                                      if item['target'] != identifier and item['message']['author'] != 'agent:' + identifier)
+            for key, item in (*self.outbox.items(), *self.inflight.items()):
+                if item['target'] == identifier or item['message']['author'] == 'agent:' + identifier:
+                    self._fail(key, item, '群聊成员已移除')
         else:
             self.aliases[identifier] = alias
         if changed_membership:
@@ -270,59 +275,109 @@ class SessionGroup(QObject):
         if not self.timer.isActive():
             self.timer.start()
 
+    def _fail(self, key, item, reason):
+        self.outbox.pop(key, None)
+        self.inflight.pop(key, None)
+        if not self.outbox and not self.inflight:
+            self.timer.stop()
+        target = item['target']
+        self.failed_deliveries.append(dict(id=key, target=target, sequence=item['message']['id'],
+                                           status='failed', error=reason))
+        self.b.toast.emit(f"群聊消息 #{item['message']['id']} 未送达 {self.aliases.get(target, target)}：{reason}")
+
+    def _retry(self, key, item, reason):
+        self.inflight.pop(key, None)
+        item.pop('sending', None)
+        failures = item['failures'] = item.get('failures', 0) + 1
+        if failures >= 4:
+            self._fail(key, item, reason)
+        else:
+            self.outbox[key] = item
+            item['retryAt'] = time.monotonic() + 2 ** (failures - 1)
+
     def drain(self):
         if self.b._closing:
             self.outbox.clear()
+            self.inflight.clear()
+        for key, item in list(self.inflight.items()):
+            if item['expires'] <= time.monotonic():
+                self._fail(key, item, '投递回执超时')
         sessions = self.sessions() if self.outbox else {}
         started_turn = False
         for key, item in list(self.outbox.items()):
             identifier = item['target']
             row = sessions.get(identifier)
             if identifier not in self.aliases or not row or item['expires'] <= time.monotonic():
-                self.outbox.pop(key, None)
+                self._fail(key, item, '目标不可用或投递超时')
+                continue
+            if item.get('retryAt', 0) > time.monotonic():
                 continue
             record = self.b._pool.find(identifier)
             # Starting several Pi turns in one timer callback blocks the GUI.
             # Active turns can still receive steering while other turns wait.
             if started_turn and (record is None or not record.busy):
                 continue
-            if record and (record.approval or (record.busy and (not record.ready or record.stale))):
+            if record and (is_stopping(record) or record.approval or (record.busy and (not record.ready or record.stale))):
                 continue
             if record is None:
                 record = self.b._saved_pi_record(row, read_transcript=False)
                 self.b._pool.touch(record, dirty=False)
             if not self.active_for(record):
-                self.outbox.pop(key, None)
+                self._fail(key, item, '目标会话已退出群聊')
                 continue
             if record.busy and (not record.process or record.cancelled or record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue')):
                 continue
             message = item['message']
             data = {'source': 'user' if message['author'] == 'user' else 'agent', 'groupChat': True,
+                    'sender': message.get('authorName', ''),
                     'author': message['author'], 'text': message['text'], 'sequence': message['id'],
                     'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
                     'members': self.runtime_config(record)['sessionGroup']}
+            if message.get('recipients'):
+                data['recipients'] = list(message['recipients'])
             if 'quote' in message:
                 data['quote'] = message['quote']
             update = {'id': key, 'widgetId': 'session-group', 'name': 'Workspace group chat',
                       'message': '(from group chat) Read the structured data. Post visible updates with submit_to_chatgroup. A poke is a brief steering signal.',
                       'data': data}
-            if record.busy:
-                self.b._pool.write(record, {'type': 'widget-notify', 'notification': update})
-                accepted = True
-            else:
-                accepted = self.b._command_pi('widget-notify', record, notification=update)
-                started_turn = accepted
-            if accepted:
-                self.outbox.pop(key, None)
-                turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
-                turn['chain'] = item['chain']
-                turn['files'].update(file['path'] for file in message['files'])
-        if not self.outbox:
+            try:
+                if record.busy:
+                    self.b._pool.write(record, {'type': 'widget-notify', 'notification': update})
+                elif self.b._command_pi('widget-notify', record, notification=update):
+                    started_turn = True
+                else:
+                    self._retry(key, item, '目标内核不可用')
+                    continue
+            except (OSError, RuntimeError, ValueError) as error:
+                self._retry(key, item, str(error))
+                continue
+            item["sending"] = record.key
+            self.inflight[key] = self.outbox.pop(key)
+            turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
+            turn['chain'] = item['chain']
+            turn['files'].update(file['path'] for file in message['files'])
+        if not self.outbox and not self.inflight:
             self.timer.stop()
 
     def observe(self, record, event):
+        if event.get('type') == 'widget_delivery':
+            key = event.get('id')
+            item = self.inflight.get(key)
+            if item and item.get('sending') == record.key:
+                if event.get('status') == 'delivered':
+                    self.inflight.pop(key)
+                    if not self.outbox and not self.inflight:
+                        self.timer.stop()
+                elif event.get('status') in ('failed', 'cancelled'):
+                    self._retry(key, item, event.get('error') or '投递失败')
+            return
         if event.get('type') not in ('done', 'exit'):
             return
+        if event.get('action') == 'background-job-results':
+            return
+        for key, item in list(self.inflight.items()):
+            if item.get('sending') == record.key:
+                self._retry(key, item, '未收到投递回执')
         self.turns.pop(record.key, None)
         if record.key not in self.reload_pending:
             return
@@ -357,7 +412,7 @@ class SessionGroup(QObject):
             row = self.chat.append_archived(store, author, recipient, message, files, folder)
             chain = turn['chain']
             forward = (recipient != 'user' and not chain['forwarded'] and recipient not in chain['invited']
-                       and len(self.outbox) < 256 and self.turns.get(record.key) is turn)
+                       and len(self.outbox) + len(self.inflight) < 256 and self.turns.get(record.key) is turn)
             if forward:
                 chain['forwarded'] = True
                 chain['invited'].add(recipient)

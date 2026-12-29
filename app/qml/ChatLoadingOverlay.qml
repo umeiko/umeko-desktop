@@ -6,8 +6,8 @@ Rectangle {
     objectName: "chatLoadingOverlay"
     property bool loading: false
     property bool waitingForContent: false
-    // Loads that finish within showDelay never draw the cover; the overlay
-    // still takes input so the previous chat is not edited mid-switch.
+    // The old chat may remain visible during preparation. Once the target
+    // is active, mask it immediately and delay only the loading artwork.
     property bool delayElapsed: false
     property int showDelay: 150
     // True while the new conversation is still laid out behind the scenes.
@@ -20,8 +20,8 @@ Rectangle {
     readonly property bool shown: visible && delayElapsed
     readonly property bool artworkLoaded: mascot.loaded
     signal revealed()
-    color: Theme.bg; visible: loading || waitingForContent
-    opacity: delayElapsed ? 1 : 0
+    color: Theme.bg; visible: loading || waitingForContent || contentHeld
+    opacity: contentHeld || delayElapsed ? 1 : 0
     function begin() {
         tipIndex = LoadingTips.choose(tipIndex, undefined, tips)
         waitingForContent = false; loading = true
@@ -53,6 +53,7 @@ Rectangle {
     }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: wheel => wheel.accepted = true }
     Column {
+        visible: root.shown
         anchors.centerIn: parent; anchors.verticalCenterOffset: -35; spacing: 20
         width: Math.max(0,Math.min(parent.width-64,560))
         LoadingMascot { id: mascot; anchors.horizontalCenter: parent.horizontalCenter; running: root.shown }

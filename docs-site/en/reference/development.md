@@ -2,6 +2,7 @@
 
 | Resource | Link |
 | --- | --- |
+| Desktop tools | [Built-in help and operation index](https://github.com/umeiko/umeko-desktop/blob/main/runtime/umeko-docs/README.md) |
 | Umeko Desktop source | [umeko-desktop](https://github.com/umeiko/umeko-desktop) |
 | Provider SDK | [API, authentication, model discovery and inference](https://github.com/umeiko/umeko-desktop/blob/main/provider_dev/README.md) |
 | Widget SDK | [Manifest, permissions, lifecycle and host interfaces](https://github.com/umeiko/umeko-desktop/blob/main/plugin-runtime/README.md) |
@@ -11,19 +12,21 @@
 | submit tool | [Parameters, results and preview boundaries](https://github.com/umeiko/umeko-desktop/blob/main/docs/chatbox-media.md) |
 | Embedded Pi commands | [pi.run behavior](https://github.com/umeiko/umeko-desktop/blob/main/docs/embedded-pi-commands.md) |
 
-Some detailed SDK and format references are written in Chinese. This guide covers user workflows; the source references define exact interfaces.
+Some detailed SDK and format references are written in Chinese. This guide covers user workflows. The source references define exact interfaces.
 
 ## Run from source {#run-the-python-edition-from-source}
 
-Use Python 3.10+, Node.js 22.19+ and npm. Virtual environments are tied to their OS, so run the setup script on the system where you will run Umeko.
+Use Python 3.12 (as in CI), Node.js 22.19+ and npm. Install Rust 1.95 or later and a platform linker to build native components. Virtual environments are tied to their OS, so run the setup script on the system where you will run Umeko.
 
 ::: code-group
 ```bash [Linux / macOS]
 bash setup.sh
+export UMEKO_DATA_DIR="$(mktemp -d)/profile"
 bash Start-Umeko.sh
 ```
 ```powershell [Windows]
 ./setup.ps1
+$env:UMEKO_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 ./Start-Umeko.cmd
 ```
 :::

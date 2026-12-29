@@ -17,7 +17,7 @@ def dialogue(rows, limit, *, history=False):
     result = []
     for row in reversed(rows[-256:]):
         role = row.get('role')
-        if (role not in ('user', 'assistant') or (history and role != 'user')
+        if (role not in ('user', 'assistant') or (history and (role != 'user' or row.get('origin')))
                 or row.get('error') or row.get('customType')):
             continue
         text = row.get('text', '')
@@ -45,9 +45,10 @@ def follow_up(gateway, provider, model, language, context):
         {'role': 'user', 'content': json.dumps(turns, ensure_ascii=False)},
     ]
     if provider == GROUP_PROVIDER:
-        events = gateway.group_events(messages, max_tokens=768)
+        events = gateway.group_events(messages, max_tokens=768, auxiliary=True)
     else:
-        events = gateway.events(model, messages, max_tokens=768, provider_id=provider, first_packet_timeout=15)
+        events = gateway.events(model, messages, max_tokens=768, provider_id=provider,
+                                first_packet_timeout=15, auxiliary=True)
     text = gateway._completion(events).text.strip().strip('\"“”‘’ ').strip()
     if 0 < len(text) <= 160 and text.casefold() != 'none' and not text.startswith(('/', '`')) and len(text.splitlines()) == 1:
         return text

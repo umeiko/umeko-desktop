@@ -8,14 +8,21 @@ import sys
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from weakref import WeakValueDictionary, ref
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import shiboken6
+from PySide6 import QtCore
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from shiboken6 import isValid
 from .npm_config import npm_overrides
 from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
+from .batch import Batch
 
 
 def clean_blocked_tools(value):
@@ -44,28 +51,64 @@ def saved_viewport(meta):
     return index, float(offset), follow
 
 
+def is_stopping(record):
+    """Cancellation remains visible after done, but only a live stop blocks new input."""
+    return bool(getattr(record, 'stop_token', '') or
+                (record.busy and (getattr(record, 'cancelled', False)
+                                  or getattr(record, 'stop_state', '') in ('stop_requested', 'stopping'))))
+
+
+def can_receive_during_turn(record):
+    """Only a live prompt can take a notification at the next Pi tool boundary."""
+    return bool(record.phase == 'running' and record.ready and record.process
+                and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue')
+                and not is_stopping(record))
+
+
 @dataclass(eq=False)
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
+    coordinator_reload_pending: bool = False
     history_only: bool = False
     history_only: bool = False
     cowork: str = ""
+    workbench: dict = field(default_factory=dict)
+    workbench_starter: str = ''
+    # Only assigned by the private builder session opener. Never imported from session metadata.
+    cowork_builder: str = ""
+    external_pi: bool = False
+    external_models: list = field(default_factory=list)
+    external_thinking_levels: list = field(default_factory=list)
+    external_version: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""
     file: str = ""
     workspace: str = ""
-    bus_task: str = ""
-    bus_read_only: bool = False
+    agent_task_id: str = ""
+    agent_task_read_only: bool = False
     model: str = ""
     provider: str = ""
     pending_selection: tuple[str, str] | None = None
+    # Per-chat Database preference. ``None`` means inherit the desktop default.
+    # Keeping this on the draft is important because a first send promotes the
+    # temporary ``pending-*`` id to Pi's real UUID.
+    database_enabled: bool | None = None
+    staged_starter: tuple[str, str, str] | None = None
+    # Legacy per-session home id. DatabaseManager migrates this value while
+    # preserving old private data during the transition from data_qa.
+    data_qa_id: str = ""
+    draft_compaction_model: dict = field(default_factory=dict)
     pending_reasoning_effort: str | None = None
     title: str = "新会话"
     initial_title: str = ""
+    home_fallback: bool = False
+    pending_manual_title: str = ""
+    previous_manual_title: str = ""
     messages: list = field(default_factory=list)
     history: list = field(default_factory=list)
     tree: list = field(default_factory=list)
@@ -85,14 +128,18 @@ class SessionState:
     greeting: str = ""
     phase: str = "idle"
     action: str = ""
+    fork_source_id: str = ""
     prompt_started: float | None = None
+    prompt_started_at: int = 0
     prepared_task: str = ""
+    hooks_available: bool = False
     task_attempt: int = 0
     task_record_error: bool = False
     tool_status: str = ""
     preparing_tools: list = field(default_factory=list)
     pet_activity: str = "thinking"
     process: QProcess | None = None
+    retiring_process: QProcess | None = None
     buffer: bytes = b""
     ready: bool = False
     prewarming: bool = False
@@ -103,12 +150,21 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
-    prompt_after_stop: tuple[str, bool] | None = None
+    terminal_completion: int = 0
+    stop_requested_at: float = 0.0
+    prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
+    pending_prompts: list = field(default_factory=list)
     stale: bool = False
     mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    inflight_sends: dict = field(default_factory=dict)
+    recovery_pending_queue: list = field(default_factory=list)
+    resume_queued_inputs: list = field(default_factory=list)
+    resume_inflight_queue: dict = field(default_factory=dict)
+    resume_followup_after_done: list = field(default_factory=list)
+    active_tool_ids: set = field(default_factory=set)
     background_jobs: list = field(default_factory=list)
     background_jobs_session: str = ""
     background_job_reporting: bool = False
@@ -120,8 +176,20 @@ class SessionState:
     async_compaction_notice: dict | None = None
     portrait: int = 0
     optimistic_user: bool = False
+    optimistic_composer_prompt: bool = False
     scroll_y: float = -1
     scroll_index: int = -1
+    scroll_body: tuple | None = None
+    body_epoch: int = 0
+    live_revision: int = 0
+    scroll_revision: int = -1
+    scroll_source: int = 0
+    pending_viewport: object = None
+    located_entry: tuple | None = None
+    scroll_native: int = -1
+    scroll_message: int = 0
+    scroll_entry: str = ''
+    scroll_segment: int = 0
     follow_tail: bool = True
     loaded: bool = True
     transcript: object = None
@@ -137,6 +205,34 @@ class SessionState:
     subagents: dict = field(default_factory=dict)
     subagents_active: bool = False
     side_running: bool = False
+    # Opaque task-scoped multimodal configuration snapshot.  The value is
+    # intentionally only an identifier.  Snapshot data and credentials stay
+    # in the Python gateway registry and never enter the Pi command payload.
+    generation_context_id: str = ""
+    generation_children: dict = field(default_factory=dict)
+
+    def update_generation_children(self, registry, *, done=False):
+        """Retain a command only for children it started, through final reporting."""
+        from .subagents import ACTIVE
+        remaining = {('agent', key) for key, row in self.subagents.items() if row.get('status') in ACTIVE}
+        remaining.update(('job', job['id']) for job in self.background_jobs)
+        for token, children in list(self.generation_children.items()):
+            # Finished jobs can still trigger a model turn to report their results.
+            active = children & remaining
+            remaining -= children
+            if self.background_job_reporting:
+                active.update(child for child in children if child[0] == 'job')
+            if active:
+                self.generation_children[token] = active
+            else:
+                registry.release(token)
+                del self.generation_children[token]
+        if done and self.generation_context_id:
+            if remaining or self.background_job_reporting:
+                self.generation_children[self.generation_context_id] = remaining or {('job', None)}
+            else:
+                registry.release(self.generation_context_id)
+            self.generation_context_id = ""
 
     @property
     def background_jobs_active(self):
@@ -151,20 +247,56 @@ class SessionState:
         self.phase = (self.phase if self.phase != "idle" else "working") if value else "idle"
 
 
+@dataclass
+class _Standby:
+    key: tuple
+    process: QProcess
+    output: PiOutput | None
+    discarding: bool = False
+
+
+@dataclass
+class _Activation:
+    expected: bytes
+    timer: QTimer
+    restart: tuple
+    queued: list[bytes] = field(default_factory=list)
+
+
 class PiSessionPool(QObject):
     event = Signal(object, object)
-    bodyDiscarded = Signal(str)
+    batchReply = Signal(object, object, object)
+    bodyDiscarded = Signal(str, int)
+    recordRetiring = Signal(str)
+    idleViewExpired = Signal(object)
+    IDLE_TIMEOUT_MS = 30_000
+    BACKGROUND_IDLE_MS = 8_000
+    STANDBY_TIMEOUT_MS = 75_000
+    _blank_process = None
 
     def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
         super().__init__(parent)
         self.limit = limit
         self.body_limit = body_limit
+        self.trim_prefetch = None
         self.records = OrderedDict()
         self.current = None
+        self._warm_previous = None
         self.retiring = set()
+        self._idle_timers = {}
+        self.has_pending_input = None
         self.closing = False
+        self._standby = None
+        self._activations = {}
+        self._standby_timer = QTimer(self)
+        self._standby_timer.setSingleShot(True)
+        self._standby_timer.timeout.connect(self.discard_standby)
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
+        self._batch_io = ThreadPoolExecutor(thread_name_prefix="batch-git")
+        self._batch_locks = WeakValueDictionary()
+        self._batches = {}
+        self.batchReply.connect(self._batch_reply)
         self._admission_broken = set()
         self._command_host = None
         self._command_host_directory = None
@@ -174,6 +306,25 @@ class PiSessionPool(QObject):
         self._spool_timer.setInterval(25)
         self._spool_timer.timeout.connect(self._pump_spools)
         self._spools = OrderedDict()
+        self._trim_timer = QTimer(self)
+        self._trim_timer.setSingleShot(True)
+        self._trim_timer.timeout.connect(self.trim)
+
+    def _generation_contexts(self):
+        """Return the controller-owned snapshot registry, when available.
+
+        Keeping this lookup lazy avoids coupling the process pool to Gateway's
+        construction order and keeps the pool usable in the existing tests.
+        """
+        controller = self.parent()
+        gateway = getattr(controller, "gateway", None)
+        return getattr(gateway, "generation_contexts", None)
+
+    def _release_generation_contexts(self, record):
+        registry = self._generation_contexts()
+        if registry is not None:
+            registry.release_session(record.key)
+            record.generation_children.clear()
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -223,15 +374,150 @@ class PiSessionPool(QObject):
         self.records[record.key] = record
         self.records.move_to_end(record.key)
         if current:
+            if record.process or record.file:
+                self.discard_standby()
+            previous = self.current
             self.current = record
+            self._cancel_idle(record.key)
+            if previous is not None and previous is not record:
+                older = self.records.get(self._warm_previous)
+                self._warm_previous = previous.key
+                # Keep the last switch warm. Don't extend an earlier deadline
+                # or shorten the independent transcript retention window.
+                if older is not None and older is not record and older.process and older.file:
+                    timer = self._idle_timers.get(older.key)
+                    if (timer is not None and shiboken6.isValid(timer)
+                            and (remaining := timer.remainingTime()) > self.BACKGROUND_IDLE_MS):
+                        timer.setProperty('viewDeadline', time.monotonic() + remaining / 1000)
+                        timer.start(self.BACKGROUND_IDLE_MS)
+                self._schedule_idle(previous)
+        elif record is not self.current and record.process:
+            self._schedule_idle(record)
         self.trim()
+
+    def _cancel_idle(self, key):
+        timer = self._idle_timers.pop(key, None)
+        if timer is not None and shiboken6.isValid(timer):
+            timer.stop()
+            timer.timeout.disconnect(self._idle_timeout)
+            timer.deleteLater()
+
+    def _idle_candidate(self, record):
+        return (not self.closing and shiboken6.isValid(self) and record is not None and record is not self.current
+                and not (record.global_agent or record.im_channel or record.terminal_owned)
+                and not record.id.startswith('pending-')
+                and (record.transcript is not None or (record.process is not None and bool(record.file))))
+
+    def _schedule_idle(self, record, *, view_deadline=None):
+        if not self._idle_candidate(record):
+            return
+        key = record.key
+        timer = self._idle_timers.get(key)
+        if timer is None or not shiboken6.isValid(timer):
+            timer = self._idle_timers[key] = QTimer(self)
+            timer.setTimerType(QtCore.Qt.PreciseTimer)
+            timer.setSingleShot(True)
+            timer.setProperty('sessionKey', key)
+            timer.timeout.connect(self._idle_timeout)
+        if timer.property('viewDeadline') and key != self._warm_previous and record.process and record.file:
+            # New activity restarts both grace periods.
+            timer.setProperty('viewDeadline', time.monotonic() + self.IDLE_TIMEOUT_MS / 1000)
+            timer.start(self.BACKGROUND_IDLE_MS)
+        else:
+            timer.setProperty('viewDeadline', None)
+            timer.start(self.IDLE_TIMEOUT_MS if view_deadline is None
+                        else max(0, round((view_deadline - time.monotonic()) * 1000)))
+
+    def _idle_timeout(self):
+        timer = self.sender()
+        if self.closing or timer is None or not shiboken6.isValid(timer):
+            return
+        key = timer.property('sessionKey')
+        if self._idle_timers.get(key) is timer and not timer.isActive():
+            if (deadline := timer.property('viewDeadline')) is not None:
+                record = self.records.get(key)
+                self._cancel_idle(key)
+                if self._idle_candidate(record):
+                    self.retire_if_idle(record)
+                    self._schedule_idle(record, view_deadline=deadline)
+            else:
+                self._expire_idle(key)
+
+    def retire_if_idle(self, record):
+        # Retiring revokes Database access. Leave active owners to normal eviction.
+        if getattr(record, 'data_grant', None) or getattr(record, 'data_lease', None):
+            return False
+        if (not self.closing and self.records.get(record.key) is record and record is not self.current
+                and record.process and record.ready and not record.terminal_owned and not record.im_channel
+                and not record.agent_task_id and not record.acp_session and not self._eviction_blocked(record)):
+            self.retire(record)
+            return True
+        return False
+
+    def _eviction_blocked(self, record):
+        if (self.protected(record) or record.terminal_clients or record.compaction_running
+                or record.prewarming or record.speculative or record.warm_command or record.queue or record.active_tool_ids
+                or record.pending_prompts or record.preparing_tools
+                or record.pending_manual_title or record.index_running or record.index_pending
+                or record.recovery_pending_queue or record.resume_queued_inputs or record.resume_inflight_queue
+                or record.resume_followup_after_done or record.optimistic_user or record.stop_token
+                or record.prompt_after_stop or record.buffer or getattr(record, 'data_starting', False)
+                or getattr(record, 'data_learning', None) or getattr(record, 'database_clarification', '')):
+            return True
+        if self.has_pending_input and self.has_pending_input(record):
+            return True
+        if any(request[0] is record for request in self.catalog_requests.values()):
+            return True
+        # An admission may already be granted before the first progress event.
+        process = record.process
+        admission = self.subagent_admission
+        if process is None:
+            return False
+        if (any(owner is process for owner, _ in admission.active)
+                or any(owner is process for owner, _ in admission.waiting)):
+            return True
+        if isinstance(process, QProcess) and (not shiboken6.isValid(process) or not record.ready
+                                             or process.bytesToWrite() or process.bytesAvailable()):
+            return True
+        output = self._spools.get(process)
+        if output is None:
+            return False
+        # The deadline can precede the next spool pump. Leave any new bytes
+        # queued for normal dispatch, including a partial final event.
+        try:
+            return bool(output.exit_code is not None or output.pending or output.partial or output.fill())
+        except OSError:
+            return True  # The spool pump owns error reporting and cleanup.
+
+    def _expire_idle(self, key):
+        record = self.records.get(key)
+        if not self._idle_candidate(record):
+            self._cancel_idle(key)
+            return
+        if (record.process and not record.ready) or self._eviction_blocked(record):
+            self._schedule_idle(record)
+            return
+        self._cancel_idle(key)
+        if record.process and record.file:
+            self.retire(record)
+        if record.transcript is not None:
+            self.idleViewExpired.emit(record)
 
     def find(self, session_id):
         return next((record for record in self.records.values() if record.id == session_id), None) if session_id else None
 
     def write(self, record, payload):
         if record.process:
-            record.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
+            if isinstance(record.process, QProcess) and record.process in self._spools:
+                if not self.closing and self._spool_timer.interval() > 25:
+                    self._spool_timer.start(25)
+            if record.key in self._idle_timers:
+                self._schedule_idle(record)
+            data = (json.dumps(payload, ensure_ascii=False) + "\n").encode()
+            if isinstance(record.process, QProcess) and (claim := self._activations.get(record.process)):
+                claim.queued.append(data)
+            else:
+                record.process.write(data)
 
     def _send_admission(self, process, payload):
         if process in self._admission_broken or process.state() == QProcess.NotRunning:
@@ -257,10 +543,27 @@ class PiSessionPool(QObject):
     def start_command_host(self):
         if self.closing:
             return
+        from . import native_diagnostics
+        if os.environ.get("UMEKO_DISABLE_COMMAND_HOST") == "1":
+            native_diagnostics.record_fallback(
+                "command-host",
+                stage="disabled",
+                reason="Disabled by environment variable UMEKO_DISABLE_COMMAND_HOST=1",
+                increment_failures=False,
+            )
+            return
         bundle = getattr(sys, "_MEIPASS", None)
         directory = Path(bundle) / "command-host" if bundle else Path(__file__).resolve().parents[1] / "build/command-host"
         executable = directory / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
         if not executable.is_file():
+            native_diagnostics.record_fallback(
+                "command-host",
+                stage="missing",
+                path=executable,
+                reason="Native executable not found",
+                detail=f"Expected path: {executable}",
+                increment_failures=False,
+            )
             return
         if self._command_host_directory is None:
             self._command_host_directory = TemporaryDirectory(prefix="umeko-command-host-")
@@ -277,6 +580,17 @@ class PiSessionPool(QObject):
             host.setProcessEnvironment(host_environment)
             host.setStandardOutputFile(QProcess.nullDevice())
             host.setStandardErrorFile(QProcess.nullDevice())
+            host.started.connect(
+                lambda exe=executable: native_diagnostics.record_ok("command-host", path=exe, detail="Running")
+            )
+            host.errorOccurred.connect(
+                lambda err, exe=executable: native_diagnostics.record_fallback(
+                    "command-host",
+                    stage="spawn",
+                    path=exe,
+                    reason=f"QProcess error: {err}",
+                ) if err == QProcess.FailedToStart else None
+            )
             arguments = ["--serve", str(endpoint)]
             if self._command_log_profile is not None:
                 arguments.extend(["--log-profile", str(self._command_log_profile)])
@@ -295,63 +609,258 @@ class PiSessionPool(QObject):
         if self._command_log_profile is not None:
             environment.insert("UMEKO_COMMAND_HOST_LOG_PROFILE", str(self._command_log_profile))
 
-    def start(self, record, program, bridge, payload, *, spool_events=False):
-        from .windows_job import manage_qprocess
-        output = PiOutput(record) if spool_events else None
-        process = manage_qprocess(QProcess(self))
-        record.process, record.buffer, record.ready = process, b"", False
-        record.crashed = False
-        payload = {**payload, "desktopSubagentAdmission": True}
+    @staticmethod
+    def _launch_key(program, bridge, agent, spool_events):
+        return (str(program), str(bridge), tuple(sorted(npm_overrides(agent).items())),
+                spool_events, bool(agent.get("automaticWorktrees")))
+
+    def _launch_environment(self, program, agent):
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
-            if key.upper() in ("NODE_OPTIONS", "NODE_PATH") or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN")):
+            if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
+                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "PI_SESSION_ID", "PI_SESSION_FILE")
+                    or key.upper().startswith("UMEKO_COMMAND_HOST")
+                    or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
                 environment.remove(key)
-        environment.remove("PI_OFFLINE")
-        environment.remove("UMEKO_PI_OUTPUT_DIR")
-        for key, value in npm_overrides(payload.get("agent") or {}).items():
+        for key, value in npm_overrides(agent).items():
             for existing in environment.keys():
                 if existing.lower() == key: environment.remove(existing)
             environment.insert(key, value)
         environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
         if os.name == "nt":
             frozen = getattr(sys, "frozen", False)
-            # The venv redirector starts a second process on Windows. The
-            # stdlib-only command host can run directly under the base Python.
+            # Avoid the extra venv redirector process for the command host.
             executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
             environment.insert("UMEKO_BASH_JOB_HOST", executable)
             if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
         self._configure_command_host(environment)
+        return environment
+
+    @staticmethod
+    def _configure_process(process, program, bridge, environment, output, data_dir, *, standby=False):
+        if data_dir and Path(bridge).name == "bridge.mjs":
+            # Node creates the directory and falls back to uncached execution
+            # on read-only profiles. V8 adds its own Node/architecture scope.
+            cache = Path(data_dir) / "cache/node-compile" / Path(bridge).parent.name
+            environment.insert("NODE_COMPILE_CACHE", str(cache))
         if output:
             environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
-            process.setStandardOutputFile(QProcess.nullDevice())
-            self._spools[process] = output
-        else:
-            process.readyReadStandardOutput.connect(lambda: self._read(record, process))
+            environment.insert("UMEKO_PI_OUTPUT_WAKE", "1")
         process.setStandardErrorFile(QProcess.nullDevice())
         process.setProcessEnvironment(environment)
         process.setProgram(program)
-        process.setArguments([str(bridge)])
-        if payload.get("agent", {}).get("automaticWorktrees"):
-            process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
-        process.started.connect(lambda: self.write(record, payload) if record.process is process else None)
+        process.setArguments([str(bridge), "--standby"] if standby else [str(bridge)])
+
+    def warm_blank(self, program, bridge, agent, data_dir, *, spool_events=False):
+        """Import the bridge without a record, command channel credentials or user environment."""
+        from .windows_job import manage_qprocess
+        key = self._launch_key(program, bridge, agent, spool_events)
+        if self._standby and self._standby.key != key:
+            self.discard_standby()
+        other = PiSessionPool._blank_process
+        if len(self._idle_records()) >= self.limit:
+            self.discard_standby()
+            return
+        if self.closing or key[-1] or self._standby or (other and other() and isValid(other())):
+            return
+        output = PiOutput(None) if spool_events else None
+        process = manage_qprocess(QProcess(self))
+        # Never inherit a caller's cwd, auth, session variables or shell hooks.
+        process.setWorkingDirectory(str(Path(bridge).parent))
+        environment = QProcessEnvironment()
+        for name in ("SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+                     "LANG", "TZ", "NODE_DISABLE_COMPILE_CACHE"):
+            if name in os.environ:
+                environment.insert(name, os.environ[name])
+        self._configure_process(process, program, bridge, environment, output, data_dir, standby=True)
+        self._standby = _Standby(key, process, output)
+        PiSessionPool._blank_process = ref(process)
+        process.finished.connect(lambda *_: self._standby_exited(process))
+        process.errorOccurred.connect(lambda error: self._standby_exited(process)
+                                     if error == QProcess.FailedToStart else None)
+        self._standby_timer.start(self.STANDBY_TIMEOUT_MS)
+        process.start()
+
+    def _standby_exited(self, process):
+        if self._standby and self._standby.process is process:
+            self._standby_timer.stop()
+            if self._standby.output:
+                self._standby.output.close()
+            self._standby = PiSessionPool._blank_process = None
+            process.deleteLater()
+
+    def discard_standby(self):
+        blank = self._standby
+        if blank and not blank.discarding:
+            blank.discarding = True
+            self._standby_timer.stop()
+            blank.process.kill()
+
+    def _claim_standby(self, record, key):
+        blank = self._standby
+        if not blank or blank.discarding:
+            return None
+        process = blank.process
+        # Drain an already signalled exit before transferring event ownership.
+        if process.state() == QProcess.Running:
+            process.waitForFinished(0)
+        if self._standby is not blank:
+            return None
+        try:
+            dirty = blank.output.fill() if blank.output else process.bytesAvailable()
+        except OSError:
+            dirty = True
+        if (dirty or process.state() == QProcess.NotRunning or record.external_pi or record.file
+                or key != blank.key or key[-1]):
+            self.discard_standby()
+            return None
+        self._standby_timer.stop()
+        self._standby = PiSessionPool._blank_process = None
+        return blank
+
+    def _activate(self, process, data):
+        # Both transports must begin with the exact private ACK. Check even
+        # partial bytes before normal JSON parsing or spool delta unpacking.
+        claim = self._activations[process]
+        if not claim.timer.isActive() or not claim.expected.startswith(data) or process.state() != QProcess.Running:
+            claim.timer.stop()
+            process.kill()
+            return
+        claim.expected = claim.expected[len(data):]
+        if not claim.expected:
+            self._activations.pop(process)
+            claim.timer.stop()
+            for frame in claim.queued:
+                process.write(frame)
+
+    def _retry_activation(self, record, process):
+        claim = self._activations.pop(process)
+        claim.timer.stop()
+        self._batches.pop(process, None)  # FailedToStart has no finished signal.
+        self._cleanup_spool(process)
+        if self.closing or record.process is not process:
+            self._finish_record(record, process)
+            return
+        # No session command has reached the worker. Keep the record and
+        # leases intact, and never claim a second standby on this retry.
+        process.deleteLater()
+        program, bridge, payload, spool_events = claim.restart
+        self.start(record, program, bridge, payload, spool_events=spool_events, _retry=claim.queued)
+
+    def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None):
+        from .windows_job import manage_qprocess
+        agent = payload.get("agent") or {}
+        environment = self._launch_environment(program, agent)
+        blank = None if _retry is not None else self._claim_standby(
+            record, self._launch_key(program, bridge, agent, spool_events))
+        if blank:
+            process, output = blank.process, blank.output
+            token = secrets.token_hex(16)
+            ack = {"type": "standbyActivated", "claimToken": token}
+            timer = QTimer(process)
+            timer.setSingleShot(True)
+            timer.timeout.connect(process.kill)
+            self._activations[process] = _Activation(
+                (json.dumps(ack, separators=(",", ":")) + "\n").encode(), timer,
+                (program, bridge, payload, spool_events))
+            timer.start(self.STANDBY_TIMEOUT_MS)
+            if output:
+                output.record = record
+        else:
+            output = PiOutput(record) if spool_events else None
+            process = manage_qprocess(QProcess(self))
+            self._configure_process(process, program, bridge, environment, output,
+                                    None if record.external_pi else payload.get("dataDir"))
+            if agent.get("automaticWorktrees"):
+                process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
+        record.process, record.buffer, record.ready = process, b"", False
+        record.crashed = False
+        payload = {**payload, "desktopSubagentAdmission": True}
+        if (payload.get("workspace") and payload.get("dataDir") and not record.global_agent
+                and not record.external_pi and not record.cowork and not record.agent_task_id
+                and not payload.get("remoteWorkspace")
+                and not payload.get("pluginSessionPolicy") and not payload.get("terminalOwned")):
+            alive = Event()
+            alive.set()
+            self._batches[process] = Batch(payload["workspace"], Path(payload["dataDir"]) / "batch-worktrees",
+                                           self._batch_locks, lambda: alive.is_set() and not self.closing)
+
+            def release_batch():
+                alive.clear()
+                self._batches.pop(process, None)
+
+            process.finished.connect(release_batch)
+            payload["desktopBatch"] = True
+        if output:
+            self._spools[process] = output
+            process.readyReadStandardOutput.connect(lambda: self._spool_signal(process))
+        else:
+            process.readyReadStandardOutput.connect(lambda: self._read(record, process))
+
+        def initialize():
+            if record.process is not process:
+                return
+            if blank:
+                # Private first frame, never part of the session or event stream.
+                bindings = {key: environment.value(key) for key in environment.keys()}
+                frame = (json.dumps([os.getcwd(), bindings, token]) + "\n").encode()
+                if process.write(frame) != len(frame):
+                    process.kill()
+            elif _retry is not None:
+                for frame in _retry:
+                    process.write(frame)
+            else:
+                self.write(record, payload)
+
+        if blank:
+            self.write(record, payload)
         process.finished.connect(lambda code, _: self._finished(record, process, code))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
-        process.start()
-        if self._spools and not self._spool_timer.isActive():
-            self._spool_timer.start()
+        if process.state() == QProcess.Running:
+            initialize()
+        else:
+            process.started.connect(initialize)
+            if not blank:
+                process.start()
+        if output and (not self._spool_timer.isActive() or self._spool_timer.interval() > 25):
+            self._spool_timer.start(25)
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
         if record.process is not process or self.closing:
             return
-        self._consume(record, process, bytes(process.readAllStandardOutput()))
+        data = bytes(process.readAllStandardOutput())
+        if process in self._activations:
+            self._activate(process, data)
+        else:
+            self._consume(record, process, data)
 
     def _consume(self, record, process, data):
         *lines, record.buffer = (record.buffer + data).split(b"\n")
         self._dispatch(record, process, lines)
 
+    def _batch_reply(self, record, process, reply):
+        if record.process is process and not self.closing:
+            self.write(record, reply)
+
+    def _batch_request(self, record, process, event):
+        batch = self._batches.get(process)
+
+        def work():
+            reply = dict(type="batch-reply", id=event.get("id"))
+            try:
+                if batch is None:
+                    raise ValueError("Batch requires a local session")
+                reply["value"] = batch.request(event)
+            except Exception as error:
+                reply["error"] = str(error)[:1500] or "Batch operation failed"
+            self.batchReply.emit(record, process, reply)
+        self._batch_io.submit(work)
+
     def _dispatch(self, record, process, lines):
+        if lines and record.process is process and record.key in self._idle_timers:
+            self._schedule_idle(record)
         for line in lines:
             if record.process is not process or self.closing:
                 return
@@ -363,11 +872,24 @@ class PiSessionPool(QObject):
                 continue
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
+            elif event.get('type') == 'batch-request':
+                self._batch_request(record, process, event)
             elif event.get('type') == 'subagent_admission':
                 if process not in self._admission_broken and process.state() != QProcess.NotRunning:
                     self.subagent_admission.event(process, event)
             else:
                 self.event.emit(record, event)
+
+    def _spool_signal(self, process):
+        # stdout is only a doorbell. Never parse it as a second event stream.
+        data = bytes(process.readAllStandardOutput())
+        output = self._spools.get(process)
+        if output is not None and output.wake_received(data):
+            self._wake_spools()
+
+    def _wake_spools(self):
+        if not self.closing and (not self._spool_timer.isActive() or self._spool_timer.interval() != 0):
+            self._spool_timer.start(0)
 
     def _pump_spools(self):
         # Rotate through live workers so a busy session cannot starve the others.
@@ -377,20 +899,43 @@ class PiSessionPool(QObject):
             if output is None:
                 continue
             self._spools.move_to_end(process)
-            self._read_spool(output, process)
+            self._read_spool(output, process, deadline=deadline)
             if time.monotonic() >= deadline:
                 break
         if not self._spools:
             self._spool_timer.stop()
+        elif not self.closing:
+            # Old runtimes never signal. Preserve their polling cadence and
+            # always drain backlog, partial lines and exit tails promptly.
+            active = time.monotonic() >= deadline or any(
+                not out.notifies or out.pending or out.partial or out.may_have_more
+                or out.exit_code is not None or out.record.busy
+                for out in self._spools.values())
+            interval = 25 if active else 250
+            if self._spool_timer.interval() != interval:
+                self._spool_timer.setInterval(interval)
 
-    def _read_spool(self, output, process):
+    def _read_spool(self, output, process, *, deadline=None):
         record = output.record
         if self.closing or record.process is not process:
             if output.exit_code is not None:
                 self._finish_record(record, process)
             return
         try:
-            progress = bool(output.pending) or output.fill()
+            if process in self._activations:
+                if data := output.read_chunk():
+                    self._activate(process, data)
+                return
+            progress = bool(output.pending)
+            if not progress:
+                # Drain large single-line payloads (e.g. multi-MB state + done)
+                # within the tick budget instead of stalling one chunk per tick.
+                while not output.pending:
+                    if not output.fill():
+                        break
+                    progress = True
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
         except OSError:
             output.read_failed = True
             if output.exit_code is None and process.state() != QProcess.NotRunning:
@@ -410,18 +955,29 @@ class PiSessionPool(QObject):
             output.close()
 
     def _error(self, record, process, error):
+        if process in self._activations:
+            if error == QProcess.FailedToStart:
+                self._retry_activation(record, process)
+            elif error in (QProcess.WriteError, QProcess.ReadError):
+                process.kill()
+            return
         if error == QProcess.WriteError:
             self._break_admission(process)
         if record.process is process and error == QProcess.FailedToStart:
             self.subagent_admission.owner_exited(process)
             self._admission_broken.discard(process)
+            self._release_runtime_owner(record)
             record.process = None
+            self._release_generation_contexts(record)
             record.crashed = True
             self._cleanup_spool(process)
             self.event.emit(record, {"type": "exit", "message": "Pi 内核启动失败，请检查 Node.js 和内核设置"})
             process.deleteLater()
 
     def _finished(self, record, process, code=0):
+        if process in self._activations:
+            self._retry_activation(record, process)
+            return
         self.subagent_admission.owner_exited(process)
         self._admission_broken.discard(process)
         output = self._spools.get(process)
@@ -429,6 +985,7 @@ class PiSessionPool(QObject):
             # The OS child has exited. Deliver the tail across timer ticks
             # before emitting the session's exit event.
             output.exit_code = code
+            self._wake_spools()
             return
         if not output:
             self._read(record, process)
@@ -436,7 +993,14 @@ class PiSessionPool(QObject):
         self._finish_record(record, process, message)
 
     def _finish_record(self, record, process, message=""):
+        from .database import release
+        if record.retiring_process is process:
+            record.retiring_process = None
         if record.process is process:
+            self._release_runtime_owner(record)
+            self._release_generation_contexts(record)
+            record.generation_context_id = ""
+            release(record)
             self._cancel_catalogs(record)
             record.process, record.buffer = None, b""
             if not self.closing:
@@ -448,6 +1012,19 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        self.recordRetiring.emit(record.key)
+        if record is self.current and not record.process and not record.file:
+            self.discard_standby()
+        from .database import release
+        self._release_runtime_owner(record)
+        self._release_generation_contexts(record)
+        record.generation_context_id = ""
+        release(record)
+        if getattr(record, 'database_clarification', '') and (daemon := getattr(record, 'database_turn_daemon', None)):
+            record.database_clarification = ''
+            record.database_turn_daemon = None
+            if not daemon.closed.is_set():
+                daemon.worker.submit(daemon.cleanup_documents, record.data_qa_id)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False
@@ -459,15 +1036,29 @@ class PiSessionPool(QObject):
             return
         self._cancel_catalogs(record)
         self.subagent_admission.remove_waiters(process)
-        self.write(record, {"type": "shutdown"})
+        if isinstance(process, QProcess) and process in self._activations:
+            self._activations.pop(process).timer.stop()
+            process.kill()
+        else:
+            self.write(record, {"type": "shutdown"})
         record.process, record.ready, record.stale = None, False, False
         if record.background_jobs_active:
             self.event.emit(record, {"type": "background_jobs", "jobs": []})
         self.retiring.add(process)
+        if isinstance(process, QProcess) and process.state() != QProcess.NotRunning:
+            record.retiring_process = process
         timer = QTimer(process)
         timer.setSingleShot(True)
-        timer.timeout.connect(lambda: process.kill() if process.state() != QProcess.NotRunning else None)
+        timer.timeout.connect(lambda: process.kill() if not self.closing and shiboken6.isValid(process)
+                              and process in self.retiring and process.state() != QProcess.NotRunning else None)
         timer.start(2500)
+
+    def _release_runtime_owner(self, record):
+        """Drop short-lived capability leases whenever a Pi process leaves."""
+        manager = getattr(self.parent(), 'localCapabilities', None)
+        release = getattr(manager, 'release_runtime_owner', None)
+        if callable(release):
+            release(getattr(record, 'key', ''))
 
     @staticmethod
     def protected(record, side=True):
@@ -475,6 +1066,7 @@ class PiSessionPool(QObject):
         # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
                 or bool(record.approval) or record.async_compaction_running
+                or bool(getattr(record, 'inflight_sends', None))
                 or (side and record.side_running))
 
     @staticmethod
@@ -490,22 +1082,42 @@ class PiSessionPool(QObject):
         self._evict(record)
         if not (record.file or record.history_only):
             return  # Unsaved messages are authoritative, not a replayable cache.
-        self.bodyDiscarded.emit(record.key)
+        record.pending_viewport = None
+        record.body_epoch += 1
+        record.index_request += 1
+        record.index_pending = record.history_pending = None
         record.messages, record.history, record.tree = [], [], []
         record.resources = {"tools": [], "skills": [], "extensions": [], "diagnostics": [], "toolCatalog":record.resources.get("toolCatalog",[])}
         record.transcript, record.loaded, record.body_bytes = None, False, 0
         record.body_dirty = False
         record.tail_characters = 0
         record.projection_dirty_from = None
+        self.bodyDiscarded.emit(record.key, record.body_epoch)
+
+    def request_trim(self):
+        """Share one capacity check across a burst, using live LRU and protection state."""
+        if not self.closing and isValid(self) and not self._trim_timer.isActive():
+            self._trim_timer.start(0)
+
+    def _idle_records(self):
+        return [record for record in self.records.values()
+                if self._has_resources(record) and not self.protected(record)]
 
     def trim(self):
-        def idle():
-            return [record for record in self.records.values()
-                    if self._has_resources(record) and not self.protected(record)]
-        while len(idle()) > max(0, self.limit):
-            oldest = next((record for record in idle() if record is not self.current), None)
+        if self.closing or not isValid(self):
+            return
+        # A synchronous check (e.g. touch) also satisfies a pending request.
+        self._trim_timer.stop()
+
+        if self._standby and len(self._idle_records()) >= self.limit:
+            self.discard_standby()
+        # A temporarily pinned kernel still occupies a cache slot. Only check
+        # for unread spool data when we actually need to evict a candidate.
+        while len(candidates := self._idle_records()) > max(0, self.limit):
+            oldest = next((record for record in candidates
+                           if record is not self.current and not self._eviction_blocked(record)), None)
             if not oldest:
-                break  # The current session is retained even when capacity is zero.
+                break
             self._evict(oldest)
         self.trim_bodies()
 
@@ -513,13 +1125,17 @@ class PiSessionPool(QObject):
         from .transcript_index import memory_weight
         for record in self.records.values():
             if record.body_dirty:
-                record.body_bytes = memory_weight((record.messages, record.history, record.tree, record.resources))
+                record.body_bytes = memory_weight((
+                    record.messages, record.history, record.tree, record.resources, record.attachments,
+                    getattr(record.transcript, 'row_metadata', ()), getattr(record.transcript, 'subagent_rows', ())))
                 record.body_dirty = False
         total = sum(record.body_bytes for record in self.records.values())
+        if self.trim_prefetch:
+            self.trim_prefetch(self.body_limit - total)
         for record in self.records.values():
             if total <= self.body_limit:
                 break
-            if (record is self.current or record.terminal_clients or self.protected(record)
+            if (record is self.current or self._eviction_blocked(record)
                     or not (record.file or record.history_only) or not record.loaded):
                 continue
             released = record.body_bytes
@@ -527,24 +1143,40 @@ class PiSessionPool(QObject):
             total -= released
 
     def invalidate(self):
+        self.discard_standby()
+        deferred = 0
         for record in self.records.values():
             if self.protected(record):
                 record.stale = True
+                deferred += 1
             else:
                 self.retire(record)
+        return deferred
 
     def close(self):
-        if self.closing:
+        if self.closing or not isValid(self):
+            return
+        if not shiboken6.isValid(self):
             return
         self.closing = True
+        self._trim_timer.stop()
         self._spool_timer.stop()
+        for key in tuple(self._idle_timers):
+            self._cancel_idle(key)
         self.subagent_admission.close()
+        self._batch_io.shutdown(wait=False, cancel_futures=True)
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)
+        if self._standby:
+            processes.add(self._standby.process)
+            self.discard_standby()
         for record in self.records.values():
             if record.process:
-                self.write(record, {"type": "shutdown"})
+                if isinstance(record.process, QProcess) and record.process in self._activations:
+                    record.process.kill()
+                else:
+                    self.write(record, {"type": "shutdown"})
                 processes.add(record.process)
         deadline = time.monotonic() + 2.5
         for process in processes:
@@ -565,4 +1197,6 @@ class PiSessionPool(QObject):
         if self._command_host_directory is not None:
             self._command_host_directory.cleanup()
         for record in self.records.values():
+            self._release_runtime_owner(record)
             record.process = None
+            self._release_generation_contexts(record)

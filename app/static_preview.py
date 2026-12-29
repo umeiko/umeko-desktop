@@ -9,7 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-HTML_LIMIT = 4 * 1024 * 1024
 ASSET_LIMIT = 32 * 1024 * 1024
 STATIC_SUFFIXES = set("html htm css js mjs json map svg png jpg jpeg gif webp avif ico bmp woff woff2 ttf otf eot wasm csv tsv txt mp4 webm mp3 ogg wav pdf".split())
 BYTE_RANGE = re.compile(r"bytes=([0-9]{0,20})-([0-9]{0,20})")
@@ -50,8 +49,10 @@ class StaticPreview:
                         info = os.fstat(stream.fileno())
                         if not stat.S_ISREG(info.st_mode):
                             raise OSError("Not a regular file")
-                        limit = HTML_LIMIT if target.suffix.lower() in (".html", ".htm") else ASSET_LIMIT
-                        if pdf is None and info.st_size > limit:
+                        # HTML documents, like PDFs, stream straight from disk. Keep
+                        # the separate limit on scripts, images and other assets.
+                        html = target.suffix.lower() in (".html", ".htm")
+                        if pdf is None and not html and info.st_size > ASSET_LIMIT:
                             self.send_error(413)
                             return
                         start, end = 0, info.st_size - 1
@@ -72,7 +73,7 @@ class StaticPreview:
                                 self.end_headers()
                                 return
                         self.send_response(206 if partial else 200)
-                        self.send_header("Content-Type", "application/pdf" if pdf is not None else
+                        self.send_header("Content-Type", "application/pdf" if pdf is not None else "text/html" if html else
                                          mimetypes.guess_type(target.name)[0] or "application/octet-stream")
                         if pdf is not None:
                             self.send_header("Content-Disposition", "inline")

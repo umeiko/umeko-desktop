@@ -1,16 +1,24 @@
 # Things to try {#things-to-try}
 
-You do not need to memorize every menu. Give me a goal, a scope and constraints so I can help more effectively.
+## Start with one sample {#sample-workflows}
+
+Use a non-sensitive sample. Check the model, working directory and enabled tools before sending.
+
+- [Cowork](./cowork) — “Turn these meeting notes into an action table. Cite the source for each item and mark missing owners as unassigned.”
+- [Database](./database) — “Summarize order totals by region. Report row count, missing values and duplicate order IDs first. Keep the original intact.”
+- [Media](./media) — “Transcribe this recording, flag unclear passages and group disagreements by topic.”
+- [Browser](./automation) — “Read the public guide in this tab. Cite three limitations. Do not sign in or submit forms.”
+- [Scheduled Tasks](./widgets#review-and-schedule) — “Every Friday at 17:00, draft a progress summary in this chat. Do not send it to anyone.”
 
 ## New to a project? {#new-to-a-project}
 
-> Map this project's directories and explain how to run and validate it. Read only; do not edit files.
+> Map this project's directories and explain how to run and validate it. Read only. Do not edit files.
 
 ## A batch of tasks? {#a-batch-of-tasks}
 
 > Have separate subagents review these three documents, then combine recurring issues into one list. Do not edit the originals yet.
 
-Delegate independent work; let the main agent combine findings and validate. [Learn delegation](./subagents).
+Delegate independent work. Let the main agent combine findings and validate. [Learn delegation](./subagents).
 
 ## Did you know I can change the app's look? {#did-you-know-i-can-change-the-app-s-look}
 
@@ -34,11 +42,11 @@ No need to hunt through file paths yourself. [Artifact previews](./artifacts).
 
 > Pause visual polish and prioritize the sign-in failure. Do not change the database schema.
 
-Use Ctrl+S during a task to prioritize an intervention; Enter queues a follow-up. Say both what to do and what to leave alone.
+Ctrl+S sends immediately. Enter queues by default. See [delivery options](./conversations#queue-and-steer). Say both what to do and what to leave alone.
 
 ## A plugin broke? Let me inspect it {#a-plugin-broke-let-me-inspect-it}
 
-> Inspect the current Pi, extension and network settings. Explain likely causes first; do not reinstall or erase configuration.
+> Inspect the current Pi, extension and network settings. Explain likely causes first. Do not reinstall or erase configuration.
 
 Versions, error details and repeatable steps help more than “it's broken.” [Reporting checklist](../troubleshooting#report-a-problem).
 

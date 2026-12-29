@@ -1,16 +1,35 @@
 """Verify parity, cancellation, and prefetch of the async Rust transcript worker."""
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.transcript_index import Cancelled, TranscriptRepository
+from app import transcript_worker
 from app.transcript_worker import TranscriptWorker, find_executable
+
+
+@contextmanager
+def repository_worker(enabled):
+    """Give a test a fresh worker lookup with its own environment."""
+    with patch.dict(os.environ), patch.multiple(transcript_worker, _SHARED_WORKER=None, _SHARED_CHECKED=False):
+        if enabled:
+            os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
+        else:
+            os.environ['UMEKO_DISABLE_TRANSCRIPT_WORKER'] = '1'
+        worker = transcript_worker.shared_worker()
+        try:
+            yield worker
+        finally:
+            if worker is not None:
+                worker.close()
 
 
 class TranscriptWorkerTests(unittest.TestCase):
@@ -59,19 +78,34 @@ class TranscriptWorkerTests(unittest.TestCase):
             base = Path(td)
             jsonl = base / 'sample.jsonl'
             self._make_transcript(jsonl, turns=80)
+            with jsonl.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps({
+                    'type': 'custom', 'customType': 'umeko-background-job-result',
+                    'id': 'audit', 'parentId': 't79',
+                    'data': {'version': 1, 'jobs': [{'id': 'job', 'command': 'echo', 'status': 'killed'}]},
+                }) + '\n')
 
-            os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
-            rust_repo = TranscriptRepository(base / 'rust-cache')
-            rust_snap = rust_repo.open(jsonl)
-            rust_recent = rust_repo.open_recent(jsonl, messages=12, chunk=2048)
+            with repository_worker(True) as worker:
+                self.assertIsNotNone(worker)
+                with patch.object(worker, 'scan_entries', wraps=worker.scan_entries) as scan, \
+                     patch.object(worker, 'scan_tail', wraps=worker.scan_tail) as tail, \
+                     patch.object(worker, 'read_compact', wraps=worker.read_compact) as compact:
+                    rust_repo = TranscriptRepository(base / 'rust-cache')
+                    rust_snap = rust_repo.open(jsonl)
+                    rust_recent = rust_repo.open_recent(jsonl, messages=12, chunk=2048)
+                rust_capped_repo = TranscriptRepository(base / 'rust-cache-capped')
+                rust_capped = rust_capped_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
+                scan.assert_called()
+                tail.assert_called()
+                compact.assert_called()
 
-            os.environ['UMEKO_DISABLE_TRANSCRIPT_WORKER'] = '1'
-            try:
+            with repository_worker(False) as worker:
+                self.assertIsNone(worker)
                 py_repo = TranscriptRepository(base / 'py-cache')
                 py_snap = py_repo.open(jsonl)
                 py_recent = py_repo.open_recent(jsonl, messages=12, chunk=2048)
-            finally:
-                os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
+                py_capped_repo = TranscriptRepository(base / 'py-cache-capped')
+                py_capped = py_capped_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
 
             self.assertEqual(rust_snap.count, py_snap.count)
             self.assertEqual(rust_snap.native_count, py_snap.native_count)
@@ -82,7 +116,15 @@ class TranscriptWorkerTests(unittest.TestCase):
             self.assertIsNotNone(rust_recent)
             self.assertIsNotNone(py_recent)
             self.assertEqual(rust_recent.count, py_recent.count)
+            self.assertEqual(rust_recent.page(0), py_recent.page(0))
             self.assertTrue(TranscriptRepository.same_tail(rust_recent, rust_snap))
+            self.assertTrue(TranscriptRepository.same_tail(py_recent, py_snap))
+            self.assertIsNotNone(rust_capped)
+            self.assertIsNotNone(py_capped)
+            self.assertEqual(rust_capped.count, py_capped.count)
+            self.assertEqual(rust_capped.page(0), py_capped.page(0))
+            self.assertTrue(TranscriptRepository.same_tail(rust_capped, rust_snap))
+            self.assertTrue(TranscriptRepository.same_tail(py_capped, py_snap))
 
     def test_worker_cancellation_and_prefetch(self):
         with tempfile.TemporaryDirectory() as td:

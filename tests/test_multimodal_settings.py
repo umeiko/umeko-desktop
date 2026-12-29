@@ -70,7 +70,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                     'model': 'test-voice-model', 'key': 'fixture-speech-key'})))
                 image_provider = copy.deepcopy(controller.store.data['providers'][0])
                 speech_provider = copy.deepcopy(controller.store.data['providers'][1])
-                selection = {'video': DEFAULTS['video'].copy(), 'transcription': DEFAULTS['transcription'].copy(),
+                selection = {**copy.deepcopy(DEFAULTS),
                              'image': {**DEFAULTS['image'], 'providerId': image_provider['id'], 'model': 'manual-image'},
                              'speech': {**DEFAULTS['speech'], 'providerId': speech_provider['id'],
                                         'model': 'test-voice-model', 'voice': 'test-voice'}}
@@ -88,13 +88,33 @@ class MultimodalSettingsTests(unittest.TestCase):
                 with patch.object(controller.store, 'save', side_effect=OSError('fixture save failure')):
                     self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'another-image'}})))
                 self.assertEqual(controller.store.data['multimodal'], before)
+                # A task keeps its immutable provider/model selection while
+                # the live preference can be edited for the next task.
+                notices = []
+                controller.toast.connect(notices.append)
+                for phase, expected in [('running', 1), ('idle', 0)]:
+                    controller._view.phase = phase
+                    for kind, key, field in [('image', 'size', '1024x1024'), ('speech', 'speed', 1.25),
+                                             ('speech', 'voice', 'new-voice')]:
+                        notices.clear()
+                        value = field if expected else before[kind][key]
+                        self.assertTrue(controller.saveMultimodalSettings(json.dumps({kind: {key: value}})))
+                        self.assertEqual(notices, ['配置已保存，运行中的任务结束后将使用新设置。'] * expected, key)
+                old_context = controller.gateway.generation_contexts.create('another-chat-account', before)
                 controller._view.phase = 'running'
                 controller._view.provider = 'another-chat-account'
-                self.assertTrue(controller._models_busy(image_provider['id']))
-                self.assertFalse(controller.saveCustomMultimodalProvider('image', json.dumps({
+                self.assertFalse(controller._models_busy(image_provider['id']))
+                self.assertTrue(controller._models_busy('another-chat-account'))
+                self.assertTrue(controller.saveCustomMultimodalProvider('image', json.dumps({
                     'id': image_provider['id'], 'name': 'Changed during generation',
                     'baseUrl': image_provider['baseUrl'], 'model': 'test-image-model', 'key': ''})))
-                self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'while-running'}})))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'model': 'while-running'}})))
+                self.assertEqual(controller.gateway.generation_contexts.resolve(old_context, 'image')['model'], 'manual-image')
+                new_context = controller.gateway.generation_contexts.create('next-task', controller.store.data['multimodal'])
+                self.assertEqual(controller.gateway.generation_contexts.resolve(new_context, 'image')['model'], 'while-running')
+                controller.gateway.generation_contexts.release(old_context)
+                controller.gateway.generation_contexts.release(new_context)
+                self.assertEqual(controller._view.phase, 'running')
                 controller._view.phase = 'idle'
                 self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'providerId': ''}})))
                 self.assertIsNone(generation_config(controller.store.data)['image'])
@@ -167,5 +187,65 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertTrue(controller.saveMultimodalSettings(json.dumps({'speech': {'providerId': speech_id, 'model': 'test-voice-model'}})))
                 self.assertIsNone(generation_config(controller.store.data)['speech'])
                 self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'providerId': speech_id, 'model': 'test-voice-model'}})))
+            finally:
+                controller.close()
+
+    def test_omni_modal_audio_video_decision_embedding_and_key_reuse(self):
+        from app.generation import multimodal_tools_config
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}), \
+                patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                self.assertTrue(controller.addCommonProvider('codex', 'fixture-oai-key', ''))
+                self.assertTrue(controller.addCommonProvider('gemini', 'fixture-gem-key', ''))
+                oai = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'codex')
+                gem = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'gemini')
+                self.assertEqual(oai['name'], 'OpenAI')
+                # Reusing either account does not add image endpoints to the chat picker.
+                mm_rows = {row['id']: row for row in controller.multimodalProviders}
+                self.assertIn('image', mm_rows[oai['id']]['kinds'])
+                self.assertIn('embedding', mm_rows[oai['id']]['kinds'])
+                self.assertTrue(mm_rows[oai['id']]['reusedFromChat'])
+                self.assertIn('decision', mm_rows[gem['id']]['kinds'])
+                self.assertIn('embedding', mm_rows[gem['id']]['kinds'])
+                self.assertTrue(mm_rows[gem['id']]['reusedFromChat'])
+                self.assertEqual(mm_rows[gem['id']]['imagePresetId'], 'gemini-image')
+                images = mm_rows[gem['id']]['models']['image']
+                self.assertEqual(set(images), {'gemini-nano-banana-3', 'gemini-nano-banana-2.1',
+                    'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'})
+                self.assertFalse(set(images).intersection(m['upstream'] for m in gem['models']))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    'image': {'providerId': gem['id'], 'model': images[0], 'size': '8K'}})))
+                self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'count': 2}})))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({'image': {'model': images[-1]}})))
+                self.assertEqual(controller.store.data['multimodal']['image']['size'], '')
+
+                # Select reused OpenAI for image + embedding, Gemini for decision, and omni models for audio/video.
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    'image': {'providerId': oai['id'], 'model': 'gpt-image-2.6-sunburst'},
+                    'decision': {'providerId': gem['id'], 'model': 'gemini-decision-2', 'toolEnabled': True},
+                    'embedding': {'providerId': oai['id'], 'model': 'text-embedding-3-large', 'dimensions': '1536'},
+                    'audioUnderstanding': {'providerId': gem['id'], 'model': 'gemini-4-neon', 'toolEnabled': True},
+                })))
+                self.assertTrue(controller.saveAuxiliaryVision(json.dumps({
+                    'videoProviderId': oai['id'], 'videoModel': 'gpt-6.3-astra',
+                })))
+
+                gen_cfg = generation_config(controller.store.data)
+                self.assertEqual(gen_cfg['image']['model'], 'gpt-image-2.6-sunburst')
+                tools_cfg = multimodal_tools_config(controller.store.data)
+                self.assertEqual(tools_cfg['video']['model'], 'gpt-6.3-astra')
+                self.assertEqual(tools_cfg['audioUnderstanding']['model'], 'gemini-4-neon')
+                self.assertEqual(tools_cfg['decision']['model'], 'gemini-decision-2')
+                self.assertEqual(tools_cfg['embedding']['model'], 'text-embedding-3-large')
+                self.assertEqual(tools_cfg['embedding']['dimensions'], '1536')
+
+                # Embedding gateway exposes the reused OpenAI embedding model.
+                emb_ids = [row['id'] for row in controller.gateway.embedding_models()]
+                self.assertIn('text-embedding-3-large', emb_ids)
+                # Chat gateway models expose omni input modalities.
+                chat_by_id = {row['id']: row for row in controller.gateway.models()}
+                self.assertEqual(set(chat_by_id['gpt-6.3-astra']['input']), {'text', 'image', 'audio', 'video'})
+                self.assertEqual(set(chat_by_id['gemini-4-neon']['input']), {'text', 'image', 'audio', 'video'})
             finally:
                 controller.close()

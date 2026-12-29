@@ -1,5 +1,5 @@
 """Native ConPTY on Windows; a controlling POSIX PTY on macOS/Linux."""
-import os, queue, signal, subprocess, threading, time
+import os, queue, signal, subprocess, sys, threading, time
 
 
 class Writer:
@@ -123,11 +123,231 @@ if os.name=='nt':
             ClosePseudoConsole(self.console);self.writer.join(.5)
             for handle in (self.job,self.process,self.write_handle,self.read_handle):
                 if handle:CloseHandle(handle)
+elif sys.platform.startswith('linux'):
+    import fcntl
+    import select
+    import weakref
+    import struct
+    import termios
+    from ptyprocess import PtyProcess
+
+    def _launch(argv, cwd, env, slave, err_w):
+        # Open after setsid to acquire the controlling tty.
+        actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
+                   (os.POSIX_SPAWN_DUP2, 0, 1), (os.POSIX_SPAWN_DUP2, 0, 2),
+                   (os.POSIX_SPAWN_DUP2, err_w, 3)]
+        if hasattr(os, 'POSIX_SPAWN_CLOSEFROM'):
+            actions.append((os.POSIX_SPAWN_CLOSEFROM, 4))
+        else:
+            actions.extend((os.POSIX_SPAWN_CLOSE, int(fd))
+                           for fd in os.listdir('/proc/self/fd') if int(fd) > 3)
+        # Never run Python in the fork-to-exec interval of the threaded worker.
+        # In a frozen build sys.executable is Umeko, not a Python interpreter.
+        if getattr(sys, 'frozen', False):
+            launcher = ['--umeko-pty-exec']
+        else:
+            helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pty_exec.py')
+            launcher = ['-I', '-S', helper]
+        command = [sys.executable, *launcher, os.path.abspath(cwd), *argv]
+        return os.posix_spawn(sys.executable, command, env, setsid=True, file_actions=actions)
+
+    def spawn_pty(argv, cwd, env, columns, rows):
+        master, slave = os.openpty()
+        try:
+            os.set_blocking(master, False)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+            err_r, err_w = os.pipe2(os.O_CLOEXEC)
+            try:
+                try:
+                    pid = _launch(argv, cwd, env, slave, err_w)
+                finally:
+                    os.close(err_w)
+                error = os.read(err_r, 32)
+            finally:
+                os.close(err_r)
+            if error:
+                os.waitpid(pid, 0)
+                code = int(error)
+                raise OSError(code, os.strerror(code))
+            return PtyProcess(pid, master)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+
+    def _session_groups(sid):
+        # Job-control shells put background jobs in their own process groups.
+        # Those groups can still own the slave after the leader has exited.
+        groups = set()
+        for name in os.listdir('/proc'):
+            if not name.isdigit():
+                continue
+            try:
+                with open('/proc/' + name + '/stat', 'rb') as status:
+                    # comm can contain whitespace and closing parentheses.
+                    state, _, group, session = status.read().rsplit(b') ', 1)[1].split()[:4]
+                if int(session) == sid and state != b'Z' and int(group) > 0:
+                    groups.add(int(group))
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        return groups
+
+    class NativePty:
+        # The writer thread owns the session, so it must not keep the public
+        # handle alive when its caller drops it without calling close().
+        def __init__(self, *args, **kwargs):
+            self._session = _Session(*args, **kwargs)
+            self._cleanup = weakref.finalize(self, self._session.close)
+
+        def close(self):
+            self._cleanup()
+
+        def __getattr__(self, name):
+            return getattr(self._session, name)
+
+    class _Session(Writer):
+        def __init__(self, argv, cwd, env, columns, rows):
+            self._reap = threading.Lock()
+            self._io = threading.Lock()
+            self._waiters = 0
+            self._write_error = None
+            self._wake_r, self._wake_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            try:
+                self.process = spawn_pty(argv, cwd, env, columns, rows)
+                self.pid = self.process.pid
+                try:
+                    self.start_writer()
+                except BaseException:
+                    self.process.close(force=True)
+                    raise
+            except BaseException:
+                os.close(self._wake_r)
+                os.close(self._wake_w)
+                raise
+
+        def _ready(self, event):
+            # Leave the wake byte unread so both reader and writer see it.
+            poller = select.poll()
+            with self._io:
+                if self.closed:
+                    return False
+                fd = self.process.fd
+                poller.register(fd, event)
+                poller.register(self._wake_r, select.POLLIN)
+                self._waiters += 1
+            try:
+                events = dict(poller.poll())
+            finally:
+                # A reader may be descheduled between register() and poll().
+                # Keep the wake descriptor valid until the last waiter leaves.
+                with self._io:
+                    self._waiters -= 1
+                    if self.closed and not self._waiters:
+                        os.close(self._wake_r)
+            if self.closed or self._wake_r in events:
+                return False
+            if event == select.POLLOUT and events.get(fd, 0) & (
+                    select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                self._write_error = 'Terminal disconnected'
+                raise OSError(self._write_error)
+            return True
+
+        def read(self):
+            while self._ready(select.POLLIN):
+                with self._io:
+                    if self.closed:
+                        break
+                    try:
+                        return os.read(self.process.fd, 32768)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+            return b''
+
+        def write(self, text):
+            if self._write_error:
+                raise OSError(self._write_error)
+            super().write(text)
+
+        def write_bytes(self, data):
+            # Bypass BufferedRWPair: a blocked buffered write would also
+            # prevent fileobj.close() from acquiring the buffer's lock.
+            while data:
+                if not self._ready(select.POLLOUT):
+                    raise OSError('Terminal is closed')
+                with self._io:
+                    if self.closed:
+                        raise OSError('Terminal is closed')
+                    try:
+                        data = data[os.write(self.process.fd, data):]
+                    except BlockingIOError:
+                        continue
+                    except OSError as exc:
+                        self._write_error = str(exc)
+                        raise
+
+        def resize(self, columns, rows):
+            with self._io:
+                if not self.closed:
+                    self.process.setwinsize(rows, columns)
+
+        def _running(self):
+            # Raw reads never set PtyProcess.flag_eof, so isalive uses WNOHANG.
+            with self._reap:
+                return self.process.isalive()
+
+        def isalive(self):
+            return not self.closed and self._running()
+
+        def exit_code(self):
+            with self._reap:
+                return self.process.exitstatus
+
+        def _terminate_session(self):
+            for sig, grace in ((signal.SIGHUP, .15), (signal.SIGTERM, .15), (signal.SIGKILL, .5)):
+                groups = _session_groups(self.pid)
+                if self._running():
+                    groups.add(self.pid)
+                for group in groups:
+                    try:
+                        os.killpg(group, sig)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline:
+                    if not self._running() and not _session_groups(self.pid):
+                        return
+                    time.sleep(.01)
+            if self._running() or _session_groups(self.pid):
+                raise TimeoutError('Terminal session did not terminate')
+
+        def close(self):
+            with self._io:
+                if self.closed:
+                    return
+                self.closed = True
+                os.write(self._wake_w, b'x')
+                os.close(self._wake_w)
+                if not self._waiters:
+                    os.close(self._wake_r)
+            self.stop_writer()
+            try:
+                self._terminate_session()
+            finally:
+                self.writer.join(.5)
+                self.process.fileobj.close()
+                self.process.closed = True
+                self.process.fd = -1
 else:
     from ptyprocess import PtyProcess
+
     class NativePty(Writer):
         def __init__(self,argv,cwd,env,columns,rows):
-            self.process=PtyProcess.spawn(argv,cwd=str(cwd),env=env,dimensions=(rows,columns));self.pid=self.process.pid;self._exit=None;self.start_writer()
+            self.process=PtyProcess.spawn(argv,cwd=str(cwd),env=env,dimensions=(rows,columns))
+            self.lifecycle=threading.Lock()
+            self.pid=self.process.pid;self._exit=None;self.start_writer()
         def read(self):
             # PtyProcess.read holds its BufferedRWPair's reader lock while
             # waiting for output. Its close() needs that same lock before it
@@ -139,9 +359,18 @@ else:
             while data:data=data[self.process.write(data):]
         def resize(self,columns,rows):
             if not self.closed:self.process.setwinsize(rows,columns)
-        def isalive(self):return not self.closed and self.process.isalive()
-        def exit_code(self):return self._exit if self.closed else self.process.exitstatus
+        def isalive(self):
+            # PtyProcess.isalive() reaps the child. Only one caller may
+            # reach waitpid, including terminate()'s internal probes.
+            with self.lifecycle:
+                return not self.closed and self.process.isalive()
+        def exit_code(self):
+            with self.lifecycle:
+                return self._exit if self.closed else self.process.exitstatus
         def close(self):
+            with self.lifecycle:
+                self._close()
+        def _close(self):
             if self.closed:return
             self.closed=True;self.stop_writer();groups={self.pid}
             try:

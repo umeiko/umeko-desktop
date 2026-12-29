@@ -1,34 +1,33 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 RowLayout {
     id: root
-    spacing: 5
+    spacing: 3
     property string modelName: ""
     property bool visionEnabled: false
     property bool automatic: true
-    property var suggestion: backend.visionSuggestion(modelName)
+    readonly property bool suggested: backend.visionSuggestion(modelName).vision
     signal edited(bool value, bool automatic)
 
-    CheckBox {
-        id: check
+    ModelSwitch {
         objectName: root.objectName + "_checkbox"
-        text: I18n.t("视觉")
-        checked: root.automatic ? root.suggestion.vision : root.visionEnabled
-        implicitHeight: 42; leftPadding: 0; rightPadding: 0
+        text: I18n.t("图片输入")
+        checked: root.automatic ? root.suggested : root.visionEnabled
         onToggled: root.edited(checked, false)
-
-        contentItem: Text { font.family: Theme.fontFamily; text: check.text; leftPadding: 25; color: Theme.ink; font.pixelSize: Theme.font(12, visible); verticalAlignment: Text.AlignVCenter }
     }
-    HelpButton { help: I18n.t("启用后可向模型发送图片。默认按原始模型名识别，未知型号不启用；手动勾选或取消会保留，恢复自动后重新识别。请按供应商实际部署的能力设置。此选项只代表图片输入，不代表音视频或生成图片。") }
-    ActionButton {
-        objectName: root.objectName + "_reset"
-        Layout.preferredWidth: 66
-        text: root.automatic ? I18n.t("自动") : I18n.t("恢复自动")
-        quiet: true
-        hint: root.automatic ? (root.suggestion.matched ? I18n.t("按原始模型名识别；可手动勾选或取消") : I18n.t("未识别模型名，默认不启用图片输入；可手动勾选")) : I18n.t("恢复按原始模型名识别视觉能力")
-        onClicked: root.edited(root.suggestion.vision, true)
+    HelpButton {
+        help: I18n.t("按模型 ID 判断能否发送图片，未识别时默认关闭。手动切换后会保留你的选择，点击还原图标可重新跟随模型。")
     }
-    Item { Layout.fillWidth: true }
+    Item {
+        implicitWidth: reset.implicitWidth
+        implicitHeight: reset.implicitHeight
+        RestoreAutomatic {
+            id: reset
+            objectName: root.objectName + "_reset"
+            visible: !root.automatic
+            hint: root.suggested ? I18n.t("恢复自动识别（开启图片输入）") : I18n.t("恢复自动识别（关闭图片输入）")
+            onClicked: root.edited(root.suggested, true)
+        }
+    }
 }

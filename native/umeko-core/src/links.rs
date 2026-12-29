@@ -170,11 +170,11 @@ fn validate_url(text: &str) -> UrlVerdict {
     }
 
     let bytes = text.as_bytes();
-    let (explicit, after_scheme) = if bytes.len() >= 7 && text[..7].eq_ignore_ascii_case("http://") {
+    let (explicit, after_scheme) = if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
         (true, &text[7..])
-    } else if bytes.len() >= 8 && text[..8].eq_ignore_ascii_case("https://") {
+    } else if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
         (true, &text[8..])
-    } else if bytes.len() >= 4 && text[..4].eq_ignore_ascii_case("www.") {
+    } else if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"www.") {
         (false, text)
     } else {
         return UrlVerdict::Invalid;
@@ -359,22 +359,25 @@ pub fn scan_links(src: &str) -> Vec<LinkSpan> {
     let n = bytes.len();
 
     // Pass 1: Markdown links `[[^\]\r\n]*](https?://[^\s<>]+|www\.[^\s<>]+)`
+    // Track lines without a closing `]` so lines with many `[` stay strictly O(N).
     let mut i = 0;
+    let mut no_close_until = 0usize;
     while i < n {
-        if bytes[i] == b'[' {
+        if bytes[i] == b'[' && i >= no_close_until {
             let mut j = i + 1;
             while j < n && !matches!(bytes[j], b']' | b'\r' | b'\n') {
                 j += 1;
             }
-            if j + 1 < n && bytes[j] == b']' && bytes[j + 1] == b'(' {
+            if j >= n || bytes[j] != b']' {
+                no_close_until = j;
+            } else if j + 1 < n && bytes[j + 1] == b'(' {
                 let url_start = j + 2;
-                let rem = &src[url_start..];
-                let starts_web = rem.len() >= 7 && rem.is_char_boundary(7) && rem[..7].eq_ignore_ascii_case("http://")
-                    || rem.len() >= 8 && rem.is_char_boundary(8) && rem[..8].eq_ignore_ascii_case("https://")
-                    || rem.len() >= 4 && rem.is_char_boundary(4) && rem[..4].eq_ignore_ascii_case("www.");
+                let rem_bytes = &bytes[url_start..];
+                let starts_web = rem_bytes.len() >= 7 && rem_bytes[..7].eq_ignore_ascii_case(b"http://")
+                    || rem_bytes.len() >= 8 && rem_bytes[..8].eq_ignore_ascii_case(b"https://")
+                    || rem_bytes.len() >= 4 && rem_bytes[..4].eq_ignore_ascii_case(b"www.");
                 if starts_web {
                     // Greedy scan of `[^\s<>]+` and find last `)` within it (matches regex behavior)
-                    let mut run_end = url_start;
                     let mut last_close = None;
                     for (off, ch) in src[url_start..].char_indices() {
                         if ch.is_whitespace() || ch == '<' || ch == '>' {
@@ -383,7 +386,6 @@ pub fn scan_links(src: &str) -> Vec<LinkSpan> {
                         if ch == ')' {
                             last_close = Some(url_start + off);
                         }
-                        run_end = url_start + off + ch.len_utf8();
                     }
                     if let Some(url_end) = last_close {
                         if url_end > url_start && !overlaps(&occupied, url_start, url_end) {
@@ -395,7 +397,6 @@ pub fn scan_links(src: &str) -> Vec<LinkSpan> {
                             }
                         }
                     }
-                    let _ = run_end;
                 }
             }
         }
@@ -534,5 +535,40 @@ mod tests {
         assert_eq!(spans[0].needs_idna, 0);
         assert_eq!(spans[1].needs_idna, 0);
         assert_eq!(spans[2].needs_idna, 1);
+    }
+
+    #[test]
+    fn multibyte_prefix_tokens_never_panic_on_char_boundaries() {
+        for sample in [
+            "HTTP:不通",
+            "HTTPS:不通",
+            "http:a不通",
+            "www不通",
+            "WWW中文",
+            "中文http://example.com",
+            "访问https://example.com",
+            "网址www.example.com",
+            "HTTP:😀",
+            "www😀",
+        ] {
+            let _ = scan_links(sample);
+        }
+        let mixed = "HTTP:不通 随后访问 https://example.com/ok";
+        let spans = scan_links(mixed);
+        assert_eq!(spans.len(), 1);
+        let matched: String = mixed
+            .chars()
+            .skip(spans[0].char_start as usize)
+            .take((spans[0].char_end - spans[0].char_start) as usize)
+            .collect();
+        assert_eq!(matched, "https://example.com/ok");
+    }
+
+    #[test]
+    fn pathological_unclosed_brackets_scan_in_linear_time() {
+        let mut text = "[".repeat(50_000);
+        text.push_str(" https://example.com/done");
+        let spans = scan_links(&text);
+        assert_eq!(spans.len(), 1);
     }
 }

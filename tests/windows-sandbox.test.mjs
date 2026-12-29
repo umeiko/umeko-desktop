@@ -125,6 +125,25 @@ function preparationFixture(t) {
   return { preparation, gitRoot, ready, update, requests: () => requests };
 }
 
+test('Windows auto-detection prefers Git Bash and never implicitly starts a WSL alias', async t => {
+  const { workspace } = fixture(t);
+  const git = join(workspace, 'bash.exe');
+  writeFileSync(git, 'fixture; never executed');
+  for (const alias of ['C:\\Windows\\System32\\bash.exe', 'D:/Windows/Sysnative/BASH.EXE',
+    'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe']) {
+    const getShellConfig = (shell = alias) => ({ shell });
+    const options = { platform: 'win32', getShellConfig, policy: { ordinaryBash: git } };
+    assert.equal((await resolveLocalBash(options)).shell, git);
+    assert.equal((await resolveLocalBash({ ...options, shellPath: alias })).shell, alias);
+    await assert.rejects(resolveLocalBash({ ...options, policy: {} }), /WSL/);
+    await assert.rejects(resolveLocalBash({ ...options, policy: { ordinaryBash: git + '.gone' } }), /WSL/);
+  }
+  const getShellConfig = (shell = 'C:/msys64/usr/bin/bash.exe') => ({ shell });
+  assert.equal((await resolveLocalBash({ platform: 'win32', getShellConfig })).shell, 'C:/msys64/usr/bin/bash.exe');
+  assert.equal((await resolveLocalBash({ platform: 'linux', getShellConfig, shellPath: '/bin/bash',
+    policy: { ordinaryBash: git } })).shell, '/bin/bash');
+});
+
 test('ordinary Windows Bash honors Git for Windows while sandbox Bash prepares its component', async t => {
   const { policy } = fixture(t);
   const { preparation, gitRoot, ready } = preparationFixture(t);
@@ -150,7 +169,17 @@ test('ordinary Windows Bash honors Git for Windows while sandbox Bash prepares i
     { platform: 'win32' });
   assert.equal(off.file, packaged);
   assert.match(off.env.PATH, /ucrt64/);
-  assert.match(windowsShellHints('powershell', { platform: 'win32' }), /use the bash tool/);
+  const hints = windowsShellHints('powershell', { platform: 'win32' });
+  assert.match(hints, /use the bash tool/);
+  assert.equal(hints.match(/native stdin/gi)?.length, 1);
+  assert.match(hints, /Native stdin uses UTF-8 when available/);
+  assert.match(hints, /In FullLanguage mode, >> and Out-File -Append preserve UTF-16LE files with a BOM/);
+  assert.match(hints, /Use Add-Content -LiteralPath to append while keeping the file's encoding/);
+  assert.match(hints, /Start-Process use -WindowStyle Hidden/);
+  assert.match(hints, /-LiteralPath for paths with \[ or \]/);
+  assert.match(hints, /Never read and redirect the same file/);
+  assert.match(hints, /ConvertTo-Json defaults to depth 2/);
+  assert.match(hints, /PowerShell 5\.1 pass JSON to native programs via a file or use --%/);
   assert.equal(windowsShellHints('bash', { platform: 'linux' }), '');
 });
 

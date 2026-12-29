@@ -8,10 +8,14 @@ publish = false
 [dependencies]
 anyhow = "1.0"
 flate2 = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "socks"] }
+tokio = { version = "1", features = ["rt", "time", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 tempfile = "3"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }

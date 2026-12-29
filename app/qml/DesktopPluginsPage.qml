@@ -18,11 +18,34 @@ Item {
     Component.onCompleted: if (allRows.length) selectedId=allRows[0].id
     onAllRowsChanged: if (!allRows.some(p=>p.id===selectedId)) selectedId=allRows.length ? allRows[0].id : ""
     function openImport() { picker.open() }
+    function openGitImport() { gitImport.open() }
+    property bool settingsReloading: false
+    Timer {
+        id: settingsReloadTimer
+        interval: 1
+        property string targetId: ""
+        property string targetUrl: ""
+        onTriggered: {
+            if (root.selectedId !== targetId || !root.visible || !root.selected || !root.selected.enabled || (root.detail.settingsUrl || "") !== targetUrl) {
+                root.settingsReloading = false
+                return
+            }
+            root.manager.clearQmlCache(root)
+            root.settingsReloading = false
+        }
+    }
     FileDialog {id:picker;objectName:"desktopPluginImportDialog";title:I18n.t("导入 Umeko 插件");nameFilters:["Umeko plugins (*.zip)"];onAccepted:root.manager.importZip(String(selectedFile))}
+    FileDialog {id:exportPicker;objectName:"desktopPluginExportDialog";title:I18n.t("导出自定义插件 ZIP");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["Umeko plugins (*.zip)"];onAccepted:root.manager.exportPlugin(root.selectedId,String(selectedFile))}
     FileDialog {id:sdkPicker;title:I18n.t("导出插件 SDK 和示例");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["ZIP (*.zip)"];onAccepted:root.manager.exportSdk(String(selectedFile))}
     QtObject {
         id:settingsSdk
-        readonly property var colors: ({bg:Theme.bg,surface:Theme.surface,ink:Theme.ink,muted:Theme.muted,line:Theme.line,hover:Theme.hover,accent:Theme.accent,accentBg:Theme.accentBg,danger:Theme.danger})
+        readonly property var colors: ({
+            bg: Theme.bg, surface: Theme.surface, ink: Theme.ink, muted: Theme.muted, iconMuted: Theme.iconMuted,
+            line: Theme.line, hover: Theme.hover, accent: Theme.accent, accentBg: Theme.accentBg,
+            danger: Theme.danger, tintBlue: Theme.tintBlue, tintSage: Theme.tintSage, tintViolet: Theme.tintViolet,
+            dark: Theme.dark
+        })
+        readonly property bool lineIcons: Theme.lineIcons
         readonly property real scale:Theme.fontScale
         readonly property bool active:root.visible && !!root.selected && root.selected.enabled
         readonly property var config:root.detail.configText ? JSON.parse(root.detail.configText) : ({})
@@ -45,8 +68,9 @@ Item {
             ActionButton {objectName:"desktopPluginIconCatalogButton";text:I18n.t("内置图标");quiet:true;onClicked:iconCatalog.open()}
             ActionButton {objectName:"exportDesktopPluginSdkButton";text:I18n.t("导出 SDK 和示例");quiet:true;onClicked:sdkPicker.open()}
             ActionButton {objectName:"importDesktopPluginButton";text:I18n.t("导入 ZIP");glyph:"plus";enabled:!root.manager.busy;onClicked:root.openImport()}
+            ActionButton {objectName:"importDesktopPluginGitButton";text:I18n.t("从 Git 安装…");glyph:"plus";enabled:!root.manager.busy;onClicked:root.openGitImport()}
         }
-        Text { font.family: Theme.fontFamily;visible:!!root.manager.status;text:root.manager.status;textFormat:Text.PlainText;color:Theme.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(11, visible)}
+        Text { font.family: Theme.fontFamily;visible:!!root.manager.status;text:I18n.t(root.manager.status);textFormat:Text.PlainText;color:Theme.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(11, visible)}
         Rectangle {
             Layout.fillWidth:true;Layout.fillHeight:true;color:Theme.surface;radius:12;border.color:Theme.line
             RowLayout {
@@ -60,9 +84,14 @@ Item {
                             required property var modelData
                             width:list.width;height:78;radius:8
                             color:root.selectedId===modelData.id?Theme.accentBg:rowMouse.containsMouse?Theme.hover:"transparent"
-                            WidgetIcon {x:12;y:12;plugin:modelData;width:Theme.icon(18);height:Theme.icon(18)}
+                            WidgetIcon {
+                                id: listIcon
+                                objectName: "widgetListIcon_" + modelData.id
+                                x: 12; y: 11
+                                plugin: modelData
+                            }
                             Column {
-                                anchors.fill:parent;anchors.margins:12;anchors.leftMargin:22+Theme.icon(18);spacing:7
+                                anchors.fill:parent;anchors.margins:12;anchors.leftMargin:22+listIcon.width;spacing:7
                                 Text { font.family: Theme.fontFamily;width:parent.width;text:I18n.widgetText(modelData,modelData.name);textFormat:Text.PlainText;color:Theme.ink;font.pixelSize: Theme.font(12, visible);font.weight:Font.DemiBold;elide:Text.ElideRight}
                                 Text { font.family: Theme.fontFamily;text:(modelData.builtin?I18n.t("官方内置"):"v"+modelData.version)+" · "+(modelData.enabled?I18n.t("已启用"):I18n.t("已停用"));color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                             }
@@ -90,25 +119,67 @@ Item {
                             Text { font.family: Theme.fontFamily;text:root.selected?I18n.widgetText(root.selected,root.selected.description || ""):"";textFormat:Text.PlainText;color:Theme.ink;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(12, visible)}
                             RowLayout {
                                 Layout.fillWidth:true;spacing:8
-                                CheckBox {visible:!!root.selected && root.selected.lifecycle!=="application";palette.windowText:Theme.ink;palette.buttonText:Theme.ink;font.pixelSize: Theme.font(12, visible);objectName:"desktopPluginSessionSwitch";text:I18n.t("在当前会话启用");checked:!!root.selected && !!root.selected.sessionEnabled;enabled:!!root.selected && !!root.selected.enabled;onToggled:root.manager.setSessionEnabled(root.selectedId,checked)}
+                                CheckBox {visible:!!root.selected && root.selected.lifecycle!=="application";palette.windowText:Theme.ink;palette.buttonText:Theme.ink;font.pixelSize: Theme.font(12, visible);objectName:"desktopPluginSessionSwitch";text:I18n.t("在当前会话启用");checked:!!root.selected && (root.selectedId === "database" ? !!backend.database.sessionEnabled : !!root.selected.sessionEnabled);enabled:!!root.selected && !!root.selected.enabled && (root.selectedId !== "database" || backend.database.sessionSupported);onToggled:root.selectedId === "database" ? backend.database.setSessionEnabled(checked) : root.manager.setSessionEnabled(root.selectedId,checked)}
                                 Text { font.family: Theme.fontFamily;visible:!!root.selected && root.selected.lifecycle==="application";text:I18n.t("启用后随应用启动，跨聊天常驻");color:Theme.muted;font.pixelSize: Theme.font(12, visible)}
                                 Item {Layout.fillWidth:true}
-                                ActionButton {objectName:"openDesktopPluginPageButton";text:I18n.t("打开页面");glyph:"panel-right";visible:!!root.selected && !!root.selected.hasPage;enabled:!!root.selected && root.selected.enabled && root.selected.sessionEnabled;onClicked:root.manager.openPage(root.selectedId)}
+                                ActionButton {objectName:"openDesktopPluginPageButton";text:I18n.t("打开页面");glyph:"panel-right";visible:!!root.selected && !!root.selected.hasPage;enabled:!!root.selected && root.selected.enabled && (root.selectedId === "database" ? backend.database.sessionSupported : !!root.selected.sessionEnabled);onClicked:root.manager.openPage(root.selectedId)}
+                            }
+                            RowLayout {
+                                visible:!!root.selected && !root.selected.builtin
+                                Layout.fillWidth:true;spacing:8
+                                CheckBox {
+                                    objectName:"desktopPluginHotReloadSwitch"
+                                    palette.windowText:Theme.ink;palette.buttonText:Theme.ink
+                                    font.pixelSize:Theme.font(12, visible)
+                                    text:I18n.t("开发热重载（监听文件变化）")
+                                    checked:!!root.selected && !!root.selected.hotReload
+                                    enabled:!root.manager.busy
+                                    onToggled:root.manager.setHotReload(root.selectedId,checked)
+                                }
+                                Item {Layout.fillWidth:true}
+                                ActionButton {
+                                    objectName:"reloadDesktopPluginButton"
+                                    text:I18n.t("重载");glyph:"refresh-cw";quiet:true
+                                    enabled:!root.manager.busy
+                                    onClicked:root.manager.reloadWidget(root.selectedId)
+                                }
+                                ActionButton {
+                                    objectName:"exportDesktopPluginButton"
+                                    text:I18n.t("导出 ZIP");glyph:"download";quiet:true
+                                    enabled:!root.manager.busy
+                                    onClicked:exportPicker.open()
+                                }
+                            }
+                            Text {
+                                objectName:"desktopPluginReloadError"
+                                visible:!!root.selected && !root.selected.builtin && !!root.selected.reloadError
+                                font.family:Theme.fontFamily
+                                text:root.selected ? String(root.selected.reloadError || "") : ""
+                                textFormat:Text.PlainText;color:Theme.danger;wrapMode:Text.Wrap
+                                Layout.fillWidth:true;font.pixelSize:Theme.font(11, visible)
                             }
                             Text { font.family: Theme.fontFamily;visible:!!root.selected && (root.selected.permissions || []).length>0;text:I18n.t("声明的能力")+"\n"+(root.selected?(root.selected.permissions || []).join(" · "):"");textFormat:Text.PlainText;Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                             Rectangle {objectName:"desktopPluginSettingsDivider";Layout.fillWidth:true;height:1;color:Theme.line}
                             Loader {
                                 id:widgetSettings;objectName:"desktopPluginSettingsLoader";Layout.fillWidth:true
-                                active:root.visible && !!root.selected && root.selected.enabled && !!root.detail.settingsUrl
+                                active:!root.settingsReloading && root.visible && !!root.selected && root.selected.enabled && !!root.detail.settingsUrl
                                 visible:active
                                 Layout.preferredHeight:active && item ? item.implicitHeight : 0
                                 onActiveChanged:if(active)setSource(root.detail.settingsUrl,{sdk:settingsSdk})
                                 property string settingsUrl:root.detail.settingsUrl || ""
+                                property int settingsRev:Number(root.detail.uiRevision || 0)
                                 onSettingsUrlChanged:if(active)setSource(settingsUrl,{sdk:settingsSdk})
+                                onSettingsRevChanged:if(root.visible && root.selected && !root.selected.builtin && settingsUrl){
+                                    setSource("")
+                                    root.settingsReloading = true
+                                    settingsReloadTimer.targetId = root.selectedId
+                                    settingsReloadTimer.targetUrl = settingsUrl
+                                    settingsReloadTimer.restart()
+                                }
                                 Component.onCompleted:if(active)setSource(settingsUrl,{sdk:settingsSdk})
                             }
                             Text { font.family: Theme.fontFamily;objectName:"desktopPluginReadmeHeading";text:I18n.t("功能说明");color:Theme.ink;font.pixelSize: Theme.font(13, visible);font.weight:Font.DemiBold}
-                            TextEdit { font.family: Theme.fontFamily;objectName:"desktopPluginReadme";Layout.fillWidth:true;text:String(root.detail.readmeText || "").replace(/!\[[^\]]*\]\([^)]*\)/g,"[图片]").replace(/<[^>]+>/g,"");textFormat:text.length>24000 || text.split("\n").length>400 || text.split("|").length>256 || text.split("[").length>256 ? TextEdit.PlainText : TextEdit.MarkdownText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;color:Theme.ink;font.pixelSize: Theme.font(12, visible)}
+                            TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily;objectName:"desktopPluginReadme";Layout.fillWidth:true;text:String(root.detail.readmeText || "").replace(/!\[[^\]]*\]\([^)]*\)/g,"[图片]").replace(/<[^>]+>/g,"");textFormat:text.length>24000 || text.split("\n").length>400 || text.split("|").length>256 || text.split("[").length>256 ? TextEdit.PlainText : TextEdit.MarkdownText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;color:Theme.ink;font.pixelSize: Theme.font(12, visible)}
                             Rectangle {Layout.fillWidth:true;height:1;color:Theme.line}
                             Text { font.family: Theme.fontFamily;visible:!root.detail.settingsUrl;text:I18n.t("插件配置");color:Theme.ink;font.pixelSize: Theme.font(13, visible);font.weight:Font.DemiBold}
                             TextArea {visible:!root.detail.settingsUrl;id:config;objectName:"desktopPluginConfig";Layout.fillWidth:true;Layout.preferredHeight:160;text:root.detail.configText || "{}";textFormat:TextEdit.PlainText;wrapMode:TextEdit.WrapAnywhere;selectByMouse:true;font.family:"monospace";font.pixelSize: Theme.font(11, visible);color:Theme.ink;background:Rectangle {color:Theme.bg;radius:8;border.color:Theme.line}}
@@ -118,7 +189,7 @@ Item {
                                 Item {Layout.fillWidth:true}
                                 ActionButton {objectName:"uninstallDesktopPluginButton";text:I18n.t("卸载插件");visible:!!root.selected && !root.selected.builtin;enabled:!root.manager.busy;destructive:true;onClicked:uninstall.open()}
                             }
-                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
+                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP 或 Git 仓库。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                         }
                         Item {height:20}
                     }
@@ -166,5 +237,11 @@ Item {
             Text { font.family: Theme.fontFamily;Layout.fillWidth:true;wrapMode:Text.Wrap;text:I18n.t("卸载所选插件及其配置？插件创建的会话和工作文件会保留。");color:Theme.ink;font.pixelSize: Theme.font(13, visible)}
             RowLayout {Item {Layout.fillWidth:true} ActionButton {text:I18n.t("取消");onClicked:uninstall.close()} ActionButton {text:I18n.t("卸载插件");destructive:true;onClicked:{root.manager.uninstall(root.selectedId);uninstall.close()}}}
         }
+    }
+    GitInstallDialog {
+        id:gitImport
+        objectName:"desktopPluginGitInstallDialog"
+        manager:root.manager
+        onClosed: { if (token) cancelImport() }
     }
 }

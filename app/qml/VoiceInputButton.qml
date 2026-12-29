@@ -10,6 +10,8 @@ Rectangle {
     property string destination: "main"
     property string setupLabel: I18n.t("让 Umeko 帮你部署")
     signal setupRequested()
+    signal sendReady(bool priority)
+    readonly property bool sendPending: draft.sendPending
     readonly property var voice: backend ? backend.voiceInput : null
     readonly property bool editorAvailable: composerEnabled && !!editor && editor.visible
     readonly property bool available: visible && !!voice && voice.enabled
@@ -17,11 +19,23 @@ Rectangle {
     readonly property bool busyElsewhere: !!voice && voice.active && !activeHere
     readonly property bool listening: activeHere && voice.listening
     readonly property bool processing: activeHere && voice.processing
+    readonly property string statusText: !activeHere ? "" : !sendPending ? I18n.t(voice.statusText)
+        : draft.utteranceId ? I18n.t("纠错后发送…") : I18n.t("转写后发送…")
     readonly property alias writing: draft.writing
     visible: editorAvailable && !!voice && backend.desktopSettings.showVoiceInputButton !== false
 
     function name(suffix) {
         return destination === "main" ? suffix[0].toLowerCase() + suffix.slice(1) : destination + suffix
+    }
+
+    function deferSend(priority) {
+        if (!activeHere) return false
+        if (!draft.sendPending) {
+            draft.sendPending = true
+            draft.priority = !!priority
+            if (listening) voice.finishCapture()
+        }
+        return true
     }
 
     function activate() {
@@ -45,6 +59,8 @@ Rectangle {
         property int selectionEnd: 0
         property bool capturing: false
         property bool writing: false
+        property bool sendPending: false
+        property bool priority: false
 
         function replace(text, cursor) {
             if (!control.editor || control.editor.text !== applied) return
@@ -59,7 +75,11 @@ Rectangle {
     }
     Connections {
         target: control.editor
-        function onTextChanged() { if (!draft.writing) draft.utteranceId = "" }
+        function onTextChanged() {
+            if (draft.writing) return
+            draft.utteranceId = ""
+            draft.sendPending = false
+        }
     }
     Connections {
         target: control.voice
@@ -74,6 +94,7 @@ Rectangle {
             draft.suffix = editor.text.slice(draft.selectionEnd)
             draft.utteranceId = ""
             draft.capturing = true
+            draft.sendPending = false
             editor.forceActiveFocus()
         }
         function onLiveTextUpdated(text) {
@@ -83,15 +104,24 @@ Rectangle {
             if (!draft.capturing) return
             draft.capturing = false
             draft.utteranceId = utteranceId
-            draft.apply(text)
+            if (text) draft.apply(text)
+            else draft.replace(draft.original, draft.selectionEnd)
         }
         function onCorrectedTextReady(text, utteranceId) {
             if (control.editorAvailable && utteranceId && utteranceId === draft.utteranceId) draft.apply(text)
         }
+        function onTranscriptionFinished(utteranceId, ready) {
+            const submit = ready && draft.sendPending && utteranceId === draft.utteranceId
+                && control.editorAvailable && control.editor.text === draft.applied
+            draft.sendPending = false
+            draft.utteranceId = ""
+            if (submit) control.sendReady(draft.priority)
+        }
         function onSessionCancelled() {
+            draft.sendPending = false
+            draft.utteranceId = ""
             if (!draft.capturing) return
             draft.capturing = false
-            draft.utteranceId = ""
             if (!control.editor || control.editor.text !== draft.applied) return
             draft.replace(draft.original, draft.selectionEnd)
             control.editor.select(draft.selectionStart, draft.selectionEnd)
@@ -99,10 +129,11 @@ Rectangle {
     }
     Accessible.role: Accessible.Button
     Accessible.name: !available ? I18n.t("语音输入引擎当前不可用")
-        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
+        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…")
+        : I18n.t("语音输入（点击开始或停止，也可按住 %1 说话）").arg(voice.shortcutLabel)
     Accessible.onPressAction: activate()
     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
-    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
+    color: listening ? Theme.danger : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
     border.width: listening ? 0 : 1
     border.color: Theme.line
     opacity: processing || busyElsewhere ? 0.6 : 1
@@ -113,7 +144,7 @@ Rectangle {
         objectName: control.name("VoiceGlyph")
         anchors.centerIn: parent
         name: control.listening ? "stop" : "mic"
-        color: control.listening ? "#ffffff" : control.available ? Theme.ink : Theme.muted
+        color: control.listening ? (Theme.dark ? Theme.buttonText : "#ffffff") : control.available ? Theme.ink : Theme.iconMuted
         width: Theme.icon(17); height: Theme.icon(17)
     }
     Rectangle {
@@ -150,7 +181,7 @@ Rectangle {
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
             }
             ActionButton {
-                objectName: control.destination === "main" ? "draftVoiceSetup" : control.name("VoiceSettings")
+                objectName: control.destination === "main" ? "openVoiceSetup" : control.name("VoiceSettings")
                 text: control.setupLabel
                 primary: true
                 onClicked: {

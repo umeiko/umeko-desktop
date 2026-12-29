@@ -62,7 +62,7 @@ export function prepareDocumentation({ directory, models = [] }) {
   const target = resolve(directory);
   if (target === resolve(bundled)) throw new Error('Generated docs must use the current user profile');
   mkdirSync(target, { recursive: true });
-  for (const name of readdirSync(bundled).filter(name => name.endsWith('.md'))) {
+  for (const name of readdirSync(bundled).filter(name => name.endsWith('.md') || name === 'hooks.schema.json')) {
     let text = readFileSync(join(bundled, name), 'utf8');
     if (name === 'delegate-subagents.md') text = text.replace('<!-- UMEKO_AVAILABLE_MODELS -->', modelTable(models));
     writeDocument(target, name, text);

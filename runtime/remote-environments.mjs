@@ -17,47 +17,47 @@ import { selectSshClient } from "./remote-ssh-client.mjs";
 import { listSshConfigHosts } from "./remote-ssh-config.mjs";
 import { RemoteConnection, detectRemotePlatform } from "./remote-transport.mjs";
 
-const select = (...values) => Type.Union(values.map(value => Type.Literal(value)));
-const name = Type.String({ minLength: 1, maxLength: 64 });
-const pathname = Type.String({ minLength: 1, maxLength: 4096 });
+const select = (description, ...values) => Type.Union(values.map(value => Type.Literal(value)), {description});
+const name = Type.String({ description: "Configured SSH environment name", minLength: 1, maxLength: 64 });
+const pathname = description => Type.String({ description, minLength: 1, maxLength: 4096 });
 const quoteSh = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const quotePs = value => `'${String(value).replaceAll("'", "''")}'`;
 const isMissingError = error => /ENOENT|not found|no such file|cannot find|os error 2\b|os error 3\b|系统找不到指定的文件|系统找不到指定的路径/i.test(String(error?.message ?? error));
 
 const commandArgs = Type.Object({
-  action: select("run", "read", "write", "kill"),
+  action: select("Remote operation", "run", "read", "write", "kill"),
   environment: name,
-  command: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
-  cwd: Type.Optional(pathname),
-  yieldMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 30000 })),
-  maxOutputBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 256 * 1024 })),
-  sessionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  input: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
+  command: Type.Optional(Type.String({ description: "Command to execute on the remote host", minLength: 1, maxLength: 65536 })),
+  cwd: Type.Optional(pathname("Remote working directory")),
+  yieldMs: Type.Optional(Type.Integer({ description: "Milliseconds to wait before returning a running session", minimum: 0, maximum: 30000 })),
+  maxOutputBytes: Type.Optional(Type.Integer({ description: "Maximum output bytes to return", minimum: 1, maximum: 256 * 1024 })),
+  sessionId: Type.Optional(Type.String({ description: "Remote command session ID returned by run", minLength: 1, maxLength: 128 })),
+  input: Type.Optional(Type.String({ description: "Text for remote stdin, including any terminating newline", minLength: 1, maxLength: 65536 })),
 }, { additionalProperties: false });
 
 const fileArgs = Type.Object({
-  action: select("read", "write", "list", "search", "upload", "download"),
+  action: select("Remote operation", "read", "write", "list", "search", "upload", "download"),
   environment: name,
-  path: pathname,
-  cwd: Type.Optional(pathname),
-  localPath: Type.Optional(pathname),
-  content: Type.Optional(Type.String({ maxLength: 512 * 1024 })),
-  query: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
-  offset: Type.Optional(Type.Integer({ minimum: 0 })),
-  maxBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 8 * 1024 * 1024 })),
-  maxEntries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
-  maxMatches: Type.Optional(Type.Integer({ minimum: 1, maximum: 2000 })),
-  encoding: Type.Optional(select("utf8", "base64")),
-  recursive: Type.Optional(Type.Boolean()),
-  caseSensitive: Type.Optional(Type.Boolean()),
+  path: pathname("Remote file or directory"),
+  cwd: Type.Optional(pathname("Remote working directory")),
+  localPath: Type.Optional(pathname("Local transfer path")),
+  content: Type.Optional(Type.String({ description: "File contents for write", maxLength: 512 * 1024 })),
+  query: Type.Optional(Type.String({ description: "Text to search for", minLength: 1, maxLength: 1024 })),
+  offset: Type.Optional(Type.Integer({ description: "Starting byte offset for read", minimum: 0 })),
+  maxBytes: Type.Optional(Type.Integer({ description: "Maximum bytes to read", minimum: 1, maximum: 8 * 1024 * 1024 })),
+  maxEntries: Type.Optional(Type.Integer({ description: "Maximum directory entries to list", minimum: 1, maximum: 10000 })),
+  maxMatches: Type.Optional(Type.Integer({ description: "Maximum search matches to return", minimum: 1, maximum: 2000 })),
+  encoding: Type.Optional(select("File content encoding", "utf8", "base64")),
+  recursive: Type.Optional(Type.Boolean({ description: "Include subdirectories" })),
+  caseSensitive: Type.Optional(Type.Boolean({ description: "Match case when searching" })),
 }, { additionalProperties: false });
 
 const networkArgs = Type.Object({
-  action: select("status", "test", "on", "off", "auto", "proxychains"),
+  action: select("Remote operation", "status", "test", "on", "off", "auto", "proxychains"),
   environment: name,
-  url: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
-  command: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
-  cwd: Type.Optional(pathname),
+  url: Type.Optional(Type.String({ description: "HTTP(S) endpoint to test", minLength: 1, maxLength: 4096 })),
+  command: Type.Optional(Type.String({ description: "Command to execute on the remote host", minLength: 1, maxLength: 65536 })),
+  cwd: Type.Optional(pathname("Remote working directory")),
 }, { additionalProperties: false });
 
 function response(result) {
@@ -163,18 +163,27 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       throw new Error(`Unknown remote environment "${name}". Add it with umeko_desktop first.`);
     }
     const current = live.get(name);
-    if (current && current.host === settings.host && current.platform === settings.platform) return current;
+    const identityFile = typeof settings.identityFile === "string" ? settings.identityFile.trim() : "";
+    if (current && current.host === settings.host && current.platform === settings.platform && current.identityFile === identityFile) return current;
     close(name);
     const { host, platform } = settings;
     const status = {}, listeners = new Set();
-    const connection = new RemoteConnection({ host, platform }, {
+    const connection = new RemoteConnection({ host, platform, ...(identityFile ? { identityFile } : {}) }, {
+      // The desktop bridge owns the local capability catalog. The connection
+      // only receives these narrow callbacks so an upload can reserve the
+      // exact architecture asset for its short prepare/transfer window.
+      acquireRuntimeLease: (args, leaseSignal) => request("localCapabilities.acquireRuntimeLease", args, leaseSignal),
+      releaseRuntimeLease: (args, leaseSignal) => request("localCapabilities.releaseRuntimeLease", args, leaseSignal),
       sshWrapper: getConfig()?.remoteTestSshCommand,
+      getManagedAssetPaths: () => getConfig()?.remoteExecAssets,
+      getLocalCapabilitiesRoot: () => getConfig()?.localCapabilitiesRoot || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT || "",
+      shouldRequireManagedAsset: () => Boolean(getConfig()?.localCapabilitiesRoot || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT),
       getSshEnvironment,
       getNetworkConfig,
       onState(state, detail = {}) {
         for (const key of Object.keys(status)) if (key !== "sshClient") delete status[key];
         status.state = state;
-        for (const key of ["sshClient", "message", "sshError", "attempt", "retryAfterMs", "nextRetryAt", "outageStartedAt", "outageNoticeAt", "recovered", "resumed", "networkStatus"]) {
+        for (const key of ["sshClient", "message", "sshError", "attempt", "retryAfterMs", "nextRetryAt", "outageStartedAt", "outageNoticeAt", "recovered", "resumed", "networkStatus", "download", "progress", "missingEngine"]) {
           if (detail[key] !== undefined) status[key] = detail[key];
         }
         emit({ type: "remote_environment_state", name, host, platform, state, ...status });
@@ -182,7 +191,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       },
     });
     const entry = {
-      name, host, platform, connection, status, listeners,
+      name, host, platform, identityFile, connection, status, listeners,
       commands: createRemoteCommands(connection),
       files: createRemoteFiles(connection),
       windowsBashPath: undefined,
@@ -287,6 +296,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         ok: false,
         error: error.message,
         missing: isMissingError(error),
+        ...(error.code === "REMOTE_ASSET_DOWNLOAD" ? { code: error.code } : {}),
         name: args.name,
         host: entry?.host || "",
       };
@@ -336,7 +346,9 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         const variables = Object.entries(commandProxyEnvironment(port, windows, shell)).map(([key, value]) =>
           windows ? `$env:${key} = ${quotePs(value)}` : `export ${key}=${quoteSh(value)}`);
         if (port) variables.push(commandProxySetup(windows, shell));
-        return { ok: true, name: args.name, host: entry.host, platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
+        const { host, port: sshPort } = entry.connection.target;
+        return { ok: true, name: args.name, host, ...(sshPort ? { sshPort } : {}), platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
+          ...(entry.identityFile ? { identityFile: entry.identityFile } : {}),
           ...(getConfig()?.remoteTestSshCommand ? { sshCommand: getConfig().remoteTestSshCommand } : {}) };
       }
       const { home: homePath, cwd, tempDir } = await resolveHome(entry);
@@ -424,9 +436,12 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       if (args.op === "readFile") {
         const target = resolveTarget(args.path);
         const maxBytes = Math.max(1, Math.min(Number(args.maxBytes) || 4 * 1024 * 1024, 16 * 1024 * 1024));
+        // Optional start offset lets the desktop fetch a whole file in several
+        // replies, each one under the transport's frame limit.
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
         const meta = await entry.connection.rpc("fs/getMetadata", { path: uriOf(target), followSymlinks: true }, { signal });
         if (!meta.isFile) return { ok: false, error: "Remote path is not a regular file." };
-        if (meta.size <= maxBytes && meta.size <= 4 * 1024 * 1024) {
+        if (offset === 0 && meta.size <= maxBytes && meta.size <= 4 * 1024 * 1024) {
           const data = await entry.connection.rpc("fs/readFile", { path: uriOf(target), followSymlinks: true }, { signal });
           return { ok: true, path: target, dataBase64: data.dataBase64, size: meta.size, truncated: false };
         }
@@ -436,14 +451,14 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
           const pieces = [];
           let total = 0;
           while (total < maxBytes) {
-            const block = await entry.connection.rpc("fs/readBlock", { handleId, offset: total, len: Math.min(256 * 1024, maxBytes - total) }, { signal });
+            const block = await entry.connection.rpc("fs/readBlock", { handleId, offset: offset + total, len: Math.min(256 * 1024, maxBytes - total) }, { signal });
             const buf = Buffer.from(block.chunk, "base64");
             if (!buf.length) break;
             pieces.push(buf);
             total += buf.length;
             if (block.eof) break;
           }
-          return { ok: true, path: target, dataBase64: Buffer.concat(pieces).toString("base64"), size: meta.size, truncated: total < meta.size };
+          return { ok: true, path: target, dataBase64: Buffer.concat(pieces).toString("base64"), size: meta.size, ...(offset ? { offset } : {}), truncated: offset + total < meta.size };
         } finally {
           await entry.connection.rpc("fs/close", { handleId }, { retry: false }).catch(() => {});
         }
@@ -457,6 +472,19 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         const dataBase64 = typeof args.dataBase64 === "string" ? args.dataBase64 : Buffer.from(String(args.content ?? ""), "utf8").toString("base64");
         await entry.connection.rpc("fs/writeFile", { path: uriOf(target), dataBase64, followSymlinks: false }, { signal, retry: true });
         return { ok: true, path: target };
+      }
+      if (args.op === "upload") {
+        // One local file to an explicit server path (chat attachments), reusing the
+        // chunked, SHA-256-checked transfer of the remote_files tool: each chunk is a
+        // separate small fs/writeFile, so no WebSocket frame carries the whole file.
+        const target = resolveTarget(args.path);
+        if (typeof args.localPath !== "string" || !args.localPath || args.localPath.includes("\0")) {
+          return { ok: false, error: "Upload requires localPath" };
+        }
+        const { stat } = await import("node:fs/promises");
+        if (!(await stat(args.localPath)).isFile()) return { ok: false, error: "Upload source must be a regular file" };
+        const result = await entry.files.execute({ action: "upload", path: target, localPath: args.localPath }, { signal });
+        return { ok: true, path: target, bytes: result.bytes };
       }
       if (args.op === "mkdir") {
         const target = resolveTarget(args.path);
@@ -503,16 +531,32 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     sshHosts(opts) {
       return { ok: true, hosts: listSshConfigHosts(opts) };
     },
-    async detectPlatform(host, signal) {
+    async detectPlatform(host, optionsOrSignal, maybeSignal) {
+      const isSignal = optionsOrSignal && typeof optionsOrSignal === "object" && "aborted" in optionsOrSignal;
+      const options = isSignal ? {} : (optionsOrSignal && typeof optionsOrSignal === "object" ? optionsOrSignal : {});
+      const signal = isSignal ? optionsOrSignal : (maybeSignal || options.signal);
       try {
         const result = await detectRemotePlatform(host, {
           getSshEnvironment,
           sshWrapper: getConfig()?.remoteTestSshCommand,
+          acceptNewHostKey: options.acceptNewHostKey === true,
+          identityFile: options.identityFile || "",
+          auth: options.auth || null,
+          keyStoreDir: options.keyStoreDir || "",
           signal,
         });
         return { ok: true, host, ...result };
       } catch (error) {
-        return { ok: false, error: error.message, sshClient: error.sshClient, sshError: error.sshError };
+        return {
+          ok: false,
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(Array.isArray(error.authMethods) ? { authMethods: error.authMethods } : {}),
+          ...(error.authFailed ? { authFailed: true } : {}),
+          ...(error.passphraseRequired ? { passphraseRequired: true } : {}),
+          sshClient: error.sshClient,
+          sshError: error.sshError,
+        };
       }
     },
     async test(args, signal, onUpdate) {
@@ -538,6 +582,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     },
     extension(pi) {
       pi.registerTool({
+        promptSnippet: "Run and control commands in a named SSH environment.",
+        promptGuidelines: ["Reuse the remote_command sessionId to read output or send input."],
         name: "remote_command", label: "Remote command", parameters: commandArgs,
         description: "Run shell commands in a named SSH environment. Run returns output and a sessionId; if running, read it to get new output, write input including its newline, or kill that session. Use umeko_desktop remote-environments.list to find configured environments. The session can survive a network interruption. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },
@@ -548,6 +594,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         },
       });
       pi.registerTool({
+        promptSnippet: "Browse, search and transfer remote files.",
+        promptGuidelines: ["Use remote_files for SSH file operations. Only localPath refers to this computer."],
         name: "remote_files", label: "Remote files", parameters: fileArgs,
         description: "Read or write a file, list a directory, search file contents, or upload/download a file or directory in a named SSH environment. path and cwd are remote. localPath is a local workspace path for transfers. Reconnecting resumes in-progress file transfers. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },
@@ -560,6 +608,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         },
       });
       pi.registerTool({
+        promptSnippet: "Inspect or configure network sharing for an SSH environment.",
+        promptGuidelines: ["Check remote_network status before changing sharing settings."],
         name: "remote_network", label: "Remote network", parameters: networkArgs,
         description: "Inspect a named SSH environment's network, test an HTTP(S) URL, temporarily turn sharing on or off, or restore automatic detection. For a program that ignores proxy environment variables, the proxychains action runs a command with proxychains-ng when it is available on Linux. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },

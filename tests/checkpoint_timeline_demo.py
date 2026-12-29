@@ -162,17 +162,16 @@ def write(name, content):
 prompts = ['实现配置加载并更新使用文档', '加入缓存和结构化日志', '修复缓存过期策略并移除旧模块', '增加请求重试并记录版本历史']
 
 try:
-    backend.store.data['providers'].append({'id': 'internal', 'name': 'Demo Fixture', 'api': 'internal', 'baseUrl': '', 'key': '',
-        'models': [{'upstream': 'default', 'alias': 'demo-model', 'vision': False, 'visionAuto': False}]})
-    backend.selectModel('internal', 'demo-model')
-    backend.setWorkspace(QUrl.fromLocalFile(str(workspace)).toString())
-    QTest.qWait(150)
-    manager.setEnabled('change-review', True)
-    request = manager.saveConfig('change-review', json.dumps({'autoOpen': True, 'checkpoints': True, 'maxCheckpoints': 20, 'maxCheckpointMB': 512}))
-    wait(lambda: request in managed and not manager.busy, 'Could not enable checkpoints')
-    assert managed[request]['ok'], managed[request]
+    backend.dismissProviderWelcome()
     backend.gateway.adapter = DemoAdapter()
     backend.adapter = backend.gateway.adapter
+    backend.store.data['providers'].append({'id': 'internal', 'name': 'Demo Fixture', 'api': 'internal', 'baseUrl': '', 'key': '',
+        'models': [{'upstream': 'default', 'alias': 'demo-model', 'vision': False, 'visionAuto': False}]})
+    backend.store.data.update(selectedProvider='internal', selectedModel='demo-model')
+    backend.changed.emit()
+    backend.setWorkspace(QUrl.fromLocalFile(str(workspace)).toString())
+    QTest.qWait(150)
+    assert manager.enabled('change-review')
     backend._restart_pi()
     for index, prompt in enumerate(prompts[:3], 1):
         send(prompt)

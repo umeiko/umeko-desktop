@@ -1,66 +1,13 @@
 {
   "format": "umeko-pet",
-  "version": 1,
+  "version": 2,
   "id": "yanami",
   "name": "八奈见杏菜",
-  "states": {
-    "idle": "idle.gif",
-    "thinking": "thinking.gif",
-    "working": "working.gif",
-    "waiting": "waiting.gif",
-    "done": "done.gif",
-    "error": "error.gif"
-  },
-  "images": {
-    "idle.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 32,
-      "contentTop": 0.078125
-    },
-    "thinking.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 46,
-      "contentTop": 0.075
-    },
-    "working.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 46,
-      "contentTop": 0.078125
-    },
-    "waiting.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 46,
-      "contentTop": 0.078125
-    },
-    "done.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 46,
-      "contentTop": 0.0625
-    },
-    "error.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 46,
-      "contentTop": 0.078125
-    },
-    "idle-rare.gif": {
-      "animated": true,
-      "width": 320,
-      "height": 320,
-      "frames": 88,
-      "contentTop": 0.075
-    }
+  "live": {
+    "rig": "live/rig.json",
+    "atlas": "live/atlas.png",
+    "hit": "live/hit.png",
+    "faces": "live/faces.png"
   },
   "dialogue": {
     "tap": [
@@ -74,11 +21,6 @@
     "drag": [
       "换个位置继续看着。"
     ]
-  },
-  "rareIdle": {
-    "image": "idle-rare.gif",
-    "line": "真正重要的东西，就算用最笨的方法也要紧紧抓住——这话是你说的吧？那我现在就要做全世界最笨的人。",
-    "title": "最笨的人"
   },
   "persona": "你是八奈见杏菜，开朗俏皮、喜欢美食。用亲近自然的一小句话报喜或提醒，偶尔轻松打趣，关心用户但不唠叨。"
 }

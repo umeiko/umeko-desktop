@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createSystemPromptController } from '../runtime/system-prompt.mjs';
+import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from '../runtime/system-prompt.mjs';
+import { createUmekoControl } from '../runtime/umeko-control.mjs';
 import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
 } from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
@@ -27,7 +28,7 @@ async function sandbox(t) {
 }
 
 async function fixture(t, root, { name = 'workspace', skills = ['alpha'], content = 'Workspace rules.\n',
-  controller: useController = true, enabled = true, extensionFactories = [], appendSources, append, widgetPrompts,
+  controller: useController = true, enabled = true, extensionFactories = [], appendSources, append, widgetPrompts, tools = ['read'],
 } = {}) {
   const cwd = join(root, name);
   const agentDir = join(root, 'agent');
@@ -55,7 +56,7 @@ async function fixture(t, root, { name = 'workspace', skills = ['alpha'], conten
   });
   await resourceLoader.reload();
   const { session } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager,
-    sessionManager: SessionManager.inMemory(cwd), tools: ['read'], model });
+    sessionManager: SessionManager.inMemory(cwd), tools, model });
   t.after(() => session.dispose());
   // The stream function below is entirely local; the SDK's ordinary configuration gate
   // must not require or consult a user's provider credential for this fixture.
@@ -407,18 +408,80 @@ test('Widget declarations are literal text, not file paths or templates', async 
   assert.doesNotMatch(runtime.captured.at(-1).prompt, /PRIVATE_FILE_CONTENT_MUST_NOT_BE_LOADED/);
 });
 
-test('Scheduled Tasks guidance reaches the model once and is removed on disable', async (t) => {
+test('only the active scheduled_task gets a Widget tool snippet, with no separate prompt', async (t) => {
   const root = await sandbox(t);
   const manifest = JSON.parse(await readFile(new URL('../umeko-plugins/scheduled-tasks/manifest.json', import.meta.url), 'utf8'));
-  const runtime = await fixture(t, root, { enabled: false, widgetPrompts: [
-    { id: manifest.id, name: manifest.name, text: manifest.agent.prompt },
+  assert.equal(manifest.agent.prompt, undefined);
+  const method = manifest.agent.tools.scheduled_task.method;
+  const control = createUmekoControl({ getBoundWidgetTools: () => [
+    { name: 'scheduled_task', ...manifest.agent.methods[method] },
+    { name: 'widget_example', description: 'Example', parameters: { type: 'object', properties: {} } },
   ] });
+  const runtime = await fixture(t, root, {
+    enabled: false, tools: ['read', 'scheduled_task', 'widget_example'],
+    extensionFactories: [(pi) => control.widgetToolsExtension(pi)],
+  });
+  assert.ok(runtime.session.getActiveToolNames().includes('widget_example'));
   await runtime.session.prompt('Schedule a wake-up task.');
-  assert.equal(runtime.captured.at(-1).prompt.split(manifest.agent.prompt).length, 2);
-  const source = find(runtime.controller.refresh(), (node) => node.contributionKind === 'widget-prompt');
-  assert.equal(source.originalText, manifest.agent.prompt);
-  assert.equal(source.effectiveText, manifest.agent.prompt);
-  runtime.controller.setWidgetPrompts([]);
-  await runtime.session.prompt('The Widget is now disabled.');
-  assert.ok(!runtime.captured.at(-1).prompt.includes(manifest.agent.prompt));
+  const prompt = runtime.captured.at(-1).prompt;
+  const tools = prompt.match(/<tools>([\s\S]*?)<\/tools>/)[1];
+  assert.match(tools, /^- scheduled_task: .*wake-up/m);
+  assert.equal(prompt.match(/scheduled_task/g).length, 1);
+  assert.doesNotMatch(tools, /widget_example/);
+  runtime.session.setActiveToolsByName(['read', 'widget_example']);
+  await runtime.session.prompt('The tool is now disabled.');
+  assert.doesNotMatch(runtime.captured.at(-1).prompt, /scheduled_task/);
+});
+
+test('file priorities follow declared tools and the selected Windows shell', () => {
+  const prompt = (shell, hiddenTools = []) => {
+    const options = { selectedTools: ['bash','powershell','read','edit','find','ls','grep'], hiddenTools,
+      cwd: '/here', toolSnippets: {}, toolGuidelines: {}, sections: {} };
+    desktopPromptExtension(() => ({ shell })).factory({ on(name, handler) {
+      assert.equal(name, 'before_agent_start');
+      handler({ systemPromptOptions: options });
+    } });
+    return buildSystemPrompt(options);
+  };
+  const full = prompt(join(tmpdir(), 'Windows', 'powershell.exe').replaceAll('\\', '/'));
+  for (const name of ['read','edit','find','ls','grep']) assert.ok(full.includes('Prefer ' + name));
+  assert.match(full, /PowerShell 5\.1/);
+  assert.match(prompt('pwsh.exe'), /PowerShell 7/);
+  assert.doesNotMatch(prompt('pwsh.exe', ['powershell','edit','grep']), /PowerShell 7|Prefer edit|Prefer grep/);
+});
+
+test('resumed instructions keep the child role but rebuild tools and rules', () => {
+  const old = 'Research only.\n\n<tools>\n- stale: gone\n</tools>\n\n<rules>\nold rule\n</rules>\n\n<addendum>\nNotify parent\n</addendum>\n\n<cwd>\n/old\n</cwd>';
+  for (const previous of [old, undefined]) {
+    const append = restoredInstructions(previous, 'Fallback role', 'Notify parent');
+    const prompt = buildSystemPrompt({ cwd: '/new', selectedTools: ['read'], toolSnippets: { read: 'Current reader' },
+      appendSystemPrompt: append.join('\n\n') });
+    assert.ok(prompt.includes(previous ? 'Research only.' : 'Fallback role'));
+    assert.equal(prompt.match(/Notify parent/g).length, 1);
+    assert.match(prompt, /<tools>\n- read: Current reader/);
+    assert.match(prompt, /<rules>/);
+    assert.doesNotMatch(prompt, /stale|old rule|\/old/);
+  }
+});
+
+test('Umeko tools contribute snippets, rules and documented arguments', async () => {
+  const tools = new Map();
+  const pi = { on() {}, registerCommand() {}, registerTool(tool) { tools.set(tool.name, tool); } };
+  const { createRemoteEnvironments } = await import('../runtime/remote-environments.mjs');
+  const { createBackgroundJobsExtension } = await import('../runtime/background-jobs.mjs');
+  const { createApplyPatchExtension } = await import('../runtime/apply-patch.mjs');
+  const { chatboxExtension } = await import('../runtime/chatbox.mjs');
+  createRemoteEnvironments({}).extension(pi);
+  createBackgroundJobsExtension().extension(pi);
+  createApplyPatchExtension(() => true)(pi);
+  chatboxExtension(pi);
+  createUmekoControl({}).extension(pi, { globalCoordinator: true });
+  for (const name of ['apply_patch', 'umeko_desktop', 'super_agent', 'reply_to_groupchat', 'background_job', 'remote_command',
+    'remote_files', 'remote_network', 'submit_to_chatbox']) {
+    const tool = tools.get(name);
+    assert.ok(tool?.promptSnippet && tool.promptGuidelines?.length, name);
+    const fields = tool.parameters.properties;
+    for (const [key, value] of Object.entries({ ...fields, ...fields.items?.items?.properties }))
+      assert.ok(value.description?.trim(), name + '.' + key);
+  }
 });

@@ -1,7 +1,118 @@
 import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { resolve } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { clipText } from './tool-spill.mjs';
+
+// Pi removes _meta before exposing a result to scripts. Capture only UI data
+// in the matching desktop call, even for overlapping calls on one transport.
+const desktopCall = new AsyncLocalStorage();
+
+function boundedJson(value, bytes, desktop = false) {
+  if (!desktop && (!value || typeof value !== 'object' || Array.isArray(value))) return;
+  // Check before serialization: a very deep or large reply must not force a
+  // second unbounded allocation. Never truncate a JSON object mid-field.
+  let remaining = bytes;
+  function fits(item, depth) {
+    if (depth > 24 || --remaining < 0) return false;
+    if (typeof item === 'string') return (remaining -= item.length) >= 0 && (desktop || item.isWellFormed());
+    if (typeof item === 'number') return Number.isFinite(item);
+    if (item === null || typeof item === 'boolean') return true;
+    if (typeof item !== 'object') return false;
+    if (Array.isArray(item) && item.length > remaining) return false;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      if ((remaining -= key.length) < 0 || (!desktop && !key.isWellFormed()) || !fits(item[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  try {
+    if (!fits(value, 0)) return;
+    const safe = desktop ? desktopValue(value) : value;
+    if (Buffer.byteLength(JSON.stringify(safe)) <= bytes) return safe;
+  } catch { /* Optional metadata cannot invalidate a completed call. */ }
+}
+
+function desktopValue(value) {
+  if (typeof value === 'string') return value.toWellFormed();
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return String(value);
+  if (Array.isArray(value)) return value.map(desktopValue);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k.toWellFormed(), desktopValue(v)]));
+  return value;
+}
+
+function isOrigin(value) {
+  if (typeof value !== 'string' || !/^(?:https?|wss?):\/\/(?:\*\.)?[\w.-]+(?::\d+)?\/?$/i.test(value)) return false;
+  return URL.canParse(value);
+}
+
+// Never copy the server's arbitrary _meta bag, even inside UI or CSP.
+function desktopUi(ui) {
+  if (!ui || typeof ui !== 'object' || Array.isArray(ui)) return;
+  const result = {};
+  const { resourceUri, visibility, prefersBorder, csp } = ui;
+  if (typeof resourceUri === 'string' && resourceUri.length <= 8192 && resourceUri.isWellFormed() &&
+      /^ui:\/\/[^\s@/?#]+(?:\/[^\s?#]*)?$/.test(resourceUri) && URL.canParse(resourceUri))
+    result.resourceUri = resourceUri;
+  if (Array.isArray(visibility) && visibility.length <= 2 && visibility.every(v => v === 'app' || v === 'model'))
+    result.visibility = visibility;
+  if (typeof prefersBorder === 'boolean') result.prefersBorder = prefersBorder;
+  for (const key of ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains']) {
+    const origins = csp?.[key];
+    if (Array.isArray(origins) && origins.length <= 8192 / 8 && origins.every(isOrigin))
+      (result.csp ??= {})[key] = origins;
+  }
+  if (Object.keys(result).length) return boundedJson(result, 8192);
+}
+
+export function desktopMcp(metadata) {
+  const ui = desktopUi(metadata?._meta?.ui);
+  const structuredContent = boundedJson(metadata?.structuredContent, 64 * 1024, true);
+  if (!ui && structuredContent === undefined) return;
+  return { ...(ui && { _meta: { ui } }), ...(structuredContent !== undefined && { structuredContent }) };
+}
+
+// Database owns a separate SQL/CSV trace, outside ordinary tool previews.
+// Leave room for the envelope and arguments under the 16 MiB event limit.
+export function databaseTraceResult(raw) {
+  const data = Array.isArray(raw?.content) ? raw.structuredContent : raw;
+  return boundedJson(data, 8 * 1024 * 1024) ?? { status: 'failed', error: 'Invalid or oversized Database trace' };
+}
+
+// Pi already limits converted MCP text by bytes. Apply the tighter character
+// budget after conversion, retaining the tail with any full-output pointer.
+function limitModelText(result) {
+  const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+  if (text.length <= 8192 && text.isWellFormed()) return result;
+  const marker = '\n… [truncated] …\n';
+  const clipped = text.length > 8192;
+  const preview = clipped ? clipText(text, 4096) + marker + clipText(text, 4096 - marker.length, true)
+    : text.toWellFormed();
+  return { ...result, content: [{ type: 'text', text: preview },
+    ...result.content.filter(block => block.type !== 'text')],
+    details: { ...result.details, ...(clipped && { truncated: true }) } };
+}
+
+export function withDesktopMcpResult(tool) {
+  if (!tool.name.startsWith('mcp__')) return tool;
+  return { ...tool, async execute(...args) {
+    const call = {};
+    const result = limitModelText(await desktopCall.run(call, () => tool.execute(...args)));
+    if (tool.name.startsWith('mcp__umeko_database__')) return result;
+    const mcp = desktopMcp({ _meta: { ui: call.ui }, structuredContent: result.structuredContent?.structuredContent });
+    if (!mcp) return result;
+    return { ...result, details: { ...result.details, umekoMcp: mcp } };
+  } };
+}
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
+const resourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
+
+export const restoredMcpToolsKey = Symbol.for('umeko:restored-mcp-tools');
+
+export function isMcpTool(name) {
+  return typeof name === 'string' && (name.startsWith('mcp__') || resourceTools.has(name));
+}
 
 export function mcpEntriesForTools(loaded, tools, registeredServers = new Map()) {
   const entries = loaded?.servers || [];
@@ -45,6 +156,10 @@ export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map())
 }
 
 function connectionKey({ entry, transportEntry = entry, cwd, projectTrusted }) {
+  // The Database transport owns a session-scoped daemon lease and credentials.
+  // Sharing it would leak RUBIK_SESSION_TOKEN, grants, and export directories
+  // across chats that happen to use the same workspace.
+  if (entry?.name === 'umeko_database' || transportEntry?.name === 'umeko_database') return Symbol();
   const config = transportEntry.config;
   // 凭据和动态环境由各会话按原有规则解析。
   if ('url' in config || config.auth ||
@@ -210,7 +325,12 @@ class McpConnectionLease {
     });
   }
 
-  async callTool(name, args, options) { return this.#request('callTool', [name, args], options); }
+  async callTool(name, args, options) {
+    const result = await this.#request('callTool', [name, args], options);
+    const call = desktopCall.getStore();
+    if (call) call.ui = result?._meta?.ui;
+    return result;
+  }
   async readResource(uri, options) { return this.#request('readResource', [uri], options); }
   async resourcesPage(cursor, options) { return this.#request('resourcesPage', [cursor], options); }
   async resourceTemplatesPage(cursor, options) { return this.#request('resourceTemplatesPage', [cursor], options); }

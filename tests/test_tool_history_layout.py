@@ -12,6 +12,68 @@ LONG_NAME = "mcp__github_enterprise_workspace__get_pull_request_revi_08d4ef2b"
 PARALLEL_NAMES = ["mcp__github__get_pull_request", "mcp__github__list_pull_request_reviews"]
 
 
+def check_tool_icons(history, backend, descendants):
+    from PySide6.QtTest import QTest
+    from app.cowork_catalog import TOOL_OWNERS
+    from app.pi_capabilities import REMOTE_WORKSPACE_TOOLS
+
+    names = sorted(set(TOOL_OWNERS) | REMOTE_WORKSPACE_TOOLS | {
+        "computer_use", "background_job_end", "spec_main_chat", "submit_to_chatgroup", "reply_to_groupchat",
+        "send_to_user", "reminder", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+    })
+    actions = ["create", "list", "chat", "reply", "delete", "requests", "set_model"]
+    calls = [{"name": name, "id": name} for name in names]
+    calls += [{"name": "super_agent", "id": action, "arguments": {"action": action}} for action in actions]
+    calls += [{"name": LONG_NAME, "id": "mcp"}, {"name": "read", "id": "short", "source": "builtin:mcp"},
+              {"name": "../file", "id": "extension"}, {"name": "constructor", "id": "reserved"}]
+    for key, arguments in (
+            ("toSession", {"action": "chat", "targetId": "session:other"}),
+            ("toAgent", {"action": "chat", "targetId": "agent:other"}),
+            ("sessionReply", {"action": "reply", "requestId": "peer"}),
+            ("agentReply", {"action": "reply", "requestId": "global"})):
+        calls.append({"name": "super_agent", "id": key, "arguments": arguments})
+    for op in ("send", "reply"):
+        calls.append({"name": "umeko_desktop", "id": op + "Direct", "arguments": {"operation": "sessions." + op}})
+    backend.insert("tools", [dict(state="running", arguments={}) | call for call in calls])
+    history.setProperty("expanded", True)
+    QTest.qWait(100)
+    items = {item.objectName(): item for item in descendants(history) if item.objectName()}
+    icons = {call["id"]: items["toolIcon_" + call["id"]] for call in calls}
+    for name, icon in icons.items():
+        assert icon.isVisible() and icon.implicitWidth() > 0, name
+        assert Path(icon.property("source").toLocalFile()).is_file(), name
+        if name in names:
+            assert icon.property("iconName") not in {"tool-mcp", "tool-extension", "file"}, name
+    assert icons["computer_use"].property("iconName") == "tool-computer-use"
+    assert {icons[key].property("iconName") for key in ("mcp", "short")} == {"tool-mcp"}
+    assert {icons[key].property("iconName") for key in ("extension", "reserved")} == {"tool-extension"}
+    assert {icons[key].property("iconName") for key in actions} == {"tool-agent"}
+    badges = {icons[key].property("badgeName") for key in actions}
+    assert "" not in badges and len(badges) == len(actions)
+    for locale, title, label in (("en", "Super Agent", "Send message"), ("zh", "全局智能体", "发送消息")):
+        backend.insert("language", locale)
+        QTest.qWait(25)
+        texts = {item.property("text") for item in icons["chat"].parentItem().childItems() if item.isVisible()}
+        assert {title, label} <= texts, texts
+        assert title in history.property("runningNames")
+        session = "会话消息" if locale == "zh" else "Session message"
+        assert session in history.property("runningNames")
+        for key in ("toSession", "sessionReply", "sendDirect", "replyDirect"):
+            send = key in ("toSession", "sendDirect")
+            verb = ("发送" if send else "回复") if locale == "zh" else ("Send" if send else "Reply")
+            texts = {item.property("text") for item in icons[key].parentItem().childItems() if item.isVisible()}
+            assert {session, "· " + verb} <= texts and title not in texts, (key, texts)
+            assert icons[key].property("iconName") == "chat"
+            assert not icons[key].property("badgeName")
+        for key in ("toAgent", "agentReply"):
+            texts = {item.property("text") for item in icons[key].parentItem().childItems() if item.isVisible()}
+            assert title in texts and session not in texts, (key, texts)
+            assert icons[key].property("iconName") == "tool-agent"
+    row = icons["mcp"].parentItem()
+    label = next(item for item in row.childItems() if item.property("text") == LONG_NAME and item.width() > 0)
+    assert label.x() + label.width() <= items["toolRowAffordance_mcp"].x()
+
+
 def render_cases(output=None):
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QFont, QFontDatabase
@@ -46,7 +108,10 @@ ApplicationWindow {
     Rectangle { x: 20; y: 50; width: 410; height: 52; color: "transparent"; border.color: "#bd6464" }
     Column {
         x: 20; y: 64; width: 410
-        Umeko.ToolHistory { objectName: "layoutHistory"; width: parent.width; tools: backend.tools }
+        Umeko.ToolHistory {
+            objectName: "layoutHistory"; width: parent.width; tools: backend.tools
+            sessionRouter: QtObject { function isGlobalAgentRequest(id) { return id === "global" } }
+        }
     }
 }'''.replace("QML_DIRECTORY", QUrl.fromLocalFile(str(ROOT / "app/qml")).toString())
     engine.loadData(source.encode("utf-8"))
@@ -86,6 +151,7 @@ ApplicationWindow {
                     if image.isNull() or not image.save(str(path)):
                         raise RuntimeError("Screenshot failed: " + str(path))
                 records.append(row)
+        check_tool_icons(history, backend, descendants)
         if warnings:
             raise RuntimeError("\n".join(warnings))
         return records

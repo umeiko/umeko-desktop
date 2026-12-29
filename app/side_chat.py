@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
+from .chat_state import ScopeKey
 from .conversation_state import ConversationState
 from .message_attachments import attachment_prompt
 from .model_groups import GROUP_PROVIDER
@@ -303,7 +304,7 @@ class SideChat(QObject):
         state = self._state(record)
         state.unread = False
         self.viewing = record.key
-        self.presentation.switch_to(record.key + "/side")
+        self.presentation.switch_to(record.key + "/side", ScopeKey.session(record, "side"))
         self._publish()
         self.requested.emit()
         self.focusRequested.emit()
@@ -370,6 +371,8 @@ class SideChat(QObject):
                 items.append(item)
             accepted = True
         if accepted:
+            from .remote_attachments import service as remote_attachments
+            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, self.changed.emit)
             self.changed.emit()
         return accepted
 
@@ -399,7 +402,9 @@ class SideChat(QObject):
     # ----- questions -----------------------------------------------------------
     @Slot(str, result=bool)
     def ask(self, text):
-        return self._submit(text)
+        # Each side question runs in a one-shot worker with no steering
+        # channel, so "after the current tool round" queues like "after task".
+        return self._submit(text, priority=getattr(self.controller, "runningInputDelivery", "afterTask") == "sendNow")
 
     @Slot(str, result=bool)
     def steer(self, text):
@@ -435,6 +440,9 @@ class SideChat(QObject):
         state = self._state(record)
         attachments = state.attachments if send_attachments else []
         if not question and not attachments:
+            return False
+        if any(item.get("uploading") for item in attachments):
+            self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}
@@ -544,6 +552,7 @@ class SideChat(QObject):
         ids = [item["id"] for item in state.items if item.get("state") in ACTIVE]
         if record.process and ids:
             self.controller._write_pi({"type": "side_cancel", "ids": ids}, record)
+        self.presentation.invalidate(record.key + "/side", ScopeKey.session(record, "side"))
         state.items, state.unread, state.retry = [], False, {}
         state.approval, state.usage = {}, {}
         record.side_running = False
@@ -706,10 +715,11 @@ class SideChat(QObject):
             for item in state.items:
                 if item["state"] == "queued":
                     continue
-                rows.append({"role": "user", "text": item["question"], "timestamp": item.get("timestamp"),
+                rows.append({"role": "user", "text": item["question"], "entryId": item["id"],
+                             "timestamp": item.get("timestamp"),
                              "attachments": item.get("attachments", [])})
                 if item.get("rows"):
-                    rows.extend(dict(row) for row in item["rows"])
+                    rows.extend(dict(row, entryId=f"{item['id']}/{i}") for i, row in enumerate(item["rows"]))
                     if error := self._error_text(item, english):
                         rows.append({"role": "assistant", "text": "", "error": True, "errorMessage": error,
                                      "timestamp": item.get("timestamp")})
@@ -718,7 +728,8 @@ class SideChat(QObject):
                 if item.get("tools"):
                     note = ("This action was not run: " if english else "这次没有执行该操作：") + ", ".join(item["tools"])
                     answer = (answer.rstrip() + "\n\n" if answer.strip() else "") + "*" + note + "*"
-                row = {"role": "assistant", "text": answer, "timestamp": item.get("timestamp"),
+                row = {"role": "assistant", "text": answer, "entryId": item["id"] + "/0",
+                       "timestamp": item.get("timestamp"),
                        "stopReason": "stop" if item.get("state") == "done" else ""}
                 error = self._error_text(item, english)
                 if error:

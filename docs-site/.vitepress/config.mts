@@ -14,19 +14,38 @@ function sidebar(en = false): DefaultTheme.SidebarItem[] {
       item('start/quick-start', '五分钟上手', 'Quick start'),
       item('start/install', '安装与更新', 'Install & update')
     ] },
-    { text: en ? 'Work with Umeko' : '和 Umeko 一起工作', items: [
-      item('guide/conversations', '项目、聊天与任务状态', 'Projects & conversations'),
-      item('guide/providers', '账号与模型供应商', 'Accounts & models'),
-      item('guide/cli-acp', 'CLI 与 ACP', 'CLI & ACP'),
+    { text: en ? 'Conversations' : '项目与会话', items: [
+      item('guide/providers', '模型与供应商', 'Models & providers'),
+      item('guide/conversations', '项目、对话与任务', 'Projects, chats & tasks'),
       item('guide/subagents', '委派子智能体', 'Delegate to subagents'),
-      item('guide/artifacts', '文件、网页与产物预览', 'Files & artifact previews'),
+      item('guide/artifacts', '文件与产物预览', 'Files & previews'),
+      item('guide/tips', '可以这样问我', 'Things to try')
+    ] },
+    { text: en ? 'Workflows' : '办公与自动化', items: [
+      item('guide/cowork', '协同办公与自建角色', 'Cowork & custom roles'),
+      item('guide/database', '数据分析与 Rubik', 'Data analysis & Rubik'),
+      item('guide/media', '图片、语音与视频', 'Images, speech & video'),
+      item('guide/automation', '网页与电脑操作', 'Browser & computer use'),
+      item('guide/remote', '远程工作区', 'Remote workspaces')
+    ] },
+    { text: en ? 'Messaging' : '消息接入', items: [
+      item('messaging/overview', '接入与收发检查', 'Setup & delivery'),
+      item('messaging/weixin', '微信', 'Weixin / WeChat'),
+      item('messaging/feishu', '飞书', 'Feishu'),
+      item('messaging/qq', 'QQ', 'QQ'),
+      item('messaging/custom', '自定义渠道', 'Custom channels')
+    ] },
+    { text: en ? 'Configure Umeko' : '能力与设置', items: [
+      item('guide/local-capabilities', '本地能力管理', 'Local capabilities'),
+      item('guide/memory', '长期记忆与 QuoteMem', 'Memory & QuoteMem'),
       item('guide/skills', 'Skills、扩展与 MCP', 'Skills, extensions & MCP'),
-      item('guide/widgets', 'Widgets 与桌面宠物', 'Widgets & desktop pets'),
+      item('guide/widgets', 'Widgets 与全局智能体', 'Widgets & Super Agent'),
+      item('guide/desktop-pet', '桌面宠物与皮肤商店', 'Desktop pets & Skin Store'),
       item('guide/appearance', '主题、角色与外观', 'Themes & characters'),
+      item('guide/cli-acp', 'CLI 与 ACP', 'CLI & ACP'),
       item('guide/api-proxy', 'API 代理服务', 'API proxy')
     ] },
-    { text: en ? 'Help & reference' : '技巧与参考', items: [
-      item('guide/tips', '可以这样问我', 'Things to try'),
+    { text: en ? 'Help & reference' : '帮助与参考', items: [
       item('faq', '常见问题', 'FAQ'),
       item('troubleshooting', '故障排查与反馈', 'Troubleshooting'),
       item('reference/development', '开发与 SDK', 'Development & SDKs'),
@@ -37,7 +56,7 @@ function sidebar(en = false): DefaultTheme.SidebarItem[] {
 
 export default defineConfig({
   title: 'Umeko Desktop',
-  description: 'Umeko Desktop 使用文档：安装、模型、子智能体、Skills、Widgets 与常见问题。',
+  description: '从安装和配置模型开始，用 Umeko Desktop 审阅代码、搭建办公助手、分析数据和操作电脑。',
   base,
   srcExclude: ['README.md', 'node_modules/**'],
   cleanUrls: false,
@@ -65,6 +84,9 @@ export default defineConfig({
       themeConfig: {
         nav: [
           { text: '使用指南', link: '/start/quick-start' },
+          { text: '协同办公', link: '/guide/cowork' },
+          { text: '消息接入', link: '/messaging/overview' },
+          { text: '桌面宠物', link: '/guide/desktop-pet' },
           { text: '常见问题', link: '/faq' },
           { text: '开发者', link: '/reference/development' }
         ],
@@ -80,10 +102,13 @@ export default defineConfig({
       }
     },
     en: {
-      label: 'English', lang: 'en', description: 'Learn Umeko Desktop: installation, models, subagents, Skills, Widgets and troubleshooting.',
+      label: 'English', lang: 'en', description: 'Set up Umeko Desktop and your models, review code, build a Coworker, analyze data and control desktop apps.',
       themeConfig: {
         nav: [
           { text: 'Guide', link: '/en/start/quick-start' },
+          { text: 'Cowork', link: '/en/guide/cowork' },
+          { text: 'Messaging', link: '/en/messaging/overview' },
+          { text: 'Pets', link: '/en/guide/desktop-pet' },
           { text: 'FAQ', link: '/en/faq' },
           { text: 'Developers', link: '/en/reference/development' }
         ],

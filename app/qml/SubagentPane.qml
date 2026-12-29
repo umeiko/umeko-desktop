@@ -57,7 +57,19 @@ Rectangle {
         replyPortrait: root.characterPack?.replyPortrait || Character.roleAsset(root.roleSlot, "avatar", "../icons/subagents/" + ["lemon-yakishio","chika-komari","kaju-nukumizu","yumeko-shikiya"][root.roleSlot] + ".png")
     }
     Item {
-        id: empty; anchors.fill: chat; visible: root.contextState.loading || !!root.contextState.error || conversation.count === 0
+        id: empty
+        anchors.fill: chat
+        property bool elapsed: false
+        visible: !!root.contextState.error || (conversation.count === 0 && (!root.contextState.loading || elapsed))
+        Timer {
+            id: loadingDelay
+            interval: 150
+            onTriggered: empty.elapsed = true
+        }
+        Connections {
+            target: backend.subagents
+            function onRequested() { empty.elapsed = false; loadingDelay.restart() }
+        }
         Column { anchors.centerIn: parent; width: parent.width-48; spacing: 15
             ActivitySpinner { anchors.horizontalCenter: parent.horizontalCenter; width: 20; height: 20; visible: root.contextState.loading }
             Text { font.family: Theme.fontFamily; width: parent.width; text: root.contextState.error || (root.contextState.loading ? I18n.t("正在加载子代理上下文…") : root.running ? I18n.t("子代理已开始工作…") : I18n.t("发送消息继续这个子代理的工作")); color: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.WrapAnywhere; horizontalAlignment: Text.AlignHCenter }
@@ -77,7 +89,7 @@ Rectangle {
     QueuedMessages {
         id: queued; objectName: "subagentQueuedMessages"
         controller: backend.subagents; objectPrefix: "subagent_"
-        messageHoverHint: I18n.t("Ctrl+S直接插入")
+        messageHoverHint: I18n.t("Ctrl+S 立即发送")
         x: composer.x; width: composer.width; anchors.bottom: composer.top
         heightLimit: Math.max(Theme.control(32),Math.min(Theme.control(170),root.height-header.height-composer.height-Theme.control(150)))
     }
@@ -128,7 +140,7 @@ Rectangle {
     Connections { target: backend.subagents
         function onMessageSent(id) { if (id === root.agent.id) composer.text = backend.subagents.context.draft || "" }
         function onDraftRestored(id) { if (id === root.agent.id) { composer.text = backend.subagents.context.draft || ""; root.focusInput() } }
-        function onRequested() { conversation.followTail = true; selection.clear() }
+        function onRequested() { selection.clear() }
     }
     ChatFileDrop {
         anchors.fill: parent; z: 70; chatWindow: root

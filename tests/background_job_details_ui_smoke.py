@@ -87,6 +87,7 @@ def run(base):
     try:
         seed = Store()
         seed.default_workspace.mkdir(exist_ok=True)
+        seed.data["workspace"] = str(seed.default_workspace)
         (seed.default_workspace / "build-preview.cjs").write_text(code, encoding="utf-8")
         (seed.default_workspace / preview_name).write_text(preview_content, encoding="utf-8")
         seed.data["agent"].update(agentDir=os.environ["PI_CODING_AGENT_DIR"], safeMode=True)
@@ -151,6 +152,31 @@ def run(base):
             assert backend.backgroundFilePreview.state["path"] == str(seed.default_workspace / preview_name)
             assert not backend.documentPreview.state, "main side pane was unexpectedly replaced"
             assert window.grabWindow().save(str(output / "file-preview.png"))
+            # A background process can replace an already previewed path between
+            # refreshes. The document reader must recheck the original workspace.
+            preview_path = seed.default_workspace / preview_name
+            outside_path = base / "outside.py"
+            outside_text = "# UMK_414_OUTSIDE_WORKSPACE\n"
+            outside_path.write_text(outside_text, encoding="utf-8")
+            preview_path.unlink()
+            try:
+                try:
+                    preview_path.symlink_to(outside_path)
+                except OSError:
+                    # Some Windows environments forbid creation of symlinks.
+                    pass
+                else:
+                    document = backend.backgroundFilePreview
+                    generation = document._generation
+                    document._refresh()
+                    wait(lambda: document._generation > generation and not document._reading,
+                         "workspace redirect refresh finished")
+                    assert outside_text not in document.state.get("text", ""), "preview escaped the job workspace"
+                    QTest.qWait(50)
+                    assert outside_text not in (preview.property("text") or "")
+            finally:
+                preview_path.unlink(missing_ok=True)
+                preview_path.write_text(preview_content, encoding="utf-8")
             QTest.keyClick(window, Qt.Key_Escape)
             wait(lambda: find("documentPreviewText") is None and find("backgroundJobStreamText"), "Escape returns to task details")
             click("backgroundJobTab_stderr")

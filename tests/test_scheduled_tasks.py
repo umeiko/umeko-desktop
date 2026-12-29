@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, datetime, time
 from pathlib import Path
 import json
@@ -303,6 +304,26 @@ class ScheduledTasksTests(TestCase):
         self.assertEqual(source['id'], 'native-one')
         with self.assertRaises(ValueError):self.scoped(owner)
 
+    def test_scheduled_sessions_follow_owner_and_future_occurrences(self):
+        draft = {'token': 'before-send', 'id': '', 'workspace': '/project'}
+        owner, _ = self.store.bind_session(draft)
+        first = self.scoped(owner, enabled=True)
+        second = self.scoped(owner, enabled=True)
+        self.assertEqual(self.store.scheduled_sessions(), set())
+        owner, _ = self.store.bind_session({**draft, 'id': 'native'})
+        self.scoped('session:disabled')
+        self.assertEqual(ScheduledTasks(self.database).scheduled_sessions(), {'native'})
+        self.store.delete(first, owner=owner)
+        self.assertEqual(self.store.scheduled_sessions(), {'native'})
+        self.store.set_enabled(second, False, self.due, owner=owner)
+        self.assertEqual(self.store.scheduled_sessions(), set())
+        self.store.save(name='Once', message='Wake up', owner='session:other',
+                        schedule=Schedule('once', date(2026, 11, 13), time(9), 'UTC'),
+                        enabled=True, now=self.due-60)
+        self.assertEqual(self.store.scheduled_sessions(), {'other'})
+        self.assertEqual(self.store.claim_due(self.due+1, eligible_since=self.due+1), [])
+        self.assertEqual(self.store.scheduled_sessions(), set())
+
     def test_interval_reenable_waits_a_full_period_and_backlog_is_bounded(self):
         task = self.scoped('one', enabled=True)
         first, = self.store.claim_due(self.due + 15, eligible_since=self.due)
@@ -345,7 +366,7 @@ class ScheduledTasksTests(TestCase):
 
     def test_legacy_unmarked_rows_are_migrated_without_becoming_reusable(self):
         legacy = self.database.with_name('legacy.sqlite3')
-        with sqlite3.connect(legacy) as db:
+        with closing(sqlite3.connect(legacy)) as db, db:
             db.execute('''CREATE TABLE schedules (id TEXT PRIMARY KEY, name TEXT NOT NULL,
                 message TEXT NOT NULL, profile TEXT NOT NULL, schedule TEXT NOT NULL,
                 enabled INTEGER NOT NULL, next_at INTEGER)''')

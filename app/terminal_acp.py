@@ -19,6 +19,8 @@ class ACP:
         self.connect_only = connect_only
         self.sessions = {}
         self.turns = {}
+        self.waiting = {}
+        self.stop_barriers = {}
         self.deletions = {}
         self.permissions = {}
         self.sequence = 0
@@ -58,7 +60,7 @@ class ACP:
         if not Path(params["cwd"]).is_absolute():
             raise ValueError("cwd must be absolute")
         identifier = params.get("sessionId", "") if load else ""
-        if identifier in self.turns:
+        if identifier in self.turns or identifier in self.waiting:
             raise ValueError("The session already has an active ACP prompt")
         client = TerminalClient(start=not self.connect_only)
         try:
@@ -102,7 +104,7 @@ class ACP:
     def _delete_session(self, session, identifier):
         if not isinstance(session, str) or not session.strip():
             raise ValueError("sessionId must be a non-empty string")
-        if session in self.turns:
+        if session in self.turns or session in self.waiting:
             raise ValueError("Cancel the active prompt before deleting")
         if session in self.deletions:
             raise ValueError("The session is already being deleted")
@@ -113,6 +115,23 @@ class ACP:
             client.close()
             raise
         self.deletions[session] = (client, identifier, request)
+
+    def _start_prompt(self, session, identifier, text):
+        message = self.sessions[session].send("send", text=text)
+        self.turns[session] = {"id": identifier, "message": message, "approval": None, "tools": set()}
+
+    def _advance(self, session):
+        self.stop_barriers.pop(session, None)
+        queue = self.waiting.get(session)
+        while queue:
+            identifier, text = queue.pop(0)
+            if not queue:
+                del self.waiting[session]
+            try:
+                self._start_prompt(session, identifier, text)
+                return
+            except (OSError, RuntimeError, ValueError) as error:
+                self.error(identifier, str(error), -32603)
 
     def handle(self, request):
         identifier = request.get("id")
@@ -145,16 +164,32 @@ class ACP:
                     for row in rows if row["workspace"] and (not cwd or Path(row["workspace"]).resolve() == Path(cwd).resolve())]})
             elif method == "session/prompt":
                 session = params["sessionId"]
-                if session in self.turns or self.sessions[session].call("state")["busy"]:
-                    raise ValueError("This Umeko session is already active")
                 blocks = params["prompt"]
                 if any(block["type"] != "text" for block in blocks):
                     raise ValueError("The Umeko ACP preview accepts text prompts")
                 text = "\n".join(block["text"] for block in blocks).strip()
                 if not text:
                     raise ValueError("The prompt is empty")
-                message = self.sessions[session].send("send", text=text)
-                self.turns[session] = {"id": identifier, "message": message, "approval": None, "tools": set()}
+                turn = self.turns.get(session)
+                # A state query can already report idle while the old done is
+                # buffered. Only poll() may release a pending stop barrier.
+                deferred = session in self.waiting or (turn and turn.get("cancelled"))
+                client = self.sessions[session]
+                state = {} if deferred else client.call("state")
+                stopping = state.get("stopping") or (state.get("busy") and state.get("cancelled"))
+                if deferred or stopping or client.completion_pending is True:
+                    if stopping and "completion" in state:
+                        self.stop_barriers[session] = state["completion"]
+                    if turn and stopping:
+                        turn["cancelled"] = True
+                    queue = self.waiting.setdefault(session, [])
+                    if len(queue) >= 20:
+                        raise ValueError("The pending queue is full")
+                    queue.append((identifier, text))
+                elif turn or state.get("busy"):
+                    raise ValueError("This Umeko session is already active")
+                else:
+                    self._start_prompt(session, identifier, text)
             elif method == "session/cancel":
                 session = params["sessionId"]
                 if session in self.turns:
@@ -162,7 +197,7 @@ class ACP:
                     self.sessions[session].send("abort")
             elif method == "session/close":
                 session = params["sessionId"]
-                if session in self.turns:
+                if session in self.turns or session in self.waiting:
                     raise ValueError("Cancel the active prompt before closing")
                 self.sessions.pop(session).close()
                 self.respond(identifier, {})
@@ -185,7 +220,8 @@ class ACP:
         request = approval["id"]
         if method == "confirm":
             values = {"allow": True, "reject": False}
-            options = [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            options = [{"optionId": "allow", "name": "Allow for this session" if approval.get("acpComputerUse") else "Allow once",
+                        "kind": "allow_once"},
                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
         elif method == "select":
             values = {str(index): value for index, value in enumerate(approval.get("options") or [])}
@@ -250,22 +286,40 @@ class ACP:
                 turn = self.turns.pop(session, None)
                 if turn:
                     self.error(turn["id"], "Umeko Desktop disconnected", -32603)
+                for identifier, _ in self.waiting.pop(session, []):
+                    self.error(identifier, "Umeko Desktop disconnected", -32603)
                 del self.sessions[session]
+                self.stop_barriers.pop(session, None)
                 continue
+            settled = False
             for frame in client.read():
                 turn = self.turns.get(session)
                 if not turn:
+                    # A newer idle snapshot also closes the barrier. An idle
+                    # snapshot from before the stop cannot release queued input.
+                    if frame.get("event") == "state" and session in self.stop_barriers:
+                        state = frame["state"]
+                        if (not state.get("busy") and not state.get("stopping")
+                                and state.get("completion", -1) > self.stop_barriers[session]):
+                            settled = True
+                    if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
+                        settled = True
                     continue
                 if frame.get("id") == turn["message"] and frame.get("error"):
                     self.error(turn["id"], frame["error"])
                     del self.turns[session]
+                    settled = True
                 elif frame.get("event") == "runtime":
                     self._runtime(session, frame["value"], turn)
+                    settled = session not in self.turns
                 elif frame.get("event") == "state":
                     approval = frame["state"].get("approval") or {}
                     if approval and approval.get("id") != turn["approval"]:
                         turn["approval"] = approval["id"]
                         self._permission(session, approval)
+            # Consume all frames from the previous turn before dispatching.
+            if settled:
+                self._advance(session)
 
 
 def run_acp(*, connect_only=False):

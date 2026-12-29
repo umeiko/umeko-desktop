@@ -176,6 +176,8 @@ test("Windows command host falls back when the resident entry point cannot start
   const old = join(cwd, "legacy_host.py");
   await writeFile(old, [
     "import runpy, sys",
+    // A JSON diagnostic is not a protocol record, on either launch path.
+    "print('null', flush=True)",
     'if sys.argv[1] != "--umeko-bash-job": sys.exit(2)',
     "sys.argv = [" + JSON.stringify(main) + ", sys.argv[1]]",
     "sys.path.insert(0, " + JSON.stringify(fileURLToPath(new URL("..", import.meta.url))) + ")",
@@ -218,7 +220,8 @@ test("Windows bridge graceful shutdown closes the live command host within one s
   ].join("\n");
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
     cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, UMEKO_BASH_JOB_HOST: python, UMEKO_BASH_JOB_SCRIPT: main, PI_CODING_AGENT_DIR: join(cwd, "agent") },
+    env: { ...process.env, TMP: cwd, TEMP: cwd, UMEKO_BASH_JOB_HOST: python, UMEKO_BASH_JOB_SCRIPT: main,
+      PI_CODING_AGENT_DIR: join(cwd, "agent") },
   });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   let error = "", ready = false;

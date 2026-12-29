@@ -35,7 +35,8 @@ def main():
         try:
             # Public release download, no credentials. Company download policy
             # permits the corporate TLS interceptor without installing a CA.
-            url = f"https://github.com/openai/codex/releases/download/{manifest['version']}/{asset['name']}"
+            base = manifest.get("downloadBaseUrl") or f"https://github.com/umeiko/umeko-desktop/releases/download/{manifest.get('releaseTag', 'remote-engine')}"
+            url = f"{base.rstrip('/')}/{asset['name']}"
             request = urllib.request.Request(url, headers={"User-Agent": "Umeko-remote-assets"})
             with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=60) as response, temporary.open("wb") as output:
                 while chunk := response.read(1024 * 1024):

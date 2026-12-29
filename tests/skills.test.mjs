@@ -7,6 +7,23 @@ import * as Pi from "../runtime/node_modules/@earendil-works/pi-coding-agent/dis
 import { prepareNativeSettings } from "../runtime/resources.mjs";
 import { manageSkills, sessionSkillOptions } from "../runtime/skills.mjs";
 
+test("the office starter adds the bundled deck skill to its session only", async () => {
+  const ordinary = await sessionSkillOptions(Pi, {});
+  const options = await sessionSkillOptions(Pi, { officeWorkbench: true, sessionSkills: {} });
+  assert.equal(ordinary.additionalSkillPaths, undefined);
+  assert.equal(options.additionalSkillPaths.length, 1);
+  const [file] = options.additionalSkillPaths;
+  const loaded = Pi.loadSkills({ cwd: process.cwd(), agentDir: tmpdir(), includeDefaults: false, skillPaths: [file] });
+  assert.deepEqual(loaded.skills.map(skill => skill.name), ["work-ppt"]);
+  assert.ok(readFileSync(join(dirname(file), "resources", "flight.png")).length > 0);
+  for (const policy of [{ skillsEnabled: false }, { agent: { safeMode: true } }, { globalCoordinator: true }]) {
+    const disabled = await sessionSkillOptions(Pi, { officeWorkbench: true, ...policy });
+    assert.equal(disabled.noSkills, true);
+    assert.equal(disabled.additionalSkillPaths, undefined);
+  }
+  assert.equal((await sessionSkillOptions(Pi, {})).additionalSkillPaths, undefined);
+});
+
 test("folder browser has two standard roots, inert bounded headers and no package contents tree", async () => {
   const root = mkdtempSync(join(tmpdir(), 'umeko-skill-folders-'));
   try {
@@ -37,6 +54,8 @@ test("folder checkboxes follow native defaults and affect only the selected chat
   process.env.HOME=join(root,"home");
   try {
     const cwd=join(root,"work"),agentDir=join(root,"agent");mkdirSync(cwd);mkdirSync(agentDir);
+    // Bound ancestor discovery when the Windows temp folder is under a user's .agents tree.
+    mkdirSync(join(cwd, ".git"));
     const global=join(agentDir,"skills/global-guide/SKILL.md"),local=join(cwd,".pi/skills/local-guide/SKILL.md");
     for(const [path,name] of [[global,"global-guide"],[local,"local-guide"]]){mkdirSync(dirname(path),{recursive:true});writeFileSync(path,`---\nname: ${name}\ndescription: Native checkbox fixture.\n---\nBody.\n`);}
     const defaults=JSON.stringify({skills:["-"+global]});writeFileSync(join(agentDir,"settings.json"),defaults);

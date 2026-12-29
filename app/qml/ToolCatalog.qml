@@ -128,6 +128,13 @@ SectionCard {
                             x: 14; y: 14; width: parent.width - 28; spacing: 9
                             RowLayout {
                                 Layout.fillWidth: true
+                                ToolIcon {
+                                    visible: root.isTools
+                                    toolName: entry.modelData.name || ""
+                                    origin: entry.modelData.source || ""
+                                    Layout.preferredWidth: Theme.icon(18)
+                                    Layout.preferredHeight: Theme.icon(18)
+                                }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 4
                                     Text { Layout.fillWidth: true; text: (root.section === "commands" ? "/" : "") + entry.modelData.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: root.isTools || root.section === "commands" ? "Consolas" : Theme.fontFamily }
@@ -137,10 +144,10 @@ SectionCard {
                                 Glyph { name: entry.expanded ? "chevron-down" : "chevron-right"; width: Theme.icon(13); height: Theme.icon(13) }
                             }
                             Text { font.family: Theme.fontFamily; visible: !entry.expanded && (entry.modelData.description || "") !== ""; Layout.fillWidth: true; text: entry.modelData.description || ""; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.font(11, visible); elide: Text.ElideRight; maximumLineCount: 1 }
-                            TextEdit { font.family: Theme.fontFamily; visible: entry.expanded; Layout.fillWidth: true; text: entry.modelData.description || I18n.t("暂无说明"); textFormat: TextEdit.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
-                            TextEdit { font.family: Theme.fontFamily; visible: entry.expanded && (entry.modelData.source || entry.modelData.path || "") !== ""; Layout.fillWidth: true; text: I18n.t("来源：") + (entry.modelData.source || entry.modelData.path || ""); textFormat: TextEdit.PlainText; color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
+                            TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; visible: entry.expanded; Layout.fillWidth: true; text: entry.modelData.description || I18n.t("暂无说明"); textFormat: TextEdit.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
+                            TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; visible: entry.expanded && (entry.modelData.source || entry.modelData.path || "") !== ""; Layout.fillWidth: true; text: I18n.t("来源：") + (entry.modelData.source || entry.modelData.path || ""); textFormat: TextEdit.PlainText; color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
                             Text { font.family: Theme.fontFamily; visible: entry.expanded && root.isTools; text: I18n.t("参数"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                            TextEdit { visible: entry.expanded && root.isTools; Layout.fillWidth: true; text: entry.expanded && root.isTools ? JSON.stringify(entry.modelData.parameters || {}, null, 2) : ""; textFormat: TextEdit.PlainText; color: Theme.muted; font.family: "Consolas"; font.pixelSize: Theme.font(11, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
+                            TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; visible: entry.expanded && root.isTools; Layout.fillWidth: true; text: entry.expanded && root.isTools ? JSON.stringify(entry.modelData.parameters || {}, null, 2) : ""; textFormat: TextEdit.PlainText; color: Theme.muted; font.family: "Consolas"; font.pixelSize: Theme.font(11, visible); wrapMode: TextEdit.Wrap; readOnly: true; selectByMouse: true }
                         }
                         Button {
                             objectName: "toolEntry_" + entry.modelData.name

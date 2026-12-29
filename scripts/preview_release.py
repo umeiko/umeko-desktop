@@ -53,6 +53,18 @@ def checked_asset(folder, name, expected_hash, expected_size=None):
     return [path, checksum]
 
 
+def checked_windows_installer(folder, report):
+    installer = report.get('windowsInstaller')
+    build = report['build']
+    name = f"Umeko-{build['version']}-windows-x64-{build['commit'][:7]}.msi"
+    require(report['platform'] == 'windows-x64' and report['archive'] == name[:-4] + '.zip'
+            and isinstance(installer, dict) and installer.get('name') == name
+            and re.fullmatch(r'[0-9a-f]{64}', str(installer.get('sha256')))
+            and type(installer.get('bytes')) is int and installer['bytes'] > 0,
+            'Missing or invalid Windows MSI metadata')
+    return checked_asset(folder, name, installer['sha256'], installer['bytes'])
+
+
 def checked_git_bash(folder, report):
     component = report.get('gitBash')
     if component is None:
@@ -107,6 +119,8 @@ def collect_assets(incoming, output, platforms, commit):
         require(report['archive'] == f'Umeko-{version}-{platform}-{commit[:7]}{suffix}',
                 'Unexpected archive name')
         assets = checked_asset(folder, report['archive'], report['sha256'])
+        if platform == 'windows-x64' or 'windowsInstaller' in report:
+            assets += checked_windows_installer(folder, report)
         assets += checked_git_bash(folder, report)
         assets += checked_ora_plugin(folder, report)
         if platform.startswith('macos-'):

@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import {createReadStream, constants} from 'node:fs';
 import {createHash, randomUUID} from 'node:crypto';
+import {createServer} from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -12,11 +13,230 @@ const retention = 7 * 24 * 60 * 60 * 1000;
 // the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
 const removeRetries = {maxRetries:10, retryDelay:300};
 const busyCodes = new Set(['EBUSY','EMFILE','ENFILE','ENOTEMPTY','EPERM']);
-const sleep = milliseconds => new Promise(resolve=>setTimeout(resolve,milliseconds));
+const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(abortError()); return; }
+  let settled = false;
+  const finish = (fn, value) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    fn(value);
+  };
+  const onAbort = () => finish(reject, abortError());
+  const timer = setTimeout(() => finish(resolve), milliseconds);
+  signal?.addEventListener('abort', onAbort, {once: true});
+});
 // Total wait budget for busy files during one startup cleanup. The cleanup ends
 // when the app exits (via the Windows job object), and the installer waits up
 // to about 25 s for a running cleanup, so this bounds how long it can hold the lock.
 const cleanupRetryBudget = 20000;
+const defaultCleanupBatchSize = 64;
+const defaultCleanupYieldMs = 8;
+
+function envPositiveInt(name, fallback, minimum = 0) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : fallback;
+}
+
+function abortError() {
+  return Object.assign(Error('更新清理已中止'), {code: 'ABORT_ERR'});
+}
+
+function checkAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+async function retryBusy(operation, {wait=sleep, budget, signal}={}) {
+  for(let attempt=0;;attempt++) {
+    checkAborted(signal);
+    try {return await operation();}
+    catch(error) {
+      if(error.code==='ENOENT')return;
+      const delay=(attempt+1)*removeRetries.retryDelay;
+      if(!busyCodes.has(error.code) || attempt>=removeRetries.maxRetries || budget && budget.left<delay)throw error;
+      if(budget)budget.left-=delay;
+      await wait(delay, signal);
+      checkAborted(signal);
+    }
+  }
+}
+
+async function unlinkEntry(target, {isDirectory=false, isLink=false, wait=sleep, budget, signal}={}) {
+  return retryBusy(async () => {
+    try {
+      if(isDirectory && !isLink) {
+        await fs.rmdir(target);
+      } else {
+        await fs.unlink(target);
+      }
+    } catch(error) {
+      if(error.code==='ENOENT')return;
+      if(isLink && process.platform==='win32' && ['EPERM','EISDIR','EACCES'].includes(error.code)) {
+        // Windows directory junctions are unlinked via rmdir without traversing their target.
+        await fs.rmdir(target);
+        return;
+      }
+      if(!isLink && ['EPERM','EACCES'].includes(error.code)) {
+        await fs.chmod(target, isDirectory ? 0o777 : 0o666).catch(()=>{});
+        if(isDirectory) await fs.rmdir(target);
+        else await fs.unlink(target);
+        return;
+      }
+      throw error;
+    }
+  }, {wait, budget, signal});
+}
+
+// Iterative, paced bottom-up removal for large backup trees (e.g. 18,000+ files
+// in Umeko.previous-*). Yields briefly between small batches so disk I/O does
+// not starve interactive UI or database/QML startup, never follows symlinks or
+// Windows junctions, and aborts cleanly between batches when signaled.
+export async function removeTreePaced(file, options={}) {
+  const batchSize = Math.max(1, options.batchSize ?? envPositiveInt('UMEKO_CLEANUP_BATCH_SIZE', defaultCleanupBatchSize, 1));
+  const yieldMs = Math.max(0, options.yieldMs ?? envPositiveInt('UMEKO_CLEANUP_YIELD_MS', defaultCleanupYieldMs, 0));
+  const wait = options.wait || sleep;
+  const budget = options.budget;
+  const signal = options.signal;
+  const onBatch = options.onBatch;
+  checkAborted(signal);
+  let rootStat;
+  try {rootStat = await fs.lstat(file);}
+  catch(error) {if(error.code==='ENOENT')return; throw error;}
+  if(rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    await unlinkEntry(file, {isDirectory:false, isLink:rootStat.isSymbolicLink(), wait, budget, signal});
+    return;
+  }
+  let opsInBatch = 0;
+  async function pace() {
+    opsInBatch++;
+    if(opsInBatch >= batchSize) {
+      opsInBatch = 0;
+      onBatch?.();
+      if(yieldMs > 0) await wait(yieldMs, signal);
+      checkAborted(signal);
+    }
+  }
+  function markFailed(frame) {
+    for(let current = frame; current; current = current.parent) {
+      current.hasFailedChild = true;
+    }
+  }
+  async function unlinkChild(frame, childPath, {isLink=false}={}) {
+    try {
+      await unlinkEntry(childPath, {isDirectory:false, isLink, wait, budget, signal});
+    } catch(error) {
+      if(error.code==='ABORT_ERR') throw error;
+      if(process.platform !== 'win32' && ['EACCES','EPERM'].includes(error.code) && !frame.parentChmodDone) {
+        frame.parentChmodDone = true;
+        await fs.chmod(frame.dir, 0o777).catch(()=>{});
+        try {
+          await unlinkEntry(childPath, {isDirectory:false, isLink, wait, budget, signal});
+          return;
+        } catch(retryError) {
+          if(retryError.code==='ABORT_ERR') throw retryError;
+          firstError ||= retryError;
+          markFailed(frame);
+          return;
+        }
+      }
+      firstError ||= error;
+      markFailed(frame);
+    }
+  }
+  const stack = [{dir: file, expanded: false, hasFailedChild: false, parentChmodDone: false, parent: null}];
+  let firstError = null;
+  while(stack.length) {
+    checkAborted(signal);
+    const frame = stack[stack.length - 1];
+    if(!frame.expanded) {
+      frame.expanded = true;
+      let children;
+      try {
+        children = await fs.readdir(frame.dir, {withFileTypes: true});
+      } catch(error) {
+        stack.pop();
+        if(error.code==='ENOENT')continue;
+        if(['EPERM','EACCES'].includes(error.code)) {
+          await fs.chmod(frame.dir, 0o777).catch(()=>{});
+          frame.parentChmodDone = true;
+          try {children = await fs.readdir(frame.dir, {withFileTypes: true});}
+          catch(retryError) {
+            if(retryError.code!=='ENOENT') {
+              firstError ||= retryError;
+              markFailed(frame.parent);
+            }
+            continue;
+          }
+          stack.push(frame);
+        } else {
+          firstError ||= error;
+          markFailed(frame.parent);
+          continue;
+        }
+      }
+      const subdirs = [];
+      for(const entry of children) {
+        checkAborted(signal);
+        const childPath = path.join(frame.dir, entry.name);
+        if(entry.isSymbolicLink()) {
+          await unlinkChild(frame, childPath, {isLink:true});
+          await pace();
+          continue;
+        }
+        if(entry.isDirectory()) {
+          // On Windows double-check lstat so directory junctions are never traversed.
+          if(process.platform==='win32') {
+            let childStat;
+            try {childStat = await fs.lstat(childPath);}
+            catch(error) {if(error.code==='ENOENT')continue; firstError ||= error; markFailed(frame); continue;}
+            if(childStat.isSymbolicLink()) {
+              await unlinkChild(frame, childPath, {isLink:true});
+              await pace();
+              continue;
+            }
+          }
+          subdirs.push(childPath);
+          continue;
+        }
+        await unlinkChild(frame, childPath, {isLink:false});
+        await pace();
+      }
+      for(let i = subdirs.length - 1; i >= 0; i--) {
+        stack.push({dir: subdirs[i], expanded: false, hasFailedChild: false, parentChmodDone: false, parent: frame});
+      }
+      continue;
+    }
+    stack.pop();
+    if(frame.hasFailedChild) {
+      // A descendant could not be removed; skip rmdir so we don't burn ENOTEMPTY retries.
+      continue;
+    }
+    try {
+      await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});
+    } catch(error) {
+      if(error.code==='ABORT_ERR') throw error;
+      if(process.platform !== 'win32' && frame.parent && ['EACCES','EPERM'].includes(error.code) && !frame.parent.parentChmodDone) {
+        frame.parent.parentChmodDone = true;
+        await fs.chmod(frame.parent.dir, 0o777).catch(()=>{});
+        try {
+          await unlinkEntry(frame.dir, {isDirectory:true, isLink:false, wait, budget, signal});
+        } catch(retryError) {
+          if(retryError.code==='ABORT_ERR') throw retryError;
+          firstError ||= retryError;
+          markFailed(frame.parent);
+        }
+      } else {
+        firstError ||= error;
+        markFailed(frame.parent);
+      }
+    }
+    await pace();
+  }
+  if(firstError) throw firstError;
+}
 // fs.rm applies maxRetries again at every directory level of a recursive
 // delete, so one busy file deep in a backup multiplies the wait by the depth.
 // Retry the whole removal instead, which bounds the wait at about 16.5 s.
@@ -69,9 +289,11 @@ function matchingArchive(name, repo, info) {
 // named owner file. On Windows that file stays open without sharing (libuv
 // UV_FS_O_EXLOCK, as Velopack and Squirrel.Windows hold their update locks), so
 // it can be deleted only after its process has exited; elsewhere the recorded
-// pid and boot time decide. Whoever deletes a dead owner file is the only one
-// that replaces the directory, so two processes never remove each other's lock.
+// pid and boot time decide.
 const unshared = process.platform==='win32' ? 0x10000000 : 0;
+const deleteOnClose = 0x0040; // libuv UV_FS_O_TEMPORARY on Windows
+const darwinExclusive = 0x0020; // Darwin O_EXLOCK
+const lockAttempts = 12;
 const ownerName = /^owner\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/;
 // An empty lock belongs to an older installer, which may hold it while it
 // extracts or waits for a busy folder, or to a holder about to write its owner.
@@ -84,76 +306,158 @@ export function updateLockBusyMessage(language) {
     '另一个 Umeko 更新或清理任务正在使用安装目录，现有版本未修改。请稍等一分钟后重试。';
 }
 
-async function ownerGone(file) {
-  if(process.platform==='win32')return true; // decided by the deletion itself
-  const stat=await fs.lstat(file).catch(absent);
+async function ownerGone(file, io) {
+  if(process.platform==='win32')return true; // decided by the sharing mode
+  const stat=await io.lstat(file).catch(absent);
   if(!stat)return false;
-  let owner;try{owner=JSON.parse(await fs.readFile(file,'utf8'));}catch(error){if(error.code==='ENOENT')return false;if(!(error instanceof SyntaxError))throw error;}
+  let owner;try{owner=JSON.parse(await io.readFile(file,'utf8'));}catch(error){if(error.code==='ENOENT')return false;if(!(error instanceof SyntaxError))throw error;}
   if(!owner)return Date.now()-stat.mtimeMs>=ownerlessLockGrace;
   return !alive(owner.pid) || !(owner.createdAt>=bootTime()-120000);
 }
 
-async function writeOwner(lock, role) {
+const sameDirectory = (before,after) => after?.isDirectory() && before.dev===after.dev &&
+  before.ino===after.ino && before.birthtimeNs===after.birthtimeNs;
+
+async function openWindowsUpdateGuard(file, io) {
+  for(let attempt=0;attempt<2;attempt++) {
+    // OPEN_ALWAYS also takes over a guard file left by a hard reset.
+    try{return await io.open(file,constants.O_CREAT|constants.O_RDWR|unshared|deleteOnClose,0o600);}
+    catch(error) {
+      if(['EEXIST','EBUSY'].includes(error.code))return null;
+      if(!['EPERM','EACCES'].includes(error.code))throw error;
+      if(await io.lstat(file).catch(absent))return null;
+      if(attempt===1)throw error;
+    }
+  }
+}
+
+// Serialize modern holders, including their release. The directory is still
+// required for older installers, which do not take this second lock.
+async function updateLockGuard(lock, io) {
+  const file=lock+'.guard';
+  if(process.platform==='win32') {
+    const handle=await openWindowsUpdateGuard(file,io);
+    return handle && (()=>handle.close());
+  }
+  if(process.platform==='darwin') {
+    for(let attempt=0;attempt<lockAttempts;attempt++) {
+      if(attempt>=4)await sleep(5);
+      const handle=await io.open(file,constants.O_CREAT|constants.O_RDWR|constants.O_NOFOLLOW|
+        constants.O_NONBLOCK|darwinExclusive,0o600)
+        .catch(error=>{if(['EAGAIN','EWOULDBLOCK'].includes(error.code))return null;throw error;});
+      if(!handle)return null;
+      let current;
+      try {
+        const stat=await handle.stat({bigint:true}), named=await io.lstat(file,{bigint:true}).catch(absent);
+        current=named && stat.dev===named.dev && stat.ino===named.ino;
+      } finally {if(!current)await handle.close();}
+      // open() may have resolved a previous inode just before it was unlinked.
+      if(current)return async()=>{try{await io.unlink(file).catch(absent);}finally{await handle.close();}};
+    }
+    return null;
+  }
+  // Linux abstract sockets are local to the kernel and disappear on exit.
+  const parent=await io.realpath(path.dirname(lock));
+  const name='\0umeko-update-'+createHash('sha256').update(path.join(parent,path.basename(lock))).digest('hex');
+  const server=createServer(socket=>socket.destroy());
+  return await new Promise((resolve,reject)=>{
+    server.once('error',error=>{if(error.code==='EADDRINUSE')resolve(null);else reject(error);});
+    server.listen(name,()=>{server.unref();resolve(()=>new Promise((done,fail)=>server.close(error=>error?fail(error):done())));});
+  });
+}
+
+async function writeOwner(lock, role, io) {
   const token=randomUUID(), file=path.join(lock,'owner.'+token+'.json');
-  const handle=await fs.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared,0o600);
+  const handle=await io.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared,0o600);
   try {await handle.writeFile(JSON.stringify({pid:process.pid,token,role,createdAt:Date.now(),bootTime:bootTime()}));}
-  catch(error) {await handle.close();await fs.unlink(file).catch(()=>{});throw error;}
+  catch(error) {await handle.close();await io.unlink(file).catch(()=>{});throw error;}
   let released=false;
   return {lock,file,token,role,async release(removeDirectory=true) {
     if(released)return;released=true;
     await handle.close();
-    try{await fs.unlink(file);}catch(error){if(error.code==='ENOENT')return;throw error;}
-    if(removeDirectory)await fs.rmdir(lock).catch(error=>{if(!['ENOENT','ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))throw error;});
+    try{await io.unlink(file);}catch(error){if(error.code==='ENOENT')return;throw error;}
+    if(removeDirectory)await removeLockDirectory(lock,io);
   }};
 }
 
+async function removeLockDirectory(lock, io) {
+  await io.rmdir(lock).catch(error=>{if(!['ENOENT','ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))throw error;});
+}
+
+async function canReclaimOwner(file, io) {
+  if(!await ownerGone(file,io))return false;
+  if(process.platform!=='win32')return true;
+  // A shared read fails while the previous updater has the file open without
+  // sharing. Keep the old owner files until ours is in place.
+  const handle=await io.open(file,constants.O_RDONLY).catch(error=>{
+    if(['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))return null;
+    throw error;
+  });
+  if(!handle)return false;
+  await handle.close();
+  return true;
+}
+
 // One attempt; returns the held lock, or why it is not available.
-async function tryUpdateLock(lock, role, log) {
-  for(let round=0;round<4;round++) {
-    let created=true;
-    try{await fs.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
-    if(!created) {
-      const stat=await fs.lstat(lock).catch(absent);
-      if(!stat)continue;
-      // Never write into or replace a link at the lock's name.
-      if(stat.isSymbolicLink() || !stat.isDirectory())return {busy:'link'};
-      const names=await fs.readdir(lock).catch(absent);
-      if(!names)continue;
-      const owners=names.filter(name=>ownerName.test(name));
-      if(!owners.length) {
-        if(Date.now()-stat.mtimeMs<ownerlessLockGrace)return {busy:'ownerless'};
-      } else {
-        let reclaimed=false;
-        for(const name of owners) {
-          const file=path.join(lock,name);
-          if(!await ownerGone(file))continue;
-          try{await fs.unlink(file);reclaimed=true;}
-          catch(error){if(!['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))throw error;}
-        }
-        if(!reclaimed)return {busy:'owner'};
-        log?.({kind:'reclaimed',path:lock});
+async function tryUpdateLock(lock, role, log, io) {
+  const unlock=await updateLockGuard(lock,io);
+  if(!unlock)return {busy:'owner'};
+  let keep=false;
+  try {
+    for(let attempt=0;attempt<lockAttempts;attempt++) {
+      if(attempt>=4)await sleep(5);
+      let created=true, directory, owners=[];
+      try{await io.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
+      if(!created) {
+        const stat=await io.lstat(lock,{bigint:true}).catch(absent);
+        if(!stat)continue;
+        if(!stat.isDirectory())return {busy:'link'};
+        const names=await io.readdir(lock).catch(absent);
+        if(!names)continue;
+        directory=await io.lstat(lock,{bigint:true}).catch(absent);
+        if(!sameDirectory(stat,directory) || stat.mtimeNs!==directory.mtimeNs)continue;
+        if(!names.length && Date.now()-Number(directory.mtimeMs)<ownerlessLockGrace)return {busy:'ownerless'};
+        if(!names.every(name=>ownerName.test(name)))return {busy:'owner'};
+        owners=names.map(name=>path.join(lock,name));
+        for(const file of owners)if(!await canReclaimOwner(file,io))return {busy:'owner'};
       }
-      // Only the process that deleted the dead owner (or found the directory
-      // empty past the grace) replaces it; rmdir refuses a directory in use.
-      try{await fs.rmdir(lock);}catch(error){if(error.code==='ENOENT')continue;if(['ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))return {busy:'owner'};throw error;}
-      if(!owners.length)log?.({kind:'reclaimed',path:lock});
-      continue;
+
+      // Take over in place. Removing the old directory would let a delayed
+      // remover delete the empty directory that the next holder just created.
+      let held;
+      try{held=await writeOwner(lock,role,io);}catch(error){
+        if(error.code==='ENOENT')continue;
+        if(created || !owners.length && sameDirectory(directory,await io.lstat(lock,{bigint:true}).catch(absent))) {
+          await removeLockDirectory(lock,io);
+        }
+        throw error;
+      }
+      let same=created;
+      try {
+        if(!same)same=sameDirectory(directory,await io.lstat(lock,{bigint:true}).catch(absent));
+        if(!same){await held.release(false);continue;}
+        for(const file of owners)await io.unlink(file).catch(absent);
+        if(!created)log?.({kind:'reclaimed',path:lock});
+      } catch(error) {await held.release(same);throw error;}
+      const release=held.release;
+      let released=false;
+      held.release=async()=>{
+        if(released)return;
+        released=true;
+        try{await release();}finally{await unlock();}
+      };
+      keep=true;
+      return {held};
     }
-    let held;
-    try{held=await writeOwner(lock,role);}catch(error){if(error.code==='ENOENT')continue;throw error;}
-    // A late reclaimer may have written into this new directory; then neither keeps it.
-    const others=(await fs.readdir(lock)).filter(name=>ownerName.test(name) && name!==path.basename(held.file));
-    if(others.length){await held.release(false);return {busy:'owner'};}
-    return {held};
-  }
-  return {busy:'owner'};
+    return {busy:'owner'};
+  } finally {if(!keep)await unlock();}
 }
 
 // Waits up to `wait` ms for a lock taken by another process.
-export async function acquireUpdateLock(lock, role, {wait=0, log, onWait}={}) {
+export async function acquireUpdateLock(lock, role, {wait=0, log, onWait, fs:io=fs}={}) {
   const deadline=Date.now()+wait;
   for(let first=true;;first=false) {
-    const result=await tryUpdateLock(lock,role,log);
+    const result=await tryUpdateLock(lock,role,log,io);
     if(result.held || Date.now()>=deadline)return result;
     if(first)onWait?.(result.busy);
     await sleep(Math.min(250,Math.max(0,deadline-Date.now())));
@@ -168,13 +472,17 @@ async function canonical(file) {
 export async function cleanupStartup(context, options={}) {
   const repo=context.repo || 'umeko-desktop';
   const budget={left:options.retryBudget ?? cleanupRetryBudget};
-  const remove=options.remove || (file=>removeTree(file,options.rm,undefined,budget));
+  const signal=options.signal;
+  const remove=options.remove || (options.rm
+    ? (file=>removeTree(file,options.rm,undefined,budget))
+    : (file=>removeTreePaced(file,{budget,signal,batchSize:options.batchSize,yieldMs:options.yieldMs,wait:options.wait,onBatch:options.onBatch})));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
   const report={removed:[],failed:[],refused:[]}, cutoff=options.cutoff ?? Date.now();
   const staleCutoff=options.cutoff ?? Date.now()-retention;
   const note=(kind,file,error)=>{report[kind].push(file);log({kind,path:file,...(error?{message:error.message}:{})});};
   let installLock, held;
   try {
+    checkAborted(signal);
     const install=await fs.realpath(context.installDir), profile=await canonical(context.profileDir);
     const updates=await canonical(context.updatesDir), downloads=await canonical(context.downloadsDir);
     const temporary=context.tempDir ? await canonical(context.tempDir) : null;
@@ -215,7 +523,7 @@ export async function cleanupStartup(context, options={}) {
         // The next start removes a marker left without its folder.
         if(mark)await fs.rm(marker(target),{force:true}).catch(error=>note('failed',marker(target),error));
         return true;
-      } catch(error) {if(error.code==='ENOENT')return true;note('failed',target,error);return false;}
+      } catch(error) {if(error.code==='ENOENT')return true;if(error.code==='ABORT_ERR')throw error;note('failed',target,error);return false;}
     }
     const jobs=[], runtimes=[];
     for(const entry of await entries(updates)) {
@@ -263,6 +571,7 @@ export async function cleanupStartup(context, options={}) {
     // Old cleaners removed job records but left these uniquely named program backups.
     const siblingNames=new Set((await entries(parent)).map(entry=>entry.name));
     for(const entry of await entries(parent)) {
+      checkAborted(signal);
       const backup=path.join(parent,entry.name);
       if(entry.isFile() && markerName.test(entry.name) && !siblingNames.has(entry.name.slice(1,-'.deleting'.length))) {
         await erase(backup,parent,markerName);
@@ -278,9 +587,10 @@ export async function cleanupStartup(context, options={}) {
         }
         handledBackups.add(backup);
         await erase(backup,parent,backupName,{mark:true});
-      } catch(error) {note('failed',backup,error);}
+      } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',backup,error);}
     }
     for(const item of jobs) {
+      checkAborted(signal);
       const {job,result,file,directory}=item;
       let done=true;
       if(result?.backup) {
@@ -335,7 +645,7 @@ export async function cleanupStartup(context, options={}) {
           await handle?.close();
           try{if((await read(lockFile)).token===token)await fs.unlink(lockFile);}catch(error){if(error.code!=='ENOENT')throw error;}
         }
-      } catch(error) {note('failed',directory,error);}
+      } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',directory,error);}
     }
     if(!downloading) {
       if(!context.keepDownloadedArchives) {
@@ -349,10 +659,10 @@ export async function cleanupStartup(context, options={}) {
         try {
           const job=await read(path.join(directory,'job.json'));
           if(await canonical(job.cache)===downloads && !alive(job.parentPid) && await lastActivity(directory)<staleCutoff)await erase(directory,temporary,/^umeko-download-job-[a-z0-9_-]{8}$/);
-        } catch(error) {note('failed',directory,error);}
+        } catch(error) {if(error.code==='ABORT_ERR')throw error;note('failed',directory,error);}
       }
     }
-  } catch(error) {note('failed',context.installDir,error);}
+  } catch(error) {if(error.code==='ABORT_ERR'){log({kind:'aborted',path:context.installDir});report.aborted=true;} else note('failed',context.installDir,error);}
   finally {if(held)await held.release().catch(error=>{note('failed',installLock,error);});}
   return report;
 }

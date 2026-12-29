@@ -86,10 +86,20 @@ with tempfile.TemporaryDirectory(prefix='umeko-sidebar-animation-') as directory
 
     try:
         window.resize(1060, 860)
-        QTest.qWait(150)
+        # Wait for the staged pane to become current before connecting to
+        # its width. A delegate found during startup may still be parked.
+        host = find('conversationHost')
+        deadline = time.monotonic() + 15
+        while (not host.property('currentPane') or not host.property('currentPane').isVisible()
+               or host.property('pendingGeneration') >= 0 or host.property('revealPending')
+               or window.property('resizeLayoutHold')):
+            assert time.monotonic() < deadline, 'Empty pane not active'
+            QTest.qWait(5)
         motion = find('sidebarWidthMotion')
         settle()
         conversation = find('conversation')
+        assert conversation.parentItem() == host.property('currentPane')
+        assert conversation.property('count') == 0
         empty_widths = []
         def empty_resize():
             empty_widths.append(conversation.width())

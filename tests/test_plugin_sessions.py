@@ -19,6 +19,7 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
 from PySide6.QtCore import QCoreApplication, QTimer
 from app.controller import Controller
+from app.pi_output import PiOutput
 from app.plugin_sessions import apply_session_policy, session_policy, set_profile_model
 
 
@@ -199,6 +200,22 @@ class PluginSessionTests(unittest.TestCase):
         self.assertEqual(record.reasoning_effort, 'medium')
         self.assertEqual(self.b.store.data['sessionMeta'][record.id]['reasoningEffort'], 'medium')
 
+    def test_isolated_context_requires_explicit_boolean_and_clears_prompt(self):
+        profile = self.reasoning_profile()
+        record = self.b._pool.find(self.acquire()['sessionId'])
+        self.assertFalse(session_policy(self.b, record)['isolatedContext'])
+        profile['isolatedContext'] = 'false'
+        with self.assertRaises(ValueError):
+            session_policy(self.b, record)
+        profile['isolatedContext'] = True
+        policy = session_policy(self.b, record)
+        self.b.store.data['agent']['instructions'] = 'desktop only'
+        payload = self.b._pi_command_payload(record, 'prompt', plugin_policy=policy)
+        self.assertEqual(payload['agent']['instructions'], '')
+        self.assertFalse(payload['skillsEnabled'])
+        self.assertFalse(payload['systemPromptEnabled'])
+        self.assertEqual(payload['widgetPrompts'], [])
+
     def test_missing_profile_effort_inherits_desktop_then_off(self):
         profile = self.reasoning_profile()
         profile.pop('reasoningEffort')
@@ -354,6 +371,24 @@ class PluginSessionTests(unittest.TestCase):
             self.assertIn(text, json.dumps(event))
             self.assertEqual(event['sessionId'], owned['sessionId'])
         self.assertIs(self.b._view, self.selected)
+
+    def test_burst_spool_preserves_plugin_delta_boundaries_before_assistant_and_turn_end(self):
+        owned = self.acquire()
+        handle = owned['handle']
+        self.result('sessions.subscribe', {'handle': handle})
+        run = self.result('sessions.submit', {'handle': handle, 'requestId': 'burst', 'content': 'test'})
+        record = self.b._pool.find(owned['sessionId'])
+        record.phase = 'running'
+        output = PiOutput(record)
+        self.addCleanup(output.close)
+        output.pending.extend([b'{"type":"assistant_start"}', b'{"type":"delta","text":"A"}',
+                               b'{"_umekoChunkSizes":[2,1],"type":"delta","text":"BCD"}'])
+        self.b._pool._dispatch(record, record.process, output.take())
+        self.emit(record, {'type': 'message', 'role': 'assistant', 'text': 'ABCD'})
+        self.emit(record, {'type': 'done'})
+        events = [e for e in self.events(handle) if e.get('runId') == run['runId']]
+        self.assertEqual([e['type'] for e in events], ['stream_delta'] * 3 + ['assistant_text', 'turn_end'])
+        self.assertEqual([e['text'] for e in events[:3]], ['A', 'BC', 'D'])
 
     def test_cancel_queued_run_has_its_own_terminal_and_never_executes(self):
         owned = self.acquire()

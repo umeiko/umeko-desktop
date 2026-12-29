@@ -162,23 +162,43 @@ try:
         capture("46-sidebar-collapsed")
         click("toggleSidebarButton")
         assert sidebar.width() == 346 and sidebar.isVisible()
-        # Collapse and restore also work while visiting settings or running a task.
+        # Settings uses the whole window without changing the chat preference.
         state.phase = "running"
         backend.chatChanged.emit()
-        window.setProperty("page", "settings")
-        QTest.qWait(100)
+        click("settingsButton")
+        assert window.property("page") == "settings" and main.x() == 0
+        assert not sidebar.isVisible() and not find("sidebarResizeHandle").isVisible()
+        assert not backend.sidebarCollapsed and backend.sidebarWidth == 346
+        capture("sidebar-settings-collapsed")
+        pinned = find("settingsReturnToUmeko")
+        nav = find("settingsNavScroll")
+        assert pinned.isVisible() and nav.y() + nav.height() < pinned.y()
+        position = pinned.y()
+        nav.setProperty("contentY", max(0, nav.property("contentHeight") - nav.height()))
+        QTest.qWait(60)
+        assert pinned.isVisible() and pinned.y() == position
         QTest.keyClick(window, Qt.Key_B, Qt.ControlModifier)
         settle_sidebar()
-        assert backend.sidebarCollapsed and main.x() == 0
-        click("toggleSidebarButton")
         assert sidebar.width() == 346 and sidebar.isVisible()
+        assert not pinned.isVisible()
+        click("toggleSidebarButton")
+        assert pinned.isVisible()
+        assert not sidebar.isVisible() and not backend.sidebarCollapsed
         assert backend._view is state and backend.running
         assert state.draft == "Unsent fixture draft" and len(state.messages) == 2
         state.phase = "idle"
         backend.chatChanged.emit()
-        window.setProperty("page", "chat")
+        click("settingsReturnToUmeko")
+        assert window.property("page") == "chat" and sidebar.width() == 346
+        assert backend._view is state and state.draft == "Unsent fixture draft"
         click("toggleSidebarButton")
         assert backend.sidebarCollapsed
+        QTest.keyClick(window, Qt.Key_Comma, Qt.ControlModifier)
+        settle_sidebar()
+        click("toggleSidebarButton")
+        assert sidebar.isVisible() and backend.sidebarCollapsed
+        click("settingsBackButton")
+        assert not sidebar.isVisible() and backend.sidebarCollapsed
         assert not warnings, "\n".join(warnings)
         backend.close()
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--check-restore"],

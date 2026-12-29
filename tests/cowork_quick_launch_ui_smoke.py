@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
@@ -187,8 +188,15 @@ def run(output):
             vis('coworkLauncherInput').setProperty('text','表格')
             wait(lambda:vis('coworkLaunch_data'), 'data row')
             key(Qt.Key_Return)
-            configure_instance('数据分析')
+            # Since issue #432 a capability starts like the feature row's plus button:
+            # with no instance it opens a conversation in the default folder, using the
+            # quick-start instance rule, without the new-instance dialog.
+            wait(lambda:backend.cowork.activeRole and prop('promptInput','activeFocus'), 'capability starts a conversation')
+            assert not vis('coworkInstanceTitle')
             identifier = backend.cowork.activeRole
+            default_folder = backend.cowork.default_folder()
+            assert backend.cowork.role['workspace'] == default_folder
+            assert identifier == 'custom-' + uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork:quick:data\n' + default_folder).hex
             assert backend.cowork.role['typeId'] == 'data'
             point = vis('promptInput').mapToScene(vis('promptInput').boundingRect().center()).toPoint()
             mime = QMimeData()
@@ -226,7 +234,9 @@ def run(output):
             def find_card():
                 return next((x for x in items() if x.isVisible() and x.objectName().startswith('openChatbox_')),None)
             card = wait(find_card, 'genuine artifact card')
-            assert not vis('documentSurfaceLoader'), 'No automatic Cowork preview'
+            # The study sidebar can contain a visible, inactive document Loader.
+            surface = vis('documentSurfaceLoader')
+            assert not surface or not surface.property('active'), 'No automatic Cowork preview'
             click(card)
             wait(lambda:vis('workbookPreview') and backend.documentPreview.state.get('sheetRows'), 'xlsx opened manually')
             rows = backend.documentPreview.state['sheetRows']

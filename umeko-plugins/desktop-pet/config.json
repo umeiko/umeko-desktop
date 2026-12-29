@@ -1,11 +1,21 @@
 {
   "visible": true,
+  "speechVoiceMode": "follow_pack",
+  "speechLanguage": "",
+  "speechInstruct": "",
   "appearance": "yanami",
   "size": 192,
   "alwaysOnTop": true,
   "paused": false,
+  "performanceMode": "balanced",
   "reminderNotificationsEnabled": true,
   "sampleIntervalMs": 1500,
   "minimumStateMs": 3000,
+  "soulEnabled": false,
+  "soulPersona": "yanami",
+  "soulDnd": false,
+  "soulHooksEnabled": true,
+  "soulSleepEnabled": true,
+  "soulSleepTime": "03:00",
   "personas": {}
 }

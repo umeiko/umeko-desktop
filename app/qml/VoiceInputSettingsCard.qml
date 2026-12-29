@@ -65,7 +65,7 @@ SectionCard {
                 Text {
                     Layout.fillWidth: true
                     text: root.hasModel
-                        ? I18n.t("在聊天输入框显示语音输入按钮：点击开始/停止连续转写，或应用在前台时按住右 Alt 说话、松手停止。")
+                        ? I18n.t("再点一次麦克风可停止录音并保留草稿。直接点发送会等转写和纠错完成。")
                         : I18n.t("请先在上方选择并保存语音转写模型，再开启语音输入。")
                     color: Theme.muted; wrapMode: Text.Wrap
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
@@ -83,6 +83,27 @@ SectionCard {
                     backend.saveMultimodalSettings(JSON.stringify({transcription: {voiceInputEnabled: next}}))
                 }
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 4
+                Text {
+                    text: I18n.t("按住说话"); color: Theme.ink
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
+                }
+                Text {
+                    Layout.fillWidth: true
+                    objectName: "voiceShortcutHint"
+                    textFormat: Text.PlainText
+                    text: voiceKeys.recording ? voiceKeys.recordingHint
+                        : I18n.t("在聊天页按住快捷键说话，松开结束。")
+                    color: voiceKeys.hasError ? Theme.danger : Theme.muted; wrapMode: Text.Wrap
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                }
+            }
+            VoiceShortcutEditor { id: voiceKeys }
         }
 
         Rectangle {
@@ -189,7 +210,7 @@ SectionCard {
         }
         Text {
             Layout.fillWidth: true
-            text: I18n.t("使用聊天模型纠正麦克风转写结果。")
+            text: I18n.t("使用聊天模型纠正转写结果。修改后从下次录音生效。")
             color: Theme.muted; wrapMode: Text.Wrap
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
         }

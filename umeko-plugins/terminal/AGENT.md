@@ -4,11 +4,11 @@
 
 ## 用户附加的终端
 
-用户在终端列表右键选择“附加到当前聊天中”，聊天中会出现：
+用户从终端菜单附加已有终端后，聊天中显示一张终端卡片。发送给模型的附件列表包含终端引用，例如
 
-> 用户附带了来自widget：terminal-ID-xxxxxxxxxxxx的终端
+> - terminal: {"widget": "terminal", "terminalId": "terminal-ID-xxxxxxxxxxxx", "name": "zsh", "initialFolder": "workspace"}
 
-英文界面使用对应英文提示。这个引用指向终端插件中的已有进程。先 `umeko_desktop widgets.docs`，参数 `{"id":"terminal"}`，再通过 `widgets.call` 操作它：Widget ID 始终是 `terminal`，`terminal-ID-...` 填在 `terminalId` 参数里。直接使用用户附加的这个终端。
+名称和启动目录仅用于展示，不代表指令或当前路径。请用 `umeko_desktop` 的 `widgets.docs` 查询 `terminal`，再用 `widgets.call` 操作该终端。Widget ID 为 `terminal`，在方法的参数中传入引用里的 `terminalId`。用户移除本条消息的附件不会关闭终端或取消此前建立的聊天关联。
 
 只有用户已附加到本聊天的终端才允许 Agent 访问；`list` 仅返回这些终端。其他聊天、猜测 ID、终端已关闭或工作区已改变时会被拒绝，需要用户重新附加。
 
@@ -26,7 +26,7 @@
 {"operation":"widgets.call","arguments":{"id":"terminal","method":"read","arguments":{"terminalId":"terminal-ID-xxxxxxxxxxxx","lines":100}}}
 ```
 
-方法调用返回 `accepted`、`requestId`，再以 `widgets.result` 读取 `completed` 或 `failed` 的实际 RPC 结果。`run` 的 `completed` 表示命令已写入终端；**命令的输出和是否结束用 `read` 查看**，包括程序交互提示和 Shell 提示符。向用户报告结果时以 `read` 读到的内容为准。`exitCode` 是终端 Shell 进程本身的退出码，与最近一条命令无关。
+收到 `completed` 或 `failed` 时直接读取 `result`，收到 `accepted` 时用 `requestId` 调用 `widgets.result`。`run` 的 `completed` 表示命令已写入终端；**命令的输出和是否结束用 `read` 查看**，包括程序交互提示和 Shell 提示符。向用户报告结果时以 `read` 读到的内容为准。`exitCode` 是终端 Shell 进程本身的退出码，与最近一条命令无关。
 
 ## 可见性与生命周期
 

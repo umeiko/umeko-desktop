@@ -120,11 +120,38 @@ function checkErrors(settings) {
   const errors = settings.drainErrors();
   if (errors.length) throw new Error(errors.map(e => e.error?.message || e.message || "Pi 设置无法读写").join("; "));
 }
+// The allowed .pi/settings.json fields of a remote project's server folder, per
+// settings manager. Pi's applyOverrides merges them over the user's settings with
+// Pi's own deepMergeSettings; a reload or a save recomputes the merged settings
+// without them, so they are applied again after a reload.
+const remoteProjectSettings = new WeakMap();
+function keepRemoteProjectSettings(settings, project) {
+  if (!project || !Object.keys(project).length) return settings;
+  remoteProjectSettings.set(settings, project);
+  settings.applyOverrides(project);
+  const reload = settings.reload.bind(settings);
+  settings.reload = async () => { await reload(); settings.applyOverrides(project); };
+  return settings;
+}
+
+/**
+ * ``input.remoteProject`` is the server resources of a remote project
+ * (remote-project-resources.mjs) or ``{}`` while they are not read yet.
+ */
 export async function prepareNativeSettings(Pi, input) {
+  const settings = await prepareLocalSettings(Pi, input);
+  if (input.pluginSessionPolicy?.isolatedContext) return settings;
+  return input.remoteProject ? keepRemoteProjectSettings(settings, input.remoteProject.settings) : settings;
+}
+
+async function prepareLocalSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
-  if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
-  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+  if (agent.safeMode || input.pluginSessionPolicy?.isolatedContext) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
+  // A remote project's cwd is a local mirror folder, not the project: Pi must not
+  // read its .pi folder or treat local folders above it as project folders. The
+  // server project's resources come from remote-project-resources.mjs instead.
+  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: !input.remoteProject });
   checkErrors(settings);
   // Import the desktop's extra paths once. Native pi config then owns their
   // +/- filters, so reopening a session never re-enables a disabled resource.
@@ -150,21 +177,29 @@ export async function prepareNativeSettings(Pi, input) {
   return settings;
 }
 
-async function discover(Pi, input, settings) {
-  const manager = new Pi.DefaultPackageManager({ cwd: input.cwd, agentDir: input.agentDir, settingsManager: settings, builtinExtensions: builtins });
-  const resolved = await manager.resolve(async () => "skip");
+// One lazy snapshot per session factory invocation. The SDK loader still
+// resolves with its own builtin set, filters and missing-package installer.
+export function sessionDiscovery(Pi, { cwd, agentDir }, settings) {
+  let result;
+  return () => result ??= new Pi.DefaultPackageManager({
+    cwd, agentDir, settingsManager: settings, builtinExtensions: builtins,
+  }).resolve(async () => "skip");
+}
+
+async function discover(Pi, input, settings, resolvePackages = sessionDiscovery(Pi, input, settings)) {
+  const extensions = [...(await resolvePackages()).extensions];
   // pi config can replace an external file declaration with only '-file'.
   // Keep that existing, explicitly disabled file available for re-enabling.
   for (const [scope, data, base] of [["user", settings.getGlobalSettings(), input.agentDir], ["project", settings.getProjectSettings(), join(input.cwd, ".pi")]]) {
     for (const value of data.extensions || []) {
       if (!value.startsWith("-") || value.startsWith("-builtin:") || /[*?]/.test(value)) continue;
       const path = canonical(target(value), base);
-      if (!resolved.extensions.some(row => row.path === path) && /\.[jt]s$/.test(path) && existsSync(path) && statSync(path).isFile()) {
-        resolved.extensions.push({ path, enabled: false, metadata: { scope, origin: "top-level", source: "local" } });
+      if (!extensions.some(row => row.path === path) && /\.[jt]s$/.test(path) && existsSync(path) && statSync(path).isFile()) {
+        extensions.push({ path, enabled: false, metadata: { scope, origin: "top-level", source: "local" } });
       }
     }
   }
-  return resolved.extensions.filter(row => !input.agent?.safeMode || row.path.startsWith("builtin:")).map(row => ({ ...row,
+  return extensions.filter(row => !input.agent?.safeMode || row.path.startsWith("builtin:")).map(row => ({ ...row,
     id: createHash("sha256").update(JSON.stringify([row.path, row.metadata.scope, row.metadata.source])).digest("hex").slice(0, 24),
     name: extensionName(row.path, row.metadata),
     scope: row.metadata.scope === "project" ? "project" : "global",
@@ -194,38 +229,51 @@ function selectExtension(settings, input, row, enabled) {
     if (project) settings.setProjectExtensionPaths(paths); else settings.setExtensionPaths(paths);
   }
 }
-export async function sessionExtensionPaths(Pi,input,settings) {
-  const rows=await discover(Pi,input,settings),legacy=input.sessionExtensions || {};
+export async function sessionExtensionPaths(Pi,input,settings,resolvePackages) {
+  const rows=await discover(Pi,input,settings,resolvePackages),legacy=input.sessionExtensions || {};
   return rows.filter(row=>pluginSelection(input.piCapabilities,row.path,
     typeof legacy[row.path]==="boolean" ? legacy[row.path] : row.enabled)).map(row=>row.path);
 }
-export async function sessionResourceSettings(Pi, input, native) {
+export async function sessionResourceSettings(Pi, input, native, resolvePackages) {
   const overrides = input.sessionExtensions;
-  if (input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
-  const rows = await discover(Pi, input, native);
+  if (input.pluginSessionPolicy?.isolatedContext || input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
+  const rows = await discover(Pi, input, native, resolvePackages);
   const selected = rows.filter(row=>typeof overrides[row.path] === "boolean");
   if(!selected.length) return native;
   const data = {global:JSON.stringify(native.getGlobalSettings()), project:JSON.stringify(native.getProjectSettings())};
+  let initial = resolvePackages && { ...data };
   const storage = {withLock(scope, fn) { const next=fn(data[scope]); if(typeof next === "string") data[scope]=next; }};
-  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:true});
+  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
   await settings.flush(); checkErrors(settings);
+  const project=remoteProjectSettings.get(native);
+  if(project) settings.applyOverrides(project);
   const reload=settings.reload.bind(settings);
   settings.reload=async()=>{
     await native.reload(); checkErrors(native);
+    const previous = initial;
+    initial = undefined;
+    const global = JSON.stringify(native.getGlobalSettings());
+    const projectData = JSON.stringify(native.getProjectSettings());
+    // Only the SDK's initial reload may reuse the already applied overrides.
+    // An explicit /reload must see newly installed files even without a settings edit.
+    if (previous && previous.global === global && previous.project === projectData) return;
     const rows=await discover(Pi,input,native);
-    data.global=JSON.stringify(native.getGlobalSettings());
-    data.project=JSON.stringify(native.getProjectSettings());
+    data.global=global;
+    data.project=projectData;
     await reload();
     for(const row of rows) if(typeof overrides[row.path] === "boolean") selectExtension(settings,input,row,overrides[row.path]);
     await settings.flush(); checkErrors(settings);
+    // Saving recomputes the merged settings without overrides (settings-manager.js save).
+    const project=remoteProjectSettings.get(native);
+    if(project) settings.applyOverrides(project);
   };
   return settings;
 }
 export function extensionDocument(row) {
   const info=extensionInfo(row);
   const name=row.path.startsWith("builtin:") ? row.path.slice(8) : row.name;
-  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "analyze_image"], "widget-tools":["启用的 Widget 提供的工具"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
+  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "super_agent", "analyze_image"], "widget-tools":["启用的 Widget 提供的工具"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
   const summary=`# ${name}
 
 ${info.description || "本地 Pi 扩展。"}

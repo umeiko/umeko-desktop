@@ -7,6 +7,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { extractSpillRef, copyReferencedSpills, removeOwnedSpills, removeOwnedArchiveCache } from './session-archive-files.mjs';
 
 const hash = (text, size = 64) => createHash('sha256').update(text).digest('hex').slice(0, size);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -14,6 +15,94 @@ const text = value => typeof value === 'string' && value.length > 0;
 const kinds = new Set(['message', 'model_change', 'thinking_level_change', 'usage', 'compaction',
   'branch_summary', 'custom', 'custom_message', 'context_edit', 'label', 'session_info']);
 const roles = new Set(['user', 'assistant', 'toolResult', 'system', 'bashExecution', 'custom', 'hookMessage']);
+
+async function readSessionMetadata(file) {
+  const input = createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let header, name, firstUser = '', modified = 0, hasActivity = false;
+  try {
+    for await (const line of lines) {
+      // Ignore entry types that cannot change the title or last activity time.
+      if (header && !line.includes('"session_info"') && !line.includes('"message"')) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!object(entry)) continue;
+      if (!header) {
+        if (entry.type !== 'session' || !text(entry.id)) return null;
+        header = entry;
+        continue;
+      }
+      if (entry.type === 'session_info') {
+        name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        continue;
+      }
+      const message = entry.message;
+      if (entry.type !== 'message') continue;
+      hasActivity = true;
+      if (!['user', 'assistant'].includes(message?.role) || !('content' in message)) continue;
+      const timestamp = typeof message.timestamp === 'number' ? message.timestamp : Date.parse(entry.timestamp);
+      if (Number.isFinite(timestamp)) modified = Math.max(modified, timestamp);
+      if (!firstUser && message.role === 'user') {
+        const body = message.content;
+        if (typeof body === 'string') firstUser = body.slice(0, 28);
+        else if (Array.isArray(body)) firstUser = body.filter(block => block?.type === 'text').map(block => block.text).join(' ').slice(0, 28);
+      }
+    }
+    if (!header) return null;
+    const created = Date.parse(header.timestamp);
+    modified ||= Number.isFinite(created) ? created : (await fs.stat(file)).mtimeMs;
+    return { name, modified,
+      session: { id: header.id, title: name || firstUser || '新会话', file,
+        ...(hasActivity && modified > 0 ? { fileModifiedAt: Math.round(modified) } : {}),
+        workspace: typeof header.cwd === 'string' ? header.cwd : '' } };
+  } finally {
+    lines.close(); input.destroy();
+  }
+}
+
+// Keep only metadata for the current directory. The desktop passes the changed
+// filenames to its short-lived worker, while a resident Pi bridge can reuse rows.
+let cachedDirectory, metadata = new Map();
+export async function listSessionMetadata(directory, selectedFiles) {
+  if (!directory) return { entries: [], retry: [] };
+  const names = selectedFiles ?? await fs.readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const files = names.filter(name => typeof name === 'string' && basename(name) === name && name.endsWith('.jsonl'))
+    .sort((a, b) => b.localeCompare(a));
+  const previous = directory === cachedDirectory ? metadata : new Map();
+  const current = new Map();
+  const entries = new Array(files.length), retry = [];
+  let next = 0;
+  // Match Pi's limit on concurrent session readers.
+  await Promise.all(Array.from({ length: Math.min(10, files.length) }, async () => {
+    while (next < files.length) {
+      const index = next++;
+      const name = files[index], file = join(directory, name);
+      try {
+        if (selectedFiles) {
+          entries[index] = await readSessionMetadata(file);
+        } else {
+          const stat = await fs.stat(file, { bigint: true });
+          const version = [stat.ino, stat.size, stat.mtimeNs].join(':');
+          const old = previous.get(name);
+          const entry = old?.version === version ? old.entry : await readSessionMetadata(file);
+          if (entry) current.set(name, { version, entry });
+          entries[index] = entry;
+        }
+      } catch { retry.push(name); }
+    }
+  }));
+  const available = entries.filter(Boolean);
+  if (!selectedFiles) {
+    cachedDirectory = directory;
+    metadata = current;
+  }
+  available.sort((a, b) => b.modified - a.modified);
+  return { entries: available, retry };
+}
+
 function content(value) {
   return typeof value === 'string' || Array.isArray(value) && value.every(block => object(block) &&
     (block.type === 'text' ? typeof block.text === 'string' :
@@ -48,7 +137,7 @@ export async function importSession({ source, sessionDir, cwd }) {
   }, flush(done) { try { done(null, decoder.decode()); } catch (error) { done(error); } } });
   const input = createReadStream(source); input.on('error', error => utf8.destroy(error)); input.pipe(utf8);
   const lines = createInterface({ input: utf8, crlfDelay: Infinity });
-  const ids = new Set(), positions = [];
+  const ids = new Set(), positions = [], archiveSpillIds = new Set();
   let line = 0, entries = 0, version, header, previous = null, title = '', firstUser = '';
   const invalid = reason => { throw new Error('第 ' + line + ' 行：' + reason); };
   try {
@@ -102,6 +191,8 @@ export async function importSession({ source, sessionDir, cwd }) {
       if (entry.type === 'thinking_level_change' && !text(entry.thinkingLevel)) invalid('思考强度记录不完整');
       if (entry.type === 'session_info' && typeof entry.name === 'string') title = entry.name;
       ids.add(entry.id); positions.push(entry.id); previous = entry.id; entries++;
+      const spillRef = extractSpillRef(entry);
+      if (spillRef) archiveSpillIds.add(spillRef.spillId);
       await output.write(JSON.stringify(entry) + '\n');
     }
     if (!header || !entries) throw new Error('会话没有可导入的记录');
@@ -109,6 +200,7 @@ export async function importSession({ source, sessionDir, cwd }) {
     if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw new Error('导入期间源文件发生变化，请重试');
     await output.sync(); await output.close();
     await fs.rename(temporary, target);
+    await copySessionSpills(source, target, archiveSpillIds);
     return { id, title: (title || firstUser.slice(0, 28) || '新会话'), file: target, workspace: cwd };
   } catch (error) {
     await output.close().catch(() => {}); await fs.rm(temporary, { force: true }); throw error;
@@ -133,6 +225,31 @@ async function owned(path, root) {
 async function removeTree(path) {
   // Node's rm removes leaf symlinks rather than traversing them.
   await fs.rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+}
+
+async function copySessionSpills(source, target, ids) {
+  try {
+    await copyReferencedSpills(source, target, ids ?? await collectArchiveSpillIds(target));
+  } catch (error) {
+    await removeOwnedSpills(target).catch(() => {});
+    await fs.rm(target, { force: true });
+    throw error;
+  }
+}
+
+async function collectArchiveSpillIds(file) {
+  const spillIds = new Set();
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  try {
+    for await (const row of lines) {
+      if (!row.trim()) continue;
+      let entry;
+      try { entry = JSON.parse(row); } catch { continue; }
+      const reference = extractSpillRef(entry);
+      if (reference) spillIds.add(reference.spillId);
+    }
+  } finally { lines.close(); }
+  return spillIds;
 }
 
 export async function deleteSession({ profile, session }) {
@@ -161,6 +278,12 @@ export async function deleteSession({ profile, session }) {
       }
       try { if (!(await fs.lstat(tree)).isSymbolicLink()) await children(tree); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await owned(tree, root); await owned(file + '.images', root);
+      // Archive sidecars are dependencies of the transcript. Clean them first
+      // so a locked spill/cache keeps the primary JSONL retryable and visible.
+      for (const source of related) {
+        await removeOwnedArchiveCache(profile, source);
+        await removeOwnedSpills(source);
+      }
       // Keep the primary transcript visible/retryable until dependent deletion succeeds.
       await removeTree(tree); await removeTree(file + '.images');
     }
@@ -174,6 +297,12 @@ export async function deleteSession({ profile, session }) {
   for (const key of [hash(session.id + '\0' + (file || 'live'), 32), hash(session.id + ':live\0live', 32)])
     for (const suffix of ['.txt', '.json', '.json.tmp']) await fs.rm(await owned(join(cache, key + suffix), profile), { force: true });
   if (file) await fs.rm(file, { force: true });
+  // SQL traces are sidecars of the transcript. Remove the primary sidecar and
+  // all branch sidecars so a deleted conversation cannot leave query history.
+  for (const source of related.length ? related : (file ? [file] : [])) {
+    const stem = source.toLowerCase().endsWith('.jsonl') ? source.slice(0, -'.jsonl'.length) : source.replace(/\.json$/i, '');
+    await fs.rm(await owned(stem + '.database-traces.json', root), { force: true });
+  }
   return { id: session.id, files: related };
 }
 
@@ -216,6 +345,7 @@ async function transferSession({ operation, profile, session, cwd }) {
     const output = await fs.open(temporary, 'r+');
     try { await output.sync(); } finally { await output.close(); }
     await fs.rename(temporary, target);
+    if (clone) await copySessionSpills(source, target);
     return { id: header.id, file: target, workspace: header.cwd };
   } finally {
     await fs.rm(temporary, { force: true });
@@ -298,6 +428,10 @@ export async function execute(input) {
 if (import.meta.main) {
   try {
     let raw = ''; for await (const chunk of process.stdin) raw += chunk;
-    console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));
+    const option = process.argv.indexOf('--list-sessions');
+    if (option >= 0) {
+      const { entries, retry } = await listSessionMetadata(process.argv[option + 1], raw ? JSON.parse(raw) : undefined);
+      console.log(JSON.stringify({ sessions: entries.map(entry => entry.session), retry }));
+    } else console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));
   } catch (error) { console.log(JSON.stringify({ ok: false, error: error.message })); process.exitCode = 1; }
 }

@@ -15,7 +15,7 @@ const isChild = body => body.messages
 const snapshot = body => JSON.parse(body.messages.filter(message => message.role === 'tool').at(-1).content);
 const toolNames = body => body.tools.map(tool => tool.function.name);
 
-async function fixture(t){
+async function fixture(t,models=[{id:'fixture',contextWindow:128000}]){
   const root=mkdtempSync(join(tmpdir(),'umeko-side-chat-')),cwd=join(root,'work'),agentDir=join(root,'agent'),sessions=join(root,'sessions');
   for(const path of [cwd,agentDir,join(agentDir,'extensions'),sessions])mkdirSync(path,{recursive:true});
   const gate=join(root,'release-tool'),executed=join(root,'tool-runs');
@@ -64,11 +64,11 @@ async function fixture(t){
   };
   const done=()=>events.filter(e=>e.type==='done').length;
   t.after(async()=>{writeFileSync(gate,'go');if(process.exitCode===null){send({type:'shutdown'});await new Promise(r=>process.once('exit',r));}server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});});
-  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models:[{id:'fixture',contextWindow:128000}],gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
+  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models,gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
   await wait(()=>done()>0,'init');
   const sideDone=id=>wait(()=>events.find(e=>e.type==='side_done'&&e.id===id),id);
   const ask=(id,question,history=[],model)=>{
-    const modelInfo=model ? {id:model,contextWindow:128000} : undefined;
+    const modelInfo=model ? models.find(row=>row.id===model) ?? {id:model,contextWindow:128000} : undefined;
     send({type:'side_question',id,question,history,model,modelInfo});return sideDone(id);
   };
   return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,childScripts,events,send,wait,done,ask,sideDone,
@@ -148,6 +148,31 @@ test('side chat cancellation closes its running request',{timeout:120000},async 
   await f.wait(()=>f.closed.some(isSide),'server saw the disconnect');
 });
 
+test('side chat uses its own model setting for apply_patch',{timeout:120000},async t=>{
+  const models=[
+    {id:'fixture',contextWindow:128000},
+    {id:'patch-off',contextWindow:128000,applyPatch:false},
+  ];
+  const f=await fixture(t,models);
+  for(const main of models){
+    const before=f.done();
+    f.send({type:'prompt',text:'Main model '+main.id,model:main.id});
+    await f.wait(()=>f.done()>before,'main reply');
+    const mainRequest=f.mainRequests().at(-1);
+    assert.equal(mainRequest.model,main.id);
+    assert.equal(toolNames(mainRequest).includes('apply_patch'),main.applyPatch!==false);
+    for(const side of models){
+      const id=main.id+'-'+side.id;
+      const answer=await f.ask(id,'Side model '+side.id,[],side.id);
+      assert.equal(answer.state,'done',JSON.stringify(answer));
+      const request=f.sideRequests().at(-1);
+      assert.equal(request.model,side.id);
+      assert.ok(toolNames(request).includes('spec_main_chat'));
+      assert.equal(toolNames(request).includes('apply_patch'),side.applyPatch!==false,id);
+    }
+  }
+});
+
 const timeout = {error:'[Umeko:gateway_timeout] The read operation timed out'};
 const report = '[Umeko:00000000-0000-4000-8000-000000000001]';
 const failed = {error:'Provider rejected the request ' + report,status:400};
@@ -160,6 +185,7 @@ test('side chat resumes a stalled model, delivers a Markdown card, and preserves
   f.sideScripts.push(timeout,submit,{text:'File delivered'});
   assert.equal((await f.ask('delivery','Show the file')).state,'done');
   assert.equal(f.sideRequests()[1]._umeko_gateway_continuation,true);
+  assert.ok(f.sideRequests().every(body=>body._umeko_auxiliary===true));
   assert.ok(f.events.some(e=>e.id==='delivery' && e.type==='side_retry' && e.delayMs===5000 && e.continuation));
   assert.equal(f.events.find(e=>e.type==='side_tool' && e.tool.name===submit.tool && e.tool.state==='done')?.tool.media[0]?.name,'deliverable.md');
   f.sideScripts.push(failed);
@@ -185,6 +211,7 @@ test('child model recovery uses the shared timeout policy and publishes a chatbo
     e.event.type==='tool' && e.event.name===submit.tool && e.event.state==='done'),'child media');
   const requests=f.requests.filter(isChild);
   assert.equal(requests[1]._umeko_gateway_continuation,true);
+  assert.ok(requests.every(body=>body._umeko_auxiliary===true));
   assert.equal(media.event.media[0].name,'deliverable.md');
   await f.wait(()=>f.events.some(e=>e.type==='tool' && e.subagent?.id===child.id && e.subagent.status==='completed'),
     'recovered child completed');

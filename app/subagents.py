@@ -8,12 +8,15 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
+from shiboken6 import isValid
 
+from .chat_state import ScopeKey
+from .text_limits import clip_text
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
 from .subagent_roster import ENTRY_ROLE, ActiveSubagentRoster, SubagentRoster
-from .transcripts import preview, tool_view
+from .transcripts import desktop_mcp, preview, tool_view
 
 
 ACTIVE = {"queued", "running"}
@@ -89,7 +92,7 @@ class Subagents(QObject):
         self._deadline.timeout.connect(self._expire)
         self._deadline.start()
         self.loaded.connect(self._loaded)
-        self._history_cache = {}
+        self._history_cache = self.presentation.file_cache
         self._file_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="child-history")
         self._file_job = None
         controller.viewChanged.connect(self._view_changed)
@@ -104,7 +107,7 @@ class Subagents(QObject):
             self.presentation.chatChanged.emit()
 
     def _notify_changed(self, *, immediate=False):
-        if self._closed:
+        if self._closed or not isValid(self):
             return
         self._list_notification_pending = True
         if immediate:
@@ -113,8 +116,16 @@ class Subagents(QObject):
         elif not self._change_timer.isActive():
             self._change_timer.start()
 
+    def flush_progress(self):
+        if self._closed or not isValid(self):
+            return
+        if self._stream.isActive():
+            self._publish()
+        if self._list_notification_pending:
+            self._notify_changed(immediate=True)
+
     def _emit_changed(self):
-        if self._closed:
+        if self._closed or not isValid(self):
             return
         if self._list_notification_pending:
             self._list_notification_pending = False
@@ -342,31 +353,54 @@ class Subagents(QObject):
     def steerQueued(self, identifier): self._queue_command("steer-queued", identifier)
 
     def merge(self, record, row):
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+        self._merge_rows(record, (row,))
+
+    def _merge_rows(self, record, updates):
+        if self._closed or not isValid(self):
             return
         rows = self._rows(record)
-        old = rows.get(row["id"], {})
-        current = {**old, **row}
-        if not isinstance(current.get("avatarSlot"), int):
-            counts = [sum(r.get("avatarSlot") == i and r.get("status") in ACTIVE for r in rows.values()) for i in range(4)]
-            current["avatarSlot"] = counts.index(min(counts)) if current.get("status") in ACTIVE else len(rows) % 4
-        rows[row["id"]] = current
+        changed = persist = immediate = flush_stream = False
+        for row in updates:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                continue
+            identifier = row["id"]
+            old = rows.get(identifier, {})
+            current = {**old, **row}
+            if row.get("status") in ACTIVE and "pendingQuestion" not in row:
+                current.pop("pendingQuestion", None)
+            if not isinstance(current.get("avatarSlot"), int):
+                counts = [sum(r.get("avatarSlot") == i and r.get("status") in ACTIVE for r in rows.values()) for i in range(4)]
+                current["avatarSlot"] = counts.index(min(counts)) if current.get("status") in ACTIVE else len(rows) % 4
+            if old == current:
+                continue
+            rows[identifier] = current
+            changed = True
+            persist = persist or any(old.get(key) != current.get(key) for key in
+                                     ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
+            question_changed = old.get("pendingQuestion") != current.get("pendingQuestion")
+            immediate = immediate or not old or question_changed
+            if record is self.owner and identifier == self.selected_id:
+                flush_stream = question_changed or current.get("status") not in ACTIVE
+            if record is self.controller._view:
+                # Only membership and naming changes can affect other rows.
+                if (not old or old.get("avatarSlot") != current["avatarSlot"]
+                        or old.get("profileName") != current.get("profileName")):
+                    self._roster_needs_sync = True
+                else:
+                    self._roster_dirty.add(identifier)
+        if not changed:
+            return
         self._projection_cache.pop(record.key, None)
         record.subagents_active = any(r.get("status") in ACTIVE for r in rows.values())
-        signature = lambda value: tuple(value.get(key) for key in
-            ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
-        signature_changed = signature(old) != signature(current)
-        if signature_changed and record.id:
+        if persist and record.id:
             # Persist compact pointers, not partial messages or large results.
             compact = [{k: v for k, v in r.items() if k not in ("result", "error", "activity")} for r in rows.values()]
             self.controller.store.data["sessionMeta"].setdefault(record.id, {})["subagents"] = compact
             self._save.start()
-        if record is self.controller._view:
-            if signature_changed or old.get("profileName") != current.get("profileName"):
-                self._roster_needs_sync = True
-            elif old != current:
-                self._roster_dirty.add(row["id"])
-            self._notify_changed(immediate=signature_changed)
+        if record is self.controller._view and record.key != self._forgotten_view:
+            if flush_stream and self._stream.isActive():
+                self._publish()
+            self._notify_changed(immediate=persist or immediate)
 
     def sync(self, record):
         for message in record.messages:
@@ -397,7 +431,7 @@ class Subagents(QObject):
             return
         self.closeView()
         self.owner, self.selected_id = record, agent_id
-        self.presentation.switch_to(record.key + "/" + agent_id)
+        self.presentation.switch_to(record.key + "/" + agent_id, ScopeKey.session(record, "subagent", agent_id))
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
         self._notify_changed(immediate=True)
@@ -469,6 +503,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
+        self.presentation.views.file_weights.clear()
         self._notify_changed(immediate=True)
         self.queueChanged.emit()
 
@@ -478,6 +513,9 @@ class Subagents(QObject):
             self._forgotten_view = None
             self._roster_needs_sync = True
             self._notify_changed(immediate=True)
+
+    def has_pending_input(self, record):
+        return any(item['key'][0] == record.key for item in self._pending.values())
 
     def _command(self, record, command):
         switching = record.busy and record.action in ("open", "new", "reload", "fork", "navigate", "subagent-open")
@@ -526,6 +564,9 @@ class Subagents(QObject):
                     self.controller.toast.emit("无法读取附件")
         except (ValueError, TypeError):
             self.controller.toast.emit("无法读取附件")
+        if accepted:
+            from .remote_attachments import service as remote_attachments
+            remote_attachments(self.controller).stage(self.owner, lambda: self._attachments.get(key, []), self.contextChanged.emit)
         self.contextChanged.emit()
         return accepted
 
@@ -538,6 +579,11 @@ class Subagents(QObject):
 
     @Slot(str, result=bool)
     def send(self, text):
+        delivery = getattr(self.controller, "runningInputDelivery", "afterTask")
+        if delivery == "sendNow":
+            return self._send(text, interrupt=True)
+        if delivery == "afterTools":
+            return self._send(text, steering=True)
         return self._send(text)
 
     @Slot(str, result=bool)
@@ -546,13 +592,16 @@ class Subagents(QObject):
             return bool(self.queuedMessages) and self._queue_command("promote-queue")
         return self._send(text, interrupt=True)
 
-    def _send(self, text, interrupt=False):
+    def _send(self, text, interrupt=False, steering=False):
         import time
         from .message_attachments import attachment_prompt
         text = text.strip()
         key = (self.owner.key, self.selected_id) if self.owner else None
         attachments = self._attachments.get(key, [])
         if not self.owner or self.loading or (not text and not attachments) or self.context["pending"]:
+            return False
+        if any(item.get("uploading") for item in attachments):
+            self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         prompt = attachment_prompt(text, attachments)
         if len(prompt) > 65536:
@@ -565,7 +614,7 @@ class Subagents(QObject):
         self._pending[request] = {"key": key, "text": text, "attachmentIds": {item["id"] for item in attachments}, "time": time.monotonic()}
         self._drafts[(self.owner.key, self.selected_id)] = text
         if not self._command(self.owner, {"action": "send", "id": self.selected_id, "text": prompt,
-                "mode": "interrupt" if interrupt else "followUp", "messageId": request, "requestId": request}):
+                "mode": "interrupt" if interrupt else "steering" if steering else "followUp", "messageId": request, "requestId": request}):
             self._pending.pop(request)
             self.controller.toast.emit("Pi 尚未就绪，请稍后重试")
             return False
@@ -578,10 +627,11 @@ class Subagents(QObject):
             self._command(self.owner, {"action": "stop", "id": self.selected_id})
 
     def handle(self, record, event):
+        if self._closed or not isValid(self):
+            return
         kind = event.get("type")
         if kind == "subagents":
-            for row in event.get("agents", []):
-                self.merge(record, row)
+            self._merge_rows(record, event.get("agents", []))
         elif kind == "subagent_queue":
             self._queues[(record.key, event["id"])] = copy.deepcopy(event.get("items", []))
             self.queueChanged.emit()
@@ -671,7 +721,7 @@ class Subagents(QObject):
             self._publish()
             return
         if kind == "user_start":
-            message = {"role": "user", "text": event.get("text", "")[-131072:], "timestamp": event.get("timestamp")}
+            message = {"role": "user", "text": clip_text(event.get("text", ""), 131072, tail=True), "timestamp": event.get("timestamp")}
             if self.messages and self.messages[-1].get("role") == "user" and event.get("timestamp") is not None and self.messages[-1].get("timestamp") == event["timestamp"]:
                 self.messages[-1].update(message)
             else:
@@ -691,12 +741,12 @@ class Subagents(QObject):
                 value = message.get(key, "") + event.get("text", "")
                 if len(value) > 131072:
                     self.truncated = True
-                message[key] = value[-131072:]
+                message[key] = clip_text(value, 131072, tail=True)
             elif kind == "message":
                 message.update({key: event[key] for key in ("text", "thinking", "error", "errorMessage", "stopReason", "timestamp") if key in event})
                 for key in ("text", "thinking"):
                     if len(message.get(key, "")) > 131072:
-                        message[key] = message[key][-131072:]
+                        message[key] = clip_text(message[key], 131072, tail=True)
                         self.truncated = True
             else:
                 tools = message.setdefault("tools", [])
@@ -705,6 +755,8 @@ class Subagents(QObject):
                     tool = tool_view(event["id"], event["name"], event.get("args", {}), self.owner.workspace)
                     tools.append(tool)
                 tool["state"] = event["state"]
+                if event["name"].startswith("mcp__") and isinstance(event.get("mcp"), dict):
+                    tool["mcp"] = desktop_mcp(event["mcp"])
                 for key in ("result", "media"):
                     if event.get(key) is not None:
                         tool[key] = event[key]
@@ -720,6 +772,9 @@ class Subagents(QObject):
             self._stream.start()
 
     def _publish(self):
+        if self._closed or not isValid(self):
+            return
+        self._stream.stop()
         # A single very long live turn must not grow the native QML document
         # without bound. Full history is still readable from its native file.
         weight = 0
@@ -745,8 +800,9 @@ class Subagents(QObject):
                     raise OSError("子代理的会话文件已不存在")
                 stat = Path(file).stat()
                 signature = (str(file), stat.st_size, stat.st_mtime_ns, leaf)
-                if signature in self._history_cache:
-                    result.update(self._history_cache[signature])
+                cached = self._history_cache.get(signature)
+                if cached is not None:
+                    result.update(cached)
                 elif self.controller.transcripts.large(file):
                     result["snapshot"] = self.controller.transcripts.open(file, leaf=leaf, cancelled=lambda: generation != self._generation or self._closed)
                 else:
@@ -754,7 +810,7 @@ class Subagents(QObject):
                 result["signature"] = signature
             except Exception as error:
                 result["error"] = str(error)
-            if not self._closed:
+            if not self._closed and isValid(self):
                 self.loaded.emit(result)
         if self._file_job is not None: self._file_job.cancel()
         self._file_job = self._file_reader.submit(read)
@@ -767,9 +823,8 @@ class Subagents(QObject):
         self._full_history = True
         self.error = result.get("error", "")
         if 'signature' in result:
-            self._history_cache[result['signature']] = {k:result[k] for k in ('snapshot','messages') if k in result}
-            while len(self._history_cache) > 3:
-                self._history_cache.pop(next(iter(self._history_cache)))
+            self.presentation.views.remember_file(result['signature'], {
+                k: result[k] for k in ('snapshot', 'messages') if k in result})
         self.model.set_snapshot(result.get("snapshot"))
         self.messages = copy.deepcopy(result.get("messages", []))
         for live in self._pending_live:
@@ -796,7 +851,10 @@ class Subagents(QObject):
             self.contextChanged.emit()
 
     def close(self):
+        if self._closed or not isValid(self):
+            return
         self._closed = True
+        self._list_notification_pending = False
         self._change_timer.stop()
         self._file_reader.shutdown(wait=False, cancel_futures=True)
         self.closeView()

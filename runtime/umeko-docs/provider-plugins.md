@@ -36,4 +36,4 @@
 
 每项结果为 `{data: bytes, mimeType: str}`，由宿主验证、传输并保存文件。图片参数为 `size`、`quality`、`count`（`1`–`10`）、`format`；语音参数为 `voice`、`format`、`speed`。空的可选参数会省略。插件应自行观察 `context.request_cancelled` 与 `context.cancelled`。完整契约见随附 SDK；生成功能的具体实现由各插件自己提供。
 
-配置入口为 **设置 → 账号与供应商 → 多模态模型**，复用现有插件账号的凭据与网络设置。视频生成见 [供应商文档](providers.md) 中的 `video_gen`。
+配置入口为 **设置 → 多模态能力**，复用现有插件账号的凭据与网络设置。视频生成见 [供应商文档](providers.md) 中的 `video_gen`。

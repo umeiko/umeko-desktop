@@ -10,6 +10,7 @@ Rectangle {
     required property var sdk
     color: sdk.colors.surface
     clip: true
+    property bool componentReady: false
     property bool initialized: false
     property string sessionKey: ""
     property bool inventoryRequested:false
@@ -38,6 +39,7 @@ Rectangle {
         if (state === "needs sign-in" || state === "needs-auth") return t("需要登录", "Sign-in required")
         if (state.startsWith("starting") || state.startsWith("connecting")) return t("连接中", "Connecting")
         if (state === "disabled") return t("已停用", "Disabled")
+        if (state === "remote") return t("服务器项目配置，不在本机启动", "Configured in the server project; not started on this computer")
         if (state.startsWith("failed") || state === "disconnected") return t("失败：%1", "Failed: %1").replace("%1", state.replace(/^failed:\s*/, ""))
         return ""
     }
@@ -93,21 +95,24 @@ Rectangle {
     function back() { selected=null;notice="";status(false) }
     function openLink(url) { if(/^https?:\/\//i.test(url)) Qt.openUrlExternally(url) }
     function initialize() {
+        // Initial session bindings can change while the async Loader is still
+        // creating Connections. A fast pi.status reply would be lost.
+        if (!componentReady) return
         const identity=[sdk.session.token,sdk.session.workspace]
         if(sdk.session.cowork) identity.push(sdk.session.coworkRevision || 0)
         const key=JSON.stringify(identity)
         if(sessionKey!==key){sessionKey=key;initialized=false;selected=null;rows=[];toolPages={};pending={};job="";hostBusy=false;inventoryRequested=false;inventoryLoading=false;expandedId="";mcpDeferred=false;if(mcpDialog.opened)mcpDialog.close()}
         if(sdk.active && !initialized){initialized=true;status(false)}
     }
-    Component.onCompleted: initialize()
+    Component.onCompleted: { componentReady = true; initialize() }
     component SmallButton: Button {
         id: button
         property string iconName: ""
         padding: 9
         implicitHeight: 36
         background: Rectangle {radius:8;color:button.down ? root.sdk.colors.accentBg : button.hovered ? root.sdk.colors.hover : "transparent";border.color:root.sdk.colors.line}
-        contentItem:Item {implicitWidth:buttonLabel.implicitWidth+(button.iconName ? 20*root.sdk.scale : 0);implicitHeight:Math.max(buttonLabel.implicitHeight,18*root.sdk.scale)
-            IconImage {visible:button.iconName!=="";source:button.iconName ? "assets/ui/"+button.iconName+".svg" : "";color:root.sdk.colors.muted;width:18*root.sdk.scale;height:width;x:button.text ? 0 : (parent.width-width)/2;anchors.verticalCenter:parent.verticalCenter}
+        contentItem:Item {implicitWidth:buttonLabel.implicitWidth+(button.iconName ? (button.text ? 22 : 18)*root.sdk.scale : 0);implicitHeight:Math.max(buttonLabel.implicitHeight,18*root.sdk.scale)
+            IconImage {visible:button.iconName!=="";source:button.iconName ? "assets/ui/"+button.iconName+".svg" : "";color:root.sdk.colors.muted;width:15*root.sdk.scale;height:width;sourceSize:Qt.size(width,height);x:button.text ? 0 : (parent.width-width)/2;anchors.verticalCenter:parent.verticalCenter}
             Text {id:buttonLabel;visible:!!button.text;anchors.fill:parent;anchors.leftMargin:button.iconName ? 20*root.sdk.scale : 0;text:button.text;textFormat:Text.PlainText;color:button.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
         }
         ToolTip.visible: hovered && ToolTip.text!==""
@@ -120,8 +125,6 @@ Rectangle {
         font.pixelSize: 12 * root.sdk.scale
         color: root.sdk.colors.ink
         placeholderTextColor: root.sdk.colors.muted
-        selectionColor: root.sdk.colors.accentBg
-        selectedTextColor: root.sdk.colors.ink
         background: Rectangle {
             radius: 8
             color: field.enabled ? root.sdk.colors.bg : root.sdk.colors.hover
@@ -139,7 +142,7 @@ Rectangle {
         palette.highlightedText: root.sdk.colors.ink
         background: Rectangle {radius:8;color:picker.enabled ? root.sdk.colors.bg : root.sdk.colors.hover;border.color:picker.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
         contentItem: Text {text:picker.displayText;textFormat:Text.PlainText;elide:Text.ElideRight;color:picker.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;verticalAlignment:Text.AlignVCenter}
-        indicator:Text {x:picker.width-width-12;y:(picker.height-height)/2;text:"⌄";color:root.sdk.colors.muted;font.pixelSize:16}
+        indicator:IconImage {x:picker.width-width-10;y:(picker.height-height)/2;width:14*root.sdk.scale;height:width;source:"assets/ui/chevron-down.svg";color:root.sdk.colors.muted;sourceSize:Qt.size(width,height)}
         popup: Popup {
             y: picker.height + 4; width: picker.width; padding: 5
             implicitHeight: entries.implicitHeight + 10
@@ -210,7 +213,7 @@ Rectangle {
         anchors.fill: parent;anchors.margins:12;spacing:10
         RowLayout {
             Layout.fillWidth:true
-            SmallButton {objectName:"piManagerBack";visible:!!root.selected;text:root.t("‹ 返回","‹ Back");onClicked:root.back()}
+            SmallButton {objectName:"piManagerBack";visible:!!root.selected;iconName:"chevron-left";text:root.t("返回","Back");onClicked:root.back()}
             Item {Layout.fillWidth:true}
             SmallButton {objectName:"piManagerCancelInstall";visible:root.jobOperation==="pi.install" && !!root.job;enabled:root.canCancel;text:root.t("取消安装","Cancel install");onClicked:{root.canCancel=false;root.request("pi.cancel",{id:root.job})}}
             SmallButton {objectName:"piManagerAddMcp";visible:!root.selected && !root.readOnly;enabled:!root.working;text:root.t("添加 MCP", "Add MCP");onClicked:mcpDialog.open()}
@@ -268,7 +271,7 @@ Rectangle {
                         contentItem:RowLayout {
                             spacing:7
                             IconImage {source:"assets/ui/chevron.svg";color:root.sdk.colors.muted;Layout.preferredWidth:12*root.sdk.scale;Layout.preferredHeight:12*root.sdk.scale;rotation:root.expandedId===entry.modelData.id ? 90 : 0;Behavior on rotation {NumberAnimation {duration:120}}}
-                            ExtensionIcon {colors:root.paletteColors;iconName:entry.modelData.info.icon || "package";Layout.preferredWidth:25;Layout.preferredHeight:25}
+                            ExtensionIcon {colors:root.paletteColors;lineIcons:root.sdk.lineIcons === true;iconName:entry.modelData.info.icon || "package";Layout.preferredWidth:25;Layout.preferredHeight:25}
                             ColumnLayout {Layout.fillWidth:true;spacing:1
                                 Text {Layout.fillWidth:true;text:entry.modelData.id==="builtin:pi-tools" ? root.t("Pi 原生工具","Native Pi tools") : entry.modelData.name;elide:Text.ElideRight;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale}
                                 Text {Layout.fillWidth:true;visible:entry.modelData.source==="mcp" || entry.modelData.toolCount>0;text:entry.modelData.source==="mcp" ? [entry.modelData.scope==="project" ? root.scopeChoices[1] : root.scopeChoices[0], root.mcpStatus(entry.modelData)].filter(Boolean).join(" · ") : entry.modelData.enabledToolCount+" / "+entry.modelData.toolCount;textFormat:Text.PlainText;elide:Text.ElideRight;color:root.sdk.colors.muted;font.pixelSize:11*root.sdk.scale}
@@ -305,7 +308,7 @@ Rectangle {
                 id:detailBody;objectName:"piManagerDetailBody";width:detailScroll.availableWidth;spacing:16
                 RowLayout {
                     width:parent.width;spacing:12
-                    ExtensionIcon {colors:root.paletteColors;iconName:root.selected ? root.selected.info.icon || "package" : "package";Layout.preferredWidth:52;Layout.preferredHeight:52}
+                    ExtensionIcon {colors:root.paletteColors;lineIcons:root.sdk.lineIcons === true;iconName:root.selected ? root.selected.info.icon || "package" : "package";Layout.preferredWidth:52;Layout.preferredHeight:52}
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:4
                         Text {objectName:"piManagerName";text:root.selected ? root.selected.name : "";Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:20*root.sdk.scale;font.bold:true}
@@ -320,8 +323,8 @@ Rectangle {
                 ToolGroup {width:parent.width;pluginId:root.selected ? root.selected.id : "";pluginEnabled:!!(root.selected && root.selected.sessionEnabled)}
                 Flow {
                     width:parent.width;spacing:8
-                    SmallButton {objectName:"piManagerHomepage";visible:!!(root.selected && root.selected.info.homepage);text:root.t("↗ 主页","↗ Homepage");onClicked:root.openLink(root.selected.info.homepage)}
-                    SmallButton {objectName:"piManagerRepository";visible:!!(root.selected && root.selected.info.repository);text:"↗ GitHub";onClicked:root.openLink(root.selected.info.repository)}
+                    SmallButton {objectName:"piManagerHomepage";visible:!!(root.selected && root.selected.info.homepage);iconName:"external-link";text:root.t("主页","Homepage");onClicked:root.openLink(root.selected.info.homepage)}
+                    SmallButton {objectName:"piManagerRepository";visible:!!(root.selected && root.selected.info.repository);iconName:"external-link";text:"GitHub";onClicked:root.openLink(root.selected.info.repository)}
                     SmallButton {objectName:"piManagerCheckUpdate";visible:!!(root.selected && ["npm","git"].indexOf(root.selected.info.updateKind)>=0);enabled:!root.working;text:root.t("检查更新","Check for updates");onClicked:root.request("pi.checkUpdate",{id:root.selected.id})}
                 }
                 Text {objectName:"piManagerUpdate";width:parent.width;visible:text!=="";text:root.update.message ? root.update.message+(root.update.latest ? " · "+root.update.latest : "") : (root.selected && root.selected.info.updateKind==="desktop" ? root.t("随 Umeko 更新","Updated with Umeko") : "");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
@@ -330,7 +333,7 @@ Rectangle {
                     objectName:"piManagerReadme";width:parent.width;height:Math.max(32,contentHeight)
                     text:root.details.markdown || root.t("正在读取本地说明…","Reading local documentation…")
                     textFormat:TextEdit.MarkdownText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere
-                    color:root.sdk.colors.ink;selectionColor:root.sdk.colors.accentBg;font.pixelSize:13*root.sdk.scale
+                    color:root.sdk.colors.ink;selectionColor:root.sdk.colors.selectionBg;selectedTextColor:root.sdk.colors.selectionText;font.pixelSize:13*root.sdk.scale
                     onLinkActivated:link=>root.openLink(link)
                 }
                 Item {width:1;height:8}
@@ -420,7 +423,7 @@ Rectangle {
             }
             ScopePicker {id:scope;objectName:"piManagerInstallScope";Layout.fillWidth:true;model:root.scopeChoices;property bool forced:false;enabled:!forced}
             Text {id:installError;Layout.fillWidth:true;visible:text!=="";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
-            SmallButton {objectName:"piManagerCatalog";text:root.t("↗ Pi 官方插件目录","↗ Official Pi packages");onClicked:root.openLink("https://pi.dev/packages")}
+            SmallButton {objectName:"piManagerCatalog";iconName:"external-link";text:root.t("Pi 官方插件目录","Official Pi packages");onClicked:root.openLink("https://pi.dev/packages")}
             RowLayout {
                 Layout.fillWidth:true
                 Item {Layout.fillWidth:true}
@@ -557,7 +560,6 @@ Rectangle {
                         textFormat:TextEdit.PlainText;color:root.sdk.colors.ink
                         placeholderText:root.t("粘贴 MCP 配置（JSON）", "Paste the MCP configuration (JSON)")
                         placeholderTextColor:root.sdk.colors.muted
-                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
                         background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:mcpInput.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
                         onTextChanged: { mcpDialog.nameRequired=false; mcpName.text=""; mcpDialog.resetResults() }
                     }
@@ -585,7 +587,6 @@ Rectangle {
                     TextArea {
                         readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         color:root.sdk.colors.ink;text:mcpDialog.previewText()
-                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
                         background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:root.sdk.colors.line}
                     }
                 }
