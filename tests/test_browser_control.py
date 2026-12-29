@@ -44,6 +44,28 @@ class BrowserControlTests(TestCase):
         self.bridge.reply("two", json.dumps(dict(ok=True, path="/fake.png")))
         self.assertFalse(self.backend._write_pi.call_args.args[0]["result"]["ok"])
 
+    def test_capture_rejects_late_frames_on_navigation_and_stop(self):
+        from app.browser_capture import PageCapture
+        view = Mock()
+        view.property.side_effect = {"documentEpoch": 1, "loading": False}.get
+        replies = []
+        self.bridge.tileReady.connect(lambda key, result: replies.append(result))
+        with patch.object(PageCapture, 'grab', autospec=True) as grab, patch.object(PageCapture, 'save') as save:
+            self.request(action="screenshot")
+            self.bridge.captureTile("one", view, {})
+            capture, _, ready = grab.call_args.args
+            view.property.side_effect = {"documentEpoch": 2, "loading": False}.get
+            ready(capture, Mock())
+            self.assertFalse(replies[0]["ok"])
+            self.bridge.reply("one", json.dumps(replies[0]))
+            self.request("two", action="screenshot")
+            self.bridge.captureTile("two", view, {})
+            capture, _, ready = grab.call_args.args
+            self.bridge.stop()
+            ready(capture, Mock())
+            self.assertEqual(len(replies), 1)
+            save.assert_not_called()
+
     def test_background_and_restricted_sessions(self):
         self.request(record=SessionState(phase='running'))
         for attr in ('terminal_owned', 'external_pi', 'cowork', 'global_agent', 'im_channel', '_plugin_policy', 'cancelled'):

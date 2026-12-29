@@ -161,16 +161,6 @@ var implementation = `(request => {
                     || !sameTab(el.formTarget))) return false
             return true
         }
-        // Refuse implicit submissions across origins or involving private fields.
-        function safeForm(form, submit) {
-            if (form.elements.length > 512 || new URL(form.action).origin !== location.origin) return false
-            if (submit && (submit.form !== form || !targetAllowed(submit)
-                    || (submit.hasAttribute("formaction") && new URL(submit.formAction).origin !== location.origin)
-                    || !exposed(submit) || submit.matches(":disabled,[aria-disabled=true]"))) return false
-            for (const control of form.elements)
-                if (control.type !== "hidden" && !control.disabled && privateField(control)) return false
-            return true
-        }
         function visibleOption(o) {
             return !o.closest("[hidden],[aria-hidden=true]") && o.value.length <= 256
                 && getComputedStyle(o).display !== "none"
@@ -340,15 +330,6 @@ var implementation = `(request => {
             el.dispatchEvent(new Event("change", {bubbles:true}))
         }
         const enter = action === "press" && request.key === "Enter"
-        const submitter = el.type === "submit"
-        const implicit = enter && el instanceof HTMLInputElement && !el.readOnly
-            && ["search","text","email","url","tel","number"].includes(el.type)
-        const form = el.form
-        if (implicit && form && form.elements.length > 512) return fail("Form too large.")
-        const submit = submitter ? el : implicit && form
-            ? Array.from(form.elements).find(c => c.type === "submit") : null
-        if (form && (implicit || (submitter && (enter || action === "click"))) && !safeForm(form,submit))
-            return fail("Form submission unavailable. Ask the user to submit manually.")
         if (action === "click") {
             if (request.locateOnly) return located(point)
             // A synthetic click has no native popup gesture in WebView2.
@@ -400,17 +381,25 @@ var implementation = `(request => {
             const key = request.key
             if (!["Enter","Escape","ArrowDown","ArrowUp","Tab"].includes(key)) return fail("Unsupported key.")
             if (request.locateOnly) return located(point)
+            const form = el.form
+            const implicit = enter && form && el instanceof HTMLInputElement && !el.readOnly
+                && ["search","text","email","url","tel","number"].includes(el.type)
+            // Match the default submit button without inspecting sibling field values.
+            const defaultButton = () => Array.prototype.find.call(form.elements, c => c.type === "submit")
+            const submit = implicit && defaultButton()
             el.focus({preventScroll:true})
             if (!current(saved) || document.activeElement !== el) return stale()
             const keyEvent = type => new KeyboardEvent(type,{key,code:key,bubbles:true,cancelable:true,composed:true})
             const proceed = el.dispatchEvent(keyEvent("keydown"))
             if (proceed && current(saved) && document.activeElement === el) {
-                if (enter && (form !== el.form || (form && (implicit || submitter) && !safeForm(form,submit))))
-                    return fail("Form changed. Check the result before continuing.")
+                if (enter && form !== el.form) return stale()
                 if (enter && el.matches("button,a[href],input[type=submit],input[type=button]")) el.click()
-                else if (implicit && form) {
-                    if (!submit) form.requestSubmit()
-                    else form.requestSubmit(submit)
+                else if (implicit) {
+                    if (defaultButton() !== submit) return stale()
+                    if (submit && (!targetAllowed(submit) || submit.matches(":disabled,[aria-disabled=true]")))
+                        return fail("Submit button unavailable. Check the page before continuing.")
+                    if (submit) submit.click()
+                    else form.requestSubmit()
                 } else if (key === "Tab") {
                     let next = false
                     for (const entry of state.nodes.values()) {

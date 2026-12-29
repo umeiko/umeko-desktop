@@ -1,18 +1,17 @@
-"""Capture the current WebView2 client only. Never sample desktop pixels."""
+"""Capture only the current embedded WebView. Never sample desktop pixels."""
 import ctypes
 from ctypes import wintypes
 import math
 import os
 from pathlib import Path
+import sys
 import uuid
 
 from PySide6.QtCore import QRect, QRunnable, QThreadPool
 from PySide6.QtGui import QImage, QPainter
 
 
-def client_pixels(window):
-    if os.name != 'nt':
-        raise ValueError('Browser capture requires Windows WebView2.')
+def _webview2_pixels(window):
     if not window or not window.isVisible():
         raise ValueError('Browser surface unavailable.')
     hwnd = wintypes.HWND(int(window.winId()))
@@ -50,11 +49,81 @@ def client_pixels(window):
         user.ReleaseDC(hwnd, source)
 
 
+if sys.platform == 'darwin':
+    from functools import cache
+    from itertools import count
+    from weakref import WeakValueDictionary
+
+    # WebKit completes on the main thread. Keep the native callback alive but
+    # never keep a cancelled capture (or its tab) alive for a late completion.
+    _pending = WeakValueDictionary()
+    _tokens = count(1)
+    _callback = ctypes.CFUNCTYPE(None, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t)
+
+    @_callback
+    def _snapshot_ready(token, data, width, height):
+        capture = _pending.pop(token, None)
+        if capture is not None:
+            # Core Graphics owns these bytes only until the callback returns.
+            image = QImage()
+            if data:
+                pixels = (ctypes.c_ubyte * (4 * width * height)).from_address(data)
+                image = QImage(pixels, width, height, width * 4, QImage.Format_ARGB32_Premultiplied).copy()
+            capture.deliver(image)
+
+    @cache
+    def _snapshot_api():
+        root = Path(__file__).resolve().parents[1]
+        if not getattr(sys, 'frozen', False):
+            root /= 'build'
+        lib = ctypes.CDLL(str(root / 'webview-support/lib/libumeko_snapshot.dylib'))
+        lib.umeko_web_snapshot.argtypes = [ctypes.c_void_p, ctypes.c_uint64, _callback]
+        lib.umeko_web_snapshot.restype = ctypes.c_int
+        return lib.umeko_web_snapshot
+
+
 class PageCapture:
     """All coordinates originate in the untrusted page. Bound memory before allocation."""
     def __init__(self):
         self.image = None
         self.tiles = 0
+
+    def grab(self, view, ready):
+        if not view or not view.isVisible():
+            raise ValueError('Browser surface unavailable.')
+        window = view.property('window')
+        scale = window.devicePixelRatio() if window else 1
+        if min(view.width(), view.height()) <= 0 or view.width() * view.height() * scale ** 2 > 16_000_000:
+            raise ValueError('Invalid browser viewport size.')
+        self._ready = ready
+        # QQuickItem.window() is the app window. Only the WindowContainer
+        # property refers to the child native browser surface.
+        if sys.platform == 'win32':
+            self.deliver(_webview2_pixels(window))
+        elif sys.platform == 'darwin':
+            if not window or not window.isVisible():
+                raise ValueError('Browser surface unavailable.')
+            token = next(_tokens)
+            _pending[token] = self
+            if not _snapshot_api()(int(window.winId()), token, _snapshot_ready):
+                _pending.pop(token, None)
+                raise ValueError('WebKit could not capture this page.')
+        elif sys.platform.startswith('linux'):
+            # The Linux plugin renders WebEngine as a child item in the Qt scene.
+            self._grab = view.grabToImage()
+            if not self._grab:
+                raise ValueError('WebEngine could not capture this page.')
+            self._grab.data().ready.connect(self._webengine_ready)
+        else:
+            raise ValueError('Unsupported browser surface.')
+
+    def _webengine_ready(self):
+        result, self._grab = self._grab, None
+        self.deliver(result.data().image())
+
+    def deliver(self, image):
+        ready, self._ready = self._ready, None
+        ready(self, image)
 
     def append(self, image, spec):
         x, y, w, h, left, top, vw, vh = (spec.get(k) for k in

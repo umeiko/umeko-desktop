@@ -55,6 +55,18 @@ Item {
     Connections {
         target: control.bridge
         function onRequest(id, params) { control.start(id, params) }
+        function onTileReady(id, result) {
+            const task = control.job
+            if (task?.id !== id || task.params.action !== "screenshot") return
+            if (!result.ok) return control.fail(result.error)
+            if (result.saving) {
+                control.restore(task)
+                control.job = null // The native encoder replies after saving the PNG.
+                return
+            }
+            task.next = {left:result.left, top:result.top}
+            control.capturePage(task)
+        }
         function onCancelled(id) {
             if (control.job?.id === id) { control.restore(control.job); control.job = null }
         }
@@ -215,7 +227,6 @@ Item {
         task.url = info.url
         if (action === "diagnostics") return diagnose(task, view)
         if (action === "screenshot") {
-            if (Qt.platform.os !== "windows") return fail("Page screenshots currently require Windows WebView2.")
             task.view = view
             return capturePage(task)
         }
@@ -335,15 +346,7 @@ Item {
                 task.after = Date.now() + 120
                 return
             }
-            const result = bridge.captureTile(task.id, view.window, Object.assign({}, data, task.crop))
-            if (!result.ok) return fail(result.error)
-            if (result.saving) {
-                restore(task)
-                job = null // the native encoder will reply once the PNG has been saved
-                return
-            }
-            task.next = {left:result.left, top:result.top}
-            capturePage(task)
+            bridge.captureTile(task.id, view, Object.assign({}, data, task.crop))
         })
     }
 

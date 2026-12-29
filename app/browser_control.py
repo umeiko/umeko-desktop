@@ -121,6 +121,7 @@ def _validate_diagnostics(result, params):
 class BrowserControl(QObject):
     request = Signal(str, 'QVariantMap')
     cancelled = Signal(str)
+    tileReady = Signal(str, 'QVariantMap')
     activeChanged = Signal()
     _saved = Signal(str, object)
 
@@ -189,22 +190,40 @@ class BrowserControl(QObject):
         if self._pending == key:
             self.request.emit(key, params)
 
-    @Slot(str, QObject, 'QVariantMap', result='QVariantMap')
-    def captureTile(self, key, window, spec):
+    @Slot(str, QObject, 'QVariantMap')
+    def captureTile(self, key, view, spec):
         if (not self.active or not key or key != self._pending or self._params.get('action') != 'screenshot'
                 or not self._allowed(self._owner, self._params)):
-            return _error('Browser capture cancelled.')
+            self.tileReady.emit(key, _error('Browser capture cancelled.'))
+            return
+
+        def ready(capture, image):
+            if capture is not self._capture or key != self._pending:
+                return
+            if not self._allowed(self._owner, self._params):
+                self.stop()
+                return
+            try:
+                if (not view.isVisible() or view.property('loading') or view.property('documentEpoch') != epoch
+                        or view.size() != size):
+                    raise ValueError('Page changed during capture.')
+                if image.isNull():
+                    raise ValueError('Empty browser capture.')
+                more = capture.append(image, spec)
+                if not more:
+                    capture.save(self._backend.store.directory, lambda result: self._saved.emit(key, result))
+                self.tileReady.emit(key, dict(ok=True, saving=not more, **more))
+            except (ValueError, OSError, RuntimeError, TypeError) as exc:
+                self.tileReady.emit(key, _error(str(exc)[:200]))
+
         try:
-            from .browser_capture import PageCapture, client_pixels
+            from .browser_capture import PageCapture
             if self._capture is None:
                 self._capture = PageCapture()
-            more = self._capture.append(client_pixels(window), spec)
-            if more:
-                return dict(ok=True, **more)
-            self._capture.save(self._backend.store.directory, lambda result: self._saved.emit(key, result))
-            return dict(ok=True, saving=True)
-        except (ValueError, OSError, RuntimeError, TypeError) as exc:
-            return _error(str(exc)[:200])
+            epoch, size = view.property('documentEpoch'), view.size()
+            self._capture.grab(view, ready)
+        except (ValueError, OSError, RuntimeError, TypeError, AttributeError) as exc:
+            self.tileReady.emit(key, _error(str(exc)[:200]))
 
     @Slot(str, object)
     def _capture_done(self, key, result):

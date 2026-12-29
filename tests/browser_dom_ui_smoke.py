@@ -11,28 +11,31 @@ from time import monotonic
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QUrl
 from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWebView import QtWebView
 from PySide6.QtWidgets import QApplication
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from app.browser_capture import PageCapture
 from app.webview import configure, configure_engine
 HTML = """<!doctype html><meta charset="utf-8"><title>浏览器测试</title>
 <style>body {font: 16px sans-serif} input {width:100px}</style>
+<div style="position:absolute;top:0;left:0;width:48px;height:20px;background:#2060ca"></div>
 <h1>Local fixture</h1>
 <form onsubmit="event.preventDefault();window.sent=true">
   <label for="q">关键词</label><input id="q" type="search" value="never-return" oninput="window.typed=this.value">
   <button>提交</button>
 </form>
-<form onsubmit="event.preventDefault();window.hits++">
+<form action="https://example.invalid/continue" onsubmit="event.preventDefault();window.submissions++">
   <input placeholder="User">
   <input type="password" placeholder="password-control" value="private-value">
   <input type="file" title="file-control">
   <input autocomplete="one-time-code" placeholder="otp-control">
   <textarea hidden>hidden-secret</textarea>
   <input hidden placeholder="hidden-control">
-  <button>Sign in</button>
+  <button onclick="window.continues++">Sign in</button>
 </form>
 <div hidden><button>Secret</button></div><div style="opacity:0">Invisible</div>
 <textarea aria-label="Note">secret-notes</textarea>
@@ -49,7 +52,7 @@ HTML = """<!doctype html><meta charset="utf-8"><title>浏览器测试</title>
 <article><strong hidden>Hidden title</strong><strong>API key</strong><input type="password" value="private-value">
   <strong>看不见的城市</strong><button onclick="window.bookChoice=2">加入书单</button></article>
 <div style="height:1100px"></div><button>Bottom</button>
-<script>window.hits = 0</script>"""
+<script>window.hits = window.submissions = window.continues = 0</script>"""
 
 
 def wait(done, timeout=10):
@@ -94,7 +97,7 @@ Window {
         const script = action ? BrowserDom.script(JSON.parse(code)) : code
         view.runJavaScript(script, data => result = JSON.stringify({data}))
     }
-    WebView { id: view; anchors.fill: parent; settings.javaScriptEnabled: true }
+    WebView { id: view; objectName: "page"; anchors.fill: parent; settings.javaScriptEnabled: true }
 }'''.encode(), QUrl.fromLocalFile(str(ROOT / 'app/qml/BrowserDomTest.qml')))
     assert component.isReady(), component.errorString()
     source = component.create()
@@ -138,6 +141,18 @@ Window {
         assert label not in controls, first
     for secret in ["hidden-secret", "private-value", "secret-notes", "never-return", "Invisible"]:
         assert secret not in json.dumps(first), first
+    # Exercise each platform's real rendering surface, including WebEngine on X11.
+    view = source.findChild(QQuickItem, "page")
+    capture = PageCapture()
+    frames = []
+    QTest.qWait(200)
+    capture.grab(view, lambda _, image: frames.append(image))
+    wait(lambda: frames)
+    assert not frames[0].isNull(), "Empty page screenshot"
+    pixel = frames[0].pixelColor(8, 8).getRgb()[:3]
+    assert all(abs(a-b) <= 5 for a, b in zip(pixel, (32, 96, 202))), pixel
+    print("PASS embedded viewport pixels", frames[0].size(), flush=True)
+
     books = [row for row in first["elements"] if row["name"] == "加入书单"]
     assert [row.get("context") for row in books] == ["山茶文具店", "看不见的城市"], books
     invoke("click", ref=books[1]["ref"])
@@ -169,8 +184,21 @@ Window {
     assert not js('window.sent || document.activeElement.id === "q"')
     invoke("press", ref=search, key="Enter", expectedPoint=point)
     assert js("sent") == 1, js('JSON.stringify({sent:window.sent,active:document.activeElement.id})')
-    invoke("press", False, ref=controls["User"]["ref"], key="Enter")
-    invoke("click", False, ref=controls["Sign in"]["ref"])
+    # Private fields stay out of the snapshot without blocking adjacent actions.
+    # Both methods must fire the normal button and form handlers exactly once.
+    user, button = controls["User"]["ref"], controls["Sign in"]["ref"]
+    point = locate("click", ref=button)
+    assert js("submissions") == 0
+    invoke("click", ref=button, expectedPoint=point)
+    assert js("submissions") == js("continues") == 1
+    invoke("press", ref=user, key="Enter")
+    assert js("submissions") == js("continues") == 2
+    js('document.forms[1].onkeydown = e => e.preventDefault()')
+    invoke("press", ref=user, key="Enter")
+    assert js("submissions") == 2
+    js('document.forms[1].onkeydown = () => document.forms[1].querySelector("button").disabled = true')
+    invoke("press", False, ref=user, key="Enter")
+    assert js("submissions") == 2
     invoke("fill", False, ref=controls["Qty"]["ref"], text="not a number")
     assert js('document.querySelector("input[type=number]").value') == "1"
     invoke("select", False, ref=controls["Color"]["ref"], value="n")

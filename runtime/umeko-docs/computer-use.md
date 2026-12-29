@@ -7,7 +7,7 @@
 在「设置 → 电脑操作 → 浏览器操纵」中启用。仅支持内嵌 Pi 的本机交互式主聊天和 Umeko 内置浏览器中的 HTTP(S) 网页，无需安装 CUA 或授予系统辅助功能、录屏权限。ACP 会话需要在启动此轮对话时已在桌面选中，首次授权在桌面确认。系统浏览器、本地文件、普通终端、远程工作区、外部 Pi、IM、Cowork、侧聊、子代理、全局智能体、插件会话、安全模式和沙箱均不支持。若提示未就绪，请在「设置 → 常规 → 网页打开方式」中选择「内置网页预览」，确认网页组件已安装并重启 Umeko。
 
 - 每个会话首次使用时授权一次，后续操作、切换网页、切回会话和重启应用后均沿用该授权。标签页地址、标题、可见内容和按需采集的诊断信息可能发送给当前模型，包括已登录页面的数据。桌面「默认同意电脑控制」不适用于网页。
-- 「只读模式」允许打开、切换、导航、读取和滚动网页，禁止点击、填写、选择和按键。关闭只读模式后，这四种操作沿用会话授权。遇到登录、密码、验证码或支付资料时，请用户自行操作。
+- 「只读模式」允许打开、切换、导航、读取和滚动网页，禁止点击、填写、选择和按键。关闭只读模式后，这四种操作沿用会话授权。可点击表单按钮或在文本框按回车提交。密码、验证码和支付资料由用户自行填写。
 - 用 `umeko_desktop` 的 `settings.get` 查看 `desktop.browserUseEnabled`（默认开启）和 `desktop.browserUseReadOnly`（默认关闭）。`desktop.configure` 只能关闭浏览器操纵或开启只读模式。放宽权限需由用户在设置中操作。
 
 每次调用 `browser_use` 只做一件事。先用 `{"action":"tabs"}` 列出网页，或用 `{"action":"open","url":"https://example.org/"}` 打开网址。用返回的 `tabId` 替换以下示例中的 `t1`。
@@ -26,7 +26,7 @@
 
 - 用 `{"action":"text","tabId":"t1","selector":"#orders"}` 读取匹配的正文。省略 `selector` 读取整页，若有 `nextOffset` 则将它传入下一次的 `offset`。虚拟列表只返回当前已渲染到 DOM 的行，核对数量后再决定是否滚动。
 - 列表容器的 text 结果可能带 items。rows 是前 128 个子元素中可见文本的编号和摘要，隐藏元素也占编号。用目标行编号替换 selectorTemplate 的 N，先核对该行文字，再以该选择器截图，无需逐屏滚动。
-- Windows 内置浏览器可用 `{"action":"screenshot","tabId":"t1"}` 保存当前视口的 PNG。可另选一个范围参数，`fullPage:true` 截整页，`selector:"#order-15"` 截元素，`region:{x:0,y:40,width:300,height:160}` 按网页 CSS 像素裁剪。工具返回 `path`、宽和高。整页截图会滚动并恢复原位置，固定导航或实时变化的内容可能重复。
+- Windows、macOS 和 Linux 内置浏览器均可用 `{"action":"screenshot","tabId":"t1"}` 保存当前视口的 PNG。可另选一个范围参数，`fullPage:true` 截整页，`selector:"#order-15"` 截元素，`region:{x:0,y:40,width:300,height:160}` 按网页 CSS 像素裁剪。工具返回 `path`、宽和高。整页截图会滚动并恢复原位置，固定导航或实时变化的内容可能重复。
 - 导航失败先看 HTTP 状态、最终地址和匹配标签页。需要通过 Umeko 的网络设置直接读取公开的网页或 JSON 时，用 `web_tools_config({readUrl:"https://example.org/data.json"})`。它不带浏览器登录状态，不修改配置。浏览器与 PowerShell 的认证和代理可能不同。
 - 本地 `read` 支持 DOCX、XLSX、可提取文字的 PDF，按行读取，扫描版 PDF 另用 OCR。已有归档的普通会话可在 codemode 中使用 `const result = await tools.session_archive_expand({spillId,json:true})`，从 `result.content` 读取解析后的 JSON，最大 1 MiB。仍受本会话的可见范围和检索次数限制。
 

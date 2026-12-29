@@ -15,6 +15,7 @@ if sys.platform not in ("darwin", "win32"):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -31,6 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
             return
         page = "Second" if self.path == "/next" else "First"
         data = f"""<!doctype html><meta charset="utf-8"><title>{page}</title>
+            <div id="swatch" style="position:absolute;left:0;top:0;width:80px;height:16px;background:#dc4030"></div>
             <h1>{page}</h1><label>Search <input aria-label="Search" id="q"></label>
             <script>function applySearch() {{
                 document.querySelector("h1").textContent = q.value
@@ -43,7 +45,7 @@ class Fixture(BaseHTTPRequestHandler):
             <p><a href="/next">Next</a></p>
             <select aria-label="Color"><option>Blue</option><option>Red</option></select>
             <button style="position:fixed;bottom:10px;left:45%">Footer</button>
-            <div style="height:1500px"></div><p>End</p>""".encode()
+            <div style="height:1500px"></div><p style="margin:0;height:64px;background:#2060ca">End</p>""".encode()
         if self.path == "/shell":
             data = b"""<!doctype html><body><script>
                 history.replaceState({}, '', '/route?step=1');
@@ -145,11 +147,36 @@ def smoke(base_url):
         assert "First" in run("text", tabId=tab, selector="h1")["text"]
         if sys.platform == "win32":
             assert first["status"] == 200
-            for mode in ({"selector":"h1"}, {"fullPage":True}, {"region":dict(x=4,y=5,width=60,height=40)}):
-                shot = run("screenshot", tabId=tab, **mode)
-                assert Path(shot["path"]).read_bytes().startswith(b"\x89PNG")
-                assert shot["height"] > 5 and shot["width"] > 10
-            assert not run("screenshot", False, tabId=tab, selector="#missing")["ok"]
+
+        def capture(**mode):
+            shot = run("screenshot", tabId=tab, **mode)
+            assert shot["tabId"] == tab and Path(shot["path"]).read_bytes().startswith(b"\x89PNG")
+            image = QImage(shot["path"])
+            assert not image.isNull() and (image.width(), image.height()) == (shot["width"], shot["height"])
+            return image
+
+        def check_color(image, x, y, expected):
+            pixel = image.pixelColor(x, y).getRgb()[:3]
+            assert all(abs(a-b) <= 5 for a,b in zip(pixel, expected)), (pixel, expected, image.size())
+
+        # Check real page pixels, cropping, scale, and the last tile of a long page.
+        red = (220, 64, 48)
+        viewport = capture()
+        check_color(viewport, 8, 6, red)
+        swatch = capture(selector="#swatch")
+        scale = swatch.width() / 80
+        assert abs(swatch.height() - 16 * scale) <= 1
+        check_color(swatch, swatch.width() // 2, swatch.height() // 2, red)
+        crop = capture(region=dict(x=4, y=3, width=60, height=10))
+        assert abs(crop.width() - 60 * scale) <= 1 and abs(crop.height() - 10 * scale) <= 1
+        check_color(crop, crop.width() // 2, crop.height() // 2, red)
+        page = capture(fullPage=True)
+        assert page.height() > viewport.height()
+        check_color(page, 8, 6, red)
+        check_color(page, page.width() // 2, page.height() - round(32 * scale), (32, 96, 202))
+        assert run("snapshot", tabId=tab)["scroll"]["y"] == 0
+        assert not run("screenshot", False, tabId=tab, selector="#missing")["ok"]
+        print("PASS viewport, selector, region, full page and scroll restoration", flush=True)
         assert not window.findChild(QObject, "browserControlActivity")
         assert not find("webTabIcon_0").isVisible()
         strip = find("browserControlStrip")
@@ -212,7 +239,11 @@ def smoke(base_url):
         colors = run("snapshot", tabId=tab)["elements"]
         assert next(row for row in colors if row["name"] == "Color")["options"][1]["selected"]
         run("scroll", tabId=tab, url=url, direction="bottom")
-        assert "End" in run("snapshot", tabId=tab)["text"]
+        bottom = run("snapshot", tabId=tab)
+        assert "End" in bottom["text"] and bottom["scroll"]["y"] > 0
+        offscreen = capture(selector="#swatch")
+        check_color(offscreen, 8, 6, red)
+        assert run("snapshot", tabId=tab)["scroll"]["y"] == bottom["scroll"]["y"]
         # The native status label must leave the next click target clear.
         run("click", tabId=tab, ref=element("Footer"), url=url)
         assert strip.y() + strip.height() < pointer.property("tipY")

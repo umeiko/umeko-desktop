@@ -3,9 +3,9 @@ name: Embedded browser
 on:
   push:
     branches: [main]
-    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
+    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'app/browser_capture.py', 'native/webview/**', 'scripts/webview_package.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
   pull_request:
-    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
+    paths: ['app/qml/Browser*.js', 'app/qml/Browser*.qml', 'app/qml/WebSurface.qml', 'app/webview.py', 'app/browser_control.py', 'app/browser_capture.py', 'native/webview/**', 'scripts/webview_package.py', 'runtime/browser-use.mjs', 'tests/browser*smoke.py', 'requirements.txt', '.github/workflows/browser.yml']
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: |
+          qt_root=$(python -c 'from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.PrefixPath))')
+          python scripts/webview_package.py --frontend build/webview-support --qt-root "$qt_root"
           python tests/browser_diagnostics_dom_smoke.py
           python tests/browser_dom_ui_smoke.py
       - name: WebView2 actions and diagnostics

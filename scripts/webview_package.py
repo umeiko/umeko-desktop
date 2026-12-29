@@ -111,5 +111,16 @@ def engine_package(qt_root, output, registry):
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--qt-root',type=Path);parser.add_argument('--frontend',type=Path);parser.add_argument('--engine',type=Path);parser.add_argument('--registry',type=Path)
     args=parser.parse_args()
-    if args.frontend: stage_frontend(args.frontend,args.qt_root)
+    if args.frontend:
+        stage_frontend(args.frontend, args.qt_root)
+        if sys.platform == 'darwin':
+            import subprocess
+            # This local adapter is independent of the cached Qt wheel.
+            subprocess.run([
+                'xcrun', 'clang', '-fobjc-arc', '-dynamiclib', '-O2', '-mmacosx-version-min=13.0',
+                '-arch', platform.machine(), '-framework', 'WebKit', '-framework', 'AppKit',
+                '-framework', 'CoreGraphics', '-install_name', '@rpath/libumeko_snapshot.dylib',
+                str(ROOT/'native/webview/snapshot_macos.m'),
+                '-o', str(args.frontend/'lib/libumeko_snapshot.dylib'),
+            ], check=True)
     if args.engine: engine_package(args.qt_root,args.engine,args.registry)

@@ -18,7 +18,11 @@ During a turn, a small pointer replaces the site icon on each tab the assistant 
 
 Right-click a tab and choose **Stop browser control** to revoke access. Turning off Browser control revokes permission for all chats. The assistant must stop using the browser for that turn. Stopping cannot undo actions already completed. A later request needs fresh permission.
 
-The tool uses the current tab’s visible text and element references from a fresh snapshot. It does not accept arbitrary scripts or selectors. For the action list, see [the built-in computer use guide](../runtime/umeko-docs/computer-use.md).
+The tool uses the current tab’s visible text and element references from a fresh snapshot. It accepts CSS selectors for reading text and taking screenshots. It does not run arbitrary scripts. Click a submit button or press Enter in a text field to submit a form. Other fields in the form can remain private. For the action list, see [the built-in computer use guide](../runtime/umeko-docs/computer-use.md).
+
+### Saving a page image
+
+On macOS, Windows and Linux, `screenshot` saves the current tab’s viewport as a PNG and returns its path and pixel dimensions. Choose one optional scope with `fullPage: true`, a CSS `selector`, or a `region` in page CSS pixels. Larger captures scroll the page in tiles and restore the original position. Fixed headers may repeat. Only the embedded page is captured, including any visible personal information. No desktop recording permission is required.
 
 ### Debugging a page
 
