@@ -20,6 +20,7 @@ class PiOutput:
         self.partial = bytearray()
         self.exit_code = None
         self.read_failed = False
+        self.notifies = False
 
     def _read(self):
         # Observe the successor before reading. Otherwise the writer could

@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from PySide6.QtCore import QCoreApplication, QProcess
+from PySide6.QtCore import QCoreApplication, QEventLoop, QProcess, QTimer
 
 from app.pi_output import EVENTS_PER_TICK, OUTPUT_FAILURE, PiOutput
 from app.pi_runtime import node_executable
@@ -87,6 +87,74 @@ class PiSpoolTests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(.01)
         self.assertIsNone(self.record.process)
+
+    def wait_for_event(self, kind):
+        loop = QEventLoop()
+        timeout = QTimer(loop)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        timeout.start(3000)
+        self.pool.event.connect(loop.quit)
+        try:
+            while not any(event['type'] == kind for event in self.received):
+                self.assertTrue(timeout.isActive(), kind)
+                loop.exec()
+        finally:
+            self.pool.event.disconnect(loop.quit)
+
+    def test_idle_wakeup_without_polling_preserves_tool_cancel_and_exit_order(self):
+        process, _ = self.start_node('''
+import { createInterface } from 'node:readline';
+const send = desktopEventWriter();
+createInterface({input:process.stdin}).on('line', line => {
+  switch (JSON.parse(line).type) {
+    case 'init': send({type:'ready'}); break;
+    case 'run':
+      send({type:'delta',text:'a'});
+      send({type:'tool_execution_start'});
+      send({type:'tool_execution_end'});
+      send({type:'delta',text:'b'});
+      break;
+    case 'abort':
+      send({type:'done',cancelled:true});
+      process.exit(0);
+  }
+});
+''')
+        self.wait_for_event('ready')
+        output = self.pool._spools[process]
+        read = output._read = Mock(wraps=output._read)
+        loop = QEventLoop()
+        QTimer.singleShot(650, loop.quit)
+        loop.exec()
+        self.assertTrue(output.notifies)
+        self.assertGreaterEqual(self.pool._spool_timer.interval(), 200)
+        self.assertLessEqual(read.call_count, 4)
+        # Bypass pool.write and block fallback for longer than the deadline.
+        # Only an unsolicited notification can wake the first token.
+        self.pool._spool_timer.start(10000)
+        process.write(b'{"type":"run"}\n')
+        self.wait_for_event('tool_execution_end')
+        self.pool.write(self.record, {'type': 'abort'})
+        self.wait_for_exit()
+        self.assertEqual([e['type'] for e in self.received], [
+            'ready', 'delta', 'tool_execution_start', 'tool_execution_end', 'delta', 'done', 'exit'])
+        self.assertEqual([e['text'] for e in self.received if e['type'] == 'delta'], ['a', 'b'])
+        self.assertTrue(self.received[-2]['cancelled'])
+
+    def test_legacy_spool_keeps_fast_polling_and_ignores_stdout(self):
+        self.start_node('''
+const emit = createDesktopOutput(process.env.UMEKO_PI_OUTPUT_DIR);
+console.log(JSON.stringify({type:'untrusted'}));
+emit(JSON.stringify({type:'ready'}) + '\\n');
+process.stdin.resume();
+process.stdin.once('end', () => process.exit(0));
+''')
+        self.wait_for_event('ready')
+        self.assertEqual(self.received, [{'type': 'ready'}])
+        self.assertEqual(self.pool._spool_timer.interval(), 25)
+        self.record.process.closeWriteChannel()
+        self.wait_for_exit()
 
     def test_worker_flushes_while_qt_is_not_pumping_and_delivers_in_order(self):
         self.start_node('''
