@@ -448,8 +448,66 @@ jobs:
           & '.venv/Scripts/python.exe' tests/input_method_ui_smoke.py
           if ($LASTEXITCODE -ne 0) { throw 'Input-method caret regression failed' }
 
-  package:
+  # The two cold builds took 750 s and 575 s in run 52430278057.
+  # Keep their caches independent of the final MSI job's success. The
+  # package steps below can still build locally if a cache is evicted.
+  windows-components:
+    name: Windows sandbox (${{ matrix.component }})
     needs: changes
+    if: needs.changes.outputs.packages == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [binaries, git]
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Cache Windows sandbox binaries
+        id: binaries
+        if: matrix.component == 'binaries'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &sandbox-binaries
+          path: build/windows-sandbox-cache
+          key: windows-sandbox-v1-${{ hashFiles('scripts/build-windows-sandbox.py', 'scripts/umeko-sandbox.rs', 'scripts/windows-sandbox-search-access.rs', 'scripts/windows-sandbox-*.patch') }}
+      - name: Build the Windows sandbox
+        if: matrix.component == 'binaries' && steps.binaries.outputs.cache-hit != 'true'
+        run: python scripts/build-windows-sandbox.py
+
+      - name: Cache Windows sandbox Git Bash component
+        id: sandbox-git-cache
+        if: matrix.component == 'git'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &sandbox-git
+          path: build/sandbox-git-component
+          key: sandbox-git-component-v1-${{ hashFiles('scripts/build-sandbox-git-bash.bash', 'scripts/windows-sandbox-msys-signal.patch', 'scripts/archive-sandbox-git-bash.py', 'app/sandbox_git_bash.py', 'scripts/fetch-search-tools.py', 'scripts/search-tools.json') }}
+      - name: Set up the sandbox Bash build tools
+        if: matrix.component == 'git' && steps.sandbox-git-cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with: &sandbox-msys
+          msystem: MSYS
+          update: true
+          install: msys2-devel base-devel autotools cocom curl diffutils gcc gettext-devel git libiconv-devel make mingw-w64-cross-crt mingw-w64-cross-gcc mingw-w64-cross-zlib perl zlib-devel xmlto docbook-xsl libzstd-devel
+      - name: Build the sandbox Bash runtime
+        if: matrix.component == 'git' && steps.sandbox-git-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-sandbox-git-bash.bash
+      - name: Archive the sandbox Bash runtime with pinned ripgrep
+        if: matrix.component == 'git' && steps.sandbox-git-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          python scripts/fetch-search-tools.py
+          python scripts/archive-sandbox-git-bash.py
+
+  package:
+    needs: [changes, windows-components]
     if: needs.changes.outputs.packages == 'true'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.platform == 'macos-arm64' && inputs.macos_26 && 'macos-26' || matrix.runner }}
@@ -511,17 +569,13 @@ jobs:
       - name: Cache Windows sandbox binaries
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/windows-sandbox-cache
-          key: windows-sandbox-v1-${{ hashFiles('scripts/build-windows-sandbox.py', 'scripts/umeko-sandbox.rs', 'scripts/windows-sandbox-search-access.rs', 'scripts/windows-sandbox-*.patch') }}
+        with: *sandbox-binaries
 
       - name: Cache Windows sandbox Git Bash component
         id: sandbox-git-cache
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/sandbox-git-component
-          key: sandbox-git-component-v1-${{ hashFiles('scripts/build-sandbox-git-bash.bash', 'scripts/windows-sandbox-msys-signal.patch', 'scripts/archive-sandbox-git-bash.py', 'app/sandbox_git_bash.py', 'scripts/fetch-search-tools.py') }}
+        with: *sandbox-git
 
       - name: Linux desktop libraries
         if: runner.os == 'Linux'
@@ -641,10 +695,7 @@ jobs:
       - name: Set up the sandbox Bash build tools
         if: runner.os == 'Windows' && steps.sandbox-git-cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
-        with:
-          msystem: MSYS
-          update: true
-          install: msys2-devel base-devel autotools cocom curl diffutils gcc gettext-devel git libiconv-devel make mingw-w64-cross-crt mingw-w64-cross-gcc mingw-w64-cross-zlib perl zlib-devel xmlto docbook-xsl libzstd-devel
+        with: *sandbox-msys
 
       - name: Build the sandbox Bash runtime
         if: runner.os == 'Windows' && steps.sandbox-git-cache.outputs.cache-hit != 'true'
