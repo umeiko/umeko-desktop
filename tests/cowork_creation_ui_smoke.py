@@ -184,6 +184,7 @@ def test():
             # The full catalog remains on the workbench, not in the session list.
             assert cowork.active and not cowork.activeRole
             assert cowork.rows == []
+            assert not find('coworkStarters')
             assert find('coworkHome').isVisible() and not find('promptInput').isVisible()
             assert find('coworkHomeNewType').isEnabled()
             assert find('coworkCard_study').isVisible() and find('coworkCard_office').isVisible()
@@ -202,6 +203,22 @@ def test():
             click('coworkInstanceConfirm')
             identifier = cowork.activeRole
             assert identifier.startswith('custom-')
+            wait(lambda: find('coworkStarter0'), 'empty study conversation starters')
+            editor = find('promptInput')
+            editor.setProperty('text', 'unfinished')
+            wait(lambda: not find('coworkStarters'), 'do not displace a draft')
+            editor.setProperty('text', '')
+            previous = backend.store.data['selectedProvider'], backend.store.data['selectedModel']
+            try:
+                backend.store.data.update(selectedProvider='fixture', selectedModel='fixture')
+                backend.modelSelectionChanged.emit()
+                with patch.object(backend, '_send', return_value=True) as submit:
+                    click('coworkStarter0')
+                    submit.assert_called_once()
+                    assert submit.call_args.args[0] == cowork.starters[0]
+            finally:
+                backend.store.data['selectedProvider'], backend.store.data['selectedModel'] = previous
+                backend.modelSelectionChanged.emit()
             with patch('app.cowork_study.hyperframes_supported', return_value=False), \
                     patch.object(backend, '_send') as send, patch.object(cowork.study, '_notify') as notify:
                 assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
@@ -454,6 +471,7 @@ def test():
             with patch('app.cowork_documents.shared_app_directory', return_value=base / 'shared'), \
                     patch.object(backend, '_send', return_value=True) as send:
                 click('coworkCardEdit_office')
+                find('coworkStarterPrompts').setProperty('text', '写周报\n做月报')
                 click('coworkToolsTab')
                 capability('tools', 'builtin', 'study_images', checked=False, enabled=False)
                 capability('tools', 'builtin', 'read_pdf_text', checked=False)
@@ -468,6 +486,7 @@ def test():
                     check_skill_delete(skill, skill)
                     wait(lambda: find('coworkOption_' + skill) and find('coworkOption_' + skill).property('checked'), skill)
                 click('coworkSaveRole')
+                assert cowork.typeDetails('office')['starterPrompts'] == ['写周报', '做月报']
                 assert cowork.typeDetails('office')['disabledInheritedTools'] == ['grep']
                 assert 'read_pdf_text' in cowork.typeDetails('office')['tools']
                 click('coworkCardEdit_office')
@@ -538,7 +557,11 @@ def test():
                 roots = set()
                 original = workspace / '资料.md'
                 original.write_text('# Example', encoding='utf-8')
-                for role in ('ocr', 'knowledge', 'media', 'data'):
+                if backend.database.supported:
+                    assert not cowork.saveInstance('', 'data', '数据分析', str(workspace))
+                    wait(lambda: backend.database.analysisPanel and backend.desktopPlugins.page.get('id') == 'database', 'data sidebar')
+                    wait(lambda: find('databaseSetupPane') or find('databaseTabs'), 'database pane')
+                for role in ('ocr', 'knowledge', 'media') + (() if backend.database.supported else ('data',)):
                     assert not cowork.saveInstance('', role, '工作区', str(workspace))
                     wait(lambda: study.workspaceType == role and find('studyReferencesSection').y() == 0,
                          role + ' opens with references first')

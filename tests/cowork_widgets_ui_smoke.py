@@ -290,6 +290,9 @@ def test():
                 wait(lambda: not current.busy and current.resources.get('allTools'), 'Inspect ' + role_id)
                 active = set(current.resources['tools'])
                 assert active & COWORK_TOOLS == set(cowork.typeDetails(role_id)['tools']) & COWORK_TOOLS, (role_id, active)
+                if role_id == 'data':
+                    assert {'standard-guide', 'office-artifacts'} <= {row['name'] for row in current.resources['skills']}
+                    assert {'edit', 'grep', 'find', 'ls', 'codemode'} <= active
                 if role_id == 'office':
                     assert 'read_pdf_text' in active and 'grep' not in active
                 assert {'scheduled_task', 'subagent', 'get_subagent_result', 'steer_subagent', 'submit_to_chatbox',
