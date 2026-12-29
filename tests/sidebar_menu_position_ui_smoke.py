@@ -46,7 +46,15 @@ def verify(menu,point,exact=True):
         assert y<=point.y()+1 and point.y()-y<=h+12,(y,point.y(),h)
     return x,y
 def right_click(name):
-    item=find(name);assert item,name
+    def interactive():
+        item=find(name)
+        listing=find('projectList')
+        if not (item and item.isVisible() and item.isEnabled() and listing and not listing.property('moving')):
+            return False
+        center=item.mapToItem(listing,item.boundingRect().center())
+        return listing.boundingRect().contains(center) and not find('sidebarWidthMotion').property('moving')
+    wait(interactive, name+' interactive in sidebar')
+    item=find(name)
     point=item.mapToScene(item.boundingRect().center()).toPoint()
     QTest.mouseClick(window,Qt.RightButton,Qt.NoModifier,point)
     return point
@@ -61,7 +69,7 @@ def separated(left, right):
     assert left_edge <= right_edge + 0.5, (left.objectName(), right.objectName(), left_edge, right_edge)
 
 try:
-    QTest.qWait(650)
+    wait(lambda:find('projectList') and find('projectList').isEnabled(),'sidebar ready')
     workspace=str(Path(os.environ['UMEKO_DATA_DIR'])/'workspace');Path(workspace).mkdir()
     project=backend._ensure_project(workspace)
     backend._sessions=[{'id':f'menu-session-{i}','title':f'Context menu fixture {i:02d}','file':'','workspace':workspace} for i in range(30)]
