@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 from .group_chat import GroupChat
@@ -286,7 +287,7 @@ class SessionGroup(QObject):
             # Active turns can still receive steering while other turns wait.
             if started_turn and (record is None or not record.busy):
                 continue
-            if record and (record.approval or (record.busy and (not record.ready or record.stale))):
+            if item.get("sending") or record and (is_stopping(record) or record.approval or (record.busy and (not record.ready or record.stale))):
                 continue
             if record is None:
                 record = self.b._saved_pi_record(row, read_transcript=False)
@@ -316,7 +317,7 @@ class SessionGroup(QObject):
                 accepted = self.b._command_pi('widget-notify', record, notification=update)
                 started_turn = accepted
             if accepted:
-                self.outbox.pop(key, None)
+                item["sending"] = record.key
                 turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
                 turn['chain'] = item['chain']
                 turn['files'].update(file['path'] for file in message['files'])
@@ -324,8 +325,20 @@ class SessionGroup(QObject):
             self.timer.stop()
 
     def observe(self, record, event):
+        if event.get('type') == 'widget_delivery':
+            key = event.get('id')
+            item = self.outbox.get(key)
+            if item and item.get('sending') == record.key:
+                if event.get('status') == 'delivered':
+                    self.outbox.pop(key)
+                elif event.get('status') in ('failed', 'cancelled'):
+                    item.pop('sending')
+            return
         if event.get('type') not in ('done', 'exit'):
             return
+        for item in self.outbox.values():
+            if item.get('sending') == record.key:
+                item.pop('sending')
         self.turns.pop(record.key, None)
         if record.key not in self.reload_pending:
             return

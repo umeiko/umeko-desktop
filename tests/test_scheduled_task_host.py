@@ -55,6 +55,26 @@ class ScheduledTaskHostTests(unittest.TestCase):
             self.assertEqual(current_briefing_wake(delivered), delivered)
             self.assertEqual(current_briefing_wake(old + tail), old + tail)
 
+    def test_timer_defers_until_stop_finishes_and_settles_cancelled_receipts(self):
+        for index, warm in enumerate((True, False)):
+            record = self.record
+            record.process, record.ready = object() if warm else None, warm
+            record.phase, record.cancelled = 'running', True
+            key = str(index)*32
+            self.trigger(key)
+            self.assertFalse(self.pool.writes or self.commands)
+            record.phase = 'idle'
+            self.pool.event.emit(record, {'type':'done' if warm else 'exit'})
+            self.app.processEvents()
+            self.assertEqual(self.commands.pop()[1]['notification']['id'], key)
+            self.pool.event.emit(record, {'type':'widget_delivery','id':key,'status':'delivered'})
+            self.assertEqual(self.host.jobs[key]['state'], 'delivered')
+            key = str(index+2)*32
+            self.trigger(key)
+            self.assertEqual(self.commands.pop()[1]['notification']['id'], key)
+            self.pool.event.emit(record, {'type':'widget_delivery','id':key,'status':'cancelled'})
+            self.assertEqual(self.host.jobs[key]['state'], 'failed')
+
     def test_native_receipt_is_not_model_completion_and_duplicate_is_not_resent(self):
         self.assertEqual(self.trigger()['state'], 'queued')
         self.trigger()

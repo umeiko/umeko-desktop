@@ -73,6 +73,52 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
         self.controller._pool.touch(self.record, current=True)
         self.controller.openSession("s-558")
 
+    def test_stopped_widget_and_composer_start_clean_turns(self):
+        c, rec = self.controller, self.record
+        for warm in (True, False):
+            for action in ("widget-notify", "prompt"):
+                with self.subTest(warm=warm, action=action), patch.object(c, "_start_pi") as cold:
+                    rec.process = _live_process() if warm else None
+                    rec.ready, rec.stale, rec.subagents_active = warm, not warm, not warm
+                    rec.phase, rec.cancelled, rec.stop_state = "idle", True, "stopped"
+                    rec.stop_token = "pending"
+                    self.assertFalse(c._command_pi("widget-notify", rec, notification={}))
+                    self.assertTrue(rec.cancelled)
+                    rec.stop_token = ""
+                    ok = c.send("new input") if action == "prompt" else c._command_pi(
+                        action, rec, notification={"id":"a"*32, "message":"hello", "data":{}, "widgetId":"inbox"})
+                    self.assertTrue(ok)
+                    self.assertFalse(rec.cancelled)
+                    self.assertEqual(rec.stop_state, "")
+                    payload = self.writes[-1][1] if warm else cold.call_args.args[1]
+                    self.assertEqual(payload["type"], action)
+                    rec.phase = "idle"
+
+    def test_workspace_messages_wait_for_delivery_after_stop(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id": rec.id}}), patch.object(
+                c, "_command_pi", return_value=True) as command:
+            for warm in (True, False):
+                for author in ("user", "agent:sender"):
+                    rec.process, rec.ready = _live_process() if warm else None, warm
+                    rec.phase, rec.cancelled = "running", True
+                    group.enqueue(rec.id, {"author":author, "id":1, "text":"hello", "files":[]}, "chain")
+                    key = next(iter(group.outbox))
+                    group.drain()
+                    command.assert_not_called()
+                    rec.phase = "idle"
+                    for attempt, status in enumerate(("cancelled", "failed", "delivered"), 1):
+                        group.drain()
+                        group.drain()
+                        self.assertEqual(command.call_count, attempt)
+                        data = command.call_args.kwargs["notification"]["data"]
+                        self.assertEqual(data["source"], author.split(":")[0])
+                        group.observe(rec, {"type":"widget_delivery", "id":key, "status":status})
+                        self.assertEqual(key in group.outbox, status != "delivered")
+                    command.reset_mock()
+
     def test_stale_ready_session_with_active_subagents_still_accepts_prompts_and_defers_retire(self):
         c = self.controller
         rec = self.record

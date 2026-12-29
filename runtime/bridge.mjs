@@ -615,7 +615,8 @@ function scheduleBackgroundResults() {
     const session = runtime.session, sessionId = session.sessionManager.getSessionId();
     if (sessionId !== backgroundResultSession) return;
     if (session.isStreaming && !blockedSessions.has(session) && backgroundResults.length &&
-        backgroundResults.every(result => backgroundResultContexts.get(result)?.generationContextId === currentRun?.generationContextId)) {
+        backgroundResults.every(result => !backgroundResultContexts.get(result)?.turnSignal?.aborted &&
+          backgroundResultContexts.get(result)?.generationContextId === currentRun?.generationContextId)) {
       const message = backgroundResultMessage(backgroundResults);
       backgroundResults = [];
       steeredBackgroundResults.set(message.details.id, message);
@@ -635,17 +636,20 @@ function scheduleBackgroundResults() {
     // without an owner retain the legacy live-selection behaviour.
     const groups = new Map();
     for (const result of results) {
-      const contextId = backgroundResultContexts.get(result)?.generationContextId || "";
+      const owner = backgroundResultContexts.get(result);
+      const contextId = JSON.stringify([owner?.generationContextId || "", !!owner?.turnSignal?.aborted]);
       if (!groups.has(contextId)) groups.set(contextId, []);
       groups.get(contextId).push(result);
     }
-    const [generationContextId, selected] = groups.entries().next().value || ["", []];
+    const [selectedKey, selected] = groups.entries().next().value || ["", []];
     for (const [contextId, group] of groups) {
-      if (contextId === generationContextId && group === selected) continue;
+      if (contextId === selectedKey) continue;
       backgroundResults.push(...group);
     }
     backgroundDelivery = sessionId;
-    void execute({ type: "background-job-results", generationContextId, ...backgroundResultContexts.get(selected[0])?.config, results: selected }).finally(() => {
+    const owner = backgroundResultContexts.get(selected[0]);
+    void execute({ type: "background-job-results", generationContextId: owner?.generationContextId || "",
+      ...owner?.config, recordOnly: !!owner?.turnSignal?.aborted, results: selected }).finally(() => {
       backgroundDelivery = undefined;
       if (runtime?.session.sessionManager.getSessionId() === sessionId) publishBackgroundJobs(sessionId);
       scheduleBackgroundResults();
@@ -2730,6 +2734,7 @@ function stopRun() {
       : !idle || cleanups.some(item => item.cleanup !== "done") ? "failed" : "done";
     const unconfirmed = !result || cleanups.some(item => item.remaining === null);
     const remaining = cleanups.flatMap(item => item.remaining || []);
+    widgetMessages.cancelPending();
     const payload = {type:"stop_state",state,remaining,unconfirmed};
     if (!idle) {
       // Keep the cancelled session sealed. A fresh bridge can resume the saved
@@ -2799,6 +2804,12 @@ async function executeInContext(input) {
     }
     return;
   }
+  // Only explicit new inputs reopen an idle session. Queue edits and
+  // automatic reports from the interrupted turn must not restart it.
+  const newQueueInput = ["follow-up", "native-steer", "steer", "terminal-follow-up", "terminal-steer"].includes(input.type)
+    && (input.text || input.images?.length);
+  if (!executing && !stopWork && !closing && runtime && (input.type === "widget-notify" || newQueueInput))
+    blockedSessions.delete(runtime.session);
   if (input.type === "widget-notify" && (stopWork || (runtime?.session && blockedSessions.has(runtime.session)))) {
     emit({type:"widget_delivery",id:input.notification?.id,status:"cancelled",error:"This run was stopped"});
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
@@ -2903,7 +2914,7 @@ async function executeInContext(input) {
     else void inputQueue.submit({...input, type: "native-steer"}).then(() => report(true), () => report(false));
     return;
   }
-  if(input.type==='widget-notify' && runtime && (executing || input.notification?.wake===false)) {
+  if(input.type==='widget-notify' && runtime && (executing || (input.notification?.wake===false && !input.standaloneNotification))) {
     try {await widgetMessages.deliver(input.notification);}catch(error){emit({type:'widget_delivery',id:input.notification?.id,status:'failed',error:error.message});}
     return;
   }
@@ -2932,9 +2943,7 @@ async function executeInContext(input) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",messageId:input.messageId,...databaseQueueFields(input)});
       return;
     }
-    if (!executing && !closing && runtime &&
-        ["follow-up", "native-steer", "steer", "terminal-follow-up", "terminal-steer"].includes(input.type) &&
-        (input.text || input.images?.length)) {
+    if (!executing && !closing && runtime && newQueueInput) {
       void execute({
         ...input,
         type: "prompt",
@@ -3093,11 +3102,13 @@ async function executeInContext(input) {
   }
   executing = true;
   const run = createRun(input);
+  // Background jobs can finish after another input has reopened the session.
+  generationTaskContext.getStore().turnSignal = run.abortController.signal;
   run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
   run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
-    (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
+    (input.type === "background-job-results" && !input.recordOnly && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
   if (adoptedRun) emit({ type: "agent_run" });
   trackingTask = input.type === "prompt" && input.trackTask === true;
   let snapshotForked = false;

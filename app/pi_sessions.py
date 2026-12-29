@@ -51,6 +51,13 @@ def saved_viewport(meta):
     return index, float(offset), follow
 
 
+def is_stopping(record):
+    """Cancellation remains visible after done, but only a live stop blocks new input."""
+    return bool(getattr(record, 'stop_token', '') or
+                (record.busy and (getattr(record, 'cancelled', False)
+                                  or getattr(record, 'stop_state', '') in ('stop_requested', 'stopping'))))
+
+
 @dataclass(eq=False)
 class SessionState:
     search_leaf: str = ""

@@ -3,7 +3,8 @@ from collections import OrderedDict
 import re
 import time
 import weakref
-from PySide6.QtCore import QTimeZone
+from .pi_sessions import is_stopping
+from PySide6.QtCore import QTimeZone, QTimer
 
 
 class ScheduledTaskHost:
@@ -85,7 +86,7 @@ class ScheduledTaskHost:
                         if not row:job.update(state='failed', detail='super_agent request is no longer available')
                         elif row['status'] in ('running', 'completed'):job.update(state='delivered', detail='')
                         elif row['status'] in ('failed', 'cancelled', 'interrupted'):job.update(state='failed', detail=row.get('result', row['status']))
-                    if job['state'] == 'queued' and time.monotonic() - job['created'] > 60:
+                    if job['state'] == 'queued' and 'deferred' not in job and time.monotonic() - job['created'] > 60:
                         job.update(state='failed', detail='投递回执超时；未自动重发 / Delivery receipt timed out; not resent')
                 target_record = job['target_record']()
                 if target_record:job['session_id'] = target_record.id
@@ -117,7 +118,9 @@ class ScheduledTaskHost:
                     text = current_briefing_wake(text)
                 notification = {'id': key, 'requestId': '', 'widgetId': 'scheduled-tasks', 'name': '定时任务 / Scheduled Tasks',
                                 'message': text, 'wake': True, 'data': {'timerRunId': key}}
-                if caller.busy and caller.process and caller.ready:
+                if is_stopping(caller):
+                    job['deferred'] = notification
+                elif caller.busy and caller.process and caller.ready:
                     self.b._pool.write(caller, {'type': 'widget-notify', 'notification': notification})
                 elif not self.b._command_pi('widget-notify', caller, notification=notification):
                     raise ValueError('目标内核暂不可用 / Target kernel is unavailable')
@@ -143,9 +146,31 @@ class ScheduledTaskHost:
             return {}
         raise ValueError('Invalid Scheduled Tasks host arguments')
 
+    def _resume(self, record):
+        for job in self.jobs.values():
+            if job['record']() is not record or job['state'] != 'queued' or 'deferred' not in job:
+                continue
+            if is_stopping(record) or record.busy:
+                return
+            notification = job.pop('deferred')
+            if (getattr(self.b, '_closing', False) or self.b._pool.records.get(record.key) is not record
+                    or self.identity(record) != job['owner']):
+                job.update(state='failed', detail='目标会话已改变')
+            elif self.b._command_pi('widget-notify', record, notification=notification):
+                job['created'] = time.monotonic()
+                return
+            else:
+                job.update(state='failed', detail='目标内核暂不可用')
+
     def observe(self, record, event):
+        if event.get('type') in ('done', 'exit') and any(
+                'deferred' in job and job['record']() is record for job in self.jobs.values()):
+            # Let every observer finish processing the cancelled turn first.
+            QTimer.singleShot(0, lambda: self._resume(record))
         if event.get('type') != 'widget_delivery':return
         job = self.jobs.get(event.get('id'))
         if not job or job['record']() is not record or job['state'] != 'queued':return
-        if event.get('status') in ('delivered', 'failed'):
+        if event.get('status') == 'cancelled':
+            job.update(state='failed', detail=event.get('error') or '投递已取消')
+        elif event.get('status') in ('delivered', 'failed'):
             job.update(state=event['status'], detail=str(event.get('error', ''))[:1000])

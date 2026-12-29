@@ -10,6 +10,28 @@ from app.terminal_client import main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_terminal_and_acp_preserve_only_inputs_sent_during_stop(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+        for acp in (True, False):
+            for warm in (True, False):
+                host = Mock(history_error={}, loading=set(), waiting={}, pending={}, peers={}, protocol_peers=set())
+                host._return_pending = lambda record, **kw: TerminalHost._return_pending(host, record, **kw)
+                host.controller._send.return_value = True
+                record = SessionState(model='demo', phase='running', action='prompt', cancelled=True,
+                                      ready=warm, process=Mock() if warm else None, stop_token='stop')
+                host.pending[record.key] = [{'mode':'followUp', 'text':'old'}]
+                TerminalHost._input(host, record, 'steer', 'new', False, acp=acp)
+                TerminalHost._drain(host, record)
+                host.controller._send.assert_not_called()
+                record.phase, record.stop_token = 'idle', ''
+                TerminalHost._event(host, record, {'type':'done' if warm else 'exit'})
+                TerminalHost._drain(host, record)
+                host.controller._send.assert_called_once_with('new', terminal_record=record, hold=False, acp=acp)
+                self.assertFalse(host.pending)
+                TerminalHost._input(host, record, 'send', 'later', False, acp=acp)
+                host.controller._send.assert_called_with('later', terminal_record=record, hold=False, acp=acp)
+
     def test_acp_forwards_computer_control_approval_and_cancellation(self):
         for outcome, expected in (({'outcome':'selected', 'optionId':'allow'}, True),
                                   ({'outcome':'selected', 'optionId':'reject'}, False),

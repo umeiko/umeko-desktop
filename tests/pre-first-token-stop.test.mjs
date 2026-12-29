@@ -715,3 +715,71 @@ test("bridge serializes Turn 2 prompt behind an in-flight idle abort stopWork", 
   assert.deepEqual(run.events.filter(e => e.type === "error"), [], "No busy/overlap error should be emitted");
   assert.ok(run.events.some(e => e.type === "delta" && e.text.includes("ok")));
 });
+
+test("explicit inputs reopen a stopped bridge without reviving the aborted turn", {timeout:90000}, async t => {
+  const run = await startBridge(t);
+  let sequence = 0;
+  const notification = wake => ({id:(++sequence).toString(16).padStart(32,"0"),
+    widgetId:"inbox", message:"incoming", data:{}, wake});
+  for (const type of ["silent", "wake", "follow-up", "steer", "native-steer", "terminal-follow-up", "terminal-steer"]) {
+    const events = run.events;
+    const start = events.length;
+    run.send({type:"prompt", text:"before stop", ...run.basePayload});
+    await run.wait(() => events.slice(start).some(e => e.type === "done"), "initial turn");
+    const stop = events.length;
+    const racing = notification(true);
+    run.bridge.stdin.write([{"type":"abort"}, {type:"widget-notify", notification:racing},
+      {type:"steer",text:"racing"}].map(item => JSON.stringify(item) + "\n").join(""));
+    await run.wait(() => events.slice(stop).some(e => e.type === "queue_rejected"), "active stop rejection");
+    await run.wait(() => events.slice(stop).some(e => e.type === "stop_state" && e.state === "done"), "stop");
+    assert.ok(events.some(e => e.id === racing.id && e.status === "cancelled"));
+    const offset = events.length, count = run.requests.length;
+    const update = notification(type !== "silent");
+    const widget = ["silent","wake"].includes(type);
+    run.send(widget ? {type:"widget-notify", notification:update} : {type, text:"new input"});
+    await run.wait(() => events.slice(offset).some(e => e.type === "queue_rejected" ||
+      (e.id === update.id && e.status === "cancelled") ||
+      (type === "silent" ? e.id === update.id && e.status === "delivered" : e.type === "done")), type);
+    const result = events.slice(offset);
+    assert.deepEqual(result.filter(e => e.type === "queue_rejected" || e.status === "cancelled" || e.type === "error"), []);
+    if (widget) assert.ok(result.some(e => e.id === update.id && e.status === "delivered"));
+    assert.equal(run.requests.length, count + Number(type !== "silent"));
+  }
+});
+
+test("standalone silent notification completes on cold and reused workers without inference", async t => {
+  const run = await startBridge(t);
+  for (const id of ["a".repeat(32), "b".repeat(32)]) {
+    const start = run.events.length;
+    run.send({...run.basePayload, type:"widget-notify", standaloneNotification:true,
+      notification:{id, widgetId:"inbox", message:"record", wake:false, data:{}}});
+    await run.wait(() => run.events.slice(start).some(e => e.type === "done"), "notification done");
+    assert.ok(run.events.some(e => e.id === id && e.status === "delivered"));
+    assert.equal(run.requests.length, 0);
+  }
+});
+
+test("a background job from the aborted turn is recorded without waking a reopened session", {timeout:60000}, async t => {
+  const run = await startBridge(t, {onRequest({res}, count) {
+    if (count === 2) return; // Hold the parent open after the job started.
+    const command = 'node -e \'setInterval(()=>{if(require("node:fs").existsSync("release-job")) process.exit(0)},30)\'';
+    const delta = count === 1 ? {role:"assistant", content:null, tool_calls:[{id:"job", index:0, type:"function",
+      function:{name:"background_job", arguments:JSON.stringify({action:"start", command})}}]} : {role:"assistant",content:"ok"};
+    const chunk = (delta, finish_reason) => "data: " + JSON.stringify({id:"fixture", model:MODEL,
+      object:"chat.completion.chunk", created:1, choices:[{index:0,delta,finish_reason}]}) + "\n\n";
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    res.end(chunk(delta, null) + chunk({}, count === 1 ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+  }});
+  run.send({...run.basePayload, agent:{}, type:"prompt", text:"launch job"});
+  await run.wait(() => run.requests.length === 2, "parent waiting");
+  assert.ok(run.events.some(e => e.type === "tool" && e.name === "background_job" && e.state === "done"));
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "prompt"), "parent stopped");
+  run.send({type:"widget-notify", notification:{id:"b".repeat(32), widgetId:"inbox", message:"resume", data:{}}});
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "widget-notify"), "resumed");
+  writeFileSync(join(run.dir, "release-job"), "");
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "background-job-results"), "job recorded");
+  assert.ok(run.events.some(e => e.type === "background_job_receipt"));
+  assert.equal(run.events.some(e => e.type === "agent_run"), false);
+  assert.equal(run.requests.length, 3);
+});

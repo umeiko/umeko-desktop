@@ -1,4 +1,5 @@
 """Route native Pi events to their owning session, independently of the view."""
+from .pi_sessions import is_stopping
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 from .pi_capabilities import merge_resources, from_legacy, without_remote_workspace_tools
 import copy
@@ -1050,10 +1051,8 @@ class PiControllerMixin:
         if not record.global_agent:
             self._repair_model_group_selection(record)
         from .plugin_sessions import apply_session_policy
-        if action == 'widget-notify' and record.cancelled:
-            data = values.get('notification', {}).get('data', {})
-            if not (data.get('groupChat') is True and data.get('source') == 'user'):
-                return False
+        if is_stopping(record):
+            return False
         try:
             plugin_policy = apply_session_policy(self, record)
         except (OSError, ValueError) as error:
@@ -1072,7 +1071,7 @@ class PiControllerMixin:
             record.stale = True
         if ((record.stale and not (record.ready and (record.background_jobs_active or record.subagents_active))) or
                 (record.process and not (record.ready or record.prewarming))):
-            if record.subagents_active:
+            if record.subagents_active and not (record.cancelled and not record.ready):
                 return False
             self._pool.retire(record)
         self._reconcile_reasoning(record)
@@ -1104,6 +1103,9 @@ class PiControllerMixin:
             )
         try:
             payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
+            if action == 'widget-notify' and values.get('notification', {}).get('wake') is False:
+                # A cold worker may be supplied by the warm pool. It still owes us done.
+                payload['standaloneNotification'] = True
             if plugin_policy:
                 payload.pop("quoteMem", None)
             if self._tracks_task_recovery(record, action, plugin_policy):
@@ -1395,7 +1397,7 @@ class PiControllerMixin:
             if record.process:
                 record.stale = True
             self._activate(record)
-        if record.busy and (record.phase != "running" or getattr(record, 'stop_token', '')):
+        if record.busy and (record.phase != "running" or is_stopping(record)):
             if terminal_record is not None:
                 return False
             if use_composer:

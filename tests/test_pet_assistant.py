@@ -165,6 +165,33 @@ class PetAssistantTests(unittest.TestCase):
         self.assertIn('16', self.helper.error)
         self.assertEqual(len(self.bus.agents), 16)
 
+    def test_pet_input_reminders_briefing_and_hook_after_stop(self):
+        record = self.bind()
+        for warm in (True, False):
+            record.process, record.ready = Mock() if warm else None, warm
+            record.phase, record.cancelled = 'running', True
+            self.assertEqual(self.pet.sendTask('new', record.global_agent)['status'], 'queued')
+            self.assertTrue(self.bus.deliver_pet_soul_trigger({'candidate':{'scene_cue':'hello'}}))
+            self.helper.pending['one'] = {'summary':'finished'}
+            self.helper.next_brief = 0
+            self.helper.flush()
+            with patch.object(self.pet.reminders, 'pending_notifications', return_value=[{'id':'a'*32}]):
+                self.helper.flush_reminders()
+                self.host._command_pi.assert_not_called()
+                self.assertFalse(self.host._pool.writes)
+                record.phase = 'idle'
+                self.bus.tick()
+                self.assertTrue(self.host._command_pi.call_args.kwargs['fromPet'])
+                self.bus.tick()
+                self.assertIn('soulTrigger', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.flush()
+                self.assertIn('taskBriefings', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.flush_reminders()
+                self.assertIn('reminders', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.observe_reminders(record, {'type':'widget_delivery','id':'a'*32,'status':'cancelled'})
+                self.assertIsNone(self.helper.reminder_flight)
+            self.host._command_pi.reset_mock()
+
     def test_pet_task_targets_bound_agent_without_changing_visible_conversation(self):
         record = self.bind()
         self.bus.selected_conversation = 'another-agent'

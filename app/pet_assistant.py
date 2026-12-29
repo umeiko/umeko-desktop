@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, QTimer, QTextBoundaryFinder, Qt, Signal
 
 from .model_groups import GROUP_PROVIDER, model_choices
@@ -670,7 +671,7 @@ class PetAssistant(QObject):
         try:
             record=bus.ensure(target)
             if not self.owns(record) or getattr(self.pet.b,'kernelBusy',False):return
-            if record.busy and not (record.process and record.ready):return
+            if is_stopping(record) or record.busy and not (record.process and record.ready):return
             if not record.busy and bus.running_count() >= 4:return
             ids=[row['id'] for row in selected]
             notification={'id':uuid.UUID(ids[0]).hex,'requestId':'','widgetId':'desktop-pet','name':'提醒事项',
@@ -692,6 +693,8 @@ class PetAssistant(QObject):
             if event.get('status')=='delivered':
                 try:self.pet.reminders.acknowledge_notifications(flight['ids'])
                 except (ValueError,OSError) as error:self.error=str(error)
+                self.reminder_flight=None
+            elif event.get('status')=='cancelled':
                 self.reminder_flight=None
             elif event.get('status')=='failed':
                 self.error=str(event.get('error','Reminder delivery failed'))[:1000]
