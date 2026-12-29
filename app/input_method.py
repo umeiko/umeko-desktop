@@ -12,8 +12,14 @@ class DraftComposition(QObject):
         super().__init__(editor)
         self.editor = editor
         self.window = None
-        self.echo = ""
-        self.leaving = self.outside = self.cancelling = False
+        # This filter belongs to one editor, which can rebind to another
+        # draft before the platform delivers the dismissed composition.
+        self.dismissed_preedit = ""
+        self.expiry = QTimer(self)
+        self.expiry.setSingleShot(True)
+        self.expiry.setTimerType(Qt.PreciseTimer)
+        self.expiry.timeout.connect(self._forget)
+        self.outside = self.cancelling = False
         self.finish = QTimer(self)
         self.finish.setSingleShot(True)
         self.finish.timeout.connect(self._finish)
@@ -33,9 +39,20 @@ class DraftComposition(QObject):
             self.window.removeEventFilter(self)
         self.window = None
 
+    def _dismiss(self):
+        raw = self.editor.property("preeditText")
+        if raw and raw != self.dismissed_preedit:
+            self.dismissed_preedit = raw
+            self.expiry.start(500)
+
+    def _forget(self):
+        self.expiry.stop()
+        self.dismissed_preedit = ""
+
     def cancel(self):
-        if not self.editor.property("preeditText") and not self.echo:
+        if not self.editor.property("preeditText"):
             return
+        self._dismiss()
         self.cancelling = True
         if self.editor.hasActiveFocus():
             QGuiApplication.inputMethod().reset()
@@ -45,9 +62,8 @@ class DraftComposition(QObject):
 
     def _finish(self):
         editor = self.editor
-        clear = self.cancelling or bool(self.echo)
-        self.echo = ""
-        self.leaving = self.outside = self.cancelling = False
+        clear = self.cancelling
+        self.outside = self.cancelling = False
         if clear or not editor.property("preeditText"):
             self._stop_watching()
         if clear and editor.property("preeditText"):
@@ -58,25 +74,34 @@ class DraftComposition(QObject):
         if receiver == self.window:
             if kind == QEvent.MouseButtonPress and self.editor.property("preeditText"):
                 self.outside = not self.editor.contains(self.editor.mapFromScene(event.position()))
+                if self.outside:
+                    self._dismiss()
             elif kind in (QEvent.MouseButtonRelease, QEvent.WindowDeactivate) and self.outside:
                 self.finish.start(0)
-        elif kind == QEvent.FocusOut and self.editor.property("preeditText"):
-            self.leaving = True
-        elif kind == QEvent.FocusIn and not self.echo:
-            self.leaving = self.outside = False
+        elif kind == QEvent.FocusOut:
+            self._dismiss()
+        elif kind == QEvent.KeyPress:
+            if (event.text().isprintable() and event.text()) or event.key() in (
+                    Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter,
+                    Qt.Key_Tab, Qt.Key_Escape, Qt.Key_Insert):
+                self._forget()
         elif kind == QEvent.InputMethod:
-            raw = self.editor.property("preeditText")
-            if (raw and (self.cancelling or self.leaving or self.outside)
-                    and event.commitString() == raw and not event.preeditString()
-                    and not event.replacementLength() and not event.replacementStart()):
-                self.echo = raw
-                self.finish.start(0)
-                event.accept()
-                return True
+            if event.preeditString():
+                self._forget()
+                self.finish.stop()
+                self.outside = self.cancelling = False
+            elif event.commitString():
+                echo = (event.commitString() == self.dismissed_preedit
+                        and self.expiry.remainingTime() > 0
+                        and not event.replacementLength() and not event.replacementStart())
+                self._forget()
+                if echo:
+                    self.cancelling = True
+                    self.finish.start(0)
+                    event.accept()
+                    return True
             if not event.preeditString() and not self.outside:
                 self._stop_watching()
-            if event.commitString() or event.preeditString():
-                self.echo = ""
         return False
 
 

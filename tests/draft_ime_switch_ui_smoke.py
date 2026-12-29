@@ -10,7 +10,7 @@ os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                   UMEKO_PET_TEST_MUTE="1", PI_OFFLINE="1")
 
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QObject, QEvent
+from PySide6.QtCore import QCoreApplication, QObject, QEvent, QPoint, Qt
 from PySide6.QtGui import QFocusEvent, QInputMethodEvent
 from PySide6.QtQml import QQmlExpression, QQmlEngine
 from PySide6.QtTest import QSignalSpy, QTest
@@ -27,6 +27,76 @@ def commit_text(editor, value):
     event = QInputMethodEvent()
     event.setCommitString(value)
     QCoreApplication.sendEvent(editor, event)
+
+
+def exercise_late_echo(window, editor, controller):
+    raw = "ni'hao"
+    failures = []
+    for action in ("blur", "outside", "new"):
+        for delay in (30, 100):
+            editor.forceActiveFocus()
+            editor.setProperty("text", "A")
+            evaluate(editor, "cursorPosition = length")
+            source = controller._view
+            QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+            assert editor.property("preeditText") == raw
+            QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
+            if action == "outside":
+                point = QPoint(window.width() - 15, window.height() - 15)
+                assert not editor.contains(editor.mapFromScene(point))
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+            elif action == "new":
+                controller.newSession()
+            QTest.qWait(delay)
+            target = controller._view
+            assert (target is not source) == (action == "new")
+            commit_text(editor, raw)
+            QTest.qWait(20)
+            expected = "" if action == "new" else "A"
+            actual = source.draft, target.draft, editor.property("text")
+            if actual != ("A", expected, expected):
+                failures.append((action, delay, actual))
+            if action == "new":
+                editor.forceActiveFocus()
+                commit_text(editor, "你好")
+                if editor.property("text") != "你好" or target.draft != "你好":
+                    failures.append(("candidate", delay, target.draft))
+            controller.newSession()
+            QTest.qWait(30)
+    assert not failures, failures
+
+    editor.forceActiveFocus()
+    editor.setProperty("text", "A")
+    previous = controller._view
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
+    controller.newSession()
+    QTest.qWait(30)
+    assert controller._view is not previous
+    editor.forceActiveFocus()
+    commit_text(editor, "你好")
+    assert previous.draft == "A" and editor.property("text") == controller._view.draft == "你好"
+
+    editor.forceActiveFocus()
+    editor.setProperty("text", "A")
+    evaluate(editor, "cursorPosition = length")
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    commit_text(editor, "你好")
+    assert editor.property("text") == controller._view.draft == "A你好"
+    editor.setProperty("text", "A")
+    evaluate(editor, "cursorPosition = length")
+    for char in raw:
+        QTest.keyClick(window, char)
+    assert editor.property("text") == controller._view.draft == "A" + raw
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    center = editor.mapToScene(editor.boundingRect().center()).toPoint()
+    assert editor.contains(editor.mapFromScene(center))
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, center)
+    commit_text(editor, raw)
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, center)
+    QTest.qWait(30)
+    assert editor.property("text") == controller._view.draft == "A" + raw * 2, editor.property("text")
+    controller.newSession()
 
 
 def exercise_navigation(editor, controller):
@@ -106,6 +176,7 @@ def exercise(window, controller):
     QTest.qWait(100)
     editor = window.findChild(QObject, "promptInput")
     assert editor and editor.property("boundScopeKey")
+    exercise_late_echo(window, editor, controller)
     exercise_navigation(editor, controller)
     editor.forceActiveFocus()
     editor.setProperty("text", "甲🙂乙𠮷")
