@@ -124,57 +124,58 @@ if os.name=='nt':
             for handle in (self.job,self.process,self.write_handle,self.read_handle):
                 if handle:CloseHandle(handle)
 elif sys.platform.startswith('linux'):
-    import errno
     import fcntl
     import select
-    import stat
+    import weakref
     import struct
     import termios
     from ptyprocess import PtyProcess
 
-    def _executable(command, cwd, env):
-        # Resolve relative PATH components in the child's working directory.
-        # Report errors here, before posix_spawn can return a wrapper PID.
-        search = [''] if os.path.dirname(command) else os.get_exec_path(env)
-        denied = None
-        for directory in search:
-            path = os.path.join(cwd, directory, command)
-            try:
-                mode = os.stat(path).st_mode
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except PermissionError:
-                denied = path
-                continue
-            if stat.S_ISREG(mode) and os.access(path, os.X_OK):
-                return path
-            denied = path
-        if denied is not None:
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), denied)
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), command)
+    # Keep Python callbacks out of the fork-to-exec interval in the threaded
+    # worker. posix_spawn maps the error pipe to fd 3 in this fresh interpreter.
+    _EXEC = """
+import os, signal, sys
+try:
+    os.set_inheritable(3, False)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    os.chdir(sys.argv[1])
+    os.execvp(sys.argv[2], sys.argv[2:])
+except OSError as exc:
+    os.write(3, str(exc.errno).encode())
+    os._exit(127)
+"""
+
+    def _launch(argv, cwd, env, slave, err_w):
+        # Open after setsid to acquire the controlling tty.
+        actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
+                   (os.POSIX_SPAWN_DUP2, 0, 1), (os.POSIX_SPAWN_DUP2, 0, 2),
+                   (os.POSIX_SPAWN_DUP2, err_w, 3)]
+        if hasattr(os, 'POSIX_SPAWN_CLOSEFROM'):
+            actions.append((os.POSIX_SPAWN_CLOSEFROM, 4))
+        else:
+            actions.extend((os.POSIX_SPAWN_CLOSE, int(fd))
+                           for fd in os.listdir('/proc/self/fd') if int(fd) > 3)
+        command = [sys.executable, '-I', '-S', '-c', _EXEC, os.path.abspath(cwd), *argv]
+        return os.posix_spawn(sys.executable, command, env, setsid=True, file_actions=actions)
 
     def spawn_pty(argv, cwd, env, columns, rows):
-        cwd = os.path.abspath(cwd)
-        executable = _executable(argv[0], cwd, env)
         master, slave = os.openpty()
         try:
             os.set_blocking(master, False)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
-            # Open after setsid to acquire a controlling tty. Close even
-            # explicitly inheritable parent descriptors in the child only.
-            actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
-                       (os.POSIX_SPAWN_DUP2, 0, 1), (os.POSIX_SPAWN_DUP2, 0, 2)]
-            if hasattr(os, 'POSIX_SPAWN_CLOSEFROM'):
-                actions.append((os.POSIX_SPAWN_CLOSEFROM, 3))
-            else:
-                actions.extend((os.POSIX_SPAWN_CLOSE, int(fd))
-                               for fd in os.listdir('/proc/self/fd') if int(fd) > 2)
-            # Python 3.12 has no posix_spawn cwd argument. Pass paths and
-            # arguments as data and exec in place to retain the session PID.
-            command = ['sh', '-c', 'CDPATH= cd "$1" && shift && exec "$@"',
-                       'sh', cwd, executable, *argv[1:]]
-            pid = os.posix_spawn('/bin/sh', command, env, setsid=True, file_actions=actions,
-                                 setsigdef=(signal.SIGPIPE,))
+            err_r, err_w = os.pipe2(os.O_CLOEXEC)
+            try:
+                try:
+                    pid = _launch(argv, cwd, env, slave, err_w)
+                finally:
+                    os.close(err_w)
+                error = os.read(err_r, 32)
+            finally:
+                os.close(err_r)
+            if error:
+                os.waitpid(pid, 0)
+                code = int(error)
+                raise OSError(code, os.strerror(code))
             return PtyProcess(pid, master)
         except BaseException:
             os.close(master)
@@ -199,30 +200,65 @@ elif sys.platform.startswith('linux'):
                 continue
         return groups
 
-    class NativePty(Writer):
+    class NativePty:
+        # The writer thread owns the session, so it must not keep the public
+        # handle alive when its caller drops it without calling close().
+        def __init__(self, *args, **kwargs):
+            self._session = _Session(*args, **kwargs)
+            self._cleanup = weakref.finalize(self, self._session.close)
+
+        def close(self):
+            self._cleanup()
+
+        def __getattr__(self, name):
+            return getattr(self._session, name)
+
+    class _Session(Writer):
         def __init__(self, argv, cwd, env, columns, rows):
-            self.process = spawn_pty(argv, cwd, env, columns, rows)
-            self.pid = self.process.pid
             self._reap = threading.Lock()
             self._io = threading.Lock()
+            self._waiters = 0
             self._write_error = None
-            self.start_writer()
+            self._wake_r, self._wake_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            try:
+                self.process = spawn_pty(argv, cwd, env, columns, rows)
+                self.pid = self.process.pid
+                try:
+                    self.start_writer()
+                except BaseException:
+                    self.process.close(force=True)
+                    raise
+            except BaseException:
+                os.close(self._wake_r)
+                os.close(self._wake_w)
+                raise
 
-        def _ready(self, event, deadline=None):
-            # Never hold either lock while waiting for the peer. Recheck
-            # closed under _io before using a possibly recycled descriptor.
+        def _ready(self, event):
+            # Leave the wake byte unread so both reader and writer see it.
             poller = select.poll()
             with self._io:
                 if self.closed:
                     return False
-                poller.register(self.process.fd, event)
-            while not self.closed:
-                if deadline is not None and time.monotonic() >= deadline:
-                    self._write_error = 'Terminal input timed out'
-                    raise TimeoutError(self._write_error)
-                if poller.poll(50):
-                    return True
-            return False
+                fd = self.process.fd
+                poller.register(fd, event)
+                poller.register(self._wake_r, select.POLLIN)
+                self._waiters += 1
+            try:
+                events = dict(poller.poll())
+            finally:
+                # A reader may be descheduled between register() and poll().
+                # Keep the wake descriptor valid until the last waiter leaves.
+                with self._io:
+                    self._waiters -= 1
+                    if self.closed and not self._waiters:
+                        os.close(self._wake_r)
+            if self.closed or self._wake_r in events:
+                return False
+            if event == select.POLLOUT and events.get(fd, 0) & (
+                    select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                self._write_error = 'Terminal disconnected'
+                raise OSError(self._write_error)
+            return True
 
         def read(self):
             while self._ready(select.POLLIN):
@@ -245,9 +281,8 @@ elif sys.platform.startswith('linux'):
         def write_bytes(self, data):
             # Bypass BufferedRWPair: a blocked buffered write would also
             # prevent fileobj.close() from acquiring the buffer's lock.
-            deadline = time.monotonic() + 5
             while data:
-                if not self._ready(select.POLLOUT, deadline):
+                if not self._ready(select.POLLOUT):
                     raise OSError('Terminal is closed')
                 with self._io:
                     if self.closed:
@@ -256,6 +291,9 @@ elif sys.platform.startswith('linux'):
                         data = data[os.write(self.process.fd, data):]
                     except BlockingIOError:
                         continue
+                    except OSError as exc:
+                        self._write_error = str(exc)
+                        raise
 
         def resize(self, columns, rows):
             with self._io:
@@ -297,6 +335,10 @@ elif sys.platform.startswith('linux'):
                 if self.closed:
                     return
                 self.closed = True
+                os.write(self._wake_w, b'x')
+                os.close(self._wake_w)
+                if not self._waiters:
+                    os.close(self._wake_r)
             self.stop_writer()
             try:
                 self._terminate_session()
