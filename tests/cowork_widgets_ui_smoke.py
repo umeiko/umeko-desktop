@@ -165,7 +165,7 @@ def test():
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
             # Text-only Study Buddy offers auxiliary vision setup before a model
             # is configured. Local computer control stays outside Cowork.
-            unavailable = {'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
+            unavailable = {'image_gen', 'voice_gen', 'video_gen'}
             active = set(record.resources['tools'])
             assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
             assert 'analyze_image' in active and 'computer_use' not in active

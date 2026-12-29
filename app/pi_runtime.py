@@ -1023,6 +1023,8 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     copy_runtime_file(bridge_source.parent / 'user-hooks.mjs', release / 'user-hooks.mjs')
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    for name in ('editable-text.mjs', 'edit-tool.mjs'):
+        copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'computer-use.mjs', release / 'computer-use.mjs')
     copy_runtime_file(bridge_source.parent / 'browser-use.mjs', release / 'browser-use.mjs')
     for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
@@ -1048,6 +1050,15 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
         copy_runtime_file(bridge_source.parent / name, release / name)
     # Updated or previously prepared Pi kernels may predate the Cowork parser.
     modules = release / 'node_modules'
+    # Kernels installed before the edit adapter lack its runtime dependencies.
+    for dependency in ('diff', 'safer-buffer', 'iconv-lite', 'jschardet'):
+        if (modules / dependency / 'package.json').is_file():
+            continue
+        for source in (bridge_source.parent / 'node_modules',
+                       bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'):
+            if (source / dependency / 'package.json').is_file():
+                shutil.copytree(source / dependency, modules / dependency, dirs_exist_ok=True)
+                break
     if not (modules / 'parse5/package.json').is_file():
         for source in (bridge_source.parent / 'node_modules',
                        bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'):

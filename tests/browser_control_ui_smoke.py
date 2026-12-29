@@ -52,6 +52,14 @@ class Fixture(BaseHTTPRequestHandler):
                 <button style="position:absolute;left:1010px;top:90px">Far right</button>
                 <div id="panel" style="width:150px;height:70px;overflow:auto">
                 <div style="width:780px;height:450px">Panel</div></div>"""
+        if self.path == "/frames":
+            data = b"""<!doctype html><title>Frames</title>
+                <iframe style="position:fixed;top:0;left:0;height:100px;border:0" sandbox="allow-scripts"
+                    srcdoc="<input style='width:180px;height:60px' onkeydown='if(event.keyCode===13)parent.postMessage(this.value,&quot;*&quot;)'>"></iframe>
+                <iframe style="position:fixed;top:110px;left:0"
+                    srcdoc="<input aria-label='Query'><button onclick='parent.postMessage(document.querySelector(&quot;input&quot;).value,&quot;*&quot;)'>Go</button>"></iframe>
+                <p style="margin-top:300px">Empty</p>
+                <script>onmessage = event => document.querySelector('p').innerText = event.data</script>"""
         if self.path == "/shell":
             data = b"""<!doctype html><body><script>
                 history.replaceState({}, '', '/route?step=1');
@@ -397,6 +405,22 @@ def smoke(base_url):
         loaded = run("snapshot", tabId=popup["tabId"])
         assert loaded["title"] == "First" and "scope=user%20name" in loaded["url"]
         assert run("open", url=url)["tabId"] not in (tab, other["tabId"])
+        frames = run("open", url=url + "frames")
+        frame_tab = frames["tabId"]
+        if sys.platform == "win32":
+            # First action in this tab, before any screenshot, DOM read or ref.
+            run("click", tabId=frame_tab, x=42, y=35)
+            run("type", tabId=frame_tab, text="1871")
+            run("press", tabId=frame_tab, key="Enter")
+            assert run("text", tabId=frame_tab, selector="p")["text"] == "1871"
+            print("PASS first-action WebView2 click, type and Enter without an observation", flush=True)
+        state = run("snapshot", tabId=frame_tab)
+        assert state["contentState"] == "embedded", state
+        refs = {row["name"]: row["ref"] for row in state["elements"]}
+        run("fill", tabId=frame_tab, ref=refs["Query"], url=state["url"], text="query")
+        run("click", tabId=frame_tab, ref=refs["Go"], url=state["url"])
+        assert run("text", tabId=frame_tab, selector="p")["text"] == "query"
+        print("PASS frame refs and viewport input through the host", flush=True)
         assert backend.saveDesktopSettings('{"webDisplay":"external"}')
         run("open", False, url=url)
         assert not find("webPane").property("opened")

@@ -52,6 +52,13 @@ class GlobalAgents(QObject):
         self.pending_models = {}
         self.resume_members = set()
         self.pet_assistant_id = ''
+        self._checkin_record = self._checkin_process = None
+        self._checkin_idle = QTimer(self)
+        self._checkin_idle.setSingleShot(True)
+        self._checkin_idle.setInterval(8_000)
+        self._checkin_idle.timeout.connect(self._release_checkin)
+        if hasattr(self.b, 'piCommandStarted'):
+            self.b.piCommandStarted.connect(self._cancel_checkin_release)
         self.active = False
         self.error = ''
         self._revision = 0
@@ -139,6 +146,7 @@ class GlobalAgents(QObject):
 
     def start(self): self.active = True; self.timer.start(); self.changed(persist=False)
     def stop(self):
+        self._cancel_checkin_release(self._checkin_record)
         self.active = False; self.timer.stop()
         self.im_channel.stop()
         for identifier in list(self.records): self.halt(identifier)
@@ -608,12 +616,44 @@ class GlobalAgents(QObject):
             'wake': True,
             'data': {'soulTrigger': {'kind': cand.get('kind', ''), 'tier': gate.get('tier', 'speak')}},
         }
-        return bool(self.b._command_pi(
+        cold = record.process is None
+        accepted = bool(self.b._command_pi(
             'widget-notify',
             record=record,
             notification=notification,
             petSoulPrompt=pet.assistant.soul_prompt_for(record),
         ))
+        # A scheduled wake may borrow a live conversation. Only claim a Pi
+        # started for the check-in itself, including a deferred cold start.
+        if accepted and cold:
+            self._checkin_record = record
+        return accepted
+
+    def _cancel_checkin_release(self, record, action=None):
+        if record is self._checkin_record:
+            self._checkin_idle.stop()
+            self._checkin_record = self._checkin_process = None
+
+    def _release_checkin(self):
+        record = self._checkin_record
+        process = self._checkin_process
+        self._cancel_checkin_release(record)
+        identifier = self.pet_assistant_id
+        if (not self.active or not record or not process or record.process is not process
+                or self.records.get(identifier) is not record or identifier == self.selected_conversation
+                or record.key in self.group_chat.active or self.im_channel.is_direct(record)
+                or identifier in self.member_sessions or identifier in self.pending_models
+                or identifier in self.resume_members or record.coordinator_reload_pending):
+            return
+        helper = self.m._pet.assistant
+        target = self.identifier(record)
+        if (helper.pending or helper.reminder_flight or helper._sleep_running
+                or any(item['target'] == target for item in self.outbox.values())
+                or any(row['status'] not in TERMINAL and target in (row['source'], row['target'])
+                       for row in self.requests.values())):
+            return
+        self.b._pool.retire_if_idle(record)
+
     def snapshot(self, selected='', include_messages=True):
         appearances = getattr(self.b,'subagentCharacterPacks',self.b.characterPacks)
         if self.b.characterStyle['id'] == 'system':
@@ -1401,6 +1441,12 @@ class GlobalAgents(QObject):
                 if row and row['status'] not in TERMINAL: self.finish(row,'failed',str(error))
                 elif row: self.im_channel.discard_result(row['id'])
     def observe(self, record, event):
+        if record is self._checkin_record:
+            if event.get('type') == 'exit':
+                self._cancel_checkin_release(record)
+            elif event.get('type') == 'done':
+                self._checkin_process = record.process
+                self._checkin_idle.start()
         if record.global_agent:
             if event.get('type') == 'coordinator_reloaded':
                 record.coordinator_reload_pending = False

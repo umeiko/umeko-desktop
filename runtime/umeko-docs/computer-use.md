@@ -7,24 +7,32 @@
 在「设置 → 电脑操作 → 浏览器操纵」中启用。仅支持内嵌 Pi 的本机交互式主聊天和 Umeko 内置浏览器中的 HTTP(S) 网页，无需安装 CUA 或授予系统辅助功能、录屏权限。ACP 会话需要在启动此轮对话时已在桌面选中，首次授权在桌面确认。系统浏览器、本地文件、普通终端、远程工作区、外部 Pi、IM、Cowork、侧聊、子代理、全局智能体、插件会话、安全模式和沙箱均不支持。若提示未就绪，请在「设置 → 常规 → 网页打开方式」中选择「内置网页预览」，确认网页组件已安装并重启 Umeko。
 
 - 每个会话首次使用时授权一次，后续操作、切换网页、切回会话和重启应用后均沿用该授权。标签页地址、标题、可见内容和按需采集的诊断信息可能发送给当前模型，包括已登录页面的数据。桌面「默认同意电脑控制」不适用于网页。
-- 「只读模式」允许打开、切换、导航、读取和滚动网页，禁止点击、填写、选择和按键。关闭只读模式后，这四种操作沿用会话授权。可点击表单按钮或在文本框按回车提交。密码、验证码和支付资料由用户自行填写。
+- 「只读模式」允许打开、切换、导航、读取和滚动网页，禁止点击、填写、输入、选择和按键。关闭只读模式后，这些操作沿用会话授权。可点击表单按钮或在文本框按回车提交。密码、验证码和支付资料由用户自行填写。
 - 用 `umeko_desktop` 的 `settings.get` 查看 `desktop.browserUseEnabled`（默认开启）和 `desktop.browserUseReadOnly`（默认关闭）。`desktop.configure` 只能关闭浏览器操纵或开启只读模式。放宽权限需由用户在设置中操作。
 
 每次调用 `browser_use` 只做一件事。先用 `{"action":"tabs"}` 列出网页，或用 `{"action":"open","url":"https://example.org/"}` 打开网址。用返回的 `tabId` 替换以下示例中的 `t1`。
 
 1. 若目标不在前台，用 `{"action":"switch","tabId":"t1"}` 切换。
-2. 用 `{"action":"snapshot","tabId":"t1"}` 读取当前可见文字和控件。只使用最新快照中与用户目标匹配的 `ref`，不要猜测编号、坐标或选择器。
-3. 对目标控件调用 `click`、`fill`、`select` 或 `press`，均须传入 `tabId` 和 `ref`。填写另传 `text`，单选下拉框另传选项的 `value`，按键另传 `key`（`Enter`、`Escape`、`ArrowDown`、`ArrowUp` 或 `Tab`）。
+2. 用 `{"action":"snapshot","tabId":"t1"}` 读取可见文字和控件。`snapshot`、`text` 支持同源嵌套 iframe。可通过 `ref` 操作其中的控件，跨源内容可用下方的 Windows 视口输入。
+3. 对快照中的控件调用 `click`、`fill`、`select` 或 `press`，传入 `tabId` 和 `ref`。填写另传 `text`，单选下拉框另传选项的 `value`，按键另传 `key`（`Enter`、`Escape`、`ArrowDown`、`ArrowUp` 或 `Tab`）。同一轮内连续操作时，只要标签页、页面和控件未变，就可复用这批 `ref`。
 4. 翻页可直接用 `{"action":"scroll","tabId":"t1","direction":"down"}`，无需先获取快照。后退、前进和刷新分别用 `back`、`forward`、`reload`，只需另传 `tabId`。
-5. 每次操作后重新获取快照并核实结果。页面跳转、引用过期或响应中断时，操作可能已经生效，切勿盲目重放。
+5. 切换标签、导航、滚动、调整宽度或执行其他不带 `ref` 的操作后，如需再使用 `ref`，请重新获取快照。引用过期或响应中断时，操作可能已经生效，先核实结果再决定是否重试。
 
 本轮操作过的标签页会用小光标替换网站图标。查看这些网页时，蓝框和「Umeko · 正在操作」浮条会持续显示。虚拟光标停在上次落点，不会移动系统鼠标。停止操作或本轮结束后，网站图标会恢复，蓝框、浮条和虚拟光标随之消失。
 
 用户拒绝授权、在标签页右键菜单选择「停止网页操作」或关闭浏览器操纵时，立即停止本轮网页操作。不要改用桌面控制、脚本或其他工具绕开限制。右键停止会撤销当前会话的授权，关闭浏览器操纵会撤销所有会话的网页授权。上述操作均无法撤回已执行的网页操作。用户再次提出请求后，须重新获得授权。
 
+### Windows WebView2 视口输入
+
+可在当前标签页内直接点击跨源 iframe、画布等可见区域，再向获得焦点的控件输入文字或发送按键。三步分别调用 `browser_use`，均无需截图、快照或 `ref`。这些操作沿用网页授权与只读设置，系统鼠标保持原位。
+
+1. `{"action":"click","tabId":"t1","x":320,"y":180}` 在浏览器可见内容区内点击。坐标以视口左上角为原点，使用与未裁剪的默认视口 PNG 对应的整数像素，不包含浏览器地址栏或整个桌面的位置偏移。
+2. `{"action":"type","tabId":"t1","text":"example"}` 向当前焦点插入文字。需要替换整个字段且有控件引用时可用 `fill`。
+3. `{"action":"press","tabId":"t1","key":"Enter"}` 向当前焦点发送按键。省略 `ref` 时，还支持 `ArrowLeft`、`ArrowRight`、`Backspace`、`Delete`、`Home`、`End`、`PageUp`、`PageDown` 和 `Space`。
+
 ### 网页滚动和右侧栏宽度
 
-页面被截断时，查看快照的 `scroll`。例如网页宽 1101 像素而可视区只有 470 像素，可以先拉宽浏览器，再横向滚动。两种操作都只作用于当前标签所在的内置浏览器，支持只读模式，执行后需重新获取控件引用。
+页面被截断时，查看快照的 `scroll`。例如网页宽 1101 像素而可视区只有 470 像素，可以先拉宽浏览器，再横向滚动。两种操作都只作用于当前标签所在的内置浏览器，支持只读模式，执行后旧控件引用失效。
 
 - `{"action":"resize","tabId":"t1","width":"max"}` 将右侧浏览器拉到当前窗口允许的最大宽度。也可传像素数，返回实际宽度和上下限。用 `"reset"` 恢复原先的侧栏宽度。关闭侧栏、手动拖动或切换到其他组件会清除临时覆盖。
 - `{"action":"scroll","tabId":"t1","direction":"right","pixels":300}` 向右滚动 300 个 CSS 像素。上下左右用 `up/down/left/right`，省略 `pixels` 时移动可视区的 80%。`start/end` 到最左或最右，`top/bottom` 到页首或页尾。
@@ -43,7 +51,7 @@
 用户要求排查内置网页报错、按钮无响应或请求失败时，可以在 Windows、macOS 和 Linux 上使用 `browser_use` 的 `diagnostics` 操作。只读模式下无法启动诊断。先核对当前 HTTP(S) 标签页，在同一轮内按以下步骤操作。每一步单独调用工具。
 
 1. 用 `{"action":"snapshot","tabId":"t1"}` 确认页面。紧接着调用 `{"action":"diagnostics","tabId":"t1","mode":"start"}`。诊断沿用浏览器会话授权，无需单独确认。标签页、完整网址和当前文档必须与快照一致。
-2. 启动后再复现问题。诊断无法找回此前的控制台消息和请求。每次诊断调用都会使旧快照失效，点击或填写前须重新获取快照。
+2. 启动后再复现问题。诊断无法找回此前的控制台消息和请求。每次诊断调用都会使旧快照失效，使用 `ref` 前须重新获取快照。
 3. 用 `{"action":"diagnostics","tabId":"t1","mode":"read","kind":"network","limit":10}` 查看最近 10 条请求。仅 `read` 可选填 `kind` 和 `limit`。`kind` 支持 `all`（默认）、`console`（控制台）、`errors`（异常和加载错误）和 `network`（请求元数据）。`limit` 为 1 到 50 的整数，默认 20。结果从旧到新排列，`truncated` 表示只返回了部分记录。`performance` 可能包含页面加载、首次绘制等耗时。
 4. 用 `{"action":"diagnostics","tabId":"t1","mode":"clear"}` 清空当前记录并继续采集。排查结束后用 `{"action":"diagnostics","tabId":"t1","mode":"stop"}` 停止诊断。读取、清空和停止无需再次确认。清空不会删除已发到聊天的内容。
 
@@ -78,16 +86,31 @@
 - macOS 使用辅助功能读取窗口和操作控件。若返回 `permission_required`，请用户在「系统设置 → 隐私与安全性」中允许系统提示的宿主或助手使用「辅助功能」，再重启应用。单窗口截图需要 macOS 14 或更新版本及录屏权限。窗口必须可见、唯一且能核对身份。无法核对时改用控件树。前台窗口优先使用定向鼠标事件，后台按钮可通过辅助功能触发。旧版组件可能仍会单次询问，请勿代为确认。用户点「停止」后立即停止操作，不要通过脚本绕过。
 - Linux 使用当前桌面会话的 D-Bus、AT-SPI 2 和系统的 `/usr/bin/python3`。Debian / Ubuntu 需要 `python3-gi gir1.2-atspi-2.0 at-spi2-core`。目标程序需提供可访问性控件。`win.typeText(text)` 只适用于有焦点的可编辑控件。
 - 原生 X11 可截图和定向发送鼠标、键盘事件，需系统的 libX11、libXext、libXcomposite、libXfixes、libpng16 和 libstdc++。Qt 窗口点击前需有焦点，不支持定向滚轮。Wayland 会话只使用 AT-SPI，无截图、坐标点击、滚动或按键，不能改用 XWayland 绕过限制。
-- Windows 使用 UI Automation、窗口截图和定向输入。后台窗口的定向输入不会移动系统鼠标。
+- Windows 可操作 UI Automation 控件或直接发送键鼠输入。已授权整屏操作时，前台窗口使用系统键鼠事件，后台窗口使用定向消息。部分后台应用会忽略这些消息。
 - CUA 0.0.5 起，Windows 和原生 X11 支持整屏操作。X11 还需安装 `gir1.2-gtk-3.0 python3-gi-cairo libxtst6`。在 Wayland 下仍使用 AT-SPI。
 
 ## 整屏操作
 
 单个应用优先使用窗口。需要查看整个桌面时，用 `inspect(await cua.listDisplays())` 查询显示器和截图尺寸。用 `let screen = await cua.getDisplay()` 选主屏，或传入显示器 ID。用 `inspect(await screen.screenshot())` 查看画面，按返回图片的整数像素调用 `await screen.click([x,y])` 或 `await screen.scroll([x,y],-120)`。
 
-Windows 和 X11 下，整屏点击会移动系统鼠标。确认焦点后可用 `await screen.typeText("文本")` 或 `await screen.pressKey("a",["Control"])`。macOS 请用对应窗口的键盘接口。每次整屏输入前都要检查新截图。蓝框和八奈见光标标出操作位置，点「停止」可撤销授权。
+Windows 和 X11 下，整屏点击会移动系统鼠标。用 `await screen.typeText("文本")` 或 `await screen.pressKey("a",["Control"])` 向当前焦点输入。macOS 请用对应窗口的键盘接口。macOS 和 X11 整屏操作每次输入前都要检查新画面。蓝框和八奈见光标标出操作位置，点「停止」可撤销授权。
 
-## 先观察，再操作
+### Windows 直接输入
+
+当工具说明包含 `raw:true` 时，`win` 和 `screen` 均可连续点击、滚动、输入和按键，无需先截图或查找 UIA 控件。内嵌浏览器等控件树不完整的区域也可按坐标操作。已知搜索框在所选显示器的物理坐标时，可以在一次调用中完成搜索。
+
+```js
+let screen = await cua.getDisplay()
+await screen.click({x:500, y:240, raw:true})
+await screen.typeText("example")
+await screen.pressKey("Enter")
+```
+
+- 未截图时，`win.click([x,y])` 和 `win.scroll([x,y],-120)` 从窗口客户区左上角计算物理像素。整屏操作从所选显示器左上角计算，原始宽高为 `pixelWidth` 和 `pixelHeight`。
+- 截图后，坐标按该窗口或显示器最近一次截图的像素计算。裁剪、缩放映射可连续使用，直到取得新图。整屏映射在本轮结束时清除，窗口映射随窗口保留。单次传 `{x,y,raw:true}` 可直接使用物理像素，后续默认映射不变。目标位置不确定时，可截图核实。
+- 旧版组件仍可能要求每次操作前截图。更新 CUA 后新建本机聊天即可使用新接口。
+
+## 选择应用和窗口
 
 每次传入一个 `code` 字符串。支持顶层 `await`，同一控制进程会保留变量。已知目标在 Windows 任务栏时直接按下节操作。查找运行中的应用时，只返回匹配项。
 
@@ -121,9 +144,9 @@ if (app.opened) inspect((await app.getWindow()).title)
 
 简称唯一且明确时可以启动。拼写相近、多个同名应用或部分匹配会给出 `candidates`，请用户确认。看 `opened` 的值，`false` 表示尚未打开，`null` 表示发起后无法确认，请先检查现场。只查运行中的应用用 `cua.getApp(name)`，它不会启动应用。
 
-要点任务栏按钮，用 `let s = await cua.getDisplay()`，在 `await s.taskbar()` 中按类型和名称找出目标，再调用 `await s.click(button.point)`。中途重新观察会使坐标失效。
+要点任务栏按钮，用 `let s = await cua.getDisplay()`，在 `await s.taskbar()` 中按类型和名称找出目标，再调用 `await s.click(button.point)`。期间如改用了裁剪图，请重新按该图定位。
 
-窗口和桌面点击在空白处偏离唯一可用输入框、标签或部分导航按钮边缘不超过 5 个物理像素时，可轻微吸附。回执中 `snapped` 表示是否修正，`x,y` 是截图中的实际落点。不会把附近的密码框或删除、发送等按钮作为修正目标。滚动和任务栏保持原始坐标。
+支持直接输入的组件按给定坐标点击，`snapped` 返回 `false`，不会把点击吸附到附近的控件。
 
 Windows 的具名编辑框可用 `await win.fill({"组织人":"小林","人数":"12"})`，复选框用 `await win.setChecked("投影仪",true)`，标准下拉框用 `await win.choose("房间","银杏厅")`。写入会使旧控件编号失效。逐项检查 `verified`、`value` 和 `toggleState`。填表失败可能已有部分内容写入，先检查当前值，只补缺项。提交后按回执判断是否成功。
 
@@ -131,7 +154,7 @@ Windows 后台窗口优先查看 `inspect(await win.tree())`。编辑框用 `awa
 
 支持区域截图的 Windows 引擎可用 `inspect(await win.screenshot({region:{x:20,y:30,width:400,height:180}}))`，下一次点击的坐标相对于这张裁剪图。用 `inspect(await win.click([50,30],{thenCapture:true}))` 可在点击后返回新的整窗画面。操作前先确认工具描述包含这些可选能力。帧可跨调用保留，重复选择同一窗口不必盲截。窗口重建、尺寸或 DPI 变化时重新检查。
 
-有视觉能力的模型可以直接查看截图，在最新画面中定位后使用键鼠。点击、滚动、按键和输入都会使之前的坐标帧失效，再次点击前先获取新画面。多窗口时从列表核对目标，用 `await app.getWindow(id)` 选择窗口。只有一个可见窗口时才省略参数。
+有视觉能力的模型可以直接查看截图，在最新画面中定位后使用键鼠。macOS 和 X11 上，点击、滚动、按键和输入都会使之前的坐标帧失效，再次点击前先获取新画面。多窗口时从列表核对目标，用 `await app.getWindow(id)` 选择窗口。只有一个可见窗口时才省略参数。
 
 ```js
 let win = await app.getWindow()
