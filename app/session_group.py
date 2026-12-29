@@ -43,6 +43,7 @@ class WorkspaceGroupChat(GroupChat):
     def clear_history(self, store):
         result = super().clear_history(store, exclusive=_NONBLOCKING_WRITE.get())
         self.bus.outbox.clear()
+        self.bus.inflight.clear()
         self.bus.turns.clear()
         self.bus.generation += 1
         return result
@@ -59,6 +60,7 @@ class SessionGroup(QObject):
         self.database = self.root / 'group.sqlite3'
         self.aliases = {}
         self.outbox = OrderedDict()
+        self.inflight = {}
         self.failed_deliveries = deque(maxlen=256)
         self._ui_writes = deque()
         self.turns = {}
@@ -167,7 +169,7 @@ class SessionGroup(QObject):
                 db.execute('INSERT OR REPLACE INTO members VALUES (?, ?)', (identifier, alias))
         if remove:
             self.aliases.pop(identifier, None)
-            for key, item in list(self.outbox.items()):
+            for key, item in (*self.outbox.items(), *self.inflight.items()):
                 if item['target'] == identifier or item['message']['author'] == 'agent:' + identifier:
                     self._fail(key, item, '群聊成员已移除')
         else:
@@ -275,7 +277,8 @@ class SessionGroup(QObject):
 
     def _fail(self, key, item, reason):
         self.outbox.pop(key, None)
-        if not self.outbox:
+        self.inflight.pop(key, None)
+        if not self.outbox and not self.inflight:
             self.timer.stop()
         target = item['target']
         self.failed_deliveries.append(dict(id=key, target=target, sequence=item['message']['id'],
@@ -283,16 +286,22 @@ class SessionGroup(QObject):
         self.b.toast.emit(f"群聊消息 #{item['message']['id']} 未送达 {self.aliases.get(target, target)}：{reason}")
 
     def _retry(self, key, item, reason):
+        self.inflight.pop(key, None)
         item.pop('sending', None)
         failures = item['failures'] = item.get('failures', 0) + 1
         if failures >= 4:
             self._fail(key, item, reason)
         else:
+            self.outbox[key] = item
             item['retryAt'] = time.monotonic() + 2 ** (failures - 1)
 
     def drain(self):
         if self.b._closing:
             self.outbox.clear()
+            self.inflight.clear()
+        for key, item in list(self.inflight.items()):
+            if item['expires'] <= time.monotonic():
+                self._fail(key, item, '投递回执超时')
         sessions = self.sessions() if self.outbox else {}
         started_turn = False
         for key, item in list(self.outbox.items()):
@@ -308,7 +317,7 @@ class SessionGroup(QObject):
             # Active turns can still receive steering while other turns wait.
             if started_turn and (record is None or not record.busy):
                 continue
-            if item.get("sending") or record and (is_stopping(record) or record.approval or (record.busy and (not record.ready or record.stale))):
+            if record and (is_stopping(record) or record.approval or (record.busy and (not record.ready or record.stale))):
                 continue
             if record is None:
                 record = self.b._saved_pi_record(row, read_transcript=False)
@@ -343,27 +352,30 @@ class SessionGroup(QObject):
                 self._retry(key, item, str(error))
                 continue
             item["sending"] = record.key
+            self.inflight[key] = self.outbox.pop(key)
             turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
             turn['chain'] = item['chain']
             turn['files'].update(file['path'] for file in message['files'])
-        if not self.outbox:
+        if not self.outbox and not self.inflight:
             self.timer.stop()
 
     def observe(self, record, event):
         if event.get('type') == 'widget_delivery':
             key = event.get('id')
-            item = self.outbox.get(key)
+            item = self.inflight.get(key)
             if item and item.get('sending') == record.key:
                 if event.get('status') == 'delivered':
-                    self.outbox.pop(key)
-                    if not self.outbox:
+                    self.inflight.pop(key)
+                    if not self.outbox and not self.inflight:
                         self.timer.stop()
                 elif event.get('status') in ('failed', 'cancelled'):
                     self._retry(key, item, event.get('error') or '投递失败')
             return
         if event.get('type') not in ('done', 'exit'):
             return
-        for key, item in list(self.outbox.items()):
+        if event.get('action') == 'background-job-results':
+            return
+        for key, item in list(self.inflight.items()):
             if item.get('sending') == record.key:
                 self._retry(key, item, '未收到投递回执')
         self.turns.pop(record.key, None)
@@ -400,7 +412,7 @@ class SessionGroup(QObject):
             row = self.chat.append_archived(store, author, recipient, message, files, folder)
             chain = turn['chain']
             forward = (recipient != 'user' and not chain['forwarded'] and recipient not in chain['invited']
-                       and len(self.outbox) < 256 and self.turns.get(record.key) is turn)
+                       and len(self.outbox) + len(self.inflight) < 256 and self.turns.get(record.key) is turn)
             if forward:
                 chain['forwarded'] = True
                 chain['invited'].add(recipient)

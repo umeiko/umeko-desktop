@@ -278,6 +278,7 @@ class TerminalHost(QObject):
             "phase": ("loading-history" if record.key in self.loading and not record.loaded else
                       "waiting" if record.key in self.waiting else record.phase),
             "busy": record.busy or (record.key in self.loading and not record.loaded), "failed": record.failed,
+            "completion": record.terminal_completion,
             "stopping": _stopping(self, record), "cancelled": record.cancelled, "compacting": record.compaction_running,
             "historyError": self.history_error.get(record.key, ""),
             "historyEarlier": self._has_earlier(record),
@@ -341,6 +342,8 @@ class TerminalHost(QObject):
 
     def _event(self, record, event):
         kind = event.get("type")
+        if kind == "done" and event.get("action") == "background-job-results":
+            return
         if kind == "tool" and event.get("name") == "background_job":
             call = event.get("id")
             if event.get("state") == "running" and event.get("args", {}).get("action") == "wait":
@@ -353,6 +356,8 @@ class TerminalHost(QObject):
                 if not waits:
                     del self.waiting[record.key]
         elif kind in ("done", "exit"):
+            self.stop_pending.discard(record.key)
+            record.terminal_completion += 1
             self.waiting.pop(record.key, None)
             if record.cancelled or (record.failed and (record.action != "compact" or kind == "exit")):
                 self._return_pending(record, preserve_new=record.cancelled)
@@ -368,6 +373,8 @@ class TerminalHost(QObject):
             for socket in tuple(self.protocol_peers):
                 if self.peers.get(socket) is record:
                     fields = {key: event[key] for key in ("type", "text", "message", "name", "id", "path", "state") if key in event}
+                    if kind in ("done", "exit"):
+                        fields["completion"] = record.terminal_completion
                     self._write(socket, {"event": "runtime", "value": fields})
         self._dirty(record)
 

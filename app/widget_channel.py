@@ -421,10 +421,16 @@ class WidgetChannel(QObject):
             if not hasattr(self.b,'_write_pi'):continue
             self.receipt(row,'sending',state=state)
             payload={'type':'widget-notify','notification':{key:value for key,value in row.items() if key!='delivery'}}
-            if not record.busy and (row['wake'] or getattr(record,'cancelled',False)):
-                if not self.b._command_pi('widget-notify',record,notification=payload['notification']):self.receipt(row,'failed',state=state)
-            elif getattr(record,'ready',False):self.b._write_pi(payload,record)
-            else:row['delivery']='pending'
+            try:
+                if not record.busy and (row['wake'] or getattr(record,'cancelled',False)):
+                    if not self.b._command_pi('widget-notify',record,notification=payload['notification']):
+                        self.receipt(row,'failed',state=state)
+                elif getattr(record,'ready',False):
+                    self.b._write_pi(payload,record)
+                else:
+                    row['delivery']='pending'
+            except (OSError, RuntimeError, ValueError) as error:
+                self.receipt(row, 'failed', str(error), state)
 
     def receipt(self,row,status,error='',state=None):
         state=state or self.current

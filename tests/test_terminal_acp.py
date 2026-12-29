@@ -32,6 +32,59 @@ class TerminalACPTests(unittest.TestCase):
                 TerminalHost._input(host, record, 'send', 'later', False, acp=acp)
                 host.controller._send.assert_called_with('later', terminal_record=record, hold=False, acp=acp)
 
+    def test_consumed_loading_exit_does_not_block_next_prompt(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+        rec = SessionState(model="demo", phase="idle", cancelled=True)
+        host = Mock(stop_pending={rec.key}, waiting={}, loading=set(), history_error={}, pending={},
+                    peers={"peer": rec}, protocol_peers={"peer"})
+        adapter = ACP()
+        adapter.initialized = True
+        client = adapter.sessions["s"] = Mock()
+        TerminalHost._event(host, rec, {"type":"exit"})
+        client.read.return_value = [host._write.call_args.args[1]]
+        adapter.poll()
+        client.call.return_value = TerminalHost._state(host, rec, include_messages=False)
+        adapter.handle({"id":2, "method":"session/prompt", "params":{
+            "sessionId":"s", "prompt":[{"type":"text", "text":"next"}]}})
+        client.send.assert_called_once_with("send", text="next")
+        self.assertFalse(adapter.waiting)
+        self.assertNotIn(rec.key, host.stop_pending)
+
+    def test_only_newer_idle_completion_releases_stop_barrier(self):
+        adapter = ACP()
+        adapter.initialized = True
+        client = adapter.sessions["s"] = Mock()
+        client.call.return_value = {"busy":True, "stopping":True, "completion":3}
+        adapter.handle({"id":1, "method":"session/prompt", "params":{
+            "sessionId":"s", "prompt":[{"type":"text", "text":"next"}]}})
+        for generation in (3, 4):
+            client.read.return_value = [{"event":"state", "state":{"busy":False, "completion":generation}}]
+            adapter.poll()
+            if generation == 3:
+                client.send.assert_not_called()
+        client.send.assert_called_once_with("send", text="next")
+
+    def test_background_result_does_not_complete_or_advance_acp(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+        rec = SessionState(model="demo", phase="running", action="prompt")
+        host = Mock(stop_pending=set(), waiting={}, peers={"peer": rec}, protocol_peers={"peer"})
+        adapter = ACP()
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        adapter._start_prompt("s", 1, "first")
+        adapter.waiting["s"] = [(2, "next")]
+        for action in ("background-job-results", "prompt"):
+            TerminalHost._event(host, rec, {"type":"done", "action":action})
+            client.read.return_value = [call.args[1] for call in host._write.call_args_list]
+            adapter.poll()
+            if action == "background-job-results":
+                adapter.write.assert_not_called()
+                client.send.assert_called_once_with("send", text="first")
+        adapter.write.assert_called_once_with(id=1, result={"stopReason":"end_turn"})
+        client.send.assert_called_with("send", text="next")
+
     def test_prompt_during_cancel_keeps_rpc_ids_and_dispatches_in_order(self):
         adapter = ACP()
         adapter.initialized = True

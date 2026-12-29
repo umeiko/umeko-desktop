@@ -588,7 +588,8 @@ class PetAssistant(QObject):
 
         # 2. Built-in and user-defined Chat Time Hooks (only fire while the user is actually present)
         if self.soul_hooks_enabled and not dnd and user_active:
-            due = self.time_hooks.due_hook(current, kind='chat_prompt')
+            due = self.time_hooks.due_hook(current, kind='chat_prompt',
+                                           exclude=self.m.global_agents.pending_time_hooks())
             if due:
                 if self._deliver_time_hook(due, mark_day=True, now=current):
                     return

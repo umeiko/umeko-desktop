@@ -803,6 +803,54 @@ test("concurrent cold widget replays wait for large history recovery", {timeout:
   for (const id of ids) assert.equal(history.split(id).length - 1, 1);
 });
 
+test("persisted cold replays bypass a stalled wake and survive abort", {timeout:60000}, async t => {
+  const run = await startBridge(t, {onRequest: () => {}});
+  const {sessionDir, workspace} = run.basePayload;
+  mkdirSync(sessionDir);
+  const sessionFile = join(sessionDir, "history.jsonl");
+  const timestamp = new Date().toISOString();
+  const [a, b, c] = ["a", "b", "c"].map(x => x.repeat(32));
+  const rows = [{type:"session", version:3, id:crypto.randomUUID(), cwd:workspace, timestamp},
+    ...[a, b].map((id, i) => ({type:"custom_message", id:String(i+1), parentId:i ? "1" : null,
+      timestamp, customType:"umeko-widget-update", display:true, content:"previous", details:{widgetEventId:id}}))];
+  writeFileSync(sessionFile, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const payload = id => ({...run.basePayload, sessionFile, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}});
+  run.bridge.stdin.write([a,c,b,a].map(id => JSON.stringify(payload(id))).join("\n") + "\n");
+  await run.wait(() => run.requests.length === 1, "stalled wake");
+  run.send(payload(b));
+  const delivered = () => run.events.filter(e => e.status === "delivered").map(e => e.id);
+  await run.wait(() => delivered().length === 5, "all receipts before abort");
+  assert.deepEqual(delivered().sort(), [a,a,b,b,c]);
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done"), "abort");
+  assert.equal(run.requests.length, 1);
+  assert.ok(!run.events.some(e => [a,b].includes(e.id) && e.status === "cancelled"));
+});
+
+test("abort during initialization cancels the first notification by ID", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const id = "f".repeat(32);
+  run.send({...run.basePayload, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}});
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done"), "cold abort");
+  assert.deepEqual(run.events.filter(e => e.type === "widget_delivery" && e.id === id)
+    .map(e => e.status), ["cancelled"]);
+  assert.equal(run.requests.length, 0);
+});
+
+test("unreadable history fails the first and queued notification by ID", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const ids = ["d".repeat(32), "e".repeat(32)];
+  run.bridge.stdin.write(ids.map(id => JSON.stringify({...run.basePayload, sessionFile:run.dir,
+    type:"widget-notify", notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}})).join("\n") + "\n");
+  await run.wait(() => run.events.some(e => e.type === "done"), "initialization failure");
+  assert.deepEqual(run.events.filter(e => e.type === "widget_delivery" && e.status === "failed")
+    .map(e => e.id).sort(), ids);
+  assert.equal(run.requests.length, 0);
+});
+
 test("cold redelivery acknowledges a persisted widget without another turn", {timeout:60000}, async t => {
   const first = await startBridge(t);
   const notification = {id:"c".repeat(32), widgetId:"session-group", message:"hello", data:{groupChat:true}};

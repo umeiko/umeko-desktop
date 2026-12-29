@@ -241,7 +241,7 @@ class TimeHookStore:
         self._save()
         return self.list_hooks()
 
-    def due_hook(self, now: datetime | None = None, *, kind: str | None = 'chat_prompt') -> dict[str, Any] | None:
+    def due_hook(self, now: datetime | None = None, *, kind: str | None = 'chat_prompt', exclude=()) -> dict[str, Any] | None:
         """Return at most one enabled hook of the requested kind that is due now and hasn't fired today."""
         current = now or datetime.now()
         today = current.strftime('%Y-%m-%d')
@@ -252,7 +252,7 @@ class TimeHookStore:
                 continue
             if kind is not None and row.get('kind', 'chat_prompt') != kind:
                 continue
-            if row.get('lastTriggeredDay') == today:
+            if row['id'] in exclude or row.get('lastTriggeredDay') == today:
                 continue
             target_min = _minutes_of_day(row['time'])
             mode = row.get('mode')

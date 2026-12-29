@@ -584,6 +584,22 @@ class GlobalAgents(QObject):
         extra = {'petSoulPrompt': pet.assistant.soul_prompt_for(record)} if pet.assistant.soul_enabled else {}
         return bool(self.b._command_pi('widget-notify', record=record, notification=notification, **extra))
 
+    def _expire_hooks(self, record=None):
+        now = time.monotonic()
+        for key, (_, _, deadline) in list(self.pending_hooks.items()):
+            if now >= deadline or (record and key[0] == record.key):
+                self.pending_hooks.pop(key)
+
+    def pending_time_hooks(self):
+        self._expire_hooks()
+        identifier = self.pet_assistant_id
+        record = self.records.get(identifier)
+        hooks = [hook for (key, _), (hook, _, _) in self.pending_hooks.items()
+                 if record and key == record.key]
+        hooks.extend(item['hook'] for item in self.after_stop.get(identifier, ()) if 'hook' in item)
+        return {hook['candidate']['kind'].removeprefix('time_hook:') for hook in hooks
+                if hook.get('candidate', {}).get('kind', '').startswith('time_hook:')}
+
     def deliver_pet_soul_trigger(self, hook, *, on_delivered=None):
         pet = self.m._pet
         if not self.active or not pet.assistant.enabled or not pet.assistant.soul_enabled or getattr(self.b, 'kernelBusy', False):
@@ -591,8 +607,9 @@ class GlobalAgents(QObject):
         record = self.ensure(self.pet_assistant_id)
         if not pet.assistant.owns(record):
             return False
+        self._expire_hooks()
         if on_delivered and any(key == record.key and pending == hook
-                             for (key, _), (pending, _) in self.pending_hooks.items()):
+                             for (key, _), (pending, _, _) in self.pending_hooks.items()):
             return True
         if is_stopping(record):
             queue = self.after_stop.setdefault(record.global_agent, [])
@@ -641,7 +658,7 @@ class GlobalAgents(QObject):
         # A scheduled wake may borrow a live conversation. Only claim a Pi
         # started for the check-in itself, including a deferred cold start.
         if accepted and on_delivered:
-            self.pending_hooks[record.key, notification['id']] = (hook, on_delivered)
+            self.pending_hooks[record.key, notification['id']] = (hook, on_delivered, time.monotonic() + 60)
         if accepted and cold:
             self._checkin_record = record
         return accepted
@@ -956,6 +973,7 @@ class GlobalAgents(QObject):
         self.changed()
 
     def retire_turn(self, record):
+        self._expire_hooks(record)
         record.cancelled = True
         self.b._pool.write(record, {'type': 'abort'})
         self.b._pool.retire(record)
@@ -1554,9 +1572,7 @@ class GlobalAgents(QObject):
         kind=event.get('type')
         if kind in ('done', 'exit'):
             self.group_chat.active.pop(record.key, None)
-            for key in list(self.pending_hooks):
-                if key[0] == record.key:
-                    self.pending_hooks.pop(key)
+            self._expire_hooks(record)
         member = self.agents.get(record.global_agent)
         if member and kind=='message' and event.get('quotaExhausted') and event.get('model', record.model) != GROUP_MODEL:
             self.pause_member(record)
@@ -1579,11 +1595,18 @@ class GlobalAgents(QObject):
         if kind=='widget_delivery':
             status=event.get('status')
             if status in ('delivered', 'failed', 'cancelled'):
+                self._expire_hooks()
                 pending = self.pending_hooks.pop((record.key, event.get('id')), None)
                 if pending and status == 'delivered':
                     pending[1]()
             item=self.outbox.get(event.get('id'))
-            if not item or item.get('sessionKey') != record.key or item['target'] != self.identifier(record):
+            if not item or item['target'] != self.identifier(record):
+                return
+            if 'sessionKey' in item:
+                if item['sessionKey'] != record.key:
+                    return
+            elif (item.get('groupChat') is None or status != 'delivered'
+                  or (self.member_sessions.get(record.global_agent) or self.records.get(record.global_agent)) is not record):
                 return
             if status == 'delivered' and item.get('groupChat') is not None:
                 self.group_chat.delivered(record, item)

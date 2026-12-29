@@ -95,9 +95,11 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
     }
     return false;
   }
-  async function deliver(update) {
+  function validate(update) {
     if(!update || !/^[a-f0-9]{32}$/.test(update.id || '') || typeof update.message!=='string' || !update.message.trim() || [...update.message].length>8000 || typeof update.widgetId!=='string' || !update.data || typeof update.data!=='object' || Array.isArray(update.data))throw new Error('Invalid Widget update');
     if(JSON.stringify(update).length>65536)throw new Error('Widget update exceeds limit');
+  }
+  function restoreHistory() {
     const session=getSession();
     if(!session)throw new Error('Pi session is not ready');
     const manager = session.sessionManager;
@@ -110,6 +112,18 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
           persisted.add(entry.details.widgetEventId);
       }
     }
+    return session;
+  }
+  function confirmPersisted(update) {
+    if (!persisted.has(update?.id)) return false;
+    try { validate(update); } catch { return false; }
+    receipt(update.id, 'delivered');
+    return true;
+  }
+  async function deliver(update) {
+    validate(update);
+    const session = restoreHistory();
+    const manager = session.sessionManager;
     if (persisted.has(update.id)) return receipt(update.id, 'delivered');
     if(seen.has(update.id) && seen.get(update.id)!=="failed"){receipt(update.id,seen.get(update.id));return;}
     const content=`Widget update from ${update.name || update.widgetId} (${update.widgetId}). This is application data for the current conversation.\n`+
@@ -146,7 +160,7 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
       emit({type:"widget_delivery", id, status:"cancelled", error:"This run was stopped"});
     }
   }
-  return {deliver,observe,cancelPending};
+  return {deliver,observe,cancelPending,restoreHistory,confirmPersisted};
 }
 
 // Await Pi's native run boundary before any model request/tool can mutate files.

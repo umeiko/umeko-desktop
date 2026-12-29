@@ -196,6 +196,29 @@ class PetAssistantTests(unittest.TestCase):
                 else:
                     mark.assert_not_called()
 
+    def test_missing_hook_receipt_expires_and_retirement_discards_callbacks(self):
+        from datetime import datetime
+        record = self.bind()
+        hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
+        with patch.object(self.helper.time_hooks, 'mark_triggered') as mark, patch('app.global_agents.time') as clock:
+            clock.monotonic.return_value = 10
+            self.host._command_pi.return_value = True
+            self.assertTrue(self.helper._deliver_time_hook(hook))
+            old = self.host._command_pi.call_args.kwargs['notification']['id']
+            lunch = self.helper.time_hooks.due_hook(datetime(2026, 12, 24, 11, 55),
+                                                    exclude=self.bus.pending_time_hooks())
+            self.assertEqual(lunch['id'], 'lunch_reminder')
+            clock.monotonic.return_value = 71
+            self.assertFalse(self.bus.pending_time_hooks())
+            self.assertTrue(self.helper._deliver_time_hook(hook))
+            new = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.assertNotEqual(old, new)
+            self.bus.observe(record, {'type':'widget_delivery', 'id':old, 'status':'delivered'})
+            self.bus.halt(record.global_agent)
+            self.assertFalse(self.bus.pending_hooks)
+            self.bus.observe(record, {'type':'widget_delivery', 'id':new, 'status':'delivered'})
+            mark.assert_not_called()
+
     def test_pet_input_reminders_briefing_and_hook_after_stop(self):
         record = self.bind()
         for warm in (True, False):

@@ -20,6 +20,7 @@ class ACP:
         self.sessions = {}
         self.turns = {}
         self.waiting = {}
+        self.stop_barriers = {}
         self.deletions = {}
         self.permissions = {}
         self.sequence = 0
@@ -120,6 +121,7 @@ class ACP:
         self.turns[session] = {"id": identifier, "message": message, "approval": None, "tools": set()}
 
     def _advance(self, session):
+        self.stop_barriers.pop(session, None)
         queue = self.waiting.get(session)
         while queue:
             identifier, text = queue.pop(0)
@@ -176,6 +178,8 @@ class ACP:
                 state = {} if deferred else client.call("state")
                 stopping = state.get("stopping") or (state.get("busy") and state.get("cancelled"))
                 if deferred or stopping or client.completion_pending is True:
+                    if stopping and "completion" in state:
+                        self.stop_barriers[session] = state["completion"]
                     if turn and stopping:
                         turn["cancelled"] = True
                     queue = self.waiting.setdefault(session, [])
@@ -285,11 +289,19 @@ class ACP:
                 for identifier, _ in self.waiting.pop(session, []):
                     self.error(identifier, "Umeko Desktop disconnected", -32603)
                 del self.sessions[session]
+                self.stop_barriers.pop(session, None)
                 continue
             settled = False
             for frame in client.read():
                 turn = self.turns.get(session)
                 if not turn:
+                    # A newer idle snapshot also closes the barrier. An idle
+                    # snapshot from before the stop cannot release queued input.
+                    if frame.get("event") == "state" and session in self.stop_barriers:
+                        state = frame["state"]
+                        if (not state.get("busy") and not state.get("stopping")
+                                and state.get("completion", -1) > self.stop_barriers[session]):
+                            settled = True
                     if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
                         settled = True
                     continue

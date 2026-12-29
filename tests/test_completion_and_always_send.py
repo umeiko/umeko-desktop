@@ -136,6 +136,25 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
             self.assertEqual(group.failed_deliveries[-1]["sequence"], 2)
             self.assertFalse(group.outbox)
 
+    def test_removed_member_reports_inflight_delivery(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        notices = []
+        c.toast.connect(notices.append)
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=True), patch.object(group, "reload_member"):
+            group.enqueue(rec.id, {"author":"user", "id":3, "text":"hello", "files":[]}, "chain")
+            key = next(iter(group.outbox))
+            group.drain()
+            self.assertFalse(group.outbox)
+            self.assertIn(key, group.inflight)
+            group.set_member(rec.id, remove=True)
+            self.assertFalse(group.inflight)
+            self.assertEqual(group.failed_deliveries[-1]["id"], key)
+            self.assertIn("移除", notices[-1])
+            self.assertFalse(group.timer.isActive())
+
     def test_removed_member_reports_pending_retry(self):
         c, rec = self.controller, self.record
         group = c.sessionGroup

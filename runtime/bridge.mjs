@@ -2817,6 +2817,12 @@ async function drainColdWidgets(run) {
   if (!queue || queue.owner !== run || queue.draining) return;
   queue.draining = true;
   try {
+    if (queue.inputs.length && runtime && !run.cancelled && !closing) {
+      widgetMessages.restoreHistory();
+      queue.ready = true;
+      // Persisted updates need no turn. A new wake can wait indefinitely.
+      queue.inputs = queue.inputs.filter(input => !widgetMessages.confirmPersisted(input.notification));
+    }
     for (const input of queue.inputs) {
       if (closing || run.cancelled || !runtime) {
         emit({type:"widget_delivery", id:input.notification?.id,
@@ -2857,6 +2863,8 @@ async function executeInContext(input, replay) {
     && (input.text || input.images?.length);
   if (!executing && !stopWork && !closing && runtime && (input.type === "widget-notify" || newQueueInput))
     blockedSessions.delete(runtime.session);
+  if (input.type === "widget-notify" && coldWidgets?.ready && !replay &&
+      widgetMessages.confirmPersisted(input.notification)) return;
   if (input.type === "widget-notify" && (stopWork || (runtime?.session && blockedSessions.has(runtime.session)))) {
     emit({type:"widget_delivery",id:input.notification?.id,status:"cancelled",error:"This run was stopped"});
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
@@ -3164,6 +3172,8 @@ async function executeInContext(input, replay) {
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
   if (adoptedRun) emit({ type: "agent_run" });
   trackingTask = input.type === "prompt" && input.trackTask === true;
+  let pendingNotification = input.type === "widget-notify";
+  let notificationError;
   let snapshotForked = false;
   try {
     if (validEffort(input.reasoningEffort)) reasoningEffort = input.reasoningEffort;
@@ -3220,6 +3230,7 @@ async function executeInContext(input, replay) {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       // deliver restores and claims the ID synchronously before awaiting
       // Pi. Let queued steering proceed even if the first turn stays open.
+      pendingNotification = false;
       const delivery = widgetMessages.deliver(input.notification);
       await Promise.all([delivery, drainColdWidgets(run)]);
     }
@@ -3305,6 +3316,7 @@ async function executeInContext(input, replay) {
       if (!inputQueue.hasInterrupts) break;
     }
   } catch (error) {
+    notificationError = error.message;
     if (!(run.cancelled && error?.name === "AbortError")) {
       failPendingRename(error);
       if (input.type === "compact") compactionFailures.get(runtime?.session)?.(error);
@@ -3312,6 +3324,10 @@ async function executeInContext(input, replay) {
     }
   }
   finally {
+    if (pendingNotification) {
+      emit({type:"widget_delivery", id:input.notification?.id,
+        status:run.cancelled || closing ? "cancelled" : "failed", error:notificationError || "Session unavailable"});
+    }
     // Signal stopRun() that the async run body has finished before awaiting stopWork.
     run.finishBody();
     // A failed/aborted model request can leave Pi's native pending queues intact.
