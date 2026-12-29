@@ -69,6 +69,22 @@ def run():
         backend._view.approval = {}
         backend.approvalChanged.emit()
         assert find("sideChatApproval").property("visible")
+        # A higher priority request hides the editor without resolving it.
+        side._state(backend._view).approval = dict(request, id="side-edit", method="editor", detail="origS")
+        side.changed.emit()
+        side_editor = find("sideChat_approvalInput")
+        assert side_editor.property("text") == "origS"
+        side_editor.setProperty("text", "typedS")
+        side_editor.selectAll()
+        backend._view.approval = dict(request, id="preempt")
+        backend.approvalChanged.emit()
+        assert dialog.property("visible") and not find("sideChatApproval").property("visible")
+        backend._view.approval = {}
+        backend.approvalChanged.emit()
+        assert find("sideChatApproval").property("visible")
+        assert side_editor.property("text") == "typedS"
+        assert side_editor.property("selectedText") == "typedS"
+
         host = backend.desktopPlugins.hostServices
         host._approval = dict(request, id="widget")
         host.changed.emit()
@@ -97,8 +113,14 @@ def run():
         backend._view.approval = dict(request, id="second")
         backend.approvalChanged.emit()
         assert find("toolApproval") is dialog and dialog.property("visible")
+        # Disconnect the approval subtree while all three loaders are warm.
+        assert window.setProperty("approvalController", None)
+        assert not visible_dialogs()
+        assert not window.property("approvalPending")
+        assert not warnings, warnings
         backend._view.approval = {}
         backend.approvalChanged.emit()
+        assert window.setProperty("approvalController", backend)
         window.startChat()
         picker = find("workspacePicker")
         assert picker.property("visible") and picker.property("newConversation")

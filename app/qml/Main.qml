@@ -48,9 +48,40 @@ ApplicationWindow {
     readonly property var conversation: conversationHost.currentPane ? conversationHost.currentPane.view : emptyConversation
     readonly property bool chatWheelScrolling: !!conversationHost.currentPane && conversation.scrollDirection !== 0
     onChatWheelScrollingChanged: backend.sessionPreview.setWheelScrolling(chatWheelScrolling)
-    readonly property var chatSelection: conversationHost.currentPane ? conversationHost.currentPane.selection : emptySelection
+    readonly property var chatSelection: conversationHost.currentPane ? conversationHost.currentPane.selection : selectionHandle
     ListView { id: emptyConversation; visible: false; property bool followTail: true; property bool restoring: false }
-    ChatSelection { id: emptySelection; visible: false; view: emptyConversation }
+    // A handle acquired before the first pane exists follows the active pane.
+    // Keep editors and pointer handling local to each retained conversation.
+    Item {
+        id: selectionHandle
+        readonly property var target: conversationHost.currentPane?.selection ?? null
+        objectName: target ? "" : "chatSelection"
+        readonly property bool dragging: !!target?.dragging
+        readonly property bool hasSelection: !!target?.hasSelection
+        readonly property bool selectionFocused: !!target?.selectionFocused
+        property var anchor: null
+        property var cursor: null
+        property bool syncing: false
+        function syncFromPane() {
+            syncing = true
+            anchor = target?.anchor ?? null
+            cursor = target?.cursor ?? null
+            syncing = false
+        }
+        onTargetChanged: syncFromPane()
+        Connections {
+            target: selectionHandle.target
+            function onAnchorChanged() { selectionHandle.syncFromPane() }
+            function onCursorChanged() { selectionHandle.syncFromPane() }
+        }
+        onAnchorChanged: if (!syncing && target) target.anchor = anchor
+        onCursorChanged: if (!syncing && target) target.cursor = cursor
+        onActiveFocusChanged: if (activeFocus && target) target.forceActiveFocus()
+        function refresh() { target?.refresh() }
+        function clear() { target?.clear() }
+        function selectAll() { target?.selectAll() }
+        function copy() { target?.copy() }
+    }
     width: 1320; height: 860
     minimumWidth: 1060; minimumHeight: 700
     visible: !backend.loginStartup.background
@@ -701,7 +732,7 @@ ApplicationWindow {
             window.runSettingsAction(page => page.openMultimodalCategory("vision"))
         }
         function onApprovalChanged() {
-            if (!backend.pendingApproval.visionSetup) return
+            if (!backend?.pendingApproval?.visionSetup) return
             if (!window.visible || window.visibility === Window.Minimized) window.showNormal()
             window.raise()
             window.requestActivate()
@@ -763,16 +794,14 @@ ApplicationWindow {
             && !webPane.subagentInputFocused
             && !webPane.pluginInputFocused
             && activeFocusItem?.objectName !== "globalAgentInput"
-            && backend.pendingApproval.id === undefined
-            && backend.sideChat.pendingApproval.id === undefined
-            && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+            && !window.approvalPending
         onActivated: window.openActiveSessionRename()
     }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && !window.approvalPending && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -3071,9 +3100,11 @@ ApplicationWindow {
     // pending state (also covers requests already present at startup).
     // Close the previous popup before opening its successor, even when all
     // three loaders are warm and receive their notifications in a different order.
-    readonly property var nextApproval: backend.pendingApproval.id !== undefined ? mainApprovalLoader.item
-        : backend.desktopPlugins.hostServices.pendingApproval.id !== undefined ? widgetApprovalLoader.item
-        : backend.sideChat.pendingApproval.id !== undefined ? sideApprovalLoader.item : null
+    property var approvalController: backend
+    readonly property bool approvalPending: mainApprovalLoader.pending || widgetApprovalLoader.pending || sideApprovalLoader.pending
+    readonly property var nextApproval: mainApprovalLoader.pending ? mainApprovalLoader.item
+        : widgetApprovalLoader.pending ? widgetApprovalLoader.item
+        : sideApprovalLoader.pending ? sideApprovalLoader.item : null
     property var displayedApproval: null
     onNextApprovalChanged: {
         if (displayedApproval) displayedApproval.close()
@@ -3082,32 +3113,34 @@ ApplicationWindow {
     }
     component ApprovalLoader: Loader {
         required property var service
-        active: service.pendingApproval.id !== undefined
+        readonly property bool pending: service?.pendingApproval?.id !== undefined
+        active: pending
         onLoaded: active = true // Keep the instance for subsequent requests.
     }
     ApprovalLoader {
         id: mainApprovalLoader
-        service: backend
+        service: window.approvalController
         sourceComponent: ApprovalDialog {
             parent: Overlay.overlay
+            approvalBackend: mainApprovalLoader.service
             // A native WebView can cover an in-scene popup, including its Allow button.
             popupType: webPane.opened && webPane.mode === "web" ? Popup.Window : Popup.Item
         }
     }
     ApprovalLoader {
         id: sideApprovalLoader
-        service: backend.sideChat
+        service: window.approvalController?.sideChat
         sourceComponent: ApprovalDialog {
             objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
-            approvalBackend: backend.sideChat
+            approvalBackend: sideApprovalLoader.service
         }
     }
     ApprovalLoader {
         id: widgetApprovalLoader
-        service: backend.desktopPlugins.hostServices
+        service: window.approvalController?.desktopPlugins?.hostServices
         sourceComponent: ApprovalDialog {
             objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay
-            approvalBackend: backend.desktopPlugins.hostServices
+            approvalBackend: widgetApprovalLoader.service
         }
     }
     Item {

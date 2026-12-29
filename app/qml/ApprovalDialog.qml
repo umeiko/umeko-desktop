@@ -7,12 +7,12 @@ Popup {
     id: root
     property var approvalBackend: backend
     property string actionPrefix: ""
-    readonly property var request: approvalBackend.pendingApproval
+    readonly property var request: approvalBackend?.pendingApproval ?? ({})
     readonly property var requestId: request.id
     readonly property var view: ApprovalView.present(request)
     readonly property bool confirming: request.method === "confirm"
     readonly property bool dangerous: confirming && request.dangerCategory >= 1 && request.dangerCategory <= 7
-    readonly property bool canGrant: actionPrefix === "" && confirming && approvalBackend.canGrantDangerousApproval
+    readonly property bool canGrant: actionPrefix === "" && confirming && !!approvalBackend?.canGrantDangerousApproval
     readonly property bool canRemember: actionPrefix === "" && confirming && ApprovalView.isRememberablePrefix(request.rememberPrefix)
     objectName: "toolApproval"
     modal: confirming
@@ -29,12 +29,20 @@ Popup {
         else if (request.method === "select") choice.forceActiveFocus()
         else dialogInput.forceActiveFocus()
     }
+    property var initializedId
     function initializeRequest() {
-        if (!visible || request.id === undefined) return
+        if (requestId === undefined) {
+            initializedId = undefined
+            dialogInput.text = ""
+            return
+        }
+        if (!visible) return
+        Qt.callLater(focusRequest)
+        if (initializedId === requestId) return
+        initializedId = requestId
         dialogInput.text = request.method === "editor" ? request.detail || "" : ""
         dialogInput.deselect()
         choice.currentIndex = request.options && request.options.length ? 0 : -1
-        Qt.callLater(focusRequest)
     }
     onVisibleChanged: initializeRequest()
     onRequestIdChanged: initializeRequest()
@@ -126,6 +134,7 @@ Popup {
                 id: dialogInput
                 objectName: root.actionPrefix + "approvalInput"
                 font.family: Theme.fontFamily; color: Theme.ink; font.pixelSize: Theme.font(13, visible)
+                persistentSelection: true
                 selectByMouse: true; wrapMode: TextArea.Wrap
                 placeholderText: root.request.method === "input" ? root.request.detail || "" : ""
             }
