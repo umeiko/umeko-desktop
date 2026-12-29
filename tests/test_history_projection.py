@@ -207,6 +207,75 @@ class SchedulingTests(unittest.TestCase):
         self.assertIs(self.record.transcript, snapshot)
         self.assertEqual(opened, [1])
 
+    def pending_history(self):
+        from test_recent_history import Conversation
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        chat = Conversation(root / 'conversation.jsonl')
+        chat.turns(60, tools=False)
+        chat.write()
+        repo = self.ctrl.transcripts = index.TranscriptRepository(root / 'cache')
+        record = self.record
+        record.transcript = repo.open_recent(chat.path, messages=24, chunk=4096)
+        record.follow_tail = record.history_wanted = False
+        record.scroll_index = 0
+        self.history.frameReady(1)
+        self.wait_for_index(lambda: self.history.complete(record))
+        self.assertIsNotNone(record.history_pending)
+        return chat
+
+    def wait_for_index(self, start):
+        loop = QEventLoop()
+        connection = self.history.finished.connect(loop.quit)
+        QTimer.singleShot(3000, loop, loop.quit)
+        start()
+        loop.exec()
+        self.history.finished.disconnect(connection)
+
+    def test_append_during_scroll_keeps_new_snapshot_and_reindexes(self):
+        chat = self.pending_history()
+        record = self.record
+        self.preview.setWheelScrolling(True)
+        self.history.loadEarlier()
+        chat.turns(1, tools=False)
+        with chat.path.open('a', encoding='utf8') as stream:
+            for entry in chat.entries[-2:]:
+                print(json.dumps(entry), file=stream)
+        updated = index.TranscriptRepository(chat.path.parent / 'foreground').open_recent(
+            chat.path, messages=24, chunk=4096)
+        self.assertTrue(updated.partial)
+        record.transcript = updated
+        changes = []
+        self.ctrl.chatChanged.connect(lambda: changes.append(record.transcript))
+        self.wait_for_index(lambda: self.preview.setWheelScrolling(False))
+        self.assertIsNot(record.transcript, None)
+        self.assertTrue(record.transcript.matches_source())
+        self.assertFalse(record.transcript.partial)
+        self.assertEqual(record.transcript.count, 122)
+        self.assertEqual(changes, [record.transcript])
+        self.assertFalse(record.history_wanted)
+
+    def test_reopen_scroll_before_first_frame_keeps_index_start(self):
+        self.pending_history()
+        self.ctrl._view_open_generation = 2
+        self.ctrl._view = SimpleNamespace(id='other', transcript=None)
+        self.ctrl.viewChanged.emit()
+        self.ctrl._view_open_generation = 3
+        self.ctrl._view = self.record
+        self.ctrl.viewChanged.emit()
+        self.history.complete(self.record)
+        self.preview.setWheelScrolling(True)
+        self.history.loadEarlier()
+        self.history.frameReady(3)
+        self.assertTrue(self.record.transcript.partial)
+        self.wait_for_index(lambda: self.preview.setWheelScrolling(False))
+        self.assertFalse(self.history.building)
+        self.assertIsNone(self.record.history_pending)
+        self.assertFalse(self.record.transcript.partial)
+        self.assertEqual(self.record.transcript.count, 120)
+        self.assertFalse(self.record.history_wanted)
+
     def test_foreground_switch_discards_deferred_result(self):
         recent = self.record.transcript
         snapshot = SimpleNamespace(matches_source=lambda: True)

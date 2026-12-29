@@ -30,7 +30,7 @@ class RecentHistory(QObject):
         self._error_counts = {}
         self.finished.connect(self._finished)
         self._ready_generation = -1
-        self._waiting = None
+        self._waiting_start = None
         self._guard = QTimer(self)
         self._guard.setSingleShot(True)
         self._guard.timeout.connect(self._frame_timeout)
@@ -48,17 +48,28 @@ class RecentHistory(QObject):
             self._guard.stop()
             self._resume()
 
+    def _pending(self, record):
+        pending = getattr(record, 'history_pending', None)
+        if pending is not None and pending['generation'] != self.controller._view_open_generation:
+            record.history_pending = None
+            return None
+        return pending
+
     @Slot()
     def _resume(self):
-        if self._waiting is None:
-            return
-        generation, callback = self._waiting
-        if generation == self.controller._view_open_generation and not self.controller._closing:
-            if generation != self._ready_generation or self.controller._session_preview.history_blocked:
+        generation = self.controller._view_open_generation
+        record = self.controller._view
+        pending = self._pending(record)
+        ready = generation == self._ready_generation and not self.controller._session_preview.history_blocked
+        if self._waiting_start is not None:
+            scheduled, _, start = self._waiting_start
+            if scheduled == generation and not self.controller._closing and not ready:
                 return
-        self._waiting = None
-        self._guard.stop()
-        callback()
+            self._waiting_start = None
+            self._guard.stop()
+            start()
+        elif ready and pending is not None:
+            self.apply(record)
 
     def complete(self, record):
         """Build the complete index for record's partial snapshot."""
@@ -66,6 +77,16 @@ class RecentHistory(QObject):
         if recent is None or not recent.partial or self.controller._closing or record is not self.controller._view:
             return
         generation = self.controller._view_open_generation
+        pending = self._pending(record)
+        if pending is not None and pending['recent'] is recent and pending['snapshot'].matches_source():
+            return
+        record.history_pending = None
+        if self._waiting_start is not None:
+            scheduled, origin, _ = self._waiting_start
+            if scheduled != generation or origin != recent.origin:
+                self._waiting_start = None
+                self._guard.stop()
+                self.building.pop(origin, None)
         if recent.origin in self.building:
             return
         self.building[recent.origin] = generation
@@ -119,7 +140,7 @@ class RecentHistory(QObject):
 
         # QML reports the frame after reveal, including reused panes and
         # restored positions where firstFrameRows is already zero.
-        self._waiting = generation, start
+        self._waiting_start = generation, recent.origin, start
         if generation != self._ready_generation:
             self._guard.start(FRAME_TIMEOUT_MS)
         self._resume()
@@ -144,32 +165,35 @@ class RecentHistory(QObject):
         if result.get('error') or not result['snapshot'].matches_source():
             retries = self._error_counts.get(err_key, 0) + 1
             self._error_counts[err_key] = retries
-            if retries <= MAX_ERROR_RETRIES and recent.matches_source():
+            if retries <= MAX_ERROR_RETRIES and (record.history_wanted or recent.matches_source()):
                 self.complete(record)
             return
         self._error_counts.pop(err_key, None)
+        record.history_pending = result
         preview = self.controller._session_preview
         if (result.get('interrupted') or preview.history_blocked or preview.epoch != result['epoch']
                 or preview.speculation_epoch != result['speculation_epoch']):
-            self.building[recent.origin] = result['generation']
-
-            def resume():
-                result.update(interrupted=False, epoch=preview.epoch, speculation_epoch=preview.speculation_epoch)
-                self._finished(result)
-
-            self._waiting = result['generation'], resume
             if not preview.history_blocked:
                 QTimer.singleShot(0, self, self._resume)
             return
-        record.history_pending = result
         if record.history_wanted or (result['same'] and record.follow_tail):
             self.apply(record)
 
     def apply(self, record):
-        result, record.history_pending = record.history_pending, None
-        if result is None or result['generation'] != self.controller._view_open_generation:
+        result = record.history_pending
+        if result is None:
             return
         recent, snapshot = result['recent'], result['snapshot']
+        if (self.controller._closing or record is not self.controller._view or record.id != result['id']
+                or result['generation'] != self.controller._view_open_generation
+                or record.transcript is not recent or not snapshot.matches_source()):
+            record.history_pending = None
+            if record.history_wanted:
+                self.complete(record)
+            return
+        if not record.history_wanted and not (result['same'] and record.follow_tail):
+            return
+        record.history_pending = None
         if result['same']:
             # The view inserts the earlier rows above the ones on screen.
             snapshot = replace(snapshot, extends=recent)
@@ -195,17 +219,13 @@ class RecentHistory(QObject):
         record = self.controller._view
         if record.transcript is None or not record.transcript.partial:
             return
-        if record.history_pending is not None:
-            if self.controller._session_preview.history_blocked:
-                record.history_wanted = True
-                self._waiting = self.controller._view_open_generation, lambda: self.apply(record)
-                return
-            self.apply(record)
+        record.history_wanted = True
+        if self._pending(record) is not None:
+            self._resume()
         else:
-            record.history_wanted = True
             self.complete(record)
 
     def close(self):
         self._guard.stop()
-        self._waiting = None
+        self._waiting_start = None
         self.pool.shutdown(wait=False, cancel_futures=True)
