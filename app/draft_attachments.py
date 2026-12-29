@@ -79,7 +79,8 @@ def remote_dispatch_ready(controller, record, items):
     """Only resolved references belonging to this server may enter its prompt."""
     if not items or not getattr(record, "workspace", ""):
         return True
-    remote = controller._remote_project_for_workspace(record.workspace)
+    resolver = getattr(controller, "_remote_project_for_workspace", None)
+    remote = resolver(record.workspace) if callable(resolver) else None
     if not remote:
         return True
     platform = remote.get("platform", "linux")

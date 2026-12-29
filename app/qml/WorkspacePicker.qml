@@ -1001,7 +1001,8 @@ Popup {
                     objectName: "workspaceWelcomeDrafts"
                     Layout.fillWidth: true
                     plainText: true
-                    readonly property var drafts: root.visible ? backend.workspaceDrafts("") : []
+                    readonly property var drafts: root.visible && backend && typeof backend.workspaceDrafts === "function"
+                                                  ? backend.workspaceDrafts("") : []
                     visible: drafts.length > 0
                     model: [I18n.t("未发送草稿")].concat(drafts.map(row =>
                         (row.runtime === "external_pi" ? "Pi · " : "") + row.title))
