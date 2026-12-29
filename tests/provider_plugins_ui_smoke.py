@@ -106,7 +106,7 @@ def check_multimodal_account_layout(entries, folder):
             output.writestr(name, json.dumps(manifest, ensure_ascii=False) if name == 'manifest.json' else data)
     identifier = backend.providerPlugins.importGenerationZip(archive.as_uri(), 'speech')
     assert identifier, backend.providerPlugins.importError
-    click('multimodalSettingsEntry')
+    click('settingsTab_13')
     click('multimodalCategory_speech')
     click('editGenerationProvider_' + identifier)
     card = item('pluginAccountCard_' + identifier)

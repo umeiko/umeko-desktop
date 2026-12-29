@@ -229,7 +229,9 @@ def test(screenshots=None):
             assert not conversation.parent.parent.exists()
             click('projectRecoveryCancel')
 
-            click('newChatButton')
+            with patch.object(Path, 'home', return_value=base), \
+                    patch('app.platform_support._windows_workspace_roots', return_value=[]):
+                click('newChatButton')
             recent = wait(lambda: find('workspaceRecentLocal'), 'missing saved project picker')
             choices = [row for row in backend.projectRows if row['kind'] == 'project' and not row['isRemote']]
             choice = next(i for i, row in enumerate(choices, 1) if row['id'] == project['id'])

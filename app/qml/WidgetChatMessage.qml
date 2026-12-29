@@ -24,10 +24,14 @@ Column {
         Text { font.family: Theme.fontFamily;
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(0,root.width-Theme.icon(40)-9);elide: Text.ElideRight
-            text: root.message.role === "custom" ? I18n.t("智能体总线") : root.assistantName
+            text: root.message.role === "custom" ? I18n.t("全局智能体") : root.assistantName
             textFormat: Text.PlainText; color: Theme.ink
             font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold
         }
+    }
+    MessageSourceLabel {
+        message: root.message
+        messageIndex: root.messageIndex
     }
     Rectangle {
         readonly property string prose: root.message.text || ""
@@ -43,13 +47,13 @@ Column {
             ActivityHistory {
                 width: parent.width
                 activity: root.user ? [] : root.message.activity || []
+                messageId: root.message.entryId || ""
                 messageIndex: root.messageIndex
                 liveReply: root.last && root.busy && root.message.role === "assistant"
             }
             UserMessageBody {
                 id: userBody
                 width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""
-                scheduledWake: !!root.message.scheduledWake
                 attachments: root.message.attachments || []; messageIndex: root.messageIndex
             }
             MessageBody {
@@ -65,7 +69,7 @@ Column {
         objectName: "widgetRequestDetails_" + root.messageIndex
         x: 33
         visible: !root.user && !!root.message.error && (root.message.diagnosticId || "").length > 0
-        text: I18n.t("查看请求与返回"); glyph: "code"; quiet: true
+        text: I18n.t("查看请求与返回"); glyph: "tool-request-details"; quiet: true
         onClicked: backend.showRequestDetails(root.message.diagnosticId)
     }
     ActionButton {

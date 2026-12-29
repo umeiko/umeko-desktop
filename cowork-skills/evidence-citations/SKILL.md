@@ -69,7 +69,7 @@ Mention a URL only if the user would plausibly want the link.
 
 `scripts/sources.py` uses the standard library of an available Python 3 interpreter.
 Use a unique `--ledger <task-output>/citations.json` for concurrent tasks.
-Read the selected local sources and use `web_search` and `web_fetch` when the task includes web research.
+Read the selected local sources. For web research, use available search and retrieval tools to verify original sources. Morning Briefing researchers may also use permitted read-only curl requests when web tools are unreliable.
 
 Ledger location: ``.umeko-citations/ledger.json` in the task workspace` (profile-aware).
 Override per task with `--ledger <path>` or `UMEKO_CITATION_LEDGER`.

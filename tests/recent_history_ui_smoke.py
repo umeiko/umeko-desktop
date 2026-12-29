@@ -22,6 +22,7 @@ os.environ['UMEKO_DATA_DIR'] = tempfile.mkdtemp(prefix='umeko-recent-history-')
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtCore import QMetaObject, Q_ARG, Qt
+from PySide6.QtTest import QTest
 from main import create_application
 from app.transcript_index import RECENT_BYTES, TranscriptRepository
 from test_recent_history import Conversation, compaction
@@ -32,8 +33,8 @@ warnings = []
 engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
 
 
-def find(name):
-    stack = [window.contentItem()]
+def find(name, root=None):
+    stack = [root or window.contentItem()]
     while stack:
         item = stack.pop()
         if item.objectName() == name:
@@ -140,6 +141,23 @@ try:
     assert model.partialHistory and backend._view.history_wanted, 'Reaching the top did not ask for earlier history'
     loading = find('earlierHistoryLoading')
     assert loading is not None and loading.isVisible(), 'Loading row missing at the top of the partial history'
+    # A large prepend can recreate the delegate at a new row number.
+    # The visible entry must keep its open tool batch either way.
+    pending = [view]
+    while pending:
+        header = pending.pop()
+        if header.isVisible() and header.objectName().startswith('toggleTools_'):
+            point = header.mapToItem(view, header.boundingRect().center())
+            if 0 < point.y() < view.height():
+                break
+        pending.extend(header.childItems())
+    else:
+        raise AssertionError('No visible tool batch in partial history')
+    _, row, block = header.objectName().split('_')
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, view.mapToScene(point).toPoint())
+    pause(100)
+    batch = header.parentItem().parentItem()
+    assert batch.property('expanded')
     anchor = first_visible(view)
     shift = full.count - recent_count
     gate.set()
@@ -147,6 +165,9 @@ try:
     backend.transcripts.open = build
     pause(300)
     after = first_visible(view)
+    moved = find(f'toggleTools_{int(row) + shift}_{block}', view)
+    assert moved and moved.isVisible() and moved.parentItem().parentItem().property('expanded'), \
+        'Prepending history collapsed the same tool batch'
     assert after[0] in (anchor[0] + shift, anchor[0] + shift - 1), (anchor, after, shift)
     assert not (loading and loading.isVisible()), 'Loading row stayed after the history loaded'
     assert model.questionCount == full.question_count

@@ -14,18 +14,26 @@ import json
 import ntpath
 import os
 import struct
+import subprocess
 import sys
+import tempfile
+import uuid
 
 
 SYNCHRONIZE = 0x00100000
+PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_VM_READ = 0x0010
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 258
 WAIT_FAILED = 0xFFFFFFFF
+ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_PARAMETER = 87
 ERROR_NO_MORE_FILES = 18
+ERROR_CANCELLED = 1223
 TH32CS_SNAPPROCESS = 0x00000002
+SEE_MASK_NOCLOSEPROCESS = 0x00000040
+SW_HIDE = 0
 
 
 def _normalized_path(path: str) -> str:
@@ -80,15 +88,37 @@ class _ProcessBasicInformation(ctypes.Structure):
     ]
 
 
+class _ShellExecuteInfoW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIconOrMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
+
+
 class WindowsAPI:
     def __init__(self):
         if os.name != "nt":
             raise OSError("Windows update helper requires Windows")
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.shell32 = ctypes.WinDLL("shell32", use_last_error=True)
         self.ntdll = ctypes.WinDLL("ntdll")
         self.pointer_size = ctypes.sizeof(ctypes.c_void_p)
         self._bind("OpenProcess", [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE)
         self._bind("CloseHandle", [wintypes.HANDLE], wintypes.BOOL)
+        self._bind("TerminateProcess", [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL)
         self._bind("WaitForSingleObject", [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD)
         self._bind("CreateToolhelp32Snapshot", [wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE)
         self._bind("Process32FirstW", [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)], wintypes.BOOL)
@@ -97,6 +127,10 @@ class WindowsAPI:
         self._bind("ReadProcessMemory", [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)], wintypes.BOOL)
         self._bind("IsWow64Process", [wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)], wintypes.BOOL)
         self._bind("GetCurrentProcess", [], wintypes.HANDLE)
+        self.shell32.IsUserAnAdmin.argtypes = []
+        self.shell32.IsUserAnAdmin.restype = wintypes.BOOL
+        self.shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfoW)]
+        self.shell32.ShellExecuteExW.restype = wintypes.BOOL
         self.ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
         self.ntdll.NtQueryInformationProcess.restype = wintypes.LONG
 
@@ -130,7 +164,7 @@ class WindowsAPI:
             raise ctypes.WinError(ctypes.get_last_error())
         raise OSError(f"Unexpected process wait result: {result}")
 
-    def _processes(self):
+    def _process_records(self):
         snapshot = self.kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if snapshot == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -139,13 +173,45 @@ class WindowsAPI:
             entry.dwSize = ctypes.sizeof(entry)
             available = self.kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
             while available:
-                yield entry.th32ProcessID, str(entry.szExeFile)
+                yield int(entry.th32ProcessID), int(entry.th32ParentProcessID), str(entry.szExeFile)
                 available = self.kernel32.Process32NextW(snapshot, ctypes.byref(entry))
             error = ctypes.get_last_error()
             if error != ERROR_NO_MORE_FILES:
                 raise ctypes.WinError(error)
         finally:
             self.close(snapshot)
+
+    def _processes(self):
+        for pid, _parent_pid, process_name in self._process_records():
+            yield pid, process_name
+
+    def is_elevated(self) -> bool:
+        try:
+            return bool(self.shell32.IsUserAnAdmin())
+        except OSError:
+            return False
+
+    def _excluded_pids(self, extra_pids=()) -> set[int]:
+        excluded = {0, 4, os.getpid()}
+        for pid in extra_pids or ():
+            try:
+                value = int(pid)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                excluded.add(value)
+        try:
+            parents = {pid: ppid for pid, ppid, _ in self._process_records()}
+        except OSError:
+            return excluded
+        frontier = list(excluded)
+        while frontier:
+            current = frontier.pop()
+            parent = parents.get(current)
+            if parent and parent not in excluded:
+                excluded.add(parent)
+                frontier.append(parent)
+        return excluded
 
     def _image_path(self, handle) -> str:
         buffer = ctypes.create_unicode_buffer(32768)
@@ -188,9 +254,12 @@ class WindowsAPI:
             return ""
         return _read_current_directory(lambda address, size: self._read_memory(handle, address, size), peb, pointer_size)
 
-    def blockers(self, install_directory: str) -> list[str]:
-        names = {}
+    def blocker_processes(self, install_directory: str, exclude_pids=()) -> list[tuple[int, str]]:
+        excluded = {0, 4} | {int(pid) for pid in exclude_pids if int(pid) > 0}
+        found = []
         for pid, process_name in self._processes():
+            if pid in excluded:
+                continue
             handle = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid)
             if not handle:
                 # Image queries often remain permitted when VM_READ is denied.
@@ -213,10 +282,135 @@ class WindowsAPI:
                 if occupied:
                     name = ntpath.basename(process_name)
                     if name:
-                        names.setdefault(name.casefold(), name)
+                        found.append((int(pid), name))
             finally:
                 self.close(handle)
+        return found
+
+    def blockers(self, install_directory: str, exclude_pids=()) -> list[str]:
+        names = {}
+        for _pid, name in self.blocker_processes(install_directory, exclude_pids=exclude_pids):
+            names.setdefault(name.casefold(), name)
         return sorted(names.values(), key=str.casefold)
+
+    def terminate_blockers(self, install_directory: str, exclude_pids=(), wait_ms: int = 5000) -> dict:
+        excluded = {0, 4} | {int(pid) for pid in exclude_pids if int(pid) > 0}
+        stopped, denied, failed = {}, {}, {}
+        access_denied = False
+        for pid, name in self.blocker_processes(install_directory, exclude_pids=excluded):
+            handle = self.kernel32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, pid)
+            if not handle:
+                error = ctypes.get_last_error()
+                if error == ERROR_INVALID_PARAMETER:
+                    stopped.setdefault(name.casefold(), name)
+                elif error == ERROR_ACCESS_DENIED:
+                    access_denied = True
+                    denied.setdefault(name.casefold(), name)
+                else:
+                    failed.setdefault(name.casefold(), name)
+                continue
+            try:
+                terminated = bool(self.kernel32.TerminateProcess(handle, 1))
+                if not terminated:
+                    error = ctypes.get_last_error()
+                    if self.kernel32.WaitForSingleObject(handle, 0) == WAIT_OBJECT_0:
+                        stopped.setdefault(name.casefold(), name)
+                    elif error == ERROR_ACCESS_DENIED:
+                        access_denied = True
+                        denied.setdefault(name.casefold(), name)
+                    else:
+                        failed.setdefault(name.casefold(), name)
+                    continue
+                if self.kernel32.WaitForSingleObject(handle, wait_ms) == WAIT_OBJECT_0:
+                    stopped.setdefault(name.casefold(), name)
+                else:
+                    failed.setdefault(name.casefold(), name)
+            finally:
+                self.close(handle)
+        remaining = self.blockers(install_directory, exclude_pids=excluded)
+        return {
+            "stopped": sorted(stopped.values(), key=str.casefold),
+            "denied": sorted(denied.values(), key=str.casefold),
+            "failed": sorted(failed.values(), key=str.casefold),
+            "remaining": remaining,
+            "accessDenied": access_denied,
+        }
+
+    def _elevated_stop_command(self, install_directory: str, result_file: str, excluded: set[int]) -> tuple[str, str]:
+        exclude_csv = ",".join(str(pid) for pid in sorted(excluded) if pid > 4)
+        if getattr(sys, "frozen", False):
+            args = ["--update-process-helper", "--stop-blockers", install_directory, result_file, exclude_csv]
+        else:
+            args = [os.path.abspath(__file__), "--stop-blockers", install_directory, result_file, exclude_csv]
+        return sys.executable, subprocess.list2cmdline(args)
+
+    def _run_elevated_stop_blockers(self, install_directory: str, excluded: set[int], timeout_ms: int = 60000) -> dict:
+        result_file = os.path.join(tempfile.gettempdir(), f"umeko-stop-blockers-{uuid.uuid4().hex}.json")
+        executable, parameters = self._elevated_stop_command(install_directory, result_file, excluded)
+        info = _ShellExecuteInfoW()
+        info.cbSize = ctypes.sizeof(_ShellExecuteInfoW)
+        info.fMask = SEE_MASK_NOCLOSEPROCESS
+        info.lpVerb = "runas"
+        info.lpFile = executable
+        info.lpParameters = parameters
+        info.lpDirectory = os.path.dirname(executable) or None
+        info.nShow = SW_HIDE
+        try:
+            if not self.shell32.ShellExecuteExW(ctypes.byref(info)):
+                error = ctypes.get_last_error()
+                if error == ERROR_CANCELLED:
+                    return {"cancelled": True, "elevated": False}
+                raise ctypes.WinError(error)
+            try:
+                if info.hProcess:
+                    wait_result = self.kernel32.WaitForSingleObject(info.hProcess, timeout_ms)
+                    if wait_result == WAIT_TIMEOUT:
+                        raise TimeoutError("Elevated process helper timed out")
+            finally:
+                self.close(info.hProcess)
+            if not os.path.isfile(result_file):
+                raise OSError("Elevated process helper did not return a result")
+            with open(result_file, "r", encoding="utf-8") as stream:
+                payload = json.load(stream)
+            payload["elevated"] = True
+            payload["cancelled"] = False
+            return payload
+        finally:
+            try:
+                os.remove(result_file)
+            except OSError:
+                pass
+
+    def stop_blockers(self, install_directory: str, *, elevate: bool = True, exclude_pids=()) -> dict:
+        excluded = self._excluded_pids(exclude_pids)
+        first = self.terminate_blockers(install_directory, exclude_pids=excluded)
+        needs_elevation = (
+            elevate
+            and not self.is_elevated()
+            and (
+                first["accessDenied"]
+                or bool(first["remaining"])
+                or (not first["stopped"] and not first["remaining"])
+            )
+        )
+        if not needs_elevation:
+            return {**first, "elevated": self.is_elevated(), "cancelled": False}
+        elevated = self._run_elevated_stop_blockers(install_directory, excluded)
+        if elevated.get("cancelled"):
+            return {**first, "elevated": False, "cancelled": True}
+        merged_stopped = {name.casefold(): name for name in first["stopped"]}
+        for name in elevated.get("stopped", []):
+            merged_stopped.setdefault(name.casefold(), name)
+        return {
+            "stopped": sorted(merged_stopped.values(), key=str.casefold),
+            "denied": elevated.get("denied", []),
+            "failed": elevated.get("failed", []),
+            "remaining": elevated.get("remaining", []),
+            "accessDenied": bool(elevated.get("accessDenied")),
+            "elevated": True,
+            "cancelled": False,
+            **({"error": elevated["error"]} if elevated.get("error") else {}),
+        }
 
 
 def _open_inherited_stream(standard_handle: int, mode: str):
@@ -264,11 +458,34 @@ def main(argv=None) -> int:
     api = None
     parent_handle = None
     streams = ExitStack()
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "--stop-blockers":
+        result_file = arguments[2] if len(arguments) >= 3 else ""
+        try:
+            if len(arguments) not in (3, 4):
+                raise ValueError("Expected installation directory and result file")
+            install_directory = arguments[1]
+            exclude_raw = arguments[3] if len(arguments) == 4 else ""
+            if not ntpath.isabs(install_directory) or not ntpath.isabs(result_file):
+                raise ValueError("Paths must be absolute")
+            exclude_pids = [int(item) for item in exclude_raw.split(",") if item.strip().isdigit()]
+            api = WindowsAPI()
+            outcome = api.stop_blockers(install_directory, elevate=False, exclude_pids=exclude_pids)
+            with open(result_file, "w", encoding="utf-8") as stream:
+                json.dump(outcome, stream, ensure_ascii=True)
+            return 0
+        except Exception as error:
+            if result_file and ntpath.isabs(result_file):
+                try:
+                    with open(result_file, "w", encoding="utf-8") as stream:
+                        json.dump({"error": str(error)}, stream, ensure_ascii=True)
+                except OSError:
+                    pass
+            return 1
     output = sys.stdout
     try:
         if output is None:
             output = streams.enter_context(_open_inherited_stream(-11, "w"))
-        arguments = sys.argv[1:] if argv is None else argv
         if len(arguments) != 2:
             raise ValueError("Expected parent PID and installation directory")
         pid = int(arguments[0])
@@ -292,6 +509,10 @@ def main(argv=None) -> int:
                 _emit({"state": api.wait(parent_handle, timeout)}, output)
             elif command.get("command") == "blockers":
                 _emit({"state": "blockers", "names": api.blockers(install_directory)}, output)
+            elif command.get("command") == "stop_blockers":
+                elevate = bool(command.get("elevate", True))
+                outcome = api.stop_blockers(install_directory, elevate=elevate)
+                _emit({"state": "stopped", **outcome}, output)
             else:
                 raise ValueError("Unknown Windows helper command")
         return 0

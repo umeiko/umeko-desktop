@@ -20,16 +20,19 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
 | `coworkEnabled` | `true` | 在侧栏显示 Cowork，按角色管理不同目录的任务。已有的关闭设置会保留。 |
-| `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
+| `remoteWorkspaceEnabled` | `true` | 显示远程工作区设置、启用远程工具，并在桌面端启动后后台下载远程引擎。保留用户已关闭的设置。连接和网络配置见 [远程环境](remote-environments.md)。 |
 | `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
 | `chatWidthHints` | `true` | 显示聊天区域两侧的展开和收起提示。 |
 | `composerSuggestions` | `true` | 输入框空白且已有聊天内容时，用当前模型生成一条灰色后续提问。Tab 填入继续编辑，回车直接发送。 |
+| `autoTitleEnabled` | `true` | 新会话发送有效文本消息后，使用当前模型自动生成简洁标题；关闭后保留首条消息前缀。独立于 `composerSuggestions`。 |
+| `runningInputDelivery` | `"afterTask"` | 任务运行中按回车或点击发送按钮发出的消息何时送达：`"afterTools"` 在当前这轮工具调用全部完成后、下一次请求模型前插入，任务不停；`"sendNow"` 停止当前输出立即发送；`"afterTask"` 等整个任务完成后发送。对之后发出的消息生效，已排队的消息保持原方式。Ctrl+S 和排队行的「引导」始终立即发送。侧边聊天只区分立即发送和排队。 |
 | `autoOpenSubmissions` | `true` | 提交网页或文档后自动打开预览。关闭后可点击聊天中的提交项打开。 |
+| `autoResumeInterruptedTasks` | `true` | 重新打开 Umeko 后自动恢复并续接因关闭、崩溃或更新重启而中断的任务。等待工具确认的任务仅打开原会话，不会自动批准。 |
 | `webDisplay` | `"embedded"` | 网页和本地 HTML 在内置预览打开，或传 `"external"` 使用系统浏览器。以外部模式启动后切回内置预览时，重启应用生效。 |
 | `powerShellEnabled` | `true` | Windows 上提供 PowerShell 工具。修改后重新加载 Pi 工具。 |
-| `preferGitBash` | `false` | Windows 上让普通 Bash 工具使用 Git for Windows。开启时需要找到可用的 Git Bash。 |
-| `gitBashPath` | `""` | Windows Git for Windows 的 `bash.exe` 完整路径。留空搜索 PATH 和常见安装位置。 |
+| `preferGitBash` | `false` | Windows 普通 Bash 默认自动查找 Git Bash。开启后仅允许 Git for Windows，并优先使用下方指定的路径。 |
+| `gitBashPath` | `""` | 开启上述选项后生效。填写 Git for Windows 的 `bash.exe` 完整路径，留空自动查找。 |
 
 输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
 
@@ -74,7 +77,10 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 
 | 字段 | 默认值 | 可用值 |
 | --- | --- | --- |
-| `speechSoundEnabled` | `false` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechSoundEnabled` | `true` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechEngine` | `"bibibobo"` | 叽叽喳喳、`umeko`（跟随当前已启用的本地合成引擎和音色），或已信任的语音插件 ID。用 `status.speechEngines` 查询插件。导入 ZIP 需在桌面伴侣设置中完成。 |
+| `speechLanguage` | `""` | 仅桌宠使用 Haidass Qwen3-TTS 时生效。空值沿用供应商语言，`auto` 自动检测，中文用 `chinese`，其他可选值见桌宠 configure 枚举。 |
+| `speechInstruct` | `""` | 桌宠 Qwen3-TTS 的语气提示，最多 200 字，留空不传。八奈见等 0.6B 音色不保证遵循提示。 |
 | `speechVoice` | `"fish"` | `fish` 轻快、`lumo` 正常。 |
 | `speechPitch` | `0` | 音高，整数 −12 到 +12，单位为半音。 |
 | `speechIntervalMs` | `95` | 说话间隔，整数 50 到 140 毫秒。数值越大越慢。 |
@@ -120,4 +126,4 @@ Umeko 还提供以下设置操作。先用 `operations.list` 查询当前应用�
 
 沙箱开启后，用 `bash`、`powershell` 或 `background_job` 执行命令。首次执行沙箱 Bash 时，Umeko 下载并校验兼容组件，随后复用本机缓存。沙箱 PowerShell 和内置搜索可独立运行。Agent 可以继续读取共享终端的内容。共享终端里的交互输入由用户操作。
 
-Windows 上，在「设置 → Agent → Umeko Desktop → 命令行工具」管理 Agent 的 PowerShell 工具，并选择普通 Bash 是否使用 Git for Windows。路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。点击「检查 Git Bash」可验证它能否启动，旁边的下载链接会在系统浏览器打开 Git for Windows 官网。
+Windows 上，在「设置 → 内核与高级 → 命令行工具」管理 PowerShell 和普通 Bash。未指定 Shell 时，Umeko 会从 PATH 中的 Git 目录、Git for Windows 注册表和常见安装目录查找 Git Bash，无需把 `Git\bin` 加入 PATH。自动选择会跳过 WSL 启动器。若自动查找失败，可开启「仅使用 Git for Windows 提供的 Bash」，填写完整路径（例如 `D:\Git\bin\bash.exe`），点击「检查 Git Bash」后保存。Windows 沙箱仍使用独立的 Git Bash 组件。

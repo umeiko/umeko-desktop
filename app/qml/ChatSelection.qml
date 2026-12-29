@@ -22,16 +22,20 @@ Item {
     FloatingMenu {
         id: sharedLinkMenu; objectName: "conversationLinkMenu"
         property var link: ({})
+        ContextAction { visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
         ContextAction { objectName: "copyConversationUrl"; visible: sharedLinkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
     }
     property var editors: []
     property var interactions: []
     readonly property var hoveredTarget: {
+        if (!sessionActive) return null
         const scroll = view ? view.contentY : 0
         return hovering ? interactionAt(pointer.x, pointer.y) : null
     }
     function attachInteraction(item) { interactions = interactions.concat([item]) }
-    function detachInteraction(item) { interactions = interactions.filter(value => value !== item) }
+    function detachInteraction(item) {
+        if (interactions.length) interactions = interactions.filter(value => value !== item)
+    }
     function interactionAt(x, y) {
         let found = null, priority = -Infinity
         for (const item of interactions) {
@@ -75,7 +79,20 @@ Item {
     property var expandedDetails: ({})
     function compare(a, b) { return a.row - b.row || a.block - b.block || a.offset - b.offset }
     function attach(editor) { editors.push(editor); refreshSoon() }
-    function detach(editor) { editors = editors.filter(item => item !== editor) }
+    function detach(editor) {
+        if (pressedLink && pressedLink.editor === editor) pressedLink = null
+        if (editors.length) editors = editors.filter(item => item !== editor)
+    }
+    // Only the message delegates register here. Drop both lists before Qt
+    // destroys them. Late detach calls still remove by identity after a reload.
+    function releaseControls() {
+        editors = []
+        interactions = []
+        clear()
+        selectionMenu.close()
+        refreshTimer.stop()
+        selectionActionTimer.stop()
+    }
     function refreshSoon() { refreshTimer.restart() }
     function hideDetails(row, first, count) {
         for (let i = 0; i < count; i++) expandedDetails[row + ":" + (first + i)] = false
@@ -83,6 +100,7 @@ Item {
     }
     function clear() {
         sharedLinkMenu.close()
+        pressedLink = null
         dragging = false; anchor = null; cursor = null; expandedDetails = ({})
         selectionActionAnchor = null
         clickCount = 0; unitAnchor = null; selectionUnit = 1; pointerMoved = false
@@ -170,6 +188,7 @@ Item {
         return true
     }
     function extend() {
+        if (!dragging) return
         const editor = pick(pointer.x, Math.max(0, Math.min(height - 1, pointer.y)), true)
         if (editor) {
             const target = position(editor, pointer.x, Math.max(0, Math.min(height - 1, pointer.y)))
@@ -204,8 +223,10 @@ Item {
             if (editor.visible && editor.messageIndex === row && editor.blockIndex === block)
                 return mathText(editor)
         }
-        renderer.textFormat = markdown ? TextEdit.MarkdownText : TextEdit.PlainText
-        renderer.text = markdown ? formulaMarkup(text) : text
+        const formatted = markdown ? formulaMarkup(text) : text
+        const nativeHtml = markdown && backend.renderMarkdownHtml ? backend.renderMarkdownHtml(formatted, Theme.dark, Theme.font(13)) : ""
+        renderer.textFormat = nativeHtml.length ? TextEdit.RichText : markdown ? TextEdit.MarkdownText : TextEdit.PlainText
+        renderer.text = nativeHtml.length ? nativeHtml : formatted
         return mathText(renderer)
     }
     function plain(text, markdown, row, block) { return plainWithMath(text, markdown, row, block).text }
@@ -328,7 +349,13 @@ Item {
         anchors.fill: parent; anchors.rightMargin: 14
         objectName: "chatPointerArea"
         acceptedButtons: Qt.LeftButton | Qt.RightButton; preventStealing: true; hoverEnabled: true
-        cursorShape: root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y) ? Qt.PointingHandCursor : root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        cursorShape: {
+            // Drop dependencies on editor.visible before Qt hides the held pane.
+            // Otherwise each editor's visibility change rescans the whole list.
+            if (!root.sessionActive) return Qt.ArrowCursor
+            if (root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y)) return Qt.PointingHandCursor
+            return root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        }
         onPressed: event => {
             root.pressedLink = null
             root.pointer = Qt.point(event.x, event.y)

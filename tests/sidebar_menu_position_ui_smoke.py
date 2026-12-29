@@ -65,7 +65,7 @@ try:
     workspace=str(Path(os.environ['UMEKO_DATA_DIR'])/'workspace');Path(workspace).mkdir()
     project=backend._ensure_project(workspace)
     backend._sessions=[{'id':f'menu-session-{i}','title':f'Context menu fixture {i:02d}','file':'','workspace':workspace} for i in range(30)]
-    backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}}
+    backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}, 'unread': True}
     backend._activate(backend._new_view(workspace))
     wait(lambda:find('sidebarRow_menu-session-0') is not None,'session row')
     session=window.findChild(QObject,'sessionContextMenu');project_menu=window.findChild(QObject,'projectContextMenu')
@@ -77,8 +77,13 @@ try:
     # Repositioning must also survive larger text and translated action labels.
     backend.setFontScale(2);backend.setLanguage('en');QTest.qWait(100)
     point=right_click('sidebarRow_menu-session-0');verify(session,point,False);close(session)
+    sidebar = find('sidebar')
+    listing = find('projectList')
     for width in (200, 240):
         assert backend.saveSidebarLayout(width, False)
+        # Rows can be visible but disabled while the sidebar animates to its new width.
+        wait(lambda: listing.isEnabled() and abs(sidebar.width() - width) < 0.5,
+             f'sidebar interactive at width {width}')
         for language in ('zh', 'en'):
             backend.setLanguage(language);QTest.qWait(150)
             separated(find('sidebarSectionLabel'), find('workspaceGroupChatButton'))
@@ -89,7 +94,9 @@ try:
             assert status.isVisible() and status.property('iconOnly')
             separated(find('sidebarTitle_menu-session-0'), status)
     backend.setFontScale(1);backend.setLanguage('zh');QTest.qWait(100)
-    find('projectList').positionViewAtEnd();QTest.qWait(100)
+    listing.positionViewAtEnd()
+    wait(lambda: listing.property('atYEnd') and find('sidebarRow_menu-session-29') is not None,
+         'last session row at end of sidebar')
     point=right_click('sidebarRow_menu-session-29');verify(session,point,False);close(session)
     window.setWidth(1100);window.setHeight(720);QTest.qWait(100)
     evaluate('sidebarMenus.openFor({kind:"session",id:"edge",title:"Edge"},Qt.point(1085,705))')

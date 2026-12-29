@@ -74,6 +74,17 @@ class WidgetHostTests(unittest.TestCase):
         self.app.processEvents()
         return identifier
 
+    def test_hook_queries_derive_owner_and_allow_no_mutations(self):
+        self.manager.b.user_hooks = SimpleNamespace(widget_view=lambda owner, operation: {"owner": owner})
+        for operation in ("hooks.list", "hooks.lastRuns"):
+            result = self.manager.replies[self.request(operation)]
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["result"], {"owner": "a"})
+            self.assertFalse(self.manager.replies[self.request(operation, {"widget": "b"})]["ok"])
+        self.assertFalse(self.manager.replies[self.request("hooks.add")]["ok"])
+        self.manager.entries["a"]["permissions"] = []
+        self.assertFalse(self.manager.replies[self.request("hooks.list")]["ok"])
+
     def test_mcp_preview_is_redacted_and_confirmation_consumes_it_once(self):
         from app.mcp_import import public_mcp_check
 
@@ -174,6 +185,24 @@ class WidgetHostTests(unittest.TestCase):
         manager.widget_tools = SimpleNamespace(declarations=lambda widget: [{'scope': 'channel'}] if widget == 'a' else [])
         self.assertEqual(request('a')['result'], {'agents': []})
         self.assertEqual(calls[-1], (agent_list, {}, 'a'))
+
+    def test_only_builtin_imbot_worker_can_request_direct_replies(self):
+        manager = self.manager
+        manager.global_agents = SimpleNamespace(im_channel=SimpleNamespace(request=lambda *args: {}))
+        manager.entries['im-bot'] = {'permissions':['sessions.manage']}
+        manager.workers['im-bot'] = {'ready':True}
+        manager.widget_tools = SimpleNamespace(declarations=lambda widget: [{'scope':'channel'}])
+        def request(operation='im.startDirect', page=False):
+            ticket = self.host.request_for('im-bot', {'operation':operation, 'arguments':{}}, page=page)
+            self.app.processEvents()
+            return manager.replies[ticket]['ok']
+        self.assertFalse(request())
+        manager.entries['im-bot']['builtin'] = True
+        self.assertTrue(request())
+        self.assertFalse(request(page=True))
+        self.assertFalse(request('im.startShared'))
+        manager.entries['im-bot']['permissions'] = []
+        self.assertFalse(request())
 
     def test_scheduled_tasks_page_can_only_open_its_own_sessions(self):
         manager = self.manager

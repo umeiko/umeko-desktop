@@ -57,6 +57,15 @@ class FormulaMarkupTests(unittest.TestCase):
         self.assertEqual(self.spans('价格 $5 和 $10，合计 $15。'), [])
         self.assertEqual(self.spans('code `$x$` and $y$'), [('y', False)])
 
+    def test_numeric_inline_formulas_do_not_consume_prices(self):
+        text = r'总数 $8! = 40320$，减去（$2!\times 7! = 10080$），故 $\frac{23040}{2} = 11520$。'
+        self.assertEqual(self.spans(text), [('8! = 40320', False), (r'2!\times 7! = 10080', False),
+                                            (r'\frac{23040}{2} = 11520', False)])
+        self.assertEqual(self.images(text), [(False, '总数 #，减去（#），故 #。', INLINE)])
+        self.assertEqual(self.spans(r'价格 $5 至 $10，求 $\frac{1}{2}$'), [(r'\frac{1}{2}', False)])
+        self.assertEqual(self.spans(r'价格 $5，最低价！今天活动=$\frac{1}{2}$'), [(r'\frac{1}{2}', False)])
+        self.assertEqual(self.spans('USD $9.99 + $2.50; `$2!$` and $2x$'), [('2x', False)])
+
     def test_display_formula_in_list_is_its_own_paragraph_without_a_marker(self):
         text = '- **示例**：坐标：  \n  \\[\n  x = 3\n  \\]\n- **下一项**'
         self.assertEqual(self.images(text), [(True, '示例：坐标：', 0), (False, '#', DISPLAY), (True, '下一项', 0)])
@@ -196,6 +205,27 @@ class ServiceTests(unittest.TestCase):
             with self.assertLogs('app.math_render', level='WARNING'):
                 self.assertEqual(self.ask(service, {'tex': 'x'}), {'error': 'service unavailable'})
 
+    def test_idle_timeout_stops_child_and_restarts_transparently(self):
+        script = (
+            'import json, sys\n'
+            'for line in sys.stdin:\n'
+            '    request = json.loads(line)\n'
+            '    print(json.dumps({"id": request["id"], "svg": request["tex"]}), flush=True)\n'
+        )
+        service = math_render.MathService([sys.executable, '-c', script], idle_timeout=0.15)
+        try:
+            self.assertEqual(self.ask(service, {'tex': 'first'})['svg'], 'first')
+            deadline = __import__('time').monotonic() + 3.0
+            while service.idle_stops < 1 and __import__('time').monotonic() < deadline:
+                __import__('time').sleep(0.03)
+            self.assertEqual(service.idle_stops, 1)
+            self.assertEqual(service.restarts, 0)
+            self.assertIsNone(service.process)
+            self.assertEqual(self.ask(service, {'tex': 'second'})['svg'], 'second')
+            self.assertEqual(service.restarts, 0)
+        finally:
+            service.close()
+
 
 class RendererTests(unittest.TestCase):
     @classmethod
@@ -240,6 +270,51 @@ class RendererTests(unittest.TestCase):
         result = math_render.recolored(image, '#ffffff')
         self.assertEqual(result.pixelColor(0, 0).name(), '#ffffff')
         self.assertEqual(result.pixelColor(1, 0).alpha(), 0)
+
+    def test_disk_cache_serves_png_and_svg_recolor_without_starting_service(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="currentColor"/></svg>'
+        script = (
+            'import json, sys\n'
+            f'SVG = {svg!r}\n'
+            'for line in sys.stdin:\n'
+            '    req = json.loads(line)\n'
+            '    print(json.dumps({"id": req["id"], "svg": SVG, "width": 20.0, "height": 10.0, "depth": 2.0}), flush=True)\n'
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / 'math.sqlite'
+            light_style = {'color': '#111111', 'family': 'Sans Serif', 'px': 13, 'dpr': 1.0}
+            dark_style = {'color': '#eeeeee', 'family': 'Sans Serif', 'px': 13, 'dpr': 1.0}
+            r1 = math_render.MathRenderer([sys.executable, '-c', script], cache_path=db)
+            try:
+                table, complete = r1.wait_table([{'tex': 'x^2', 'display': False}], 5.0, light_style)
+                self.assertTrue(complete and 'Ix^2' in table)
+            finally:
+                r1.close()
+            # Restart with NO service at all: light color hits PNG cache, dark color hits SVG cache and recolors!
+            r2 = math_render.MathRenderer(command=None, cache_path=db)
+            try:
+                t_light, ok_light = r2.wait_table([{'tex': 'x^2', 'display': False}], 5.0, light_style)
+                self.assertTrue(ok_light and 'Ix^2' in t_light)
+                t_dark, ok_dark = r2.wait_table([{'tex': 'x^2', 'display': False}], 5.0, dark_style)
+                self.assertTrue(ok_dark and 'Ix^2' in t_dark)
+                self.assertNotEqual(t_light['Ix^2']['src'], t_dark['Ix^2']['src'])
+            finally:
+                r2.close()
+
+    def test_disk_cache_evicts_oldest_entries_when_over_budget(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / 'evict.sqlite'
+            cache = math_render.FormulaDiskCache(db, limit_bytes=4096, prune_interval=1)
+            try:
+                payload = b'0' * 1500
+                cache.put_image('k1', 10, 10, 10, 1.0, payload)
+                cache.put_image('k2', 10, 10, 10, 1.0, payload)
+                cache.put_image('k3', 10, 10, 10, 1.0, payload)
+                self.assertLessEqual(cache.total_bytes(), 4096)
+                self.assertIsNone(cache.get_image('k1'))
+                self.assertIsNotNone(cache.get_image('k3'))
+            finally:
+                cache.close()
 
 
 class PackagingTests(unittest.TestCase):

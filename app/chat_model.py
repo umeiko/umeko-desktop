@@ -17,7 +17,26 @@ MAX_CACHED_ROWS = 16
 ROW_SPACING = 27
 # Upper bound on the rows one viewport request may keep prepared.
 MAX_GROUP_ROWS = 512
+ACTIVITY_BATCH_SIZE = 16
+BACKGROUND_RESULT = 'umeko-background-job-result'
 OPEN_ROWS = 20
+
+
+def fork_entry_id(message):
+    """Return the native Pi boundary for a visible question or reply."""
+    if (message.get('segmentLast') is False or message.get('_loading') or message.get('customType')
+            or message.get('scheduledWake') or message.get('origin')):
+        return ''
+    if message.get('role') == 'user':
+        return message.get('entryId') or ''
+    if (message.get('role') != 'assistant' or not message.get('text') or message.get('error')
+            or message.get('stopReason') in ('aborted', 'error', 'toolUse')):
+        return ''
+    # Indexed history contains only persisted IDs, including in older caches.
+    # Live _entries can also contain temporary search IDs, never fork on those.
+    if '_logical' in message and message.get('_entries'):
+        return message['_entries'][-1]
+    return message.get('_lastEntryId', message.get('entryId')) or ''
 
 
 class ChatModel(QAbstractListModel):
@@ -67,6 +86,7 @@ class ChatModel(QAbstractListModel):
         # queued or running children, and the indexed rows that store them.
         self._live_subagents = frozenset()
         self._subagent_index = (None, {})
+        self._snapshot_weight = None
         self.pageReady.connect(self._page_ready)
 
     def suspend(self, value):
@@ -144,11 +164,21 @@ class ChatModel(QAbstractListModel):
 
     @Slot(int, result=int)
     def questionIndexForRow(self, row):
+        # A queued navigator update can run between detaching the old list
+        # and populating the new one, when the last visible row is -1.
+        if row < 0:
+            return -1
         base = self.snapshot.question_count if self.snapshot else 0
         if row < self.base_count:
             return self.snapshot.question_index(row)
         selected = bisect_right([value['row'] for value in self._questions], row) - 1
         return base + selected if selected >= 0 else max(0, base - 1)
+
+    def _clear_live_rows(self):
+        self.rows, self._questions, self._source_starts = [], [], []
+        self._live_hints = []
+        self._source, self._source_count = None, 0
+        self._preparing_index = None
 
     def set_snapshot(self, snapshot):
         if self.snapshot is snapshot:
@@ -169,10 +199,9 @@ class ChatModel(QAbstractListModel):
         self._height_keys.clear()
         self.snapshot = snapshot
         self._subagent_index = (None, {})
-        self.rows, self._questions, self._source_starts = [], [], []
-        self._live_hints = []
+        self._snapshot_weight = None
+        self._clear_live_rows()
         self._reset_groups()
-        self._source, self._source_count = None, 0
         if snapshot and snapshot.count:
             focus = snapshot.focus_row if snapshot.focus_row >= 0 else snapshot.count - 1
             self.requestRange(focus, focus)
@@ -226,6 +255,7 @@ class ChatModel(QAbstractListModel):
             self._generation += 1
             self._pending.clear()
             self.snapshot = snapshot
+            self._snapshot_weight = None
             self._height_keys = {row: self._height_key(row) for row in self._heights}
             self.sourceChanged.emit()
             self.questionsChanged.emit()
@@ -242,6 +272,7 @@ class ChatModel(QAbstractListModel):
         self._wanted = [row + shift for row in self._wanted]
         self._questions = [{**value, 'row': value['row'] + shift} for value in self._questions]
         self.snapshot = snapshot
+        self._snapshot_weight = None
         self._height_keys = {row: self._height_key(row) for row in self._heights}
         self._reset_groups()
         self.endInsertRows()
@@ -251,20 +282,21 @@ class ChatModel(QAbstractListModel):
         if self._wanted:
             self._set_wanted(self._wanted)
 
-    def reconcile_snapshot(self, snapshot, stable_prefix):
+    def reconcile_snapshot(self, snapshot, stable_prefix, *, consume_live=False):
         """Apply an indexed tail refresh whose unchanged prefix the reader proved.
 
         stable_prefix is a display-row count, never a native-message count.
         The controller owns that proof; this method does no transcript reads.
-        Live unindexed rows require the ordinary replacement/update path.
+        If there are live rows the caller has established that the new
+        snapshot replaces the entire live tail.
         """
-        if self.snapshot is None or snapshot is None or self.rows:
+        if self.snapshot is None or snapshot is None or (self.rows and not consume_live):
             self.set_snapshot(snapshot)
             return False
         if snapshot is self.snapshot:
             return True
-        old_count, new_count = self.base_count, snapshot.count
-        stable_prefix = max(0, min(int(stable_prefix), old_count, new_count))
+        old_count, new_count = self.rowCount(), snapshot.count
+        stable_prefix = max(0, min(int(stable_prefix), self.base_count, new_count))
         self.snapshot.repository.cache.pin(())
         self._generation += 1
         self._pending.clear()
@@ -279,7 +311,9 @@ class ChatModel(QAbstractListModel):
             self.beginInsertRows(QModelIndex(), old_count, new_count - 1)
         elif new_count < old_count:
             self.beginRemoveRows(QModelIndex(), new_count, old_count - 1)
+        self._clear_live_rows()
         self.snapshot = snapshot
+        self._snapshot_weight = None
         self._height_keys = {row: self._height_key(row) for row in self._heights}
         self._invalidate_groups(stable_prefix)
         if new_count > old_count:
@@ -389,21 +423,33 @@ class ChatModel(QAbstractListModel):
             group = self.groupOf(page)
             members = range(self.groupFirst(group), self.groupLast(group) + 1)
             pages = [p for p in self._wanted if p in members and p not in self._failed and p not in self._prepared]
-        snapshot, generation, live = self.snapshot, self._generation, self._live_subagents
+        snapshot, generation, first_frame = self.snapshot, self._generation, self._first_frame
+        live = self._live_subagents
         self._inflight_snapshot = snapshot
         self._job = generation, page
         self._pending.update(pages)
         def read():
+            from .chat_presentation import FIRST_FRAME_FORMULA_WAIT, FORMULA_WAIT
             from .transcript_index import PAGE_ROWS
             cancelled = lambda: (self._closed or self._suspended or generation != self._generation
                                  or not any(p in self._wanted for p in pages))
             if cancelled(): return {}
             rows = {}
             for number in sorted({p * RENDER_ROWS // PAGE_ROWS for p in pages}):
+                if cancelled():
+                    return {}
                 rows.update(snapshot.page(number, live))
             wanted = {row for p in pages for row in range(p * RENDER_ROWS, (p + 1) * RENDER_ROWS)}
             rows = {row:value for row,value in rows.items() if row in wanted}
-            return {} if cancelled() else self._presentation.prepare(rows, cancelled)
+            if cancelled():
+                return {}
+            wait = FIRST_FRAME_FORMULA_WAIT if first_frame else FORMULA_WAIT
+            try:
+                return self._presentation.prepare(rows, cancelled, formula_wait=wait)
+            except TypeError as exc:
+                if 'unexpected keyword argument' not in str(exc):
+                    raise
+                return self._presentation.prepare(rows, cancelled)
         future = self._reader.submit(read)
         def complete(job):
             try:
@@ -674,7 +720,37 @@ class ChatModel(QAbstractListModel):
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.MessageRole and index.row() < self.rowCount():
-            return self.message(index.row())
+            message = self.message(index.row())
+            value = {**message, 'forkEntryId': fork_entry_id(message)}
+            activity = message.get('activity', ())
+            # A long collapsed run needs only the preview, counts and status.
+            # Avoid transferring every command/result twice through QVariant
+            # on each streamed change. The original steps remain in the model.
+            if len(activity) > ACTIVITY_BATCH_SIZE:
+                value.pop('tools', None)
+                value.pop('thinking', None)
+                value['activity'] = [self._activity_preview(step) for step in activity]
+            return value
+
+    @staticmethod
+    def _activity_preview(step):
+        kind = step['kind']
+        if kind == 'thinking':
+            preview = {'text': step['text'][:513]}
+        elif kind == 'tools' and not step.get('imReply'):
+            preview = {'tools': [{'state': t.get('state')} for t in step['tools']]}
+        elif kind == 'backgroundJobs':
+            preview = {'jobs': [{'status': j.get('status')} for j in step['jobs']]}
+        else:
+            return step
+        return dict(preview, kind=kind, blockOffset=step['blockOffset'], deferred=True)
+
+    @Slot(int, int, result='QVariantMap')
+    def activityDetail(self, row, step):
+        # Never read a transcript synchronously for a QML delegate.
+        message = self._prepared.get(row, {}) if row < self.base_count else self.message(row)
+        activity = message.get('activity', ())
+        return activity[step] if 0 <= step < len(activity) else {}
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages
@@ -694,6 +770,13 @@ class ChatModel(QAbstractListModel):
             start = self._source_starts[first]
             first = bisect_left(self._source_starts, start)
         visible_source = source[start:]
+        # A dirty tail can start in the middle of a bounded assistant chain.
+        # Keep the join to the untouched prefix without re-projecting it.
+        if (first and visible_source and self.rows[first].get('continuation')
+                and (visible_source[0].get('role') == 'assistant'
+                     or visible_source[0].get('customType') == BACKGROUND_RESULT)):
+            visible_source[0] = {**visible_source[0], 'continuation': True,
+                                 '_chain_tools': self.rows[first].get('_chain_tools', False)}
         if preparing_index is not None:
             relative = preparing_index - start
             row = visible_source[relative]
@@ -702,15 +785,16 @@ class ChatModel(QAbstractListModel):
             # contain actual calls only, including when the history is saved.
             preparing = {'state': 'preparing', 'calls': preparing_tools, 'handoff': bool(actual)}
             visible_source[relative] = {**row, 'tools': [*actual, preparing]}
-        projected, native_starts = self.project(visible_source, with_starts=True, max_group=16)
+        from .transcript_index import GROUP_MESSAGES, display_fragments, estimated_height
+        projected, native_starts = self.project(visible_source, with_starts=True, max_group=GROUP_MESSAGES)
         self._preparing_index = preparing_index
-        from .transcript_index import display_fragments, estimated_height
         messages, starts = [], []
         for row, native in zip(projected, native_starts):
             pieces = list(display_fragments(row))
             for part, piece in enumerate(pieces):
                 if len(pieces) > 1:
-                    piece = {**piece, '_chunked':True, 'continuation':bool(row.get('continuation')) or part > 0, 'segmentLast':part == len(pieces) - 1}
+                    piece = {**piece, '_chunked':True, 'continuation':bool(row.get('continuation')) or part > 0,
+                             'segmentLast':part == len(pieces) - 1 and row.get('segmentLast', True)}
                 messages.append(piece)
                 starts.append(native)
         del self._source_starts[first:]
@@ -764,16 +848,20 @@ class ChatModel(QAbstractListModel):
 
     def row_for_entry(self, entry_id):
         if self.snapshot:
+            import sqlite3
             from .transcript_index import connect
-            with connect(self.snapshot.database) as db:
-                revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
-                if revision is None or int(revision[0]) != self.snapshot.revision:
-                    return -1
-                row = db.execute('''SELECT d.seq FROM native n JOIN display d
-                    ON n.pos BETWEEN d.first_native AND d.last_native WHERE n.id=? ORDER BY d.seq LIMIT 1''', (entry_id,)).fetchone()
-                if row is not None:
-                    local = row[0] - self.snapshot.row_offset
-                    return local if 0 <= local < self.snapshot.count else -1
+            try:
+                with connect(self.snapshot.database, readonly=True) as db:
+                    revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
+                    if revision is None or int(revision[0]) != self.snapshot.revision:
+                        return -1
+                    row = db.execute('''SELECT d.seq FROM native n JOIN display d
+                        ON n.pos BETWEEN d.first_native AND d.last_native WHERE n.id=? ORDER BY d.seq LIMIT 1''', (entry_id,)).fetchone()
+                    if row is not None:
+                        local = row[0] - self.snapshot.row_offset
+                        return local if 0 <= local < self.snapshot.count else -1
+            except sqlite3.Error:
+                return -1
         for row, message in enumerate(self.rows):
             if entry_id in message.get('_entries', []) or entry_id == message.get('entryId'):
                 return self.base_count + row
@@ -803,10 +891,19 @@ class ChatModel(QAbstractListModel):
         for snapshot in (self.snapshot, self._inflight_snapshot):
             if snapshot is None:
                 continue
-            if id(snapshot) not in seen:
-                seen.add(id(snapshot))
-                size += sys.getsizeof(snapshot)
-                size += sum(weight(value) for key, value in vars(snapshot).items() if key != 'repository')
+            sid = id(snapshot)
+            if sid not in seen:
+                seen.add(sid)
+                cached = self._snapshot_weight
+                if cached is not None and cached[0] == sid:
+                    size += cached[1]
+                else:
+                    snap_size = sys.getsizeof(snapshot) + sum(
+                        weight(value) for key, value in vars(snapshot).items() if key != 'repository'
+                    )
+                    if snapshot is self.snapshot:
+                        self._snapshot_weight = (sid, snap_size)
+                    size += snap_size
         return size
 
     @staticmethod
@@ -842,11 +939,18 @@ class ChatModel(QAbstractListModel):
                         previous['compaction'] = dict(details)
                         continue
                     compactions[details.get('eventId')] = current
-            if current.get("role") == "user" and not current.get('scheduledWake'):
+            if current.get("role") == "user" and not current.get('scheduledWake') and not current.get('origin'):
                 current["text"], attachments = split_attachments(current.get("text", ""))
                 if attachments:
                     current["attachments"] = attachments
-            if current.get("role") == "assistant" and current.get("customType") != "umeko-compaction":
+            # Results arrive as Pi notices, not additional calls. Treat them as
+            # steps only in the display projection, keeping the native log intact.
+            receipt = current.get('customType') == BACKGROUND_RESULT and bool(current.get('backgroundJobs'))
+            if receipt:
+                current['role'] = 'assistant'
+                current['_chain_tools'] = True
+                current['activity'] = [{'kind': 'backgroundJobs', 'jobs': current.pop('backgroundJobs')}]
+            elif current.get("role") == "assistant" and current.get("customType") != "umeko-compaction":
                 # Native failures can contain both partial output and a separate
                 # errorMessage. Keep both; the report ID belongs to the failure.
                 # The error is projected into activity below. Keeping its raw
@@ -878,20 +982,23 @@ class ChatModel(QAbstractListModel):
                 steps = []
                 if current.get("thinking"):
                     steps.append({"kind": "thinking", "text": current["thinking"]})
+                    if current.get("thinkingSummary"):
+                        steps[-1]["summary"] = True
                 if body:
                     steps.append({"kind": "text", "text": body, "error": False})
                 if current.get("tools"):
                     current["tools"] = [dict(tool) for tool in current["tools"]]
                     batch = []
                     for tool in current["tools"]:
-                        if tool.get("subagent"):
+                        child = tool.get("subagent")
+                        if child and not child.get("resumeCall"):
                             if batch:
                                 steps.append({"kind": "tools", "tools": batch})
                                 batch = []
                             if steps and steps[-1]["kind"] == "subagents":
-                                steps[-1]["agents"].append(dict(tool["subagent"]))
+                                steps[-1]["agents"].append(dict(child))
                             else:
-                                steps.append({"kind": "subagents", "agents": [dict(tool["subagent"])]})
+                                steps.append({"kind": "subagents", "agents": [dict(child)]})
                             continue
                         if (tool.get("name") in ("image_gen", "voice_gen") and tool.get("state") == "running"
                                 and tool.get("generationPending") is True and not tool.get("media")):
@@ -899,6 +1006,17 @@ class ChatModel(QAbstractListModel):
                                 steps.append({"kind": "tools", "tools": batch})
                                 batch = []
                             steps.append({"kind": "generation", "toolName": tool["name"], "toolId": tool["id"]})
+                            continue
+                        if current.get('imSource') and tool.get('name') == 'IM_reply':
+                            if batch:
+                                steps.append({"kind": "tools", "tools": batch})
+                                batch = []
+                            steps.append({"kind": "tools", "tools": [tool], "imReply": True})
+                            if tool.get('imText'):
+                                steps.append({"kind": "text", "text": tool['imText'], "error": False})
+                                current['text'] = '\n\n'.join(filter(None, [current.get('text'), tool['imText']]))
+                            if tool.get('media'):
+                                steps.append({"kind": "media", "items": media_view(tool['media']), "toolId": tool["id"]})
                             continue
                         batch.append(tool)
                         if tool.get("name") in ("submit_to_chatbox", "image_gen", "voice_gen", "video_gen") and tool.get("media"):
@@ -913,10 +1031,19 @@ class ChatModel(QAbstractListModel):
             merging = bool(rows and current.get("role") == rows[-1].get("role") == "assistant"
                     and current.get("customType") != "umeko-compaction" and rows[-1].get("customType") != "umeko-compaction"
                     and not rows[-1].get("error")
-                    and (continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
+                    and not (receipt and rows[-1].get('stopReason') in ('stop', 'aborted', 'error'))
+                    and (receipt or continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
             if merging and (max_group is None or source_index - starts[-1] < max_group):
                 group = rows[-1]
                 group['_entries'] = group.get('_entries', []) + current['_entries']
+                if receipt:
+                    group['activity'].extend(current['activity'])
+                    group['_chain_tools'] = True
+                    continue
+                if group.get('customType') == BACKGROUND_RESULT:
+                    group.pop('customType')
+                # The first entry identifies the group, the last includes the full reply.
+                group['_lastEntryId'] = current.get('entryId')
                 if current.get('diagnosticId'): group['diagnosticId'] = current['diagnosticId']
                 if current.get('stagedContinueAvailable'): group['stagedContinueAvailable'] = True
                 if current.get('partialIncomplete'): group['partialIncomplete'] = True
@@ -930,11 +1057,16 @@ class ChatModel(QAbstractListModel):
                     while steps and steps[0]['kind'] in ('thinking', 'text'):
                         head.append(steps.pop(0))
                     for kind in ('thinking', 'text'):
-                        text = ''.join(step['text'] for step in tail + head if step['kind'] == kind)
+                        parts = [step for step in tail + head if step['kind'] == kind]
+                        text = ''.join(step['text'] for step in parts)
                         if text:
                             group['activity'].append({'kind':kind, 'text':text, **({'error':False} if kind == 'text' else {})})
+                            if kind == 'thinking' and all(step.get('summary') for step in parts):
+                                group['activity'][-1]['summary'] = True
                 # Adjacent operations with no intervening prose share a batch.
-                if group["activity"] and steps and group["activity"][-1]["kind"] == steps[0]["kind"] and steps[0]["kind"] in ("tools", "subagents"):
+                if (group["activity"] and steps and group["activity"][-1]["kind"] == steps[0]["kind"]
+                        and steps[0]["kind"] in ("tools", "subagents")
+                        and not group["activity"][-1].get('imReply') and not steps[0].get('imReply')):
                     field = "tools" if steps[0]["kind"] == "tools" else "agents"
                     group["activity"][-1][field] = group["activity"][-1][field] + steps[0][field]
                     steps = steps[1:]
@@ -947,11 +1079,13 @@ class ChatModel(QAbstractListModel):
             else:
                 if merging:
                     current['continuation'] = True
-                    current['_chain_tools'] = bool(rows[-1].get('tools') or rows[-1].get('_chain_tools') or current.get('tools'))
+                    current['_chain_tools'] = bool(receipt or rows[-1].get('tools') or rows[-1].get('_chain_tools') or current.get('tools'))
                     rows[-1]['segmentLast'] = False
                 rows.append(current)
                 starts.append(source_index)
         for row in rows:
+            if row.get('customType') == BACKGROUND_RESULT:
+                row['role'] = 'notice'
             for index, step in enumerate(row.get("activity", [])):
                 step["blockOffset"] = index * 10000
         return (rows, starts) if with_starts else rows

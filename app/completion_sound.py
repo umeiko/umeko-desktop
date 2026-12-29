@@ -42,6 +42,7 @@ class CompletionSound(QObject):
         self.error = ''
         self._mode = ''
         self._player = self._output = None
+        self._volume = 0.7
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.setSingleShot(True)
@@ -50,6 +51,11 @@ class CompletionSound(QObject):
     @property
     def selecting(self):
         return self._mode == 'select'
+
+    def set_volume(self, volume):
+        self._volume = max(0.0, min(1.0, float(volume)))
+        if self._output is not None:
+            self._output.setVolume(self._volume)
 
     def select(self, raw):
         self._load(raw, 'select')
@@ -121,8 +127,8 @@ class CompletionSound(QObject):
                 if self._output is None:
                     from PySide6.QtMultimedia import QAudioOutput
                     self._output = QAudioOutput(self)
-                    self._output.setVolume(0.7)
                     player.setAudioOutput(self._output)
+                self._output.setVolume(self._volume)
                 self._mode = 'playing'
                 self._timer.start(MAX_DURATION_MS)
                 player.play()

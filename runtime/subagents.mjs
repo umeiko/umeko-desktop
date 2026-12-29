@@ -8,6 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
 import { chatboxItems } from "./chatbox.mjs";
+import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 const channels = ["created", "started", "resuming", "completed", "failed", "resumed", "update", "steered", "compacted"];
@@ -207,6 +208,53 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
+// Foreground delegation normally passes the tool's cancellation signal to the
+// child. On desktop Stop or priority-send interrupt, release only the parent's
+// wait. Native child events still update the panel and transcript, while the
+// old tool call finishes cleanly so the main turn can move on.
+async function waitForChild(parent, signal, onUpdate, start, { getAgentId, onDetachedComplete } = {}) {
+  if (!parent || !signal) return start(signal, onUpdate);
+  signal.throwIfAborted();
+  const child = new AbortController();
+  let detach;
+  let detachedReason = "";
+  const stopped = new Promise(resolve => { detach = resolve; });
+  const cancel = () => {
+    const agentId = getAgentId?.();
+    const idPrefix = agentId ? `Agent ID: ${agentId}\n\n` : "";
+    if (parent.cancelled) {
+      detachedReason = "cancelled";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn stopped waiting. The subagent continues independently.`}]});
+    } else if (parent.interrupted) {
+      detachedReason = "interrupted";
+      detach({content: [{type: "text", text: `${idPrefix}Main turn moved on to handle a new user message. The subagent continues independently in the background.`}]});
+    } else child.abort(signal.reason);
+  };
+  signal.addEventListener("abort", cancel, {once:true});
+  try {
+    const work = start(child.signal, onUpdate && (progress => {
+      if (!signal.aborted) onUpdate(progress);
+    }));
+    // Keep detached child failures from turning into unhandled rejections,
+    // and announce completion when a foreground child was detached by steer.
+    work.then(
+      result => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), result });
+        }
+      },
+      error => {
+        if (detachedReason === "interrupted" && !parent.cancelled) {
+          onDetachedComplete?.({ agentId: getAgentId?.(), error });
+        }
+      },
+    );
+    return await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export function createSubagentExtension({ emit, loadPackage, restoreSession, resolveModel, streamMaxRetries,
   getParentRun, getCowork, getAdmission, gatewayRecovery, childSessionCreated, childSessionFinished } = {}) {
   const calls = new AsyncLocalStorage();
@@ -220,6 +268,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   const admissionKey = Symbol.for("umeko:desktop-subagent-admission");
   let admissionHook, admissionLife;
   const waitingActivity = new Map();
+  let resolveMcpTools;
 
   function publishUsage(id) {
     if (watching !== id) return;
@@ -229,7 +278,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const model = session?.model?.id || context?.model || "";
     const selection = modelSelections.get(id) || {model, effort:session?.thinkingLevel || context?.thinkingLevel || "off"};
     emit({type:"subagent_usage",id,busy,selection,compactAvailable:!busy && (!!session || !!restoreSession && !!row?.outputFile),
-      usage:{tokens:null,contextWindow:null,percent:null,...session?.getContextUsage?.(),model}});
+      usage:{tokens:null,contextWindow:null,percent:null,...(globalThis[Symbol.for("umeko:compaction")]?.usage(session) ?? session?.getContextUsage?.()),model}});
   }
   function publishContext(id) {
     const observed = sessions.get(id), session = observed?.session;
@@ -272,6 +321,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     try { return await work; } finally { if(loadingChildren.get(id)===work)loadingChildren.delete(id); }
   }
   function observe(session, options = {}, explicitId) {
+    const invocation = calls.getStore();
+    if (invocation?.batch && invocation.args.subagent_type === "Explore") {
+      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls"].includes(name)));
+    }
     let id = explicitId || calls.getStore()?.agentId;
     if(id && sessions.get(id)?.session === session)return;
     const identify = () => id ||= getService?.()?.listAgents?.().find(row => row.outputFile === session.sessionManager.getSessionFile())?.id
@@ -304,8 +357,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     };
     const configurePayload = async (payload, model) => {
       const original = await originalPayload?.(payload, model) ?? payload;
-      if (!appliedSelection && !recovery?.inFlight) return original;
-      const result = { ...original };
+      const result = { ...original, _umeko_auxiliary: true };
       if (appliedSelection) {
         result._umeko_reasoning_effort = appliedSelection.effort;
         if (appliedSelection.effort === "off") delete result.reasoning_effort;
@@ -315,7 +367,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       return result;
     };
     if (resolveModel) session.agent.prepareRequest = prepareRequest;
-    if (resolveModel || recovery) session.agent.onPayload = configurePayload;
+    if (session.agent) session.agent.onPayload = configurePayload;
+    const {policy,controller} = globalThis[Symbol.for("umeko:compaction")]?.bind(session,
+      ()=>publishUsage(identify()),event=>project(event)) ?? {};
+    const detachPolicy = controller ? session.subscribe(event=>controller.observeEvent(event)) : undefined;
     const queue=createInputQueue({getSession:()=>session,isRunning:()=>prompting || !session.isIdle,
       onQueue:(_steering,_followUp,items)=>{if (identify()) emit({type:"subagent_queue",id,items});},
       onEdited:item=>{if (identify()) emit({type:"subagent_queue_edited",id,item});},
@@ -339,6 +394,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       sessions.get(id)?.unsubscribe();
       const metadata = {systemPrompt:session.systemPrompt, tools:session.getActiveToolNames(),
         model:session.model?.id,thinkingLevel:session.thinkingLevel,cwd:session.sessionManager.getCwd()};
+      const mcpTools = Array.isArray(options.tools) ? options.tools.filter(isMcpTool)
+        : session[restoredMcpToolsKey] || contexts.get(id)?.mcpTools;
+      if (mcpTools) metadata.mcpTools = mcpTools;
       contexts.set(id,metadata);
       api?.appendEntry("umeko-subagent-context",{version:1,id,context:metadata});
       sessions.set(id,{session,queue,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
@@ -350,6 +408,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       publishContext(id);
     };
     const receipt = value => {
+      if (value.state !== "running") value = {...value,...policy?.details()};
       const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",value);
       compactionRow={role:"assistant",text:"",customType:"umeko-compaction",entryId,timestamp:Date.now(),compaction:{...value}};
       if(watching===id)emit({type:"subagent_event",id,event:{type:"compaction_event",entryId,timestamp:Date.now(),...value}});
@@ -404,6 +463,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       unsubscribe(); queue.cancel();
       clearTimeout(retryTimer);
       recovery?.close();
+      detachPolicy?.();
+      controller?.dispose();
+      policy?.dispose();
       if (session.agent?.onPayload === configurePayload) session.agent.onPayload = originalPayload;
       if (session.agent?.prepareRequest === prepareRequest) session.agent.prepareRequest = originalPrepareRequest;
       if (session.prompt===prompt) session.prompt=nativePrompt;
@@ -769,7 +831,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
   }
 
-  async function extension(pi, { worktrees = false } = {}) {
+  async function extension(pi, { worktrees = false, batch } = {}) {
     dispose(); api = pi;
     hook = (session,options) => observe(session,options);
     globalThis[sessionHook] = hook;
@@ -786,6 +848,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued") update("progress", {id, activity:waiting.label}, record, scope);
         }}, async () => {
+          if (scope?.batch) scope.admitted = true;
           clearWaiting();
           const record = getService?.()?.getRecord(id);
           if (record?.status === "queued" && rows.has(id)) update("progress", {id, activity:""}, record, scope);
@@ -807,14 +870,29 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       const service = await jiti.import("@gotgenes/pi-subagents");
       const { AskParentTool } = await jiti.import(fileURLToPath(new URL("session/ask-parent-tool.ts",root)));
       const { NotifyParentTool } = await jiti.import(fileURLToPath(new URL("session/notify-parent-tool.ts",root)));
+      let availableMcpTools;
+      if (!cowork) {
+        const { loadCustomAgents } = await jiti.import(fileURLToPath(new URL("config/custom-agents.ts", root)));
+        const { AgentTypeRegistry } = await jiti.import(fileURLToPath(new URL("config/agent-types.ts", root)));
+        const { expandMcpToolPatterns } = await jiti.import(fileURLToPath(new URL("session/mcp-tool-patterns.ts", root)));
+        availableMcpTools = (type, cwd, candidates) => {
+          if (typeof type !== "string") return [];
+          const registry = new AgentTypeRegistry(() => loadCustomAgents(cwd));
+          if (!registry.isValidType(type)) return [];
+          const declared = registry.getToolNamesForType(type);
+          const allowed = new Set(expandMcpToolPatterns(declared, candidates).toolNames);
+          return candidates.filter(name => allowed.has(name));
+        };
+      }
       const worktreeFactory = worktrees
         ? await jiti.import(fileURLToPath(import.meta.resolve("@gotgenes/pi-subagents-worktrees")), { default: true })
         : undefined;
-      return { factory, worktreeFactory, getService: service.getSubagentsService,
+      return { factory, worktreeFactory, availableMcpTools, getService: service.getSubagentsService,
         resumeTools:(ask, notify = ask)=>[new AskParentTool(ask).toToolDefinition(),new NotifyParentTool(notify).toToolDefinition()] };
     })();
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
+    resolveMcpTools = loaded.availableMcpTools;
     for (const channel of channels) unbind.push(pi.events.on("subagents:" + channel, event => update(channel, event)));
     if (childSessionCreated) unbind.push(pi.events.on("subagents:child:session-created", childSessionCreated));
     unbind.push(pi.events.on("subagents:child:disposed", event => {
@@ -826,6 +904,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     pi.on("session_before_switch", () => dispose({ persistInterrupted: true }));
     pi.on("session_shutdown", () => dispose({ persistInterrupted: true }));
     pi.on("session_start", (_event,ctx) => hydrate(ctx.sessionManager?.getBranch()));
+    let nativeTool;
     await loaded.factory(new Proxy(pi, {
       get(target, property) {
         // The desktop exposes delegation through natural language, not new commands.
@@ -856,7 +935,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             } });
           }
           if (tool.name !== "subagent") return target.registerTool(tool);
-          target.registerTool({ ...tool, execute: async (toolCallId, args, signal, onUpdate, ctx) => {
+          nativeTool = tool;
+          target.registerTool({ ...tool, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
             const cowork = getCowork?.();
             const profile = cowork?.subagents?.find(row => row.id === args.subagent_type);
             if (cowork && !profile) return {isError:true, content:[{type:"text",text:"Select a subagent enabled for this coworker."}]};
@@ -864,7 +944,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             const ownerEntryId = ctx.sessionManager?.getBranch().find(entry => entry.type === "message" &&
               Array.isArray(entry.message.content) && entry.message.content.some(block => block.type === "toolCall" && block.id === toolCallId))?.id;
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
-            return calls.run(scope, async () => {
+            const token = generation;
+            return waitForChild(scope.parentRun, parentSignal, parentUpdate, (signal, onUpdate) => calls.run(scope, async () => {
               try {
                 const stored = args.resume && rows.get(args.resume)?.tool.subagent;
                 const live = stored && getService?.()?.getRecord(args.resume);
@@ -912,6 +993,29 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                   args, state: "error", result: error.message });
                 throw error;
               }
+            }), {
+              getAgentId: () => scope.agentId || args.resume || "",
+              onDetachedComplete: ({ agentId, result, error }) => {
+                if (!agentId || token !== generation || scope.parentRun?.cancelled) return;
+                const rec = getService?.()?.getRecord(agentId) || rows.get(agentId)?.tool.subagent;
+                const status = rec?.status || (error || result?.isError ? "error" : "completed");
+                if (status === "stopped" || status === "aborted") return;
+                const summary = rec?.pendingQuestion || rec?.error || rec?.result
+                  || (error ? String(error.message || error) : textOf(result?.content));
+                api?.sendMessage?.({
+                  customType: "subagent-notification",
+                  content: [
+                    "<task-notification>",
+                    `<task-id>${notificationText(agentId)}</task-id>`,
+                    `<status>${status}</status>`,
+                    `<result>${notificationText(String(summary || "").slice(0, 500))}</result>`,
+                    "</task-notification>",
+                    "Use get_subagent_result to collect this subagent's outcome.",
+                  ].join("\n"),
+                  display: true,
+                  details: { id: agentId },
+                }, { deliverAs: "followUp", triggerTurn: true });
+              },
             });
           } });
         };
@@ -919,6 +1023,32 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }));
     const service = getService?.();
     getService = () => service;
+    // The package has a single provider slot. Decorate the optional automatic
+    // provider at registration so ordinary delegations keep their own policy.
+    const register = service?.registerWorkspaceProvider;
+    const route = fallback => register.call(service, {
+      async prepare(context) {
+        const scope = calls.getStore();
+        if (!scope?.batch) return fallback?.prepare(context);
+        if (!scope.admitted) throw new Error("Desktop admission required");
+        scope.child = context.agentId;
+        return {cwd:await scope.prepare(), dispose() {}};
+      },
+    });
+    if (batch && admission && nativeTool && register) {
+      batch.install(pi, async (toolCallId, slice, signal, ctx, prepare) => {
+        const args = {subagent_type:slice.readOnly ? "Explore" : "general-purpose",
+          description:slice.name, inherit_context:false, run_in_background:false,
+          prompt:[slice.goal, "Repository-relative scope: " + JSON.stringify(slice.paths),
+            slice.readOnly ? "Inspect only. Report findings." :
+              "Edit only these paths in this checkout. Do not switch branches or merge. The host saves and checks your work."].join("\n")};
+        const scope = {toolCallId, args, batch:true, prepare, parentRun:getParentRun?.()};
+        const result = await calls.run(scope, () => nativeTool.execute(toolCallId, args, signal, undefined, ctx));
+        return (scope.child && service.getRecord(scope.child)) || (scope.agentId && service.getRecord(scope.agentId)) ||
+          {status:"error", error:textOf(result.content)};
+      });
+      if (!loaded.worktreeFactory) unbind.push(route());
+    }
     if (loaded.worktreeFactory) {
       const path = join(process.env.PI_CODING_AGENT_DIR, "subagents-worktrees.json");
       try {
@@ -926,14 +1056,16 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
       }
-      loaded.worktreeFactory(new Proxy(pi, {
-        get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
-      }));
+      const decorate = batch && admission && nativeTool && register;
+      if (decorate) service.registerWorkspaceProvider = route;
+      try {
+        loaded.worktreeFactory(new Proxy(pi, {
+          get(target, name) { return name === "registerCommand" ? () => {} : target[name]; },
+        }));
+      } finally {
+        if (decorate) service.registerWorkspaceProvider = register;
+      }
     }
-  }
-  function automaticTool(sessionId,event) {
-    const owner = [...sessions].find(([_id,value]) => value.session.sessionManager.getSessionId() === sessionId);
-    if (owner && watching === owner[0]) emit({type:'subagent_event',id:owner[0],event});
   }
   function loadedSessionCounts() {
     const counts = { running: 0, queued: 0, completed: 0, error: 0, stopped: 0 };
@@ -944,5 +1076,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
     return counts;
   }
-  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts };
+  function allowedMcpTools(type, cwd, candidates) {
+    return candidates.length ? resolveMcpTools?.(type, cwd, candidates) || [] : [];
+  }
+  const runningIds = () => [...rows.values()].map(row=>row.tool.subagent)
+    .filter(row=>active.has(row.status)).map(row=>row.id);
+  return { extension, dispose, command, hydrate, loadedSessionCounts, allowedMcpTools, runningIds };
 }

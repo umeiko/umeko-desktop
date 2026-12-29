@@ -1,8 +1,78 @@
-// Widget updates keep their native role in model context. A timer adds a user-side display row.
+// The host owns the route. Never infer it from user text, even on replay.
+const legacyPetPrefix = '(input from pet)\n';
+export function desktopChatExtension(pi, getRun) {
+  pi.on('before_agent_start', (event, ctx) => {
+    if (!getRun()?.fromPet) return;
+    let prompt = '\n本轮用户消息来自桌面聊天（桌宠输入框），优先通过 send_to_user 回复。';
+    if (event.images?.length) {
+      const native = ctx.model?.input?.includes('image');
+      const helper = pi.getActiveTools().includes('analyze_image');
+      if (native) prompt += '图片已随消息提供，直接查看即可，无需读取文件。';
+      if (helper) prompt += native ? '需要进一步辨认细节时，可按附件路径调用 analyze_image。'
+        : '请按附件中的图片路径调用 analyze_image 查看图片，再回应用户。';
+      if (!native && !helper) prompt += '当前无法查看图片，请提示用户选择支持视觉的模型或配置辅助视觉。';
+    }
+    return {systemPrompt: event.systemPrompt + prompt};
+  });
+  pi.on('message_end', ({message}) => {
+    if (message.role !== 'user') return;
+    const run = getRun();
+    const fromPet = run?.fromPet === true;
+    if (run) run.fromPet = false;
+    // Persist the source with the native user entry, including an explicit
+    // false for ordinary messages that happen to quote the old prefix.
+    return {message: {...message, fromPet}};
+  });
+  pi.on('context', ({messages}) => {
+    // Pi supplies a request-local copy. Leave existing session files intact.
+    for (const message of messages) {
+      if (message.role !== 'user') continue;
+      if (typeof message.fromPet === 'boolean') {
+        delete message.fromPet;
+        continue;
+      }
+      const block = Array.isArray(message.content) ? message.content.find(part => part.type === 'text') : null;
+      const text = block ? block.text : message.content;
+      if (typeof text !== 'string' || !text.startsWith(legacyPetPrefix)) continue;
+      if (block) block.text = text.slice(legacyPetPrefix.length);
+      else message.content = text.slice(legacyPetPrefix.length);
+    }
+  });
+}
+
+// Widget updates keep their native role in model context.
 export function scheduledWakeView(message) {
   const text = message?.details?.scheduledWakePrompt;
   if (message?.customType !== 'umeko-widget-update' || typeof text !== 'string' || !text.trim()) return null;
   return {role:'user', text, scheduledWake:true, timestamp:message.timestamp};
+}
+
+// Project only the human-facing payload, never the transport prompt or the tool instructions.
+export function widgetMessageView(message) {
+  if (message?.customType !== 'umeko-widget-update') return null;
+  const wake = scheduledWakeView(message);
+  if (wake) return wake;
+  const {widgetId, data} = message.details || {};
+  if (!data || !['session-group', 'global-agents', 'session-message'].includes(widgetId)) return null;
+  const group = data.groupChat === true;
+  const reply = !group && ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused'].includes(data.status);
+  const sender = data.senderId || (group ? data.author || data.source : reply ? data.target : data.source);
+  const agentMessage = widgetId === 'global-agents' && (data.requestId || data.bridgeRequestId);
+  if (!group && widgetId !== 'session-message' && !agentMessage) return null;
+  const id = typeof sender === 'string' && sender !== 'user' ? sender.slice(0, 128) : '';
+  const kind = group ? 'group' : id.startsWith('agent:') ? 'agent' : 'session';
+  let name = typeof data.sender === 'string' ? data.sender.slice(0, 128) : '';
+  if (agentMessage && !group && !name) {
+    name = typeof data.senderName === 'string' ? data.senderName.slice(0, 128) : '';
+    if (!name && !reply && kind === 'agent' && typeof message.content === 'string') {
+      const header = message.content.slice(0, 1024).split('\nStructured data:', 1)[0];
+      name = header.match(/\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\./)?.[1] || '';
+    }
+  }
+  const body = group || widgetId === 'session-message' ? data.text : reply ? data.result : data.task;
+  const files = group && Array.isArray(data.files) ? data.files.map(f => f?.name).filter(n => typeof n === 'string') : [];
+  const text = [typeof body === 'string' ? body : '', ...files].filter(Boolean).join('\n');
+  return text.trim() ? {role:'user', text, origin:{kind, id, name}, timestamp:message.timestamp} : null;
 }
 
 export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) {
@@ -48,8 +118,9 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
 
 // Await Pi's native run boundary before any model request/tool can mutate files.
 // The desktop acknowledges immediately while the optional Widget is disabled.
-export function createLoopReview({emit,timeoutMs=12000}) {
+export function createLoopReview({emit,timeoutMs=12000,finishTimeoutMs}) {
   const pending=new Map();
+  const resolveTimeout=phase=>phase==='finish' ? (finishTimeoutMs ?? Math.min(timeoutMs,1500)) : timeoutMs;
   function response(event) {
     const item=pending.get(event.id);
     if(item){pending.delete(event.id);clearTimeout(item.timer);item.resolve();}
@@ -57,7 +128,8 @@ export function createLoopReview({emit,timeoutMs=12000}) {
   function request(phase,loopId,reason,title='') {
     const id=crypto.randomUUID();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{pending.delete(id);resolve();},timeoutMs);
+      const timer=setTimeout(()=>{pending.delete(id);resolve();},resolveTimeout(phase));
+      timer.unref?.();
       pending.set(id,{resolve,timer});
       emit({type:'loop_review',id,phase,loopId,reason,...(title?{title}:{})});
     });

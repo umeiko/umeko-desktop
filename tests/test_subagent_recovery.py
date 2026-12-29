@@ -27,7 +27,7 @@ from app.controller_runtime import PiControllerMixin
 from app.pi_sessions import SessionState
 from app.subagents import Subagents
 from app.transcript_history import RecentHistory
-from app.transcript_index import LARGE_FILE, PAGE_ROWS, TranscriptRepository
+from app.transcript_index import SCHEMA, LARGE_FILE, PAGE_ROWS, TranscriptRepository
 from app.transcripts import child_tool_uses, preview
 from tests.test_transcript_worker import repository_worker
 
@@ -361,7 +361,7 @@ class IndexedRecoveryChecks:
         previous = self.repo.open(self.parent)
         self.assertTrue(previous.subagent_rows)
         with closing(sqlite3.connect(previous.database)) as db:
-            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema'").fetchone(), ("10",))
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema'").fetchone(), (str(SCHEMA),))
             self.assertTrue(db.execute("SELECT seq,id FROM subagents").fetchall())
         written = parent_entries(self.child)
         write_jsonl(self.parent, [written[0], written[1]])
@@ -827,20 +827,26 @@ class BackgroundCountTests(Temporary):
 
 class IndexUpgradeTests(Temporary):
     def test_a_schema_9_index_is_rebuilt_with_its_children(self):
+        IndexUpgradeTests.check_upgrade(self, 9)
+
+    def test_a_schema_13_index_is_rebuilt_with_its_children(self):
+        self.check_upgrade(13)
+
+    def check_upgrade(self, version):
         import sqlite3
         write_jsonl(self.child, child_entries(12))
         write_jsonl(self.parent, parent_entries(self.child, padding=80))
         cache = self.root / "cache"
         built = TranscriptRepository(cache).open(self.parent)
-        # The index as schema 9 wrote it: no subagents table.
+        # Both earlier versions predate the subagents table.
         with closing(sqlite3.connect(built.database)) as db, db:
             db.execute("DROP TABLE subagents")
-            db.execute("UPDATE meta SET value='9' WHERE key='schema'")
+            db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(version),))
         reopened = TranscriptRepository(cache).open(self.parent)
         with closing(sqlite3.connect(reopened.database)) as db:
             schema = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()[0]
             stored = db.execute("SELECT seq,id FROM subagents").fetchall()
-        self.assertEqual(schema, "10")
+        self.assertEqual(schema, str(SCHEMA))
         self.assertEqual(stored, [(reopened.count - 1, "a")])
         self.assertEqual(reopened.subagent_rows, ((reopened.count - 1, "a"),))
         self.assertEqual(children([reopened.row(reopened.count - 1)]), [("stopped", 12)])
