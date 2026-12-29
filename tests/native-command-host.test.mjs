@@ -2,20 +2,55 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBackgroundJobsExtension } from "../runtime/background-jobs.mjs";
 import { launchCommand, closeCommandHost } from "../runtime/command-process.mjs";
 
 const binary = process.env.UMEKO_TEST_COMMAND_HOST || fileURLToPath(new URL(
   "../build/command-host/umeko-command-host" + (process.platform === "win32" ? ".exe" : ""), import.meta.url,
 ));
+
+test("standalone Windows commands discover the packaged sibling host without overrides", {
+  skip: process.platform !== "win32", timeout: 20_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "umeko 中文 package-"));
+  const internal = join(root, "_internal");
+  const hosts = join(internal, "command-host");
+  const runtime = join(internal, "runtime");
+  const release = join(runtime, "releases", "coding-1.5.2");
+  const env = { ...process.env };
+  delete env.UMEKO_BASH_JOB_HOST;
+  delete env.UMEKO_BASH_JOB_SCRIPT;
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  await mkdir(hosts, { recursive: true });
+  await copyFile(binary, join(hosts, "umeko-command-host.exe"));
+  await mkdir(release, { recursive: true });
+  for (const dir of [release, runtime]) {
+    const module = join(dir, "command-process.mjs");
+    await copyFile(new URL("../runtime/command-process.mjs", import.meta.url), module);
+    const { launchCommand, closeCommandHost } = await import(pathToFileURL(module));
+    const logPath = join(dir, "stdout.log"), errPath = join(dir, "stderr.log");
+    try {
+      const command = launchCommand({ cwd: root, env, logPath, errPath, file: process.execPath,
+        fileArgs: ["-e", "process.stdout.write('packaged'); process.stderr.write('ok')"] });
+      assert.ok((await command.ready)?.pid);
+      const result = await command.exit;
+      assert.equal(result.code, 0);
+      assert.equal(result.cleanup, "done");
+      assert.equal(await readFile(logPath, "utf8"), "packaged");
+      assert.equal(await readFile(errPath, "utf8"), "ok");
+    } finally {
+      await closeCommandHost();
+    }
+  }
+});
 
 async function until(find, description) {
   for (let i = 0; i < 300; i++) {

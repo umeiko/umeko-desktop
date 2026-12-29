@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -348,6 +348,22 @@ async function sharedHostPort(path, auth, cancelled) {
   }
 }
 
+async function waitForLogRelease(path) {
+  // A successful Job Object cleanup confirms membership, not delete sharing.
+  // On Windows a same-path rename requests delete access without moving the
+  // log or interrupting readers. Retry only transient sharing violations.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(path, path);
+      return;
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      if (attempt >= 6 || !["EBUSY", "EPERM"].includes(error.code)) throw error;
+      await delay(20 * (attempt + 1));
+    }
+  }
+}
+
 function launchHostedSession(options) {
   let stopping = false, active;
   const cancelled = Promise.withResolvers();
@@ -366,7 +382,16 @@ function launchHostedSession(options) {
   return {
     ready: command.then(handle => handle?.ready, () => undefined),
     exit: command.then(handle => handle?.exit ?? { code: 1, ...clean },
-      error => ({ code: 1, error: error.message, ...clean })),
+      error => ({ code: 1, error: error.message, ...clean })).then(async result => {
+      if (options.sourceHost && active && stopping && result.cleanup === "done") {
+        try {
+          await Promise.all([options.logPath, options.errPath].map(waitForLogRelease));
+        } catch (error) {
+          return { ...result, cleanup: "failed", error: `Windows command log unavailable (${error.code})` };
+        }
+      }
+      return result;
+    }),
     terminate() {
       stopping = true;
       if (active) active.terminate();
@@ -403,8 +428,11 @@ function windowsSourceHost() {
   const dir = import.meta.dirname;
   const runtime = basename(dirname(dir)) === "releases" ? dirname(dirname(dir)) : dir;
   const root = dirname(runtime);
-  const nativeHost = join(root, "build", "command-host", "umeko-command-host.exe");
-  if (existsSync(nativeHost)) return { nativeHost };
+  // In packaged builds runtime/ and command-host/ are siblings in _internal/.
+  for (const base of [root, join(root, "build")]) {
+    const nativeHost = join(base, "command-host", "umeko-command-host.exe");
+    if (existsSync(nativeHost)) return { nativeHost };
+  }
   const hostScript = join(root, "main.py");
   if (!existsSync(hostScript)) throw new Error("Windows command host unavailable");
   const python = join(root, ".venv", "Scripts", "python.exe");

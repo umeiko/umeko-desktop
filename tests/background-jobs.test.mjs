@@ -217,6 +217,33 @@ test("real background lifecycle: deadline, exit status, distinct files and byte 
   }
 });
 
+test("Windows standalone disposal waits for the last stderr handle after job exit", {
+  skip: process.platform !== "win32", timeout: 15_000,
+}, async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  const job = await jobs.start({ command: "setInterval(() => {}, 1000)" });
+  // Hold a real non-delete-sharing handle beyond the host's exit report.
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", [
+    "$file = [IO.File]::Open($env:UMEKO_TEST_LOG, 'Open', 'Read', 'ReadWrite')",
+    "try { [Console]::WriteLine('ready'); $null = [Console]::ReadLine() } finally { $file.Dispose() }",
+  ].join("; ")], { env: { ...process.env, UMEKO_TEST_LOG: job.stderrPath }, windowsHide: true });
+  const exited = once(holder, "close");
+  let release;
+  try {
+    await once(holder.stdout, "data");
+    release = setTimeout(() => holder.stdin.end("release\n"), 200);
+    await jobs.dispose();
+    assert.throws(() => process.kill(job.pid, 0), { code: "ESRCH" });
+    await rm(job.stderrPath);
+  } finally {
+    clearTimeout(release);
+    if (!holder.stdin.writableEnded) holder.stdin.end();
+    await exited;
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test("kill by job ID stops only its owned tree; session disposal leaves another manager alone", async () => {
   const directory = await mkdtemp(join(tmpdir(), "umeko-job-test-"));
   const fixture = join(directory, "tree.cjs"), marker = join(directory, "tree-stopped.txt");
@@ -262,9 +289,10 @@ console.log(child.pid);setInterval(()=>{},1000);`);
     await assert.rejects(jobs.start({ command: "printf closed" }), /closed/);
   } finally {
     await jobs.dispose(); await other.dispose();
-    await rm(directory, { recursive: true, force: true });
-    await rm(jobs.directory, { recursive: true, force: true });
-    await rm(other.directory, { recursive: true, force: true });
+    const cleanup = { recursive: true, force: true, maxRetries: process.platform === "win32" ? 3 : 0 };
+    await rm(directory, cleanup);
+    await rm(jobs.directory, cleanup);
+    await rm(other.directory, cleanup);
   }
 });
 
