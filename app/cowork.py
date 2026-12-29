@@ -17,7 +17,7 @@ from .cowork_briefing import BRIEFING_NETWORK_CHECK, BRIEFING_RESEARCHER_PROMPT
 from .cowork_catalog import BUILTINS, CONTEXT_GUIDANCE, CONTEXTS, LEGACY_SKILLS, SKILL_LABELS, SUBAGENT_POOL, TOOL_LABELS
 from .cowork_catalog import (COWORK_TOOLS, DELEGATION_TOOLS, FRONTEND_SLIDES_TOOLS, PUBLIC_TOOLS,
                              STUDY_EXECUTION_TOOLS, STUDY_ONLY_TOOLS, STUDY_PROJECT_TOOLS)
-from .cowork_catalog import LEGACY_QUICK_OCR_PROMPTS, QUICK_OCR_PROMPT, TOOL_OWNERS
+from .cowork_catalog import LEGACY_DATA_PROMPT, LEGACY_QUICK_OCR_PROMPTS, QUICK_OCR_PROMPT, TOOL_OWNERS
 from .cowork_builder import builder_guidance, default_widget, validate_widget
 from .cowork_documents import (DOCUMENT_ROLES, DOCUMENT_SKILLS, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
                                TRANSLATOR_VERSION, translation_guidance, translation_paths,
@@ -31,6 +31,8 @@ from .pi_capabilities import CORE, catalog
 from .pi_runtime import CREATE_NO_WINDOW, node_executable
 from .sidebar_model import SidebarModel
 
+# Main-agent tools are independent of the sidebar's document actions.
+FULL_TOOL_ROLES = frozenset((*DOCUMENT_ROLES, 'data'))
 MAX_CUSTOM = 32
 MAX_INSTANCES = 128
 PROFILE_ID = re.compile(r'custom-[0-9a-f]{32}')
@@ -159,6 +161,8 @@ class Cowork(QObject):
                                                      'image_gen', 'voice_gen', DESKTOP_TOOL))
                             if 'study-buddy-artifacts' in row['skills'] and 'study-buddy-video' not in row['skills']:
                                 row['skills'].append('study-buddy-video')
+                        if row['id'] == 'data' and row['prompt'] == LEGACY_DATA_PROMPT:
+                            row['prompt'] = self.defaults['data']['prompt']
                         self.categories[row['id']] = row
                 for values in saved.get('instances', [])[:MAX_INSTANCES]:
                     self._read_instance(values)
@@ -455,7 +459,7 @@ class Cowork(QObject):
             'icon': row.get('icon', 'spark'),
             'tone': row.get('tone', 'blue'),
             'custom': bool(row.get('custom')),
-            'fullTools': key in DOCUMENT_ROLES,
+            'fullTools': key in FULL_TOOL_ROLES,
             'subagentCount': len(children := self._enabled_subagents(row)),
             'toolCount': len(self._effective_selection(row, 'tools')) + (len(DELEGATION_TOOLS) if children else 0),
             'skillCount': len(self._effective_selection(row, 'skills')),
@@ -517,7 +521,7 @@ class Cowork(QObject):
 
     def _effective_selection(self, row, field):
         selection = row[field]
-        if field == 'tools' and row['id'] in DOCUMENT_ROLES:
+        if field == 'tools' and row['id'] in FULL_TOOL_ROLES:
             disabled = row.get('disabledInheritedTools', ())
             return [name for name in dict.fromkeys((*selection, *PUBLIC_TOOLS, AUXILIARY_VISION_TOOL))
                     if name not in disabled]
@@ -557,6 +561,25 @@ class Cowork(QObject):
                 if tool['id'] in FRONTEND_SLIDES_TOOLS else tool
                 for tool in self.toolOptions if tool['id'] not in CHILD_UNAVAILABLE_TOOLS and tool['selectableInChild']]
 
+    def _starters(self, category):
+        if category.get('starterPrompts'):
+            return category['starterPrompts']
+        defaults = category.get('starters') or (
+            ('你能帮我做什么？', 'What can you do?'),
+            ('我需要准备什么？', 'What do I need?'),
+            ('带我完成第一个任务', 'Guide my first task'),
+        )
+        return [self._local(pair) for pair in defaults]
+
+    @Property('QVariantList', notify=changed)
+    def starters(self):
+        # Keep this binding independent of roleDetails, which resolves Skills and paths.
+        instance = self.profiles.get(self.activeRole)
+        if not instance or self.builderMode:
+            return []
+        category = self.categories.get(instance['typeId'])
+        return self._starters(category) if category else []
+
     @Slot(result='QVariantList')
     def subagentModels(self):
         providers = {row['id'] for row in self.b.store.data['providers'] if row['api'] not in ('image', 'speech', 'video')}
@@ -578,7 +601,7 @@ class Cowork(QObject):
             return {}
         category = self.typeDetails(row['typeId'])
         return {**category, **row, 'name': self._local(row['name']),
-                'starters': [self._local(value) for value in category['starters']],
+                'starters': self._starters(category),
                 'workspace': row.get('workspace') or str(self.default_workspace(identifier))}
 
     GROUP_LIMIT = 5
@@ -743,8 +766,12 @@ class Cowork(QObject):
         role = self.profiles.get(record.cowork, {})
         return self.categories.get(role.get('typeId'), {}).get('imagePathsOnly', False)
 
+    def is_data_analysis(self, record):
+        return (not getattr(record, 'cowork_builder', '') and
+                self.profiles.get(getattr(record, 'cowork', ''), {}).get('typeId') == 'data')
+
     def uses_main_tools(self, record):
-        return bool(getattr(record, 'cowork_builder', '')) or self.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES
+        return bool(getattr(record, 'cowork_builder', '')) or self.profiles.get(record.cowork, {}).get('typeId') in FULL_TOOL_ROLES
 
     def allows_ocr_assets(self, record, selector=''):
         skills = {'quick-ocr': {'local-image-ocr'}, 'complex-ocr': {'complex-document-ocr'}}
@@ -1523,7 +1550,7 @@ class Cowork(QObject):
         tools = self._tool_rows(record, category['id'])
         if getattr(record, 'cowork_builder', ''):
             selected = set(active if active is not None else PUBLIC_TOOLS)
-        elif category['id'] in DOCUMENT_ROLES:
+        elif category['id'] in FULL_TOOL_ROLES:
             selected.update(active if active is not None else CORE)
         selected.difference_update(self._disabled_tools(record))
         owners = category.get('toolOwners', {})
@@ -2068,7 +2095,7 @@ class Cowork(QObject):
         document_skills = DOCUMENT_SKILLS.get(identifier, ())
         disabled_inherited_tools = []
         disabled_document_skills = []
-        if document_skills:
+        if identifier in FULL_TOOL_ROLES:
             if 'disabledInheritedTools' in values:
                 disabled_inherited_tools = selection('disabledInheritedTools',
                     lambda value: isinstance(value, str) and bool(TOOL_ID.fullmatch(value)), 2000)
@@ -2099,6 +2126,12 @@ class Cowork(QObject):
         def localized(key, value):
             pair = current.get(key)
             return pair if pair and value in pair else (value, value)
+        prompts = values.get('starterPrompts', current.get('starterPrompts', []))
+        if (not isinstance(prompts, list) or len(prompts) > 3
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 200
+                       or len(item.splitlines()) != 1 for item in prompts)):
+            raise ValueError('快捷提问最多 3 条，每条限 200 字 / Use up to 3 questions of 200 characters each')
+        prompts = list(dict.fromkeys(item.strip() for item in prompts))
         appearance = {key: current.get(key) or (values.get(key) if loading else None) or default
                       for key, default in (('icon', 'spark'), ('tone', 'blue'), ('starters', []))}
         hidden = selection('hiddenSubagents', lambda value: isinstance(value, str) and value in BUILTIN_SUBAGENTS, 3)
@@ -2112,11 +2145,12 @@ class Cowork(QObject):
                 if not loading:
                     raise
                 appearance['widget'] = validate_widget(defaults)
-        return {**(builtin or appearance), 'id': identifier,
+        return {**(builtin or appearance), 'id': identifier, 'starterPrompts': prompts,
                 'name': localized('name', name), 'description': localized('description', description),
                 'prompt': field('prompt', 8000, True), 'context': context,
                 'tools': tools, 'toolOwners': owners, 'skills': skills,
-                **({'disabledInheritedTools': disabled_inherited_tools, 'disabledDocumentSkills': disabled_document_skills} if document_skills else {}),
+                **({'disabledInheritedTools': disabled_inherited_tools} if identifier in FULL_TOOL_ROLES else {}),
+                **({'disabledDocumentSkills': disabled_document_skills} if document_skills else {}),
                 **({'auxiliaryVisionEnabled': False} if not auxiliary_vision_enabled else {}),
                 **({'disabledStudyResources': disabled_study_resources} if identifier == 'study' else {}),
                 'subagents': [row for row in subagents if row['id'] not in hidden], 'hiddenSubagents': hidden,
@@ -2329,7 +2363,7 @@ class Cowork(QObject):
             if not agent.get('safeMode'):
                 config['webToolScope'] = self._web.coding_scope
             return config
-        full_tools = row['id'] in DOCUMENT_ROLES
+        full_tools = row['id'] in FULL_TOOL_ROLES
         disabled_tools = self._disabled_tools(record)
         skills_enabled = self.b.desktopPlugins.skills_enabled(record)
         study_scope = self._study.scope(record, skills_enabled)
@@ -2386,7 +2420,20 @@ class Cowork(QObject):
                          'created Skill, call umeko_desktop with operation cowork.skills.import and arguments.source set to '
                          'its local folder or archive. For a newly created Pi tool extension, use the embedded Pi install '
                          'workflow, then enable it for the desired role or subagent in Cowork → Tools → User uploads.')
-        workspace = self._study.file_workspace(record)
+        data_analysis = self.is_data_analysis(record)
+        database = getattr(self.b, 'database', None)
+        if data_analysis:
+            if agent.get('instructions'):
+                guidance = agent['instructions'] + '\n\n' + guidance
+            if database and database.enabled_for(record):
+                guidance += ('\n\nThe local Database is ready. Use mcp__umeko_database__list_data, '
+                             'mcp__umeko_database__add_data_file, mcp__umeko_database__data_status and '
+                             'mcp__umeko_database__ask for data analysis. Do not install a separate database.')
+            else:
+                guidance += ('\n\nDatabase is unavailable or disabled here. Respect that setting and use ordinary '
+                             'file tools for files the user supplies. Do not install an alternative engine.')
+        database_sidebar = data_analysis and database and database.analysis_panel(record)
+        workspace = None if database_sidebar else self._study.file_workspace(record)
         if study_reference:
             output_directory = json.dumps(str(Path(study_reference).parent / 'output'), ensure_ascii=False)
             guidance += (
@@ -2429,7 +2476,7 @@ class Cowork(QObject):
             environment = self.b._mcp_environment(record.workspace, extra=(mcp_dir / 'mcp.json',) if mcp_dir else (),
                                                   ordinary=full_tools or 'builtin:mcp' in mcp_owners)
         return dict(cowork={'allowedTools': tools, 'toolOwners': owners, 'skillPaths': self.skill_paths(record), 'fullTools': full_tools,
-                            'subagents': subagents, 'mcpDir': str(mcp_dir) if mcp_dir else '',
+                            'dataAnalysis': data_analysis, 'subagents': subagents, 'mcpDir': str(mcp_dir) if mcp_dir else '',
                             'studyReferenceDir': study_reference,
                             'artifactFolder': workspace.name if workspace and not full_tools else '',
                             'presentationMcp': presentation_mcp,
@@ -2438,7 +2485,7 @@ class Cowork(QObject):
                             'studyPdfWorker': self._study.pdf_worker_command() if study_reference else [],
                             'webScope': self._web.scope, 'briefingWebAgents': web_agents,
                             'briefing': row['id'] == 'briefing'},
-                    systemPromptEnabled=False, widgetPrompts=[],
+                    **({} if data_analysis else dict(systemPromptEnabled=False, widgetPrompts=[])),
                     blockedTools=disabled_tools, mcpEnv=environment,
                     **({} if full_tools else {'dangerousAllowed': False}),
                     generation=generation_config(self.b.store.data),

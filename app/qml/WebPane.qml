@@ -250,14 +250,17 @@ Rectangle {
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
         active: pane.opened && (pane.mode === "database" || (pane.mode === "document" && pane.previewWidget === "database"))
         visible: pane.mode === "database"
-        source: active ? "DatabasePane.qml" : ""
+        source: !active ? "" : backend.database.installed === false ? "DatabaseSetupPane.qml" : "DatabasePane.qml"
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "database" })
     }
     Connections {
         target: databaseSurface.item
         function onOpenSettingsRequested() { window.openDatabaseSettings() }
         function onPreviewDocument(file) { pane.showDocument(file, "database") }
-        function onClosed() { pane.dismiss() }
+        function onClosed() {
+            if (backend.database.analysisPanel) window.studySidebarExpanded = false
+            pane.dismiss()
+        }
     }
     Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "database" || pane.mode === "web") pane.opened = false } }
     Loader {

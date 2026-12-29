@@ -769,20 +769,42 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self.b.store.save()
             self.changed.emit()
 
-    def enabled_for(self, record):
-        if not allowed_widget(record, 'database'):
-            return False
-        if not self._session_supported(record):
+    def _eligible(self, record):
+        if not self._session_supported(record) or not allowed_widget(record, 'database'):
             return False
         plugins = getattr(self.b, '_desktop_plugins', None)
-        if plugins and not plugins.settings.get('enabled', {}).get('database', True):
+        return not ((plugins and not plugins.settings.get('enabled', {}).get('database', True))
+                    or self._meta(record).get('pluginSession') or getattr(record, 'global_agent', '')
+                    or getattr(record, 'terminal_owned', False))
+
+    def _is_analysis(self, record):
+        cowork = getattr(self.b, '_cowork', None)
+        return bool(getattr(record, 'cowork', '') and cowork and cowork.is_data_analysis(record))
+
+    def analysis_panel(self, record):
+        return (self.supported and self._is_analysis(record) and self._eligible(record)
+                and not getattr(record, 'history_only', False))
+
+    @Property(bool, notify=changed)
+    def analysisPanel(self):
+        return self.analysis_panel(self._current())
+
+    def needs_analysis_setup(self, record):
+        if (not self.analysis_panel(record) or self.installed
+                or self.b.store.data['agent'].get('safeMode')):
             return False
-        if (not record or not self.installed or self.b.store.data['agent'].get('safeMode')
-                or self._meta(record).get('pluginSession') or getattr(record, 'global_agent', '')
-                or getattr(record, 'terminal_owned', False)):
+        enabled = record.database_enabled
+        return enabled if enabled is not None else self._meta(record).get('databaseEnabled', True)
+
+    @Property(bool, notify=changed)
+    def analysisAutoSetup(self):
+        return self.needs_analysis_setup(self._current())
+
+    def enabled_for(self, record):
+        if not self.installed or self.b.store.data['agent'].get('safeMode') or not self._eligible(record):
             return False
         if record.database_enabled is None:
-            record.database_enabled = self._meta(record).get('databaseEnabled', self.defaultEnabled)
+            record.database_enabled = self._meta(record).get('databaseEnabled', self._is_analysis(record) or self.defaultEnabled)
         return record.database_enabled
 
     @Property(bool, notify=changed)

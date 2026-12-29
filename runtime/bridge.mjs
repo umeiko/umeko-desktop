@@ -1793,7 +1793,15 @@ async function init(input, testExtensions = []) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
-    const skillOptions = coordinatorSkills || isolatedPlugin ? null : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
+    // Data Analysis uses ordinary session resources (including the live Database
+    // switch) and adds the role's selected Skills, e.g. Office.
+    const dataAnalysis = input.cowork?.dataAnalysis && input.cowork.fullTools && !input.globalCoordinator;
+    const skillOptions = isolatedPlugin || (coordinatorSkills && !dataAnalysis)
+      ? coordinatorSkills?.resourceOptions
+      : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
+    if (dataAnalysis && !isolatedPlugin && !skillOptions.noSkills) {
+      skillOptions.additionalSkillPaths = [...new Set([...(skillOptions.additionalSkillPaths || []), ...coordinatorSkills.paths])];
+    }
     const includeMcp = !isolatedPlugin && !input.terminalOwned;
     const includeWidgetTools = !sideWorker && input.boundWidgetTools?.length;
     const availablePath = path => (includeMcp || path !== "builtin:mcp") &&
@@ -1803,7 +1811,7 @@ async function init(input, testExtensions = []) {
         extensionsOverride: promptController.extensionsOverride,
         ...(isolatedPlugin || input.agent?.safeMode || input.globalCoordinator ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
           additionalExtensionPaths: builtins.map(name => "builtin:" + name).filter(availablePath) } : {}),
-        ...(coordinatorSkills ? coordinatorSkills.resourceOptions : skillOptions),
+        ...skillOptions,
         ...(remoteProject && !coordinatorSkills && !isolatedPlugin ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions.filter(availablePath)} : {}),
         ...(isolatedPlugin ? isolatedLoaderOptions : {}),

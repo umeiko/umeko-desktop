@@ -35,6 +35,88 @@ class DatabaseManagerTests(unittest.TestCase):
         backend._write_pi = Mock()
         return backend
 
+    def test_analysis_default_is_session_scoped_and_respects_disabled_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            b.store.data['desktop']['databaseDefaultEnabled'] = False
+            b._cowork = NS(is_data_analysis=lambda r: r.cowork == 'analysis')
+            record = b._view
+            record.id = 'first'
+            record.cowork = 'analysis'
+            db = DatabaseManager(b)
+            self.addCleanup(db.close)
+            self.assertTrue(db.analysisPanel)
+            self.assertTrue(db.enabled_for(record))
+            self.assertFalse(db.enabled_for(SessionState()))
+            self.assertFalse(db.needs_analysis_setup(record))
+            db.setSessionEnabled(False)
+            record.database_enabled = None
+            self.assertFalse(db.enabled_for(record))
+            b.localCapabilities.paths.side_effect = lambda key: None
+            self.assertFalse(db.needs_analysis_setup(record))
+            record.id, record.database_enabled = 'second', None
+            self.assertTrue(db.analysisAutoSetup)
+            b.localCapabilities._request = Mock()
+            db.preflight(record, [{'path': 'first.csv'}])
+            self.assertEqual(b.localCapabilities._request.call_args.kwargs['paths'], ['first.csv'])
+            b.store.data['agent']['safeMode'] = True
+            self.assertFalse(db.needs_analysis_setup(record))
+            b.store.data['agent']['safeMode'] = False
+            b._desktop_plugins = NS(settings={'enabled': {'database': False}})
+            self.assertFalse(db.needs_analysis_setup(record))
+            self.assertFalse(db.analysisPanel)
+            b._desktop_plugins = None
+            record.external_pi = True
+            self.assertFalse(db.needs_analysis_setup(record))
+            self.assertFalse(b.store.data['desktop']['databaseDefaultEnabled'])
+
+    def test_analysis_install_holds_the_turn_only_once_and_obeys_stop(self):
+        from app.controller_runtime import PiControllerMixin
+        with tempfile.TemporaryDirectory() as td, patch('app.controller_runtime.QTimer') as timers:
+            b = self.make_backend(td)
+            b._cowork = NS(is_data_analysis=lambda r: r.cowork == 'analysis')
+            manager = b.localCapabilities
+            manager.paths.side_effect = lambda key: None
+            manager.downloads = dict(active='', queued=[], paused=[], failed={})
+            manager.perform = Mock(side_effect=lambda *_: manager.downloads.update(active='data-qa'))
+            b._database = DatabaseManager(b)
+            self.addCleanup(b._database.close)
+            host = PiControllerMixin()
+            host._database = b._database
+            host._pending_pi_starts = []
+            host._resume_pi_start, host._stop, host.toast = Mock(), Mock(), Mock()
+            host._stop.side_effect = lambda record: host._pending_pi_starts.clear()
+            first, other = b._view, SessionState()
+            first.cowork = other.cowork = 'analysis'
+            payload = {'type': 'prompt', 'text': '汇总', 'images': ['sample']}
+            self.assertFalse(host._await_analysis_database(first, {'type': 'inspect'}, None))
+            self.assertFalse(host._await_analysis_database(first, payload, {'plugin': True}))
+            def start(record):
+                self.assertTrue(host._await_analysis_database(record, payload, None))
+                return timers.return_value.timeout.connect.call_args.args[0]
+            tick, stopped = start(first), start(other)
+            manager.perform.assert_called_once_with('download', 'data-qa')
+            tick()
+            host._resume_pi_start.assert_not_called()
+            host._pending_pi_starts.pop()  # Stop has removed the second turn
+            manager.paths.side_effect = lambda key: {'engine': 'rubik.exe', 'weights': 'bge.bin'}
+            stopped()
+            tick()
+            tick()
+            host._resume_pi_start.assert_called_once_with(first, payload, None)
+            self.assertIs(host._resume_pi_start.call_args.args[1], payload)
+            manager.paths.side_effect = lambda key: None
+            manager.downloads.update(active='', paused=['data-qa'])
+            start(other)()
+            host._stop.assert_called_once_with(other)
+            manager.perform.assert_called_once()
+            manager.downloads.update(paused=[])
+            fail = start(other)
+            manager.downloads.update(active='', failed={'data-qa': 'connection failed'})
+            fail()
+            host.toast.emit.assert_called_with('connection failed')
+            host._resume_pi_start.assert_called_once()
+
     def test_non_local_sessions_skip_database_and_keep_attachment_staging(self):
         from app.controller import Controller
         from app.desktop_plugins import DesktopPlugins
