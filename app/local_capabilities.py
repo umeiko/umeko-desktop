@@ -408,7 +408,14 @@ class LocalCapabilities(QObject):
         plugins.changed.connect(self.changed)
         plugins.packageActivityChanged.connect(self.notify_provider_activity)
         plugins.finished.connect(self._provider_finished)
-        plugins.finished.connect(lambda *_: self.refreshRequested.emit())
+        plugins.finished.connect(self._refresh_after_provider)
+
+    def _refresh_after_provider(self, _identifier, payload):
+        # Model discovery only changes provider metadata (plugins.changed).
+        # Keep the native scan for logins, package actions and unknown results.
+        if payload.get('action') == 'refresh' and self._rows and not self._error:
+            return
+        self.refreshRequested.emit()
 
     @Slot()
     def notify_provider_activity(self):

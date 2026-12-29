@@ -82,6 +82,58 @@ test("child commands reuse the parent capture across refresh and invalidation", 
   }
 });
 
+test("deferred sessions pin inherited state and coalesce first use until settings change", async () => {
+  const paths = [];
+  const snapshots = createShellSnapshots({
+    deferCapture: true,
+    getShellConfig(path) { paths.push(path); return null; },
+    getPowerShellConfig: () => null,
+  });
+  const key = "UMEKO_DEFERRED_TEST";
+  try {
+    process.env[key] = "initial";
+    snapshots.begin("a", "first");
+    snapshots.begin("unopened", "other");
+    snapshots.linkChild("child", "a");
+    assert.deepEqual(paths, []);
+    process.env[key] = "updated";
+    const results = await Promise.all(["a", "child", "a"].map(id => snapshots.environment("bash", id)));
+    assert.ok(results.every(env => env[key] === "initial"));
+    assert.deepEqual(paths, ["first"]);
+    snapshots.invalidate();
+    assert.equal((await snapshots.environment("bash", "a"))[key], "updated");
+    snapshots.begin("a", "second");
+    await snapshots.environment("bash", "a");
+    await snapshots.refresh("a");
+    assert.deepEqual(paths, ["first", "first", "second", "second"]);
+  } finally {
+    delete process.env[key];
+  }
+});
+
+test("desktop registry values bypass the registry shell while preserving PATH and filtering", {
+  skip: process.platform !== "win32",
+}, async () => {
+  let probes = 0;
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => null,
+    getPowerShellConfig: () => ({ shell: "unused", commandTransport: "stdin" }),
+    readRegistry: async () => {
+      probes++;
+      return { Path: 'C:\\工具;;"C:\\Extra";', SNAP_VALUE: "文字=ok", SNAP_API_KEY: "blocked" };
+    },
+  });
+  const [env] = await Promise.all(["bash", "powershell"].map(name => snapshots.environment(name, "s")));
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")[1].split(";");
+  assert.ok(path.indexOf("C:\\工具") >= 0 && path.indexOf("C:\\Extra") > path.indexOf("C:\\工具"));
+  assert.ok(!path.includes(""));
+  assert.equal(env.SNAP_VALUE, "文字=ok");
+  assert.equal(env.SNAP_API_KEY, undefined);
+  assert.equal(probes, 1);
+  await snapshots.refresh("s");
+  assert.equal(probes, 2);
+});
+
 test("the runtime's bundled Node directory is only a shell fallback", async () => {
   const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === "PATH") || "PATH";
   const original = process.env[pathKey];

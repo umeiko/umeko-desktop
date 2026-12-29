@@ -169,7 +169,23 @@ if (standbyReused) {
   }
 }
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
+const registryRequests = new Map();
+function readRegistry() {
+  if (!config?.desktopRegistryProbe || sideWorker) return null;
+  const id = uuidv7();
+  return new Promise(resolve => {
+    const finish = values => {
+      clearTimeout(timer);
+      registryRequests.delete(id);
+      resolve(values);
+    };
+    const timer = setTimeout(() => finish(null), 2000);
+    registryRequests.set(id, finish);
+    emit({ type: "shell-registry", id });
+  });
+}
 const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
+  readRegistry, deferCapture: process.platform === "win32",
   getShellConfig(shellPath) {
     if (windowsSandbox?.enabled) {
       const root = windowsSandbox.gitRoot;
@@ -3014,6 +3030,7 @@ async function executeInContext(input, replay) {
       }
     }
     if (config && input.remoteNetwork && typeof input.remoteNetwork === "object") {
+      if (JSON.stringify(config.remoteNetwork) !== JSON.stringify(input.remoteNetwork)) shellSnapshots.invalidate();
       config.remoteNetwork = input.remoteNetwork;
       remoteEnvironments.refreshNetwork();
     }
@@ -3429,6 +3446,10 @@ async function executeInContext(input, replay) {
 }
 
 function execute(input, replay = false) {
+  if (input?.type === "shell-registry-result") {
+    registryRequests.get(input.id)?.(input.values);
+    return;
+  }
   const supplied = input && typeof input === "object" ? input : {};
   const taskConfig = {
     ...(supplied.generation && typeof supplied.generation === "object" ? {generation: supplied.generation} : {}),

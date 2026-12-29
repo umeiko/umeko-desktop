@@ -90,6 +90,10 @@ class SessionFiles(QObject):
                     continue
                 version = (info.st_mtime_ns, info.st_size, info.st_ino)
                 if os.path.normcase(directory / entry.name) in active:
+                    # Keep only the version actually indexed. A write during
+                    # the live session must still be read after retirement.
+                    if entry.name in previous:
+                        current[entry.name] = previous[entry.name]
                     continue
                 current[entry.name] = version
                 if previous.get(entry.name) != version:

@@ -212,6 +212,21 @@ class SessionFilesTests(unittest.TestCase):
             self.assertEqual(self.files._read_native_index(directory, current, set()), (current, []))
             worker.assert_not_called()
 
+    def test_retiring_unchanged_session_preserves_index_but_live_write_is_read(self):
+        row = self.session('returning')
+        file = Path(row['file'])
+        active = {os.path.normcase(file)}
+        scan = self.files._read_native_index
+        previous, _ = scan(file.parent, {}, set())
+        with patch('app.windows_job.run_managed', side_effect=AssertionError('unexpected scan')):
+            live, _ = scan(file.parent, previous, active)
+            self.assertEqual(scan(file.parent, live, set()), (previous, []))
+            file.write_text(history(row['id'], self.workspace, 2), encoding='utf-8')
+            live, _ = scan(file.parent, previous, active)
+        current, rows = scan(file.parent, live, set())
+        self.assertNotEqual(current, previous)
+        self.assertEqual([item['id'] for item in rows], [row['id']])
+
     def test_native_empty_session_title_matches_desktop_default(self):
         self.session('header', self.workspace)
         header = Path(self.b._sessions.pop()['file'])
