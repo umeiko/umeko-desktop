@@ -21,7 +21,7 @@ class PiOutput:
         self.exit_code = None
         self.read_failed = False
 
-    def _read(self):
+    def read_chunk(self):
         # Observe the successor before reading. Otherwise the writer could
         # append to this segment between our EOF and the successor check.
         while True:
@@ -43,7 +43,7 @@ class PiOutput:
             self.offset = 0
 
     def fill(self):
-        data = self._read()
+        data = self.read_chunk()
         if not data:
             return False
         first, *lines = data.split(b"\n")

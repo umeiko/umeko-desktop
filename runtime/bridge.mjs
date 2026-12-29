@@ -146,10 +146,14 @@ if (standbyReused) {
   const first = await standbyLines.next();
   if (first.done) process.exit(0);
   try {
-    const [cwd, env] = JSON.parse(first.value);
+    const [cwd, env, claimToken] = JSON.parse(first.value);
+    if (typeof claimToken !== "string" || !/^[0-9a-f]{32}$/.test(claimToken)) process.exit(1);
     process.chdir(cwd);
     Object.assign(process.env, env);
     configureEnvironment();
+    // Share the ordered spool/stdout writer with every subsequent event.
+    // The desktop withholds all session commands until this frame arrives.
+    desktopEventWriter()({ type: "standbyActivated", claimToken });
   } catch {
     // Never include private launcher data in diagnostics or parse errors.
     process.exit(1);

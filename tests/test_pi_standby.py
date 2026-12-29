@@ -102,6 +102,107 @@ class StandbyTests(unittest.TestCase):
         self.assertFalse(blank.output.path.exists())
         self.assertEqual(blank.process.state(), QProcess.NotRunning)
 
+    def assert_cold_fallback(self, blank):
+        self.assertFalse(self.ready(self.draft)["standbyReused"])
+        self.assertIsNot(self.draft.process, blank.process)
+        self.assertFalse(self.draft.crashed)
+        self.assertFalse(any(e["type"] in ("delta", "exit", "error", "standbyActivated")
+                             for _, e in self.events))
+        if blank.output:
+            self.assertFalse(blank.output.path.exists())
+
+    def test_spool_write_in_claim_gap(self):
+        blank = self.warm()
+        self.assertTrue(blank.process.waitForStarted(5000))
+        fill = blank.output.fill
+
+        def race():
+            self.assertFalse(fill())
+            (blank.output.path / "0").write_bytes(b'{"type":"delta","text":"PRE_BIND"}\n')
+            return False
+
+        with patch.object(blank.output, "fill", race):
+            self.start(self.draft)
+        self.assert_cold_fallback(blank)
+
+    def start_worker(self, source, spool):
+        bridge = self.root / "worker.mjs"
+        bridge.write_text('import {createInterface} from "node:readline";\n'
+                          'if (process.argv.includes("--standby")) {\n' + source +
+                          '\n} else { await import("' + self.bridge.as_uri() + '"); }\n', encoding="utf-8")
+        self.pool.warm_blank(self.node, bridge, {}, self.root, spool_events=spool)
+        blank = self.pool._standby
+        self.start(self.draft, bridge=bridge, spool=spool)
+        return blank
+
+    def test_stdout_before_init_is_quarantined(self):
+        blank = self.start_worker('console.log(JSON.stringify({type:"delta", text:"PRE_FRAME"}));'
+                                  'process.stdin.resume();', False)
+        self.assert_cold_fallback(blank)
+
+    def test_exit_after_claim_frame_cleans_spool(self):
+        blank = self.start_worker('createInterface({input:process.stdin}).once("line",()=>process.exit(9));', True)
+        self.assert_cold_fallback(blank)
+
+    def test_wrong_token_cannot_activate(self):
+        blank = self.start_worker('createInterface({input:process.stdin}).once("line",()=>'
+                                  'console.log(JSON.stringify({type:"standbyActivated",claimToken:"wrong"})));', False)
+        self.assert_cold_fallback(blank)
+
+    def test_stdout_activation_is_private(self):
+        self.pool.warm_blank(self.node, self.bridge, {}, self.root)
+        self.start(self.draft, spool=False)
+        self.assertTrue(self.ready(self.draft)["standbyReused"])
+        self.assertNotIn("standbyActivated", [e["type"] for _, e in self.events])
+
+    def test_draft_shares_three_idle_slots_and_cached_switch_releases_blank(self):
+        cached = []
+        for _ in range(3):
+            record = SessionState()
+            self.pool.touch(record, current=True)
+            self.events.clear()
+            self.start(record)
+            self.ready(record)
+            record.ready = True
+            cached.append(record)
+        self.pool.touch(self.draft, current=True)
+        self.assertIsNone(self.warm())
+        self.assertTrue(all(record.process.state() == QProcess.Running for record in cached))
+        evicted = cached.pop()
+        process = evicted.process
+        self.pool.retire(evicted)
+        process.waitForFinished(5000)
+        blank = self.warm()
+        self.assertTrue(blank.process.waitForStarted(5000))
+        self.controller._view = cached[0]
+        self.pool.touch(cached[0], current=True)
+        self.warm()
+        blank.process.waitForFinished(5000)
+        self.assertIsNone(self.pool._standby)
+        self.assertFalse(blank.output.path.exists())
+        self.assertTrue(all(record.ready for record in cached))
+
+    def test_existing_file_discards_standby_before_warmup_is_deferred(self):
+        blank = self.warm()
+        self.assertTrue(blank.process.waitForStarted(5000))
+        self.controller._view = SessionState(file="saved.jsonl")
+        self.controller._kernel_busy = True
+        self.warm()
+        blank.process.waitForFinished(5000)
+        self.assertIsNone(self.pool._standby)
+        self.assertFalse(blank.output.path.exists())
+
+    def test_retire_during_activation_does_not_restart_worker(self):
+        blank = self.start_worker('process.stdin.resume();', True)
+        self.assertTrue(blank.process.waitForStarted(5000))
+        self.pool.retire(self.draft)
+        blank.process.waitForFinished(5000)
+        self.assertIsNone(self.draft.process)
+        self.assertFalse(self.draft.crashed)
+        self.assertFalse(blank.output.path.exists())
+        self.assertFalse(self.pool._activations)
+        self.assertFalse(self.events)
+
     def test_verification_closing_external_and_custom_cwd_skip_warmup(self):
         self.controller._pending_kernel_candidate = self.root
         self.assertIsNone(self.warm())

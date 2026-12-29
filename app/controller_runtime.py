@@ -629,6 +629,8 @@ class PiControllerMixin:
 
     def _warm_active_pi(self):
         record = self._view
+        if record.process or record.file:
+            self._pool.discard_standby()
         if (self._closing or self._kernel_busy
                 or getattr(self, '_pending_kernel_candidate', None) is not None
                 or record.process
