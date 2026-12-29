@@ -34,6 +34,10 @@ class PiOutput:
         self._wake_tail = b"" if self.notifies else data[1 - len(WAKE_HEADER):]
         return self.notifies
 
+    def read_chunk(self):
+        """Read raw activation bytes before normal event framing begins."""
+        return self._read()
+
     def _read(self):
         self.may_have_more = False
         # Observe the successor before reading. Otherwise the writer could

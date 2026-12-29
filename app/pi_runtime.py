@@ -179,21 +179,32 @@ def install_kernel_update(runtime: Path, kernels: Path, version: str, environmen
         _remove_staging_tree(temporary)
 
 
-def project_runtime(source: Path, destination: Path):
+def project_runtime(source: Path, destination: Path, *, typebox_bundle: Path | None = None):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
         raise ValueError("内核目标目录已存在")
-    _project_modules(source, destination)
+    _project_modules(source, destination, typebox_bundle=typebox_bundle)
 
 
-def _project_modules(source: Path, destination: Path):
+def _project_modules(source: Path, destination: Path, *, typebox_bundle: Path | None = None):
     modules = source / "node_modules"
     version = json.loads((modules / PACKAGE / "package.json").read_text(encoding="utf-8"))["version"]
     # Preserve the complete upstream SDK, native tools, resource loader and dependencies.
     # The source checkout can live under a long Windows workspace path. npm
     # installs nested SDK type declarations beyond MAX_PATH; preserve them too.
     # Build-only packages (the formula service bundler and its sources) stay out.
-    shutil.copytree(modules, destination / "node_modules", ignore=build_only_packages(source))
+    build_only = build_only_packages(source)
+
+    def ignore(directory, entries):
+        # Keep declarations and package exports in place. Updated kernels
+        # installed without the build toolchain retain their native modules.
+        if typebox_bundle and Path(directory).is_relative_to(modules / "typebox/build"):
+            return [name for name in entries if name.endswith(".mjs")]
+        return build_only(directory, entries) if build_only else []
+
+    shutil.copytree(modules, destination / "node_modules", ignore=ignore)
+    if typebox_bundle:
+        shutil.copytree(typebox_bundle, destination / "node_modules/typebox/build", dirs_exist_ok=True)
     ai = destination / "node_modules/@earendil-works/pi-ai/dist"
     if not (ai / "providers/all.js").is_file() or not (ai / "models.generated.js").is_file():
         raise RuntimeError("Pi provider 接口已变化，需要更新桥接适配")
