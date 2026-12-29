@@ -5,7 +5,7 @@ import { excludedSessionTools, toolSelection, collectToolCatalog } from "./sessi
 // JSONL presentation adapter for the Pi Coding Agent SDK.
 // Tools, loop, skill expansion, extension hooks and session trees belong to Pi.
 import { installProviderPolicy, setGateway, setMcpNetwork } from "./provider-policy.mjs";
-import { prepareNativeSettings, sessionResourceSettings, sessionExtensionPaths, manageResources, builtins, extensionName, SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
+import { prepareNativeSettings, sessionDiscovery, sessionResourceSettings, sessionExtensionPaths, manageResources, builtins, extensionName, SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { sessionSkillOptions, manageSkills } from "./skills.mjs";
 import { createRemoteProjectSession, localGlobalContextFile } from "./remote-project-resources.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
@@ -77,15 +77,19 @@ import { createReadOnlySnapshotFork } from "./session-fork.mjs";
 import { ARCHIVE_GREP, ARCHIVE_EXPAND, createArchiveExtension, createSessionArchive,
   getSessionArchive, isArchiveEnabled } from "./session-archive.mjs";
 
-// Offline discovery must not turn the interactive extension process offline.
-delete process.env.PI_OFFLINE;
 const bundledBin = fileURLToPath(new URL("./bin/", import.meta.url));
-if (existsSync(bundledBin)) process.env.PATH = bundledBin + delimiter + (process.env.PATH || "");
-for (const key of Object.keys(process.env)) {
-  if (blockedShellEnvKey(key)) delete process.env[key];
+function configureEnvironment() {
+  // Offline discovery must not turn the interactive extension process offline.
+  delete process.env.PI_OFFLINE;
+  delete process.env.NODE_COMPILE_CACHE;
+  if (existsSync(bundledBin)) process.env.PATH = bundledBin + delimiter + (process.env.PATH || "");
+  for (const key of Object.keys(process.env)) {
+    if (blockedShellEnvKey(key)) delete process.env[key];
+  }
+  process.env.NO_PROXY = [process.env.NO_PROXY || process.env.no_proxy || "", "127.0.0.1", "localhost", "::1"].filter(Boolean).join(",");
+  process.env.no_proxy = process.env.NO_PROXY;
 }
-process.env.NO_PROXY = [process.env.NO_PROXY || process.env.no_proxy || "", "127.0.0.1", "localhost", "::1"].filter(Boolean).join(",");
-process.env.no_proxy = process.env.NO_PROXY;
+configureEnvironment();
 installProviderPolicy();
 const Pi = await import("@earendil-works/pi-coding-agent");
 const undici = await import("undici");
@@ -131,6 +135,26 @@ const remoteToolsApi = {
   DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine,
 };
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
+const importMs = Math.round(performance.now());
+let startupMetrics, rl, standbyLines;
+const standbyReused = !parentPort && process.argv.includes("--standby");
+if (standbyReused) {
+  // Wait after imports but before capturing shell and command host options.
+  // The iterator also queues commands delivered in the same pipe read.
+  rl = createInterface({ input: process.stdin });
+  standbyLines = rl[Symbol.asyncIterator]();
+  const first = await standbyLines.next();
+  if (first.done) process.exit(0);
+  try {
+    const [cwd, env] = JSON.parse(first.value);
+    process.chdir(cwd);
+    Object.assign(process.env, env);
+    configureEnvironment();
+  } catch {
+    // Never include private launcher data in diagnostics or parse errors.
+    process.exit(1);
+  }
+}
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
 const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
   getShellConfig(shellPath) {
@@ -1594,6 +1618,8 @@ function isolatePluginContext(input) {
 }
 
 async function init(input, testExtensions = []) {
+  const initStart = performance.now();
+  let servicesMs = 0;
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
@@ -1699,16 +1725,18 @@ async function init(input, testExtensions = []) {
     // Load normal Pi settings/resources without importing auth.json or models.json.
     if (remoteProject) await remoteProject.load();
     const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, pluginSessionPolicy: input.pluginSessionPolicy, remoteProject: remoteProject && (remoteProject.resources || {}) });
-    const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
+    const resourceInput = {...input,cwd,agentDir};
+    const resolvePackages = sessionDiscovery(Pi, resourceInput, nativeManager);
+    const settingsManager = await sessionResourceSettings(Pi, resourceInput, nativeManager, resolvePackages);
     const nativeSettings = settingsManager.getSettings();
     let selectedExtensions = !isolatedPlugin && input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
-      await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : null;
+      await sessionExtensionPaths(Pi, resourceInput, nativeManager, resolvePackages) : null;
     const childHasExternal = coworkProfiles?.some(profile => Object.values(profile.toolOwners || {}).some(owner => isAbsolute(owner)));
     let ordinary = selectedExtensions;
     if (restrictedCowork) {
       const owners = new Set(Object.values(input.cowork.toolOwners || {}));
       const external = !input.agent?.safeMode && (childHasExternal || [...owners].some(owner => isAbsolute(owner)));
-      ordinary = external ? await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : [];
+      ordinary = external ? await sessionExtensionPaths(Pi, resourceInput, nativeManager, resolvePackages) : [];
       selectedExtensions = [
         ...builtins.filter(name => name !== "mcp" || (!input.agent?.safeMode && input.cowork.allowedTools.some(tool => tool.startsWith("mcp__"))))
           .map(name => "builtin:" + name),
@@ -1763,11 +1791,12 @@ async function init(input, testExtensions = []) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
-    const skillOptions = coordinatorSkills || isolatedPlugin ? null : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
+    const skillOptions = coordinatorSkills || isolatedPlugin ? null : await sessionSkillOptions(Pi, resourceInput, nativeManager, resolvePackages);
     const includeMcp = !isolatedPlugin && !input.terminalOwned;
     const includeWidgetTools = !sideWorker && input.boundWidgetTools?.length;
     const availablePath = path => (includeMcp || path !== "builtin:mcp") &&
       (includeWidgetTools || path !== "builtin:widget-tools");
+    const servicesStart = performance.now();
     const services = await Pi.createAgentSessionServices({ cwd, agentDir, modelRuntime, settingsManager,
       resourceLoaderOptions: {
         extensionsOverride: promptController.extensionsOverride,
@@ -1932,6 +1961,7 @@ async function init(input, testExtensions = []) {
         ],
       },
     });
+    servicesMs = Math.round(performance.now() - servicesStart);
     // Keep native global/project resource scopes in the loader, while desktop
     // generation/compaction overrides stay in memory on the session itself.
     services.settingsManager = settings;
@@ -2067,7 +2097,10 @@ async function init(input, testExtensions = []) {
     await staleRuntime.dispose().catch(() => {});
     return;
   }
-  if (input.type !== "warm") emit({ type: "ready", version, session: sessionInfo() });
+  const initMs = Math.round(performance.now() - initStart);
+  // Exclude time spent waiting for the first command. servicesMs is part of initMs.
+  startupMetrics = { importMs, initMs, servicesMs, totalMs: importMs + initMs, standbyReused };
+  if (input.type !== "warm") emit({ type: "ready", version, session: sessionInfo(), startupMetrics });
   return snapshotForked;
 }
 
@@ -2996,7 +3029,7 @@ async function executeInContext(input) {
       await init(input);
       if (warmRun.cancelled || closing) return;
       applyPendingRename();
-      emit({ type: "ready", version, warm: true });
+      emit({ type: "ready", version, warm: true, startupMetrics });
     } catch (error) {
       if (!warmRun.cancelled || error?.name !== "AbortError") {
         failPendingRename(error);
@@ -3212,7 +3245,6 @@ function execute(input) {
   }, () => executeInContext(supplied));
 }
 
-let rl;
 async function shutdown() {
   writeEvent.flush?.();
   if (closing) return;
@@ -3523,7 +3555,14 @@ else if (process.argv.includes("--list-sessions")) {
 }
 else if (process.argv.includes("--self-test")) await selfTest();
 else {
-  rl = createInterface({ input: process.stdin });
-  rl.on("line", line => { try { void execute(JSON.parse(line)); } catch (error) { emit({ type: "error", message: error.message }); } });
+  rl ??= createInterface({ input: process.stdin });
+  const receive = line => {
+    try { void execute(JSON.parse(line)); } catch (error) { emit({ type: "error", message: error.message }); }
+  };
   rl.on("close", () => { void shutdown(); });
+  if (standbyLines) {
+    for await (const line of standbyLines) receive(line);
+  } else {
+    rl.on("line", receive);
+  }
 }

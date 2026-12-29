@@ -631,13 +631,26 @@ class PiControllerMixin:
         record = self._view
         if (self._closing or self._kernel_busy
                 or getattr(self, '_pending_kernel_candidate', None) is not None
-                or record.process or not record.file
+                or record.process
                 or self._pool.protected(record) or record.global_agent
                 or record.id in self._session_files.pending
                 or record.id in self._session_files.deleted):
             return
         meta = self.store.data['sessionMeta'].get(record.id, {})
         if meta.get('pluginSession') or self.desktopPlugins.checkpoint_locked(record.workspace):
+            return
+        if not record.file:
+            if record.external_pi:
+                self._pool.discard_standby()
+                return
+            bridge = self._release / "bridge.mjs"
+            try:
+                if bridge.is_file():
+                    self._pool.warm_blank(node_executable(), bridge, self.store.data["agent"],
+                                          self.store.directory,
+                                          spool_events=bridge.with_name("desktop-output.mjs").is_file())
+            except (OSError, RuntimeError):
+                self._pool.discard_standby()
             return
         if self._pool.retiring:
             self._pi_warmup.start()
@@ -2825,6 +2838,9 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        if record is self._view and not record.file and not record.process:
+            self._cancel_pi_warmup()
+            self._pool.discard_standby()
         if hasattr(self, '_browser_control'):
             self._browser_control.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)

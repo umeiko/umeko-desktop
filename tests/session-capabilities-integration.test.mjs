@@ -8,6 +8,21 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const bridge=fileURLToPath(new URL('../runtime/releases/coding-1.5.2/bridge.mjs',import.meta.url));
 const core=['bash','edit','find','grep','ls','powershell','read','write'];
+test('projected TypeBox preserves public exports and shared types', async () => {
+  const pkg = new URL('../runtime/releases/coding-1.5.2/node_modules/typebox/', import.meta.url);
+  const source = new URL('../runtime/node_modules/typebox/', import.meta.url);
+  const manifest = JSON.parse(readFileSync(new URL('package.json', pkg), 'utf8'));
+  for (const entry of Object.values(manifest.exports)) {
+    const original = await import(new URL(entry.import, source));
+    const projected = await import(new URL(entry.import, pkg));
+    assert.deepEqual(Object.keys(projected), Object.keys(original));
+  }
+  const { Type } = await import(new URL('build/index.mjs', pkg));
+  const types = await import(new URL('build/type/index.mjs', pkg));
+  const { Value } = await import(new URL('build/value/index.mjs', pkg));
+  assert.equal(Type.Object, types.Object);
+  assert.equal(Value.Check(Type.Object({ count: types.Number() }), { count: 1 }), true);
+});
 test('real Pi presets control imports, tool registration, nested calls and restored chat loadouts',{timeout:120000},async()=>{
   const root=mkdtempSync(join(tmpdir(),'umeko-capabilities-')),cwd=join(root,'work'),agentDir=join(root,'agent'),sessions=join(root,'sessions');
   for(const path of [cwd,agentDir,join(agentDir,'extensions'),sessions])mkdirSync(path,{recursive:true});
@@ -40,6 +55,11 @@ test('real Pi presets control imports, tool registration, nested calls and resto
     const wait=async predicate=>{const until=Date.now()+30000;while(Date.now()<until){if(predicate())return;if(process.exitCode!==null)throw Error('Pi exited before completing the request: '+process.exitCode+' '+stderr);await new Promise(done=>setTimeout(done,20));}throw Error('Timed out: '+JSON.stringify(events.slice(-3))+' '+stderr);};
     send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,targetFile,model:'fixture',models:[{id:'fixture',contextWindow:128000}],gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{},piCapabilities:profile});
     await wait(()=>events.some(e=>e.type==='state') && events.some(e=>e.type==='done'));
+    const metrics = events.find(event => event.type === 'ready').startupMetrics;
+    assert.deepEqual(Object.keys(metrics).sort(), ['importMs', 'initMs', 'servicesMs', 'standbyReused', 'totalMs']);
+    assert.equal(metrics.standbyReused, false);
+    assert.equal(metrics.totalMs, metrics.importMs + metrics.initMs);
+    assert.ok(metrics.importMs > 0 && metrics.servicesMs >= 0 && metrics.initMs >= metrics.servicesMs);
     return {events,send,wait,process,state:()=>events.filter(e=>e.type==='state').at(-1),close:async()=>{send({type:'shutdown'});await new Promise(resolve=>process.once('exit',resolve));}};
   }
   try{

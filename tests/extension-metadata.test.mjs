@@ -8,6 +8,38 @@ import { once } from "node:events";
 import { builtins, extensionInfo, webLink, checkExtensionUpdate, manageResources } from "../runtime/resources.mjs";
 import * as Pi from "../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 
+test("session discovery shares one scan until the first explicit reload", async t => {
+  const { prepareNativeSettings, sessionDiscovery, sessionExtensionPaths, sessionResourceSettings } =
+    await import("../runtime/resources.mjs");
+  const { sessionSkillOptions } = await import("../runtime/skills.mjs");
+  const cwd = mkdtempSync(join(tmpdir(), "session-discovery-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const agentDir = join(cwd, "agent");
+  const path = join(agentDir, "skills", "example", "SKILL.md");
+  mkdirSync(join(agentDir, "skills", "example"), { recursive: true });
+  writeFileSync(path, "---\nname: example\ndescription: Example skill\n---\nExample");
+  const input = { cwd, agentDir, sessionExtensions: { "builtin:mcp": false },
+    sessionSkills: { [path]: true }, agent: {} };
+  const native = await prepareNativeSettings(Pi, input);
+  const scan = t.mock.method(Pi.DefaultPackageManager.prototype, "resolve");
+  const discovery = sessionDiscovery(Pi, input, native);
+  const settings = await sessionResourceSettings(Pi, input, native, discovery);
+  const paths = await sessionExtensionPaths(Pi, input, native, discovery);
+  const skills = await sessionSkillOptions(Pi, input, native, discovery);
+  assert.ok(!paths.includes("builtin:mcp"));
+  assert.deepEqual(skills.additionalSkillPaths, [path]);
+  await settings.reload();
+  assert.equal(scan.mock.callCount(), 1);
+  await settings.reload();
+  assert.equal(scan.mock.callCount(), 2);
+  assert.ok(settings.getGlobalSettings().extensions.includes("-builtin:mcp"));
+  const next = await sessionResourceSettings(Pi, input, native, sessionDiscovery(Pi, input, native));
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ theme: "changed" }));
+  await next.reload();
+  assert.equal(next.getGlobalSettings().theme, "changed");
+  assert.equal(scan.mock.callCount(), 4);
+});
+
 test("discovery reads package metadata without executing disabled or untrusted extension code", async () => {
   const root=mkdtempSync(join(tmpdir(),"umeko-extension-info-"));
   try {

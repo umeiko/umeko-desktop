@@ -37,6 +37,8 @@ test("folder checkboxes follow native defaults and affect only the selected chat
   process.env.HOME=join(root,"home");
   try {
     const cwd=join(root,"work"),agentDir=join(root,"agent");mkdirSync(cwd);mkdirSync(agentDir);
+    // Bound ancestor discovery when the Windows temp folder is under a user's .agents tree.
+    mkdirSync(join(cwd, ".git"));
     const global=join(agentDir,"skills/global-guide/SKILL.md"),local=join(cwd,".pi/skills/local-guide/SKILL.md");
     for(const [path,name] of [[global,"global-guide"],[local,"local-guide"]]){mkdirSync(dirname(path),{recursive:true});writeFileSync(path,`---\nname: ${name}\ndescription: Native checkbox fixture.\n---\nBody.\n`);}
     const defaults=JSON.stringify({skills:["-"+global]});writeFileSync(join(agentDir,"settings.json"),defaults);

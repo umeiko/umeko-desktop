@@ -229,20 +229,30 @@ test("callbacks observe their own write before reentrant events", t => {
   assert.deepEqual(events, [...["first", "pending", "callback", "nested"].map(delta), { type: "done" }]);
 });
 
-test("external bridge drains on incoming stop and abort even without a reply", t => {
+test("external bridge drains before acknowledging stop and abort without a child", t => {
   const events = run(t, async () => {
+    Object.defineProperty(process, "stdin", { value: new PassThrough() });
     await import(externalBridge);
     for (const type of ["stop", "abort"]) {
       emit(delta("head"));
       emit(delta(type));
       process.stdin.emit("data", Buffer.from(JSON.stringify({ type }) + "\n"));
-      assert.deepEqual(read().at(-1), delta(type));
+      assert.deepEqual(read().slice(-3), [
+        delta(type), { type: "stop_state", state: "cleaning" },
+        { type: "stop_state", state: "done", remaining: [], unconfirmed: false },
+      ]);
+      await nextTurn();
     }
     emit(delta("last"));
     emit(delta("tail"));
     process.stdin.emit("data", Buffer.from('{"type":"shutdown"}\n'));
   });
-  assert.deepEqual(events, ["head", "stop", "head", "abort", "last", "tail"].map(delta));
+  const stopped = [
+    { type: "stop_state", state: "cleaning" },
+    { type: "stop_state", state: "done", remaining: [], unconfirmed: false },
+  ];
+  assert.deepEqual(events, [delta("head"), delta("stop"), ...stopped,
+    delta("head"), delta("abort"), ...stopped, delta("last"), delta("tail")]);
 });
 
 test("metadata, non-strings, unpaired surrogates, large chunks and custom serialization pass through", t => {

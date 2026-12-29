@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from weakref import WeakValueDictionary
+from weakref import WeakValueDictionary, ref
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -221,12 +221,22 @@ class SessionState:
         self.phase = (self.phase if self.phase != "idle" else "working") if value else "idle"
 
 
+@dataclass
+class _Standby:
+    key: tuple
+    process: QProcess
+    output: PiOutput | None
+    discarding: bool = False
+
+
 class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
     bodyDiscarded = Signal(str)
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
+    STANDBY_TIMEOUT_MS = 75_000
+    _blank_process = None
 
     def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
         super().__init__(parent)
@@ -238,6 +248,10 @@ class PiSessionPool(QObject):
         self._idle_timers = {}
         self.has_pending_input = None
         self.closing = False
+        self._standby = None
+        self._standby_timer = QTimer(self)
+        self._standby_timer.setSingleShot(True)
+        self._standby_timer.timeout.connect(self.discard_standby)
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
         self._batch_io = ThreadPoolExecutor(thread_name_prefix="batch-git")
@@ -511,10 +525,129 @@ class PiSessionPool(QObject):
         if self._command_log_profile is not None:
             environment.insert("UMEKO_COMMAND_HOST_LOG_PROFILE", str(self._command_log_profile))
 
+    @staticmethod
+    def _launch_key(program, bridge, agent, spool_events):
+        return (str(program), str(bridge), tuple(sorted(npm_overrides(agent).items())),
+                spool_events, bool(agent.get("automaticWorktrees")))
+
+    def _launch_environment(self, program, agent):
+        environment = QProcessEnvironment.systemEnvironment()
+        for key in environment.keys():
+            if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
+                                "UMEKO_PI_OUTPUT_DIR", "PI_SESSION_ID", "PI_SESSION_FILE")
+                    or key.upper().startswith("UMEKO_COMMAND_HOST")
+                    or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
+                environment.remove(key)
+        for key, value in npm_overrides(agent).items():
+            for existing in environment.keys():
+                if existing.lower() == key: environment.remove(existing)
+            environment.insert(key, value)
+        environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
+        if os.name == "nt":
+            frozen = getattr(sys, "frozen", False)
+            # Avoid the extra venv redirector process for the command host.
+            executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
+            environment.insert("UMEKO_BASH_JOB_HOST", executable)
+            if not frozen:
+                environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
+        self._configure_command_host(environment)
+        return environment
+
+    @staticmethod
+    def _configure_process(process, program, bridge, environment, output, data_dir, *, standby=False):
+        if data_dir and Path(bridge).name == "bridge.mjs":
+            # Node creates the directory and falls back to uncached execution
+            # on read-only profiles. V8 adds its own Node/architecture scope.
+            cache = Path(data_dir) / "cache/node-compile" / Path(bridge).parent.name
+            environment.insert("NODE_COMPILE_CACHE", str(cache))
+        if output:
+            environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
+            process.setStandardOutputFile(QProcess.nullDevice())
+        process.setStandardErrorFile(QProcess.nullDevice())
+        process.setProcessEnvironment(environment)
+        process.setProgram(program)
+        process.setArguments([str(bridge), "--standby"] if standby else [str(bridge)])
+
+    def warm_blank(self, program, bridge, agent, data_dir, *, spool_events=False):
+        """Import the bridge without a record, command channel credentials or user environment."""
+        from .windows_job import manage_qprocess
+        key = self._launch_key(program, bridge, agent, spool_events)
+        if self._standby and self._standby.key != key:
+            self.discard_standby()
+        other = PiSessionPool._blank_process
+        if self.closing or key[-1] or self._standby or (other and other() and isValid(other())):
+            return
+        output = PiOutput(None) if spool_events else None
+        process = manage_qprocess(QProcess(self))
+        # Never inherit a caller's cwd, auth, session variables or shell hooks.
+        process.setWorkingDirectory(str(Path(bridge).parent))
+        environment = QProcessEnvironment()
+        for name in ("SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+                     "LANG", "TZ", "NODE_DISABLE_COMPILE_CACHE"):
+            if name in os.environ:
+                environment.insert(name, os.environ[name])
+        self._configure_process(process, program, bridge, environment, output, data_dir, standby=True)
+        self._standby = _Standby(key, process, output)
+        PiSessionPool._blank_process = ref(process)
+        process.finished.connect(lambda *_: self._standby_exited(process))
+        process.errorOccurred.connect(lambda error: self._standby_exited(process)
+                                     if error == QProcess.FailedToStart else None)
+        self._standby_timer.start(self.STANDBY_TIMEOUT_MS)
+        process.start()
+
+    def _standby_exited(self, process):
+        if self._standby and self._standby.process is process:
+            self._standby_timer.stop()
+            if self._standby.output:
+                self._standby.output.close()
+            self._standby = PiSessionPool._blank_process = None
+            process.deleteLater()
+
+    def discard_standby(self):
+        blank = self._standby
+        if blank and not blank.discarding:
+            blank.discarding = True
+            self._standby_timer.stop()
+            blank.process.kill()
+
+    def _claim_standby(self, record, key):
+        blank = self._standby
+        if not blank or blank.discarding:
+            return None
+        process = blank.process
+        # Drain an already signalled exit before transferring event ownership.
+        if process.state() == QProcess.Running:
+            process.waitForFinished(0)
+        if self._standby is not blank:
+            return None
+        try:
+            dirty = blank.output.fill() if blank.output else process.bytesAvailable()
+        except OSError:
+            dirty = True
+        if (dirty or process.state() == QProcess.NotRunning or record.external_pi or record.file
+                or key != blank.key or key[-1]):
+            self.discard_standby()
+            return None
+        self._standby_timer.stop()
+        self._standby = PiSessionPool._blank_process = None
+        return blank
+
     def start(self, record, program, bridge, payload, *, spool_events=False):
         from .windows_job import manage_qprocess
-        output = PiOutput(record) if spool_events else None
-        process = manage_qprocess(QProcess(self))
+        agent = payload.get("agent") or {}
+        environment = self._launch_environment(program, agent)
+        blank = self._claim_standby(record, self._launch_key(program, bridge, agent, spool_events))
+        if blank:
+            process, output = blank.process, blank.output
+            if output:
+                output.record = record
+        else:
+            output = PiOutput(record) if spool_events else None
+            process = manage_qprocess(QProcess(self))
+            self._configure_process(process, program, bridge, environment, output,
+                                    None if record.external_pi else payload.get("dataDir"))
+            if agent.get("automaticWorktrees"):
+                process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
         record.process, record.buffer, record.ready = process, b"", False
         record.crashed = False
         payload = {**payload, "desktopSubagentAdmission": True}
@@ -533,42 +666,28 @@ class PiSessionPool(QObject):
 
             process.finished.connect(release_batch)
             payload["desktopBatch"] = True
-        environment = QProcessEnvironment.systemEnvironment()
-        for key in environment.keys():
-            if key.upper() in ("NODE_OPTIONS", "NODE_PATH") or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN")):
-                environment.remove(key)
-        environment.remove("PI_OFFLINE")
-        environment.remove("UMEKO_PI_OUTPUT_DIR")
-        for key, value in npm_overrides(payload.get("agent") or {}).items():
-            for existing in environment.keys():
-                if existing.lower() == key: environment.remove(existing)
-            environment.insert(key, value)
-        environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
-        if os.name == "nt":
-            frozen = getattr(sys, "frozen", False)
-            # The venv redirector starts a second process on Windows. The
-            # stdlib-only command host can run directly under the base Python.
-            executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
-            environment.insert("UMEKO_BASH_JOB_HOST", executable)
-            if not frozen:
-                environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
-        self._configure_command_host(environment)
         if output:
-            environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
-            process.setStandardOutputFile(QProcess.nullDevice())
             self._spools[process] = output
         else:
             process.readyReadStandardOutput.connect(lambda: self._read(record, process))
-        process.setStandardErrorFile(QProcess.nullDevice())
-        process.setProcessEnvironment(environment)
-        process.setProgram(program)
-        process.setArguments([str(bridge)])
-        if payload.get("agent", {}).get("automaticWorktrees"):
-            process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
-        process.started.connect(lambda: self.write(record, payload) if record.process is process else None)
+
+        def initialize():
+            if record.process is not process:
+                return
+            if blank:
+                # Private first frame, never part of the session or event stream.
+                bindings = {key: environment.value(key) for key in environment.keys()}
+                process.write((json.dumps([os.getcwd(), bindings]) + "\n").encode())
+            self.write(record, payload)
+
         process.finished.connect(lambda code, _: self._finished(record, process, code))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
-        process.start()
+        if process.state() == QProcess.Running:
+            initialize()
+        else:
+            process.started.connect(initialize)
+            if not blank:
+                process.start()
         if self._spools and not self._spool_timer.isActive():
             self._spool_timer.start()
         self.touch(record, dirty=False)
@@ -719,6 +838,8 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        if record is self.current and not record.process and not record.file:
+            self.discard_standby()
         from .database import release
         self._release_runtime_owner(record)
         self._release_generation_contexts(record)
@@ -832,6 +953,7 @@ class PiSessionPool(QObject):
             total -= released
 
     def invalidate(self):
+        self.discard_standby()
         deferred = 0
         for record in self.records.values():
             if self.protected(record):
@@ -856,6 +978,9 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)
+        if self._standby:
+            processes.add(self._standby.process)
+            self.discard_standby()
         for record in self.records.values():
             if record.process:
                 self.write(record, {"type": "shutdown"})
