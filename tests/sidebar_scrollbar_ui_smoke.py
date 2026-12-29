@@ -95,6 +95,10 @@ try:
     QTest.qWait(400)
     listing, bar = find("projectList"), find("sidebarScrollBar")
     divider, more = find("sidebarFooterDivider"), find("sidebarMoreBelow")
+    header = find("sidebarHeaderDivider")
+    assert header.isVisible() and header.width() == divider.width()
+    assert scene(find("sidebarSectionLabel"), 0, find("sidebarSectionLabel").height()).y() <= scene(header, 0, 0).y()
+    assert header.y() + header.height() < listing.y()
     api = find("apiProxySidebarStatus")
     footer = find("openCoworkButton") if find("openCoworkButton").isVisible() else find("settingsButton")
     assert not api.isVisible() and api.height() == 0
@@ -140,6 +144,7 @@ try:
     assert thumb.y() + thumb.height() >= bar.height() - 2, (thumb.y(), thumb.height())
     assert thumb.isVisible(), "Handle disappeared while scrolled to the bottom"
     assert not more.isVisible(), "The last project must not be shaded"
+    assert header.isVisible() and header.y() + header.height() < listing.y()
     capture("sidebar-scrollbar-dragged")
 
     # Wheel scrolling keeps the handle in sync with the list.

@@ -1285,6 +1285,11 @@ ApplicationWindow {
                     onClicked: workspacePicker.openPicker()
                 }
             }
+            Rectangle {
+                objectName: "sidebarHeaderDivider"
+                anchors.bottom: sessionList.top; anchors.bottomMargin: 4
+                width: sidebarDivider.width; height: 1; color: Theme.line
+            }
             // Keep each viewport and its scroll position when switching modes.
             // Only build the Cowork delegates on demand, within the normal ListView buffer.
             // Keep each list's own viewport and bounded delegate cache. A
