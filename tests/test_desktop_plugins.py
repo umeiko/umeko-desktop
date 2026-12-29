@@ -156,6 +156,10 @@ class DesktopPluginTests(unittest.TestCase):
         with patch.object(manager,'start',side_effect=AssertionError('Prompt discovery must not start a worker')):
             self.assertEqual([s['id'] for s in manager.prompt_sources(owner)],['prompt-a','prompt-service'])
             self.assertEqual([s['id'] for s in manager.prompt_sources(other)],['prompt-b','prompt-service'])
+            owner._plugin_policy = {'allowedTools': ['read']}
+            manager.entries['prompt-service']['agent']['prompt'] = 'Use umeko_desktop to call widgets.docs'
+            self.assertEqual([s['id'] for s in manager.prompt_sources(owner)], ['prompt-a'])
+            owner._plugin_policy = {'allowedTools': ['umeko_desktop']}
             manager.settings['enabled']['prompt-a']=False
             self.assertEqual([s['id'] for s in manager.prompt_sources(owner)],['prompt-service'])
             manager.settings['enabled']['prompt-service']=False

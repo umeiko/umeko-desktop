@@ -26,7 +26,7 @@ Item {
     property bool slashDismissed: false
     // A nested POSIX path is ordinary prompt text, including when submitted with Enter.
     readonly property bool slashInput: /^\//.test(prompt.text) && !/^\/[^\s/]+\//.test(prompt.text)
-    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
+    readonly property bool slashVisible: !launchMode && !voiceButton.activeHere && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
         && !/^\/batch\s+\S/.test(prompt.text)
     readonly property bool buildingCoworker: backend.cowork.builderMode
     readonly property bool acceptsStarter: !launchMode && !buildingCoworker && visible && enabled
@@ -90,6 +90,7 @@ Item {
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || (launchMode && backend.loading)) return
+        if (voiceButton.deferSend(steering)) return
         if (launchMode) {
             if (!prompt.text.trim().length && !backend.attachments.length) return
             if (!modelConfigured) { configureProvider(); return }
@@ -341,7 +342,7 @@ Item {
                     id: statusText; objectName: "composerStatus"
                     readonly property real availableWidth: footer.trailingBudget - footer.actionWidth - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: voiceButton.activeHere ? I18n.t(voiceButton.voice.statusText)
+                    text: voiceButton.activeHere ? voiceButton.statusText
                         : taskStatus.state === "stopping" ? ""
                         : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
@@ -363,6 +364,7 @@ Item {
                     id: voiceButton
                     composerEnabled: !root.launchMode
                     editor: prompt
+                    onSendReady: priority => root.sendMessage(priority)
                     onSetupRequested: root.setupVoiceInput()
                 }
                 ActionButton {
@@ -377,9 +379,9 @@ Item {
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
-                    readonly property bool hasDraft: prompt.text.trim().length > 0 || backend.attachments.length > 0
+                    readonly property bool hasDraft: voiceButton.activeHere || prompt.text.trim().length > 0 || backend.attachments.length > 0
                     readonly property bool stopAction: backend.running && !hasDraft
-                    readonly property bool disabled: backend.kernelBusy || (!stopAction && root.launchMode && backend.loading) || (!stopAction && root.slashInput && backend.loading) || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
+                    readonly property bool disabled: backend.kernelBusy || voiceButton.sendPending || (!stopAction && root.launchMode && backend.loading) || (!stopAction && root.slashInput && backend.loading) || (!stopAction && root.uploadingAttachments) || (!stopAction && !hasDraft && !root.suggestedQuestion)
                     readonly property string stopHint: backend.subagents.activeCount
                         ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     function activate() {

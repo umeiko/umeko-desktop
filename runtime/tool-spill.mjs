@@ -3,7 +3,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { ARCHIVE_DETAILS_KEY, ARCHIVE_VERSION, ARCHIVE_EXPAND, ARCHIVE_GREP,
-  extractSpillRef, saveSpill, utf8Prefix } from './session-archive-files.mjs';
+  extractSpillRef, saveSpill } from './session-archive-files.mjs';
 import { resolveActiveBranch } from './session-archive-index.mjs';
 
 export const STRUCTURED_MIN_BYTES = 8192, GENERIC_MIN_TOKENS = 4096, GENERIC_PREVIEW_TOKENS = 1024;
@@ -23,10 +23,10 @@ const remoteReads = new Map([
 export function shouldExemptTool(event) {
   if (event.parentToolCallId !== undefined) return { exempt: true, reason: 'nested' };
   if (event.isError === true) return { exempt: true, reason: 'error' };
-  if (!Array.isArray(event.content) || event.content.some(b => b?.type !== 'text'))
-    return { exempt: true, reason: 'media' };
   const name = event.toolName;
   if (typeof name !== 'string') return { exempt: true, reason: 'unknown' };
+  if (!Array.isArray(event.content) || (!name.startsWith('mcp__') && event.content.some(b => b?.type !== 'text')))
+    return { exempt: true, reason: 'media' };
   if (managed.has(name) || /skill/i.test(name) || name.startsWith('mcp__umeko_database__'))
     return { exempt: true, reason: 'managed' };
   if (remoteReads.get(name)?.includes(event.input?.action)) return { exempt: true, reason: 'remote' };
@@ -34,8 +34,58 @@ export function shouldExemptTool(event) {
 }
 
 const object = value => value !== null && typeof value === 'object';
-const joined = blocks => blocks.map(b => b.text).join('\n');
+// Project only explicit text fields. Never serialize media, links or an MCP
+// envelope (including private server and block metadata) as the spill source.
+const joined = blocks => blocks.map(b => b?.type === 'text' ? b.text :
+  b?.type === 'resource' ? b.resource?.text : undefined).filter(text => typeof text === 'string').join('\n');
 const size = text => Buffer.byteLength(text, 'utf8');
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export function clipText(value, count, tail = false) {
+  if (count <= 0) return "";
+  if (value.length <= count) return value.toWellFormed();
+  // Move the cut inward, keeping the UTF-16 budget even for long clusters.
+  const cut = tail ? value.length - count : count;
+  const { index, segment } = graphemes.segment(value).containing(cut);
+  const start = index === cut ? cut : index + segment.length;
+  return (tail ? value.slice(start) : value.slice(0, index)).toWellFormed();
+}
+
+// UTF-8 never takes fewer bytes than UTF-16 units. Decode only a bounded
+// window to locate the cut, then resolve it against the *original* text:
+// a decoded prefix or suffix alone cannot reveal a split cluster.
+export function clipBytes(value, bytes, tail = false) {
+  if (bytes <= 0) return '';
+  const window = Buffer.from(tail ? value.slice(-bytes) : value.slice(0, bytes));
+  if (window.length <= bytes) return clipText(value, bytes, tail);
+  let cut = tail ? window.length - bytes : bytes;
+  while ((window[cut] & 0xc0) === 0x80) cut += tail ? 1 : -1;
+  const units = tail ? window.toString('utf8', cut).length
+    : window.toString('utf8', 0, cut).length;
+  return clipText(value, units, tail);
+}
+
+// Stop at the first clipped block so later text cannot fill a partial cluster's space.
+export function toolPreview(content) {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+  if (!Array.isArray(blocks)) return '';
+  let preview = '', separator = '';
+  for (const block of blocks) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    if (preview.length === 8192) {
+      // The next separator would form a single CRLF with a trailing CR.
+      if (preview.endsWith('\r')) preview = preview.slice(0, -1);
+      break;
+    }
+    preview += separator;
+    const room = 8192 - preview.length;
+    // One full code point beyond the cut suffices to detect a boundary.
+    preview += clipText(block.text.slice(0, room + 2), room);
+    if (block.text.length > room) break;
+    separator = '\n';
+  }
+  return preview;
+}
 
 function trustedOutput(file, roots) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) return;
@@ -79,19 +129,20 @@ export function resolveFullToolSource(event, { trustedTempDirs = [tmpdir()] } = 
     ((mcp || event.toolName === 'codemode') && visible.includes('Warning: truncated output'));
   const full = text => ({ recoverable: true, upstreamTruncated: truncated, text });
   const raw = event.structuredContent;
-  if (mcp && object(raw)) {
-    const blocks = Array.isArray(raw.content) && raw.content.every(b => b?.type === 'text' && typeof b.text === 'string');
-    const text = blocks ? joined(raw.content) : '';
-    if (blocks && raw.content.length && (truncated || size(text) > size(visible))) return full(text);
-    if (!blocks && Array.isArray(raw.content)) {
+  if (mcp && (object(raw) || typeof raw === 'string')) {
+    const blocks = Array.isArray(raw.content) ? raw.content : [];
+    const text = joined(blocks);
+    if (text && (truncated || size(text) > size(visible))) return full(text);
+    if (blocks.some(b => b?.type !== 'text')) {
       const decoded = trustedOutput(file, trustedTempDirs);
       if (decoded !== undefined) return full(decoded);
     }
-    const payload = Array.isArray(raw.content) ? raw.structuredContent : raw;
-    if (object(payload)) {
-      const serialized = JSON.stringify(payload);
-      if (blocks && raw.content.length ? size(serialized) > size(text) :
-          truncated || size(serialized) > size(visible)) return full(serialized);
+    // An envelope with no text blocks can still carry private client metadata.
+    const envelope = object(raw) && (Array.isArray(raw.content) || '_meta' in raw || 'structuredContent' in raw);
+    const payload = envelope ? raw.structuredContent : raw;
+    if (typeof payload === 'string' || object(payload)) {
+      const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      if (truncated || size(serialized) > size(visible)) return full(serialized);
     }
   }
   if (event.toolName === 'codemode' || mcp) {
@@ -162,8 +213,7 @@ function dataset(format, ext, rows, header) {
   const samples = rows.slice(0, STRUCTURED_HEAD_SAMPLES)
     .concat(rows.slice(Math.max(STRUCTURED_HEAD_SAMPLES, rows.length - STRUCTURED_TAIL_SAMPLES)));
   return { format, ext, rows: rows.length, fields: schema(rows, header),
-    samples: samples.map(row => [...utf8Prefix(JSON.stringify(row), SAMPLE_MAX_CHARS * 4)]
-      .slice(0, SAMPLE_MAX_CHARS).join('')), pageComplete: true, datasetComplete: true };
+    samples: samples.map(row => clipText(JSON.stringify(row), SAMPLE_MAX_CHARS)), pageComplete: true, datasetComplete: true };
 }
 
 function envelope(parsed) {
@@ -261,14 +311,129 @@ export function findBranchPriorPage(sessionManager, signature) {
 }
 
 // Keep source paths out of previews too, including JSON-escaped Windows separators.
+const quotes = { '"': '"', "'": "'", '\x60': '\x60', '“': '”', '‘': '’' };
+const pairs = { '(': ')', '[': ']', '{': '}', '（': '）' };
+
+const PATH_APOSTROPHE_BEFORE_RE = /[\p{L}\p{N}\p{M}]$/u;
+const PATH_APOSTROPHE_AFTER_RE = /^[\p{L}\p{N}\p{M}]/u;
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NEW_PATH_START_RE = /^(?:[A-Za-z]:[\\/]|\\\\|\/(?=\S))/;
+
+function isPathApostrophe(text, idx, openQuote) {
+  if (!PATH_APOSTROPHE_BEFORE_RE.test(text.slice(Math.max(0, idx - 8), idx)) ||
+      !PATH_APOSTROPHE_AFTER_RE.test(text.slice(idx + 1, idx + 8))) return false;
+  const ch = text[idx];
+  if (ch === '’' && openQuote === '‘') return /^[^‘’\r\n]*’/.test(text.slice(idx + 1));
+  if (ch === "'" && openQuote === "'") {
+    // Paired quotes in trailing prose do not extend the path.
+    let remainingQuotes = 0, nextQuoteIdx, lastQuoteIdx;
+    for (let i = idx + 1; i < text.length; i++) {
+      if (text[i] === '\r' || text[i] === '\n') break;
+      if (text[i] !== "'") continue;
+      if (NEW_PATH_START_RE.test(text.slice(i + 1))) break;
+      nextQuoteIdx ??= i;
+      remainingQuotes++;
+      lastQuoteIdx = i;
+    }
+    if (!remainingQuotes) return false;
+    if (remainingQuotes % 2 === 1) return true;
+    const isCjkBefore = CJK_CHAR_RE.test(Array.from(text.slice(Math.max(0, idx - 2), idx)).at(-1));
+    const isCjkAfter = CJK_CHAR_RE.test(String.fromCodePoint(text.codePointAt(idx + 1)));
+    if (!isCjkBefore && isCjkAfter) return false;
+
+    const tailToLastQuote = text.slice(idx + 1, lastQuoteIdx);
+    // A quote after whitespace can introduce a separate label, e.g. then 'OK/Cancel'.
+    if (/^[^'\\/]*\s'[^'\\]*$/.test(tailToLastQuote)) return false;
+    if (/[\\/\s]/.test(tailToLastQuote)) return true;
+    if (/\.[A-Za-z0-9_-]{1,12}$/.test(tailToLastQuote)) return true;
+    return !isCjkBefore && !isCjkAfter &&
+      /^'(?:s|t|d|m|re|ve|ll)(?![A-Za-z0-9])/i.test(text.slice(nextQuoteIdx));
+  }
+  return true;
+}
+
 function preview(text) {
-  return text.replace(/(?:(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))[^\s"',<>\])}]*/g, '[path]');
+  // Skip URLs as a unit, including query values that resemble local paths.
+  // A drive with a backslash may directly follow a log prefix.
+  const roots = /\b[a-z][\w+.-]+:\/\/[^\s"'“”‘’<>\x60]+|[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'“”‘’（）(\[={:,;>\x60])\/(?![\s/*"'“”‘’\x60]|$)/gi;
+  let output = '', cursor = 0;
+  for (let match; (match = roots.exec(text));) {
+    if (match[0].includes('://')) continue;
+    const openQuote = text[match.index - 1];
+    const quote = quotes[openQuote];
+    const stack = [];
+    let end = roots.lastIndex;
+    for (; end < text.length; end++) {
+      const ch = text[end];
+      if (ch === '\r' || ch === '\n') break;
+      // A separately quoted word after a sentence boundary belongs to the prose.
+      if (quote === "'" && ch === "'" &&
+          /^[\p{L}\p{N}\p{M}]+[。！？.!?]'[\p{L}\p{N}\p{M}]+'(?=\s|$)/u.test(text.slice(end + 1))) break;
+      if ((ch === "'" || ch === '’') && isPathApostrophe(text, end, openQuote)) continue;
+      if (quote) {
+        if (ch === quote) break;
+        continue;
+      }
+      if (/["'“”‘’\x60<>|\t]/.test(ch)) break;
+      if (pairs[ch]) stack.push(pairs[ch]);
+      if (ch === ')' && stack.at(-1) !== ')' && /^[\\/][^\s\\/"'“”‘’<>|]/.test(text.slice(end + 1))) continue;
+      if (/[)\]}）]/.test(ch) && stack.pop() !== ch) break;
+      if (stack.length) continue;
+      if (/[,;。！？]/.test(ch) || (/[.!?]/.test(ch) && (!text[end + 1] || /\s/.test(text[end + 1])))) break;
+      if (ch === ' ' && /^ [(\[]?(?:[a-z]:[\\/]|\\\\|\/|(?:at )?[a-z]+:\/\/)/i.test(text.slice(end))) break;
+    }
+    const path = text.slice(match.index, end);
+    // Require a second separator or a root-level filename, not a slash command.
+    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+|\.\w[\w.-]*(?=\s|$))/u.test(path)) continue;
+    if (!quote) {
+      const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+      const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);
+      end -= prose?.[1].length ?? 0;
+    }
+    output += text.slice(cursor, match.index) + '[path]';
+    cursor = roots.lastIndex = end;
+  }
+  return output + text.slice(cursor);
+}
+
+// Only the archived result's preview copy is sanitized. Short MCP results
+// retain usable paths in both text and desktop metadata.
+function previewDetails(value, ancestors = new Set()) {
+  if (typeof value === 'string') return preview(value);
+  if (!value || typeof value !== 'object') return value;
+  if (ancestors.size >= 32 || ancestors.has(value)) return null;
+  ancestors.add(value);
+  const visit = item => previewDetails(item, ancestors);
+  let result;
+  if (Array.isArray(value)) result = value.map(visit);
+  else {
+    // Reserve existing literal keys before allocating redacted names.
+    const used = new Set(Object.keys(value));
+    const counters = new Map();
+    result = Object.fromEntries(Object.entries(value).map(([key, item]) => {
+      const base = preview(key);
+      let name = base;
+      if (base !== key) {
+        let n = counters.get(base) ?? 1;
+        while (used.has(name)) name = base + '#' + ++n;
+        counters.set(base, n);
+        used.add(name);
+      }
+      return [name, visit(item)];
+    }));
+  }
+  ancestors.delete(value);
+  return result;
+}
+
+function boundedPreview(value, bytes) {
+  return clipBytes(preview(value), bytes);
 }
 
 export function buildSpillStub(ref, rawText, data, prior) {
   const { spillId, format, bytes, rows, page, totalPages } = ref;
-  const pageInfo = page == null ? '' : ' Page: ' + preview(utf8Prefix(String(page), 12)) +
-    (totalPages == null ? '' : '/' + preview(utf8Prefix(String(totalPages), 12)));
+  const pageInfo = page == null ? '' : ' Page: ' + boundedPreview(String(page), 12) +
+    (totalPages == null ? '' : '/' + boundedPreview(String(totalPages), 12));
   const header = [
     '[Archived tool output]', 'Handle: ' + spillId, 'Format: ' + format, 'Size: ' + bytes + ' bytes',
     data ? 'Records: ' + rows + pageInfo : 'Lines: ' + (1 + (rawText.match(/\n/g)?.length ?? 0)),
@@ -279,22 +444,21 @@ export function buildSpillStub(ref, rawText, data, prior) {
     const marker = '\n…\n';
     const budget = GENERIC_PREVIEW_TOKENS * 3.5 - size(header + marker);
     const head = Math.floor(budget * .65);
-    const buffer = Buffer.from(rawText);
-    let pos = buffer.length - (budget - head);
-    while ((buffer[pos] & 192) === 128) pos++;
-    return header + utf8Prefix(preview(utf8Prefix(rawText, head)), head) + marker +
-      utf8Prefix(preview(buffer.toString('utf8', pos)), budget - head);
+    const tail = budget - head;
+    // Slicing first can discard the drive or root and expose a path suffix.
+    const safe = preview(rawText);
+    return header + clipBytes(safe, head) + marker + clipBytes(safe, tail, true);
   }
   const status = 'pageComplete: true, datasetComplete: ' + data.datasetComplete +
     (ref.hasMore == null ? '' : ', hasMore: ' + ref.hasMore);
   if (prior) {
-    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => utf8Prefix(f.name, 16)).join(', ') : '';
-    return utf8Prefix(header + status + '\nPrior entry: ' + preview(prior.entryId) +
+    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => boundedPreview(f.name, 16)).join(', ') : '';
+    return clipBytes(header + status + '\nPrior entry: ' + preview(prior.entryId) +
       ' Handle: ' + prior.spillRef.spillId + preview(names), REPEAT_PAGE_STUB_MAX_TOKENS * 3.5);
   }
-  const fields = data.fields.map(f => utf8Prefix(f.name, 48) + ':' + f.type).join(', ');
-  const meta = data.metadata ? '\nEnvelope: ' + utf8Prefix(JSON.stringify(data.metadata), 512) : '';
-  return utf8Prefix(header + status + preview('\nFields: ' + fields + meta +
+  const fields = data.fields.map(f => boundedPreview(f.name, 48) + ':' + f.type).join(', ');
+  const meta = data.metadata ? '\nEnvelope: ' + clipBytes(JSON.stringify(data.metadata), 512) : '';
+  return clipBytes(header + status + preview('\nFields: ' + fields + meta +
     '\nSamples:\n' + data.samples.join('\n')), STRUCTURED_STUB_MAX_TOKENS * 3.5);
 }
 
@@ -303,8 +467,7 @@ function mergeDetails(details, ref) {
   const result = plain ? { ...details } : details === undefined ? {} : { originalDetails: details };
   delete result.fullOutputPath;
   delete result.structuredContent;
-  result[ARCHIVE_DETAILS_KEY] = ref;
-  return result;
+  return { ...previewDetails(result), [ARCHIVE_DETAILS_KEY]: ref };
 }
 
 export async function handleToolResultSpill(event, ctx) {
@@ -316,9 +479,12 @@ export async function handleToolResultSpill(event, ctx) {
     const source = resolveFullToolSource(event, ctx);
     if (!source.recoverable) return;
     const { text } = source;
+    if (!text.isWellFormed()) return; // UTF-8 conversion would silently corrupt the archived source.
     const bytes = size(text);
     const data = detectDataset(text);
-    if (!data && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
+    // MCP previews can lose their middle before the generic token threshold.
+    const clippedMcp = event.toolName.startsWith('mcp__') && (source.upstreamTruncated || text.length > 8192);
+    if (!data && !clippedMcp && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
     const pageSignature = data && computePageSignature(event, data);
     const prior = findBranchPriorPage(sessionManager, pageSignature);
     spillId = 'sp_' + randomUUID().replaceAll('-', '');
@@ -328,11 +494,12 @@ export async function handleToolResultSpill(event, ctx) {
       for (const key of ['rows', 'wrapperKey', 'page', 'pageSize', 'total', 'totalPages', 'hasMore',
         'nextCursor', 'pageComplete', 'datasetComplete']) {
         const value = data[key];
-        if (value !== undefined) ref[key] = typeof value === 'string' ? preview(utf8Prefix(value, 128)) : value;
+        if (value !== undefined) ref[key] = typeof value === 'string' ? boundedPreview(value, 128) : value;
       }
     }
     const result = {
-      content: [{ type: 'text', text: buildSpillStub(ref, text, data, prior) }],
+      content: [{ type: 'text', text: buildSpillStub(ref, text, data, prior) },
+        ...event.content.filter(block => block?.type === 'image')],
       details: mergeDetails(event.details, ref), structuredContent: event.structuredContent,
       isError: event.isError, usage: event.usage,
     };

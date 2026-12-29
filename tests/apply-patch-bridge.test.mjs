@@ -58,6 +58,12 @@ test('real Pi bridge declares and runs apply_patch by default and respects expli
       agentDir: join(dir, 'agent'), sessionDir: join(dir, 'sessions'), model: 'enabled',
       models: [{id: 'enabled'}, {id: 'disabled', applyPatch: false}], agent: {safeMode: true},
       gateway: 'http://127.0.0.1:' + server.address().port + '/', token: 'local'});
+    const system = requests[0].messages.find(message => message.role === 'system').content;
+    assert.match(system, /<tools>[\s\S]*- apply_patch:/);
+    assert.match(system, /Prefer apply_patch for multi-file/);
+    assert.match(system, /Prefer read over cat, sed, Get-Content or type/);
+    assert.match(system, /Current date: \d{4}-\d\d-\d\d/);
+    assert.doesNotMatch(system, /Execute bash commands \(ls|Get-ChildItem for file lists/);
     const finish = events.find(event => event.type === 'tool' && event.name === 'apply_patch' && event.state !== 'running');
     assert.deepEqual(finish?.patchFiles, [{path: 'one.txt', kind: 'modified'}], JSON.stringify(finish));
     const completed = events.findLast(event => event.type === 'state').messages

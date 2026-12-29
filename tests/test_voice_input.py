@@ -29,6 +29,7 @@ from app.voice_input import (
     VoiceInputController,
     convert_audio_to_pcm16_16k,
     is_right_alt_key,
+    is_right_ctrl_key,
     join_segments,
     pcm16_rms,
     wav_bytes_from_pcm16,
@@ -214,12 +215,87 @@ class VoiceInputTests(unittest.TestCase):
     def test_shortcut_validation_and_legacy_defaults(self):
         from app.desktop_preferences import normalize, validate_patch
         self.assertEqual(normalize({})['voiceInputShortcut'], 'RightAlt')
-        for value in ('RightAlt', 'F8', 'Ctrl+Shift+M', 'Alt+V', 'Ctrl+Alt+Space'):
+        for value in ('RightAlt', 'RightCtrl', 'F8', 'Ctrl+Shift+M', 'Alt+V', 'Ctrl+Alt+Space',
+                      'Ctrl+/', 'Alt+[', 'Ctrl+Shift+?', 'Alt+Num+1', 'Alt++'):
             self.assertEqual(normalize(validate_patch({'voiceInputShortcut': value}))['voiceInputShortcut'], value)
         for value in (None, 0, [], '', 'Ctrl', 'Ctrl+N', 'Ctrl+C', 'F2', 'F25', 'M', 'Shift+A', 'Space', 'Esc', 'F1, F3'):
             with self.assertRaises(ValueError):
                 validate_patch({'voiceInputShortcut': value})
             self.assertEqual(normalize({'voiceInputShortcut': value})['voiceInputShortcut'], 'RightAlt')
+
+    def test_shortcut_rejection_names_the_action_or_explains_the_rule(self):
+        from app.desktop_preferences import validate_patch, voice_shortcut_error
+        for chord, reason in (
+            ('Ctrl+N', '新建会话'), ('Ctrl+K', '搜索会话'), ('F2', '重命名会话'),
+            ('Ctrl+;', '侧边聊天'), ('Ctrl+,', '打开设置'), ('Ctrl+S', '立即发送消息'),
+            ('Ctrl+C', '复制'), ('Ctrl+Shift+V', '终端粘贴'), ('Ctrl+Num++', '放大字体'),
+            ('Ctrl+Shift+=', '放大字体'), ('Ctrl+Num+0', '重置字体大小'), ('Ctrl+-', '缩小字体'),
+            ('Return', '发送消息'), ('Shift+Return', '换行'), ('Ctrl+Enter', '换行'),
+            ('Shift+A', '输入文字'), ('Space', '输入文字'), ('Ctrl', '搭配'), ('CapsLock', '暂不支持'),
+        ):
+            with self.subTest(chord=chord), self.assertRaises(ValueError) as result:
+                validate_patch({'voiceInputShortcut': chord})
+            self.assertIn(chord, str(result.exception))
+            self.assertIn(reason, str(result.exception))
+        self.assertIn('New chat', voice_shortcut_error('Ctrl+N', english=True))
+        self.assertNotIn('reserved', voice_shortcut_error('A', english=True))
+
+    def test_right_ctrl_physical_key_and_chords(self):
+        self.assertTrue(is_right_ctrl_key(Qt.Key_Control, 0xA3, 0, 'win32'))
+        self.assertTrue(is_right_ctrl_key(Qt.Key_Control, 0x11, 0x11D, 'win32'))
+        self.assertTrue(is_right_ctrl_key(Qt.Key_Control, 0x11, 0xE01D, 'win32'))
+        self.assertFalse(is_right_ctrl_key(Qt.Key_Control, 0x11, 0x1D, 'win32'))
+        self.assertFalse(is_right_ctrl_key(Qt.Key_Control, 0xA2, 0x1D, 'win32'))
+        self.assertTrue(is_right_ctrl_key(Qt.Key_Meta, 0x3E, 0, 'darwin'))
+        self.assertFalse(is_right_ctrl_key(Qt.Key_Meta, 0x3B, 0, 'darwin'))
+        self.assertTrue(is_right_ctrl_key(Qt.Key_Control, 0xFFE4, 105, 'linux'))
+        self.assertFalse(is_right_ctrl_key(Qt.Key_Control, 0xFFE3, 37, 'linux'))
+        voice = SimpleNamespace(shortcut='RightCtrl', active=False)
+        calls = []
+        voice.beginHold = lambda target: calls.append(target)
+        voice.endHold = lambda: calls.append('end')
+        window = SimpleNamespace(property=lambda name: {'page': 'chat'}.get(name))
+        hk = VoiceHotkeyFilter(APP, window, voice)
+        APP.removeEventFilter(hk)
+        self.addCleanup(hk.deleteLater)
+        with patch.object(hk, '_is_foreground_chat', return_value=True), \
+                patch('app.voice_input.sys.platform', 'win32'), patch('app.voice_input._windows_key_down', return_value=True):
+            press = QKeyEvent(QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier, 0x11D, 0x11, 0)
+            release = QKeyEvent(QEvent.KeyRelease, Qt.Key_Control, Qt.NoModifier, 0x11D, 0x11, 0)
+            self.assertFalse(hk.eventFilter(APP, QKeyEvent(QEvent.KeyPress, Qt.Key_Control, Qt.NoModifier, 0x1D, 0x11, 0)))
+            self.assertTrue(hk.eventFilter(APP, press))
+            self.assertFalse(hk.eventFilter(APP, QKeyEvent(QEvent.KeyPress, Qt.Key_C, Qt.ControlModifier)))
+            self.assertFalse(hk._modifier_delay.isActive())
+            hk.eventFilter(APP, release)
+            self.assertEqual(calls, [])
+            self.assertTrue(hk.eventFilter(APP, press))
+            self.assertTrue(spin_until(lambda: bool(calls)))
+            self.assertTrue(hk.eventFilter(APP, release))
+            self.assertEqual(calls, ['main', 'end'])
+
+    def test_right_alt_with_synthetic_ctrl_and_mixed_release(self):
+        calls = []
+        voice = SimpleNamespace(shortcut='RightAlt', active=False,
+                                beginHold=calls.append, endHold=lambda: calls.append('end'))
+        window = SimpleNamespace(property=lambda name: {'page': 'chat'}.get(name))
+        hk = VoiceHotkeyFilter(APP, window, voice)
+        APP.removeEventFilter(hk)
+        self.addCleanup(hk.deleteLater)
+        with patch.object(hk, '_is_foreground_chat', return_value=True), \
+                patch('app.voice_input.sys.platform', 'win32'), patch('app.voice_input._windows_right_alt_down', return_value=True):
+            mods = Qt.ControlModifier | Qt.AltModifier
+            left = QKeyEvent(QEvent.KeyPress, Qt.Key_Alt, mods, 0x38, 0x12, 0)
+            press = QKeyEvent(QEvent.KeyPress, Qt.Key_AltGr, mods, 0xE038, 0x12, 0)
+            release = QKeyEvent(QEvent.KeyRelease, Qt.Key_Alt, Qt.NoModifier, 0xE038, 0x12, 0)
+            self.assertFalse(hk.eventFilter(APP, left))
+            self.assertTrue(hk.eventFilter(APP, press))
+            self.assertFalse(hk.eventFilter(APP, QKeyEvent(QEvent.KeyPress, Qt.Key_Q, mods)))
+            self.assertFalse(hk.eventFilter(APP, release))
+            self.assertEqual(calls, [])
+            self.assertTrue(hk.eventFilter(APP, press))
+            self.assertTrue(spin_until(lambda: bool(calls)))
+            self.assertTrue(hk.eventFilter(APP, release))
+            self.assertEqual(calls, ['main', 'end'])
 
     def test_right_alt_detection_per_platform(self):
         # Windows: Right Alt only, never Left Alt

@@ -6,13 +6,17 @@
 
 ### 一键加入 PATH {#add-cli-to-path}
 
-1. 安装带 CLI 的 Umeko 桌面包。Windows 请完整解压 ZIP，macOS 可把 `Umeko.app` 拖入「应用程序」。
-2. 打开 **设置 → Agent → Umeko Desktop**，在 **命令行与 ACP** 卡片点击 **配置 CLI 到 PATH**。
+1. 安装带 CLI 的 Umeko 桌面包。Windows 可安装 MSI 或完整解压 ZIP，macOS 可把 `Umeko.app` 拖入「应用程序」。
+2. 打开 **设置 → 本地能力与环境**，在 **命令行与 ACP** 卡片点击 **配置 CLI 到 PATH**。
 3. 关闭并重新打开终端，用下表中的命令检查 CLI。之后进入项目目录，即可从终端启动聊天或打开桌面。
 
-[![macOS 版 Umeko 的命令行与 ACP 卡片，右侧显示配置 CLI 到 PATH 按钮](/images/cli-path-zh.png)](/images/cli-path-zh.png)
+[![Windows 源码版的命令行与 ACP 设置](/images/cli-path-zh.png)](/images/cli-path-zh.png)
 
-*截图来自 macOS 实机。Windows 和 Linux 的入口在同一张设置卡片。*
+截图中的 Windows 源码版没有打包启动器，因此按钮为灰色。使用源码时先在仓库运行 `.\setup.ps1`，再用虚拟环境启动 CLI。macOS 和 Linux 源码版可在 `bash setup.sh` 后使用仓库里的 `./umeko`。下表适用于打包版。
+
+```powershell
+& .\.venv\Scripts\python.exe .\main.py --umeko-cli --help
+```
 
 | 平台 | 安装包内的启动器 | 检查 | 开始聊天 | 打开桌面 |
 | --- | --- | --- | --- | --- |

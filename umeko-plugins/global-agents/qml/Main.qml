@@ -272,7 +272,7 @@ Rectangle {
         background:Rectangle {radius:10;color:button.primary?root.c.accent:button.down?root.c.hover:root.c.bg;border.color:button.primary?root.c.accent:root.c.line;border.width:1;opacity:button.enabled?1:0.6}
     }
     component Field: TextField {
-        color:root.c.ink;selectionColor:root.c.accent;selectedTextColor:"white";font.pixelSize:14*root.sdk.scale
+        color:root.c.ink;font.pixelSize:14*root.sdk.scale
         placeholderTextColor:root.c.muted;implicitHeight:42;leftPadding:12;rightPadding:12
         background:Rectangle {radius:10;color:root.c.bg;border.color:parent.activeFocus?root.c.accent:root.c.line}
     }

@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 
 from app.chat_model import ChatModel
@@ -6,6 +7,41 @@ from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, e
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_mcp_json_null_in_inline_and_deferred_qt_activity(self):
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtQml import QJSEngine
+        app = QCoreApplication.instance() or QCoreApplication([])
+        model = ChatModel()
+        self.addCleanup(model.close)
+        values = [None, {'k': None, 'b': [None, 1]}, [None, 1], False, 0, 'text', 10**20, 'x\ud800']
+        tools = [{'id': str(i), 'name': 'mcp__test__read', 'mcp': {'structuredContent': value}}
+                 for i, value in enumerate(values)]
+        model.update([{'role': 'assistant', 'tools': tools}])
+        engine = QJSEngine()
+        engine.globalObject().setProperty('chat', engine.newQObject(model))
+        engine.globalObject().setProperty('role', int(model.MessageRole))
+        for source in ('chat.activityDetail(0, 0)', 'chat.data(chat.index(0, 0), role).activity[0]',
+                       'chat.data(chat.index(0, 0), role)'):
+            with self.subTest(source=source):
+                result = engine.evaluate(f'var v = {source}.tools.map(t => t.mcp.structuredContent);'
+                                         'JSON.stringify([v[0] === null, v[1].k === null, v[2][0] === null, v])')
+                self.assertFalse(result.isError(), result.toString())
+                self.assertEqual(json.loads(result.toString()), [True, True, True, [*values[:6], str(10**20), 'x�']])
+        self.assertEqual(model.rows[0]['tools'][0]['mcp'], {'structuredContent': None})
+
+    def test_mcp_activity_detail_is_safe_for_qt_javascript(self):
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtQml import QJSEngine
+        app = QCoreApplication.instance() or QCoreApplication([])
+        model = ChatModel()
+        self.addCleanup(model.close)
+        model.update([{'role': 'assistant', 'tools': [{'id': 'id', 'name': 'mcp__test__read',
+                      'mcp': {'structuredContent': [10**20, -(2**53), 2**53 - 1, False]}}]}])
+        engine = QJSEngine()
+        engine.globalObject().setProperty('chat', engine.newQObject(model))
+        result = engine.evaluate('JSON.stringify(chat.activityDetail(0,0).tools[0].mcp.structuredContent)')
+        self.assertEqual(result.toString(), '["100000000000000000000","-9007199254740992",9007199254740991,false]')
+
     def test_continuous_work_uses_one_header_despite_hidden_text_or_step_count(self):
         for name, count, reasoning, result in (
                 ('bash', 10, 800, 3000), ('analyze_image', 13, 1350, 4700),

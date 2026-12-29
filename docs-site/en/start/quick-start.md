@@ -4,15 +4,17 @@ Umeko brings Pi Coding Agent into a native desktop app: chat around projects, us
 
 ## 1. Install the app {#_1-install-the-app}
 
-Choose your platform and edition in [Install & update](./install). Complete packages include their runtimes; you do not need to install Python, Node.js or a global `pi` first.
+Choose your platform and edition in [Install & update](./install). Complete packages include their runtimes. You do not need to install Python, Node.js or a global `pi` first.
 
 ## 2. Connect a model {#_2-connect-a-model}
 
-Open **Settings → Accounts and providers**. For a common provider, choose its brand and site, then enter the appropriate API Key. Other services use an API provider or a trusted provider ZIP.
-
-Select an available model after adding the account. Subscription logins and API Keys each have their own permissions and billing; see [Accounts & models](../guide/providers).
+1. In **Settings → Models & Providers**, click **+** beside **Common providers**. Pick the brand and site that issued your API key, enter it and choose **Add and use**. See [providers](../guide/providers) for a custom API or ZIP plugin.
+2. Check the selected account and model below the composer. Send “Reply with just the word ready” before attaching files. Even this test calls the provider and may incur a charge.
+3. Before asking the agent to change files, consider **Settings → Permissions & Tools → Tool permissions → Ask every time**. The default, **Fully automatic**, runs routine operations automatically. Ask every time prompts before commands, edits and writes. Reads and searches still run directly.
 
 ## 3. Open a project {#_3-open-a-project}
+
+For spreadsheets, documents or study material, open [Cowork](../guide/cowork), choose a workflow and try it with a sample file. The steps below use a regular project chat.
 
 Add a project from the sidebar or drop its folder there. Open a conversation, check the working directory and model, then describe your task.
 
@@ -30,8 +32,14 @@ Screenshots show the Umeko Desktop interface from current `main` with demo data 
 
 ## 4. Follow along and steer {#_4-follow-along-and-steer}
 
+After reviewing the project summary, try a task with a concrete result.
+
+> Create `project-tour.md` here with the verified startup steps and their sources. Stop if the file already exists. Show the file using `submit_to_chatbox`.
+
+Click the card to check the rendered document and its source, then locate it in your project folder.
+
 - Expand thinking and tool records to inspect them. The thinking section shows reasoning the model returns and stays hidden when there is none.
-- While a task runs, **Enter** queues a follow-up and **Ctrl+S** prioritizes your intervention.
+- While busy, **Enter** queues by default. **Ctrl+S** sends immediately and stops the current output. See [delivery options](../guide/conversations#queue-and-steer).
 - After an agent produces a report, image or code, ask it to “show it with submit” to view the artifact in chat or the side pane.
 
 ## Next steps {#next-steps}

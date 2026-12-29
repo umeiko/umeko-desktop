@@ -349,7 +349,7 @@ Rectangle {
                                 id: message; objectName: "scheduledTaskPrompt"
                                 wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
                                 font.family: Umeko.Theme.fontFamily; font.pixelSize: Umeko.Theme.font(13)
-                                color: root.c.ink; placeholderTextColor: root.c.muted; selectionColor: root.c.accentBg; selectedTextColor: root.c.ink
+                                color: root.c.ink; placeholderTextColor: root.c.muted
                                 padding: 12; placeholderText: root.tr("到点发送给 Pi 的完整消息", "Message to send to Pi at the scheduled time")
                                 background: Rectangle { radius: 8; color: root.c.surface; border.color: message.activeFocus ? root.c.accent : root.c.line }
                             }
@@ -540,7 +540,7 @@ Rectangle {
                     text: root.selectedRun ? root.selectedRun.snapshot.message : ""
                     readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
                     font.family: Umeko.Theme.fontFamily; font.pixelSize: Umeko.Theme.font(12); color: root.c.ink
-                    selectionColor: root.c.accentBg; selectedTextColor: root.c.ink; padding: 0; background: null
+                    padding: 0; background: null
                 }
             }
         }

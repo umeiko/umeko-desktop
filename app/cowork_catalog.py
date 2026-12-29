@@ -218,7 +218,7 @@ BUILTINS = [
            [('有哪些可用数据？', 'List available data'),
             ('帮我检查数据质量', 'Check data quality'),
             ('做一张趋势图', 'Plot a trend')],
-           ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
+           ('read', 'write', 'edit', 'ls', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
     recipe('briefing', 'clock', 'amber', ('每日早报', 'Morning Briefing'),
            ('聚合 AI 前沿、Umeko 更新与自定义信息源，制作图文早报或带字幕的视频早报。', 'Aggregate AI news, Umeko updates and custom sources into an HTML briefing or captioned video.'),
            'Follow the morning-briefing Skill to manage user-selected sources (defaulting to one-sentence AI prompt sources, AI frontiers, and recent umeiko/umeko-desktop new features). Support adding one-sentence natural-language sources as well as RSS, GitHub and web sources and TrendRadar-style keyword filters. Default to an offline single-file illustrated "Umeko DAILY" HTML newspaper delivered via submit_to_chatbox unless a Video briefing is requested. '

@@ -1,4 +1,5 @@
 """Route native Pi events to their owning session, independently of the view."""
+from .text_limits import clip_text
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 from .pi_capabilities import merge_resources, from_legacy, without_remote_workspace_tools
 import copy
@@ -561,6 +562,7 @@ class PiControllerMixin:
             record.database_enabled = metadata.get("databaseEnabled")
             record.data_qa_id = metadata.get("dataQaId", "")
             record.workbench = self._workbenches.restore(metadata)
+            record.workbench_starter = metadata.get('workbenchStarter', '')
         restore_settings = old_id != new_id and any(
             key in metadata for key in ("reasoningEffort", "extensionModes", "skillModes", "blockedTools", "piCapabilities")
         )
@@ -1023,6 +1025,8 @@ class PiControllerMixin:
                     if 'ocr_image' in payload['cowork']['allowedTools'] and self._cowork.allows_ocr_assets(record, selector)]
         elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
+            if getattr(record, 'workbench_starter', '') == 'office':
+                payload['officeWorkbench'] = True
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
@@ -1580,7 +1584,7 @@ class PiControllerMixin:
         prev_optimistic = record.optimistic_user
         if not record.id:
             record.id = "pending-" + record.key
-            if getattr(record, 'workbench', None):
+            if getattr(record, 'workbench', None) or getattr(record, 'workbench_starter', ''):
                 save_scope(record, self.store.data['sessionMeta'].setdefault(record.id, {}))
         if record.database_enabled is not None:
             self.store.data["sessionMeta"].setdefault(record.id, {})["databaseEnabled"] = bool(record.database_enabled)
@@ -1588,7 +1592,7 @@ class PiControllerMixin:
             self.store.data["sessionMeta"].setdefault(record.id, {})["dataQaId"] = record.data_qa_id
         if not _auto_resume and not record.messages and not record.transcript and not record.initial_title:
             title = user_text or "、".join(item.get("name", "") for item in attachments)
-            record.title = " ".join((title or text).split())[:28].strip()
+            record.title = clip_text(" ".join((title or text).split()), 28).strip()
         if track_fallback:
             meta = self.store.data["sessionMeta"].setdefault(record.id, {})
             if not meta.get("titleManual") and not meta.get("titleAutoDone"):
@@ -2468,6 +2472,8 @@ class PiControllerMixin:
                     tool.pop('generationPending', None)
                 elif event.get('generationPending') is True and not record.cancelled:
                     tool['generationPending'] = True
+            if event['name'].startswith('mcp__') and isinstance(event.get('mcp'), dict):
+                tool['mcp'] = event['mcp']
             if event['name'] == 'apply_patch' and event['state'] == 'done':
                 tool['patchFiles'] = patch_files(event.get('patchFiles'))
             if isinstance(event.get('video'), dict):

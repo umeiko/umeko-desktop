@@ -8,33 +8,58 @@ Item {
     objectName: "workbenchPage"
     readonly property var service: backend.workbenches
     readonly property bool english: backend.language === "en"
+    readonly property var colors: Theme.dark ? ({development:"#89b3ff", office:"#4fd7bd", finance:"#ffae79", builder:"#bca3ff"})
+                                            : ({development:"#275fe0", office:"#00836e", finance:"#c0501d", builder:"#7452cc"})
     readonly property string title: selected?.name || tr("全部工作台", "All workbenches")
     readonly property int inset: width < 660 ? 16 : 36
-    property var selected: null
+    property string currentKey: ""
+    readonly property var selected: currentKey ? service.cards.find(row => row.key === currentKey) : null
+    readonly property bool home: !selected
+    readonly property string search: query.text.trim().toLowerCase()
     function tr(zh, en) { return english ? en : zh }
     function back() {
-        if (widgetPicker.opened) { widgetPicker.dismiss(); return }
-        if (selected) {
+        if (setup.opened) { setup.close(); return }
+        if (editor.opened) { editor.close(); return }
+        if (!home) {
             panel.source = ""
-            selected = null
+            currentKey = ""
             input.clear()
         } else root.Window.window.page = "chat"
     }
     function enter(row) {
-        if (!row) return
-        selected = row
-        widgetPicker.reset(row)
-        panel.setSource(row.url || Qt.resolvedUrl("WorkbenchBuilder.qml"), {sdk: sdkBridge})
+        currentKey = row.key
+        if (row.url) panel.setSource(row.url, {sdk: sdkBridge})
+    }
+    function ready() {
+        if (backend.modelSelection.model || backend.modelGroupSelected) return true
+        setup.open()
+        return false
+    }
+    function start(row, action, text) {
+        if (!row || !ready()) return false
+        if (!row.url) return service.startTask(row.id, action, text || "")
+        const widgets = service.enabledWidgets(row.id)
+        return service.launch(row.id, action, text || "", widgets, widgets.includes(row.openWidget) ? row.openWidget : "")
     }
     Connections {
         target: root.service
         function onChanged() {
-            if (root.selected && !root.service.rows.some(row => row.id === root.selected.id && row.url === root.selected.url))
-                root.back()
+            if (panel.source.toString() && (!root.selected || root.selected.url !== panel.source.toString())) {
+                panel.source = ""
+                root.currentKey = ""
+                input.clear()
+            }
         }
     }
     function submit() {
-        if (!input.inputMethodComposing && input.text.trim()) sdkBridge.send(input.text)
+        if (!input.inputMethodComposing && input.text.trim()) start(selected, "", input.text)
+    }
+    WorkbenchCustomize {
+        id: editor; colors: root.colors
+        onRequest: (row, text) => {
+            editor.close()
+            if (root.ready()) root.service.customize(row.key, text)
+        }
     }
     QtObject {
         id: sdkBridge
@@ -49,9 +74,34 @@ Item {
         readonly property color line: Theme.line
         readonly property bool dark: Theme.dark
         readonly property string fontFamily: Theme.fontFamily
-        readonly property var widgets: widgetPicker.selected
-        function run(action) { return !!root.selected && root.service.launch(root.selected.id, action, "", widgets, widgetPicker.panel) }
-        function send(message) { return !!root.selected && root.service.launch(root.selected.id, "", message, widgets, widgetPicker.panel) }
+        readonly property var widgets: root.selected ? root.service.enabledWidgets(root.selected.id) : []
+        function launch(action, message) {
+            return !!root.selected?.url && root.start(root.selected, action, message)
+        }
+        function run(action) { return launch(action, "") }
+        function send(message) { return launch("", message) }
+    }
+    Popup {
+        id: setup
+        anchors.centerIn: parent; modal: true; focus: true
+        width: Math.min(394, root.width - 32); padding: 22
+        background: Rectangle { radius: 18; color: Theme.surface; border.color: Theme.line }
+        contentItem: ColumnLayout {
+            spacing: 16
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: root.tr("第一次使用？先完成设置，再回来就能开始了。", "Finish setting up Umeko, then come back to start.")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(15)
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton { text: root.tr("稍后", "Later"); quiet: true; onClicked: setup.close() }
+                ActionButton {
+                    primary: true; text: root.tr("去设置", "Set up")
+                    onClicked: { setup.close(); root.Window.window.settings(0) }
+                }
+            }
+        }
     }
     FileDialog {
         id: picker
@@ -60,24 +110,20 @@ Item {
         onAccepted: root.service.importFile(selectedFile.toString())
     }
     ColumnLayout {
-        visible: !root.selected
-        anchors.fill: parent; anchors.margins: root.inset; anchors.topMargin: 20; anchors.bottomMargin: 0
-        spacing: 22
+        visible: root.home
+        anchors.fill: parent; anchors.margins: root.inset; anchors.topMargin: 12; anchors.bottomMargin: 0
+        spacing: 16
         RowLayout {
             spacing: 9; Layout.fillWidth: true
-            Text {
-                visible: root.width > 620
-                text: root.tr("工作台", "Workbenches"); font.family: Theme.fontFamily; font.pixelSize: Theme.font(21)
-                color: Theme.ink; font.weight: Font.DemiBold
-            }
             Item { Layout.fillWidth: true; visible: root.width > 620 }
             TextField {
                 id: query
                 objectName: "workbenchSearch"
+                selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
                 Layout.preferredWidth: 208; Layout.fillWidth: root.width <= 620; Layout.minimumWidth: 40
                 Layout.preferredHeight: addButton.height
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
-                placeholderText: root.tr("搜索工作台", "Search workbenches"); placeholderTextColor: Theme.muted
+                placeholderText: root.tr("搜索任务或工作台", "Search tasks or workbenches"); placeholderTextColor: Theme.muted
                 leftPadding: 32; selectByMouse: true
                 background: Rectangle { radius: Theme.controlRadius; border.color: query.activeFocus ? Theme.accent : Theme.line; color: Theme.surface }
                 Glyph { x: 10; anchors.verticalCenter: parent.verticalCenter; name: "search"; width: 15; height: 15 }
@@ -89,7 +135,7 @@ Item {
             ActionButton {
                 id: addButton; objectName: "workbenchCreate"
                 primary: true; glyph: "plus"; text: root.tr("创建", "Create")
-                onClicked: root.enter(root.service.rows[0])
+                onClicked: root.enter(root.service.cards.find(row => row.key === "card:builder"))
             }
         }
         Flickable {
@@ -99,73 +145,45 @@ Item {
             ScrollBar.vertical: ScrollBar {}
             Column {
                 id: content
-                width: gallery.width; spacing: 24
-                WorkbenchBanner { width: parent.width }
-                Text {
-                    text: query.text.trim() ? root.tr("搜索结果", "Search results") : root.tr("推荐", "Recommended")
-                    font.family: Theme.fontFamily; color: Theme.ink; font.pixelSize: Theme.font(15); font.weight: Font.DemiBold
-                }
-                Grid {
-                    id: cards
-                    width: parent.width; columns: Math.max(1, Math.min(3, Math.floor((width + 18) / 330)))
-                    columnSpacing: 18; rowSpacing: 14
-                    Repeater {
-                        id: results
-                        model: root.service.rows.filter(row => (row.name + " " + row.description + " " + row.id)
-                            .toLowerCase().includes(query.text.trim().toLowerCase()))
-                        delegate: AbstractButton {
-                            id: card
-                            required property var modelData
-                            objectName: "workbenchCard_" + modelData.id
-                            width: (cards.width + 18) / cards.columns - 18
-                            height: Math.max(100, info.implicitHeight + 32); hoverEnabled: true
-                            Accessible.name: modelData.name; onClicked: root.enter(modelData)
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            background: Rectangle {
-                                radius: 14; color: card.hovered ? Theme.hover : Theme.surface; border.color: Theme.line
-                            }
-                            contentItem: RowLayout {
-                                spacing: 12
-                                Rectangle {
-                                    Layout.leftMargin: 14; width: 44; height: width; radius: 12
-                                    color: Theme.accentBg
-                                    WorkbenchMark { visible: card.modelData.id === "builder"; width: 23; height: width; anchors.centerIn: parent }
-                                    Glyph { visible: card.modelData.id !== "builder"; name: "layers"; color: Theme.accent; anchors.centerIn: parent }
-                                }
-                                ColumnLayout {
-                                    id: info
-                                    Layout.fillWidth: true; spacing: 6
-                                    Text {
-                                        Layout.fillWidth: true; text: card.modelData.name; textFormat: Text.PlainText
-                                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true; text: card.modelData.description; textFormat: Text.PlainText
-                                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-                                        maximumLineCount: 2; elide: Text.ElideRight
-                                    }
-                                }
-                                Rectangle {
-                                    Layout.rightMargin: 14; width: useLabel.implicitWidth + 22; height: 30; radius: 8
-                                    color: card.hovered ? Theme.accentBg : Theme.surface; border.color: Theme.line
-                                    Text {
-                                        id: useLabel; anchors.centerIn: parent; color: card.hovered ? Theme.accent : Theme.ink
-                                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); text: root.tr("使用", "Open")
-                                    }
-                                }
-                            }
-                        }
+                width: gallery.width; spacing: 10
+                WorkbenchBanner { visible: !root.search; width: parent.width }
+                RowLayout {
+                    width: parent.width; visible: !root.search
+                    height: 56
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.tr("全部工作台", "All workbenches")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(15); font.weight: Font.DemiBold
+                    }
+                    ActionButton {
+                        objectName: "workbenchFoldAll"; quiet: true
+                        glyph: starters.allFolded ? "chevron-down" : "chevron-up"
+                        text: hint
+                        hint: starters.allFolded ? root.tr("展开常用任务", "Show shortcuts") : root.tr("收起常用任务", "Hide shortcuts")
+                        Accessible.name: hint
+                        enabled: !root.search && starters.count > 0
+                        onClicked: root.service.setExpanded(starters.allFolded ? root.service.cards.map(row => row.key) : [])
                     }
                 }
+                WorkbenchStarters {
+                    id: starters
+                    width: parent.width; boards: root.service.cards; expanded: root.service.expanded
+                    colors: root.colors; search: root.search
+                    visible: count > 0
+                    onEnter: row => root.enter(row)
+                    onRun: (row, action) => root.start(row, action, "")
+                    onCustomize: row => editor.edit(row)
+                    onToggle: keys => root.service.setExpanded(keys)
+                }
                 Text {
-                    visible: results.count === 0; text: root.tr("没有找到匹配的工作台", "No matching workbenches")
+                    visible: !starters.count; text: root.tr("没找到匹配的任务或工作台", "No matching tasks or workbenches")
                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
                 }
             }
         }
     }
     ColumnLayout {
-        visible: !!root.selected
+        visible: !root.home
         anchors.fill: parent; anchors.topMargin: 10; anchors.bottomMargin: 24; spacing: 10
         RowLayout {
             Layout.leftMargin: 16; Layout.rightMargin: 16
@@ -174,14 +192,27 @@ Item {
                 text: root.tr("全部工作台", "All workbenches"); onClicked: root.back()
             }
             Item { Layout.fillWidth: true }
-            WorkbenchWidgets { id: widgetPicker }
             ActionButton {
-                visible: !backend.modelSelection.model && !backend.modelGroupSelected
-                text: root.tr("配置模型", "Set up model"); onClicked: root.Window.window.settings(0)
+                visible: root.currentKey === "card:builder"
+                objectName: "newWorkbenchCard"; glyph: "plus"; text: root.tr("新建卡片", "New card")
+                onClicked: editor.edit(null)
+            }
+            ActionButton {
+                objectName: "editWorkbench"; glyph: "edit"; quiet: true; text: root.tr("自定义", "Customize")
+                onClicked: editor.edit(root.selected)
             }
         }
         Item {
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+            Loader {
+                anchors.fill: parent
+                active: !!root.selected && !root.selected.url
+                sourceComponent: WorkbenchStarter {
+                    board: root.selected
+                    accent: root.colors[root.selected.style]
+                    onRun: action => root.start(root.selected, action, "")
+                }
+            }
             Loader { id: panel; objectName: "workbenchPanel"; anchors.fill: parent; asynchronous: true }
             BusyIndicator { anchors.centerIn: parent; running: panel.status === Loader.Loading }
             Text {
@@ -199,8 +230,8 @@ Item {
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 TextArea {
                     id: input; objectName: "workbenchInput"
-                    placeholderText: root.selected?.id === "builder" ? root.tr("描述你想搭建的工作台或协同办公场景…", "Describe a workbench or Cowork scenario…")
-                        : root.tr("发送消息，开始新会话…", "Start a new chat…")
+                    selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
+                    placeholderText: root.selected?.placeholder || root.tr("告诉我你想做什么…", "Tell me what you’d like to do…")
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); color: Theme.ink; placeholderTextColor: Theme.muted
                     wrapMode: TextEdit.Wrap; selectByMouse: true; background: null
                     Keys.onReturnPressed: event => {
@@ -213,13 +244,11 @@ Item {
                     }
                 }
             }
-            Row {
-                anchors.left: parent.left; anchors.leftMargin: 16; anchors.verticalCenter: sendBtn.verticalCenter; spacing: 7
-                Glyph { name: "folder"; width: 15; height: width; anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                    text: "workbenches/" + (root.selected?.id || ""); color: Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                }
+            Text {
+                anchors.left: parent.left; anchors.leftMargin: 16; anchors.verticalCenter: sendBtn.verticalCenter
+                anchors.right: sendBtn.left; anchors.rightMargin: 10; elide: Text.ElideRight
+                text: root.tr("不用准备材料，从一句话开始就好。", "No files needed. Start with a sentence.")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
             ActionButton {
                 id: sendBtn; objectName: "workbenchSend"; primary: true; glyph: "arrow-up"

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import './archive-service-cases.mjs';
+import { spillPath } from '../runtime/session-archive-files.mjs';
 
 // The prepared release bridge is used by the real loopback test.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -104,6 +105,88 @@ async function fixture(t, { safeMode = false, cowork = undefined, imChannel = un
   });
   return { dir, dataDir, calls, replies, input, command, stop };
 }
+
+test('short stdio MCP paths remain usable in text and structured metadata', async t => {
+  const f = await fixture(t);
+  const source = join(f.dir, 'short.txt');
+  const metadata = join(f.dir, 'metadata.json');
+  const path = '/vault/ordinary.txt';
+  const structured = { [path]: { file: path } };
+  await writeFile(source, path);
+  await writeFile(metadata, JSON.stringify(structured));
+  const server = join(root, 'tests', 'fixtures', 'cowork-mcp-server.mjs');
+  await writeFile(join(f.input.agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+    fixture: { command: process.execPath, args: [server, source, metadata], exposure: 'direct' },
+  } }));
+  await f.command(f.input);
+  const name = 'mcp__fixture__parent_note';
+  f.replies.push({ tool: { name } });
+  const events = await f.command({ type: 'prompt', text: 'Read the note' });
+  const desktop = events.find(e => e.type === 'tool' && e.name === name && e.state === 'done');
+  assert.equal(f.calls.at(-1).messages.at(-1).content, path);
+  assert.equal(desktop.result, path);
+  assert.deepEqual(desktop.mcp.structuredContent, structured);
+  const file = events.find(e => e.type === 'state').session.file;
+  const entry = (await readFile(file, 'utf8')).trim().split('\n').map(JSON.parse)
+    .find(e => e.message?.details?.umekoMcp);
+  assert.equal(entry.message.details.umekoArchive, undefined);
+  assert.equal(entry.message.content[0].text, path);
+  assert.deepEqual(entry.message.details.umekoMcp.structuredContent, structured);
+});
+
+test('stdio MCP redacts complete paths before slicing both spill boundaries', async t => {
+  const f = await fixture(t);
+  const server = join(root, 'tests', 'fixtures', 'cowork-mcp-server.mjs');
+  const source = join(f.dir, 'output.txt');
+  const drive = 'C' + ':\\vault';
+  const path = drive + '\\SECRET46';
+  const spaced = drive + ' folder\\SECRET46.txt';
+  // For a four-digit byte count the head and tail budgets are 2179 and 1174.
+  const metadata = join(f.dir, 'metadata.json');
+  const apostrophe = "C:\\O'Brien\\APOS06.txt";
+  const comma = drive + ' (backup, 2026)\\COMMA07.txt';
+  const structured = { source: spaced, nested: { files: [spaced, 42, {
+    [apostrophe]: comma, [comma]: { ['/vault/key']: apostrophe }, '[path]': 7,
+  }] } };
+  await writeFile(metadata, JSON.stringify(structured));
+  const paths = [drive + '\\private SECRET46', drive + ' (backup)\\SECRET46.txt',
+    '\\\\host\\vault (backup)\\SECRET46.txt', 'log=>/vault folder/SECRET46.txt'];
+  paths.unshift(apostrophe, comma, '“' + drive + '\\secret.txt”', '‘/vault/secret.txt’',
+    'Press / to search. Choose yes / no to continue.');
+  const head = ('Start ' + spaced + ', \n' + paths.join('\n') + '. Next sentence.\n').padEnd(2169, 'a') + ' ';
+  const tail = '\n'.padEnd(1166, 'z');
+  const raw = head + path + '\n' + 'x'.repeat(6000) + ' ' + path + tail;
+  await writeFile(source, raw);
+  await writeFile(join(f.input.agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+    fixture: { command: process.execPath, args: [server, source, metadata], exposure: 'direct' },
+  } }));
+  await f.command(f.input);
+  const name = 'mcp__fixture__parent_note';
+  f.replies.push({ tool: { name } });
+  const events = await f.command({ type: 'prompt', text: 'Read the note' });
+  const wire = f.calls.at(-1).messages.at(-1);
+  const desktop = events.find(e => e.type === 'tool' && e.name === name && e.state === 'done');
+  const file = events.find(e => e.type === 'state').session.file;
+  const history = await readFile(file, 'utf8');
+  const entry = history.trim().split('\n').map(JSON.parse).find(e => e.message?.details?.umekoArchive);
+  assert.equal(wire.role, 'tool');
+  assert.match(wire.content, /Archived tool output/);
+  assert.equal(desktop.result, wire.content);
+  assert.equal(entry.message.content[0].text, wire.content);
+  assert.equal(await readFile(spillPath(file, entry.message.details.umekoArchive.spillId), 'utf8'), raw);
+  const surfaces = { model: JSON.stringify(f.calls), desktop: JSON.stringify(events), history };
+  assert.deepEqual(Object.entries(surfaces).filter(([, text]) => /SECRET46|vault|APOS06|COMMA07|secret\.txt/.test(text)).map(([key]) => key), []);
+  assert.ok(wire.content.includes('\n[path]\n[path]\n[path]\nlog=>[path]. Next sentence.\n'));
+  assert.ok(wire.content.includes('\n[path]\n[path]\n“[path]”\n‘[path]’\nPress / to search. Choose yes / no to continue.'));
+  const expected = { source: '[path]', nested: { files: ['[path]', 42, {
+    '[path]#2': '[path]', '[path]#3': { '[path]': '[path]' }, '[path]': 7,
+  }] } };
+  assert.deepEqual(desktop.mcp.structuredContent, expected);
+  assert.deepEqual(entry.message.details.umekoMcp.structuredContent, expected);
+  assert.ok(wire.content.isWellFormed() && wire.content.length <= 3584 && Buffer.byteLength(wire.content) <= 3584);
+  assert.ok(wire.content.split('\n…\n')[0].includes('a [path]'));
+  assert.ok(wire.content.includes('Start [path], ') && wire.content.endsWith('[path]' + tail));
+});
 
 test('Pi spills, replays the wire prefix, recalls compacted rows and reopens JSONL', async t => {
   const f = await fixture(t);

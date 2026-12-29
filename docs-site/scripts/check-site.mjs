@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile, stat } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 
@@ -8,6 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, '.vitepress/dist')
 const base = process.env.DOCS_BASE || '/umeko-desktop/'
 const failures = []
+const route = (dir, path) => relative(dir, path).split(sep).join('/')
 
 async function walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true })
@@ -19,31 +20,67 @@ async function walk(dir) {
   return children.flat()
 }
 
-const sources = (await walk(root)).filter(path => path.endsWith('.md') && relative(root, path) !== 'README.md')
-const zh = sources.filter(path => !relative(root, path).startsWith('en/')).map(path => relative(root, path)).sort()
-const en = sources.filter(path => relative(root, path).startsWith('en/')).map(path => relative(join(root, 'en'), path)).sort()
+const sources = (await walk(root)).filter(path => path.endsWith('.md') && route(root, path) !== 'README.md')
+const zh = sources.filter(path => !route(root, path).startsWith('en/')).map(path => route(root, path)).sort()
+const en = sources.filter(path => route(root, path).startsWith('en/')).map(path => route(join(root, 'en'), path)).sort()
 assert.deepEqual(zh, en, 'Chinese and English must have matching page paths')
-assert.ok(zh.length >= 10, 'The guide must contain substantive content in both languages')
+assert.ok(zh.includes('index.md') && zh.includes('start/quick-start.md'))
+const sharedScenes = new Set()
+const sceneFiles = new Set()
+
+// The companion demo is selected by Vue after hydration, outside the static link walk.
+const demo = await readFile(join(dist, 'examples/yanami-live.webp'))
+assert.equal(demo.toString('ascii', 8, 12), 'WEBP')
+assert.ok(demo.includes('ANIM') && demo.includes('ANMF'), 'Expected an animated desktop pet preview')
+const still = await readFile(join(dist, 'examples/yanami-still.png'))
+assert.deepEqual([still.readUInt32BE(16), still.readUInt32BE(20)], [320, 320])
 
 const captures = []
+let captureRevision
 for (const language of ['zh', 'en']) {
   const metadata = JSON.parse(await readFile(join(root, `public/images/capture-${language}.json`), 'utf8'))
   assert.equal(metadata.language, language)
   assert.equal(metadata.theme, 'docs-white', 'Documentation screenshots use the pure-white app theme')
   assert.match(metadata.sourceCommit, /^[a-f0-9]{40}$/)
+  captureRevision ??= metadata.sourceCommit
+  assert.equal(metadata.sourceCommit, captureRevision, 'Use the same checkout for both capture sets')
   const names = []
   for (const entry of metadata.captures) {
     assert.ok(entry.file.endsWith(`-${language}.png`))
     const bytes = await readFile(join(root, 'public/images', entry.file))
     assert.equal(createHash('sha256').update(bytes).digest('hex'), entry.sha256, `Screenshot provenance mismatch: ${entry.file}`)
+    assert.ok(!sceneFiles.has(entry.file), 'Duplicate capture: ' + entry.file)
+    sceneFiles.add(entry.file)
+    assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], metadata.viewport, entry.file)
     names.push(entry.file.replace(`-${language}.png`, ''))
   }
   captures.push(names.sort())
 }
 assert.deepEqual(captures[0], captures[1], 'Every captured scene needs separate Chinese and English UI')
 for (const path of sources) {
-  const otherLanguage = relative(root, path).startsWith('en/') ? 'zh' : 'en'
-  assert.ok(!(await readFile(path, 'utf8')).includes(`-${otherLanguage}.png`), `Wrong screenshot language: ${path}`)
+  const otherLanguage = route(root, path).startsWith('en/') ? 'zh' : 'en'
+  const markdown = await readFile(path, 'utf8')
+  for (const [, alt, file] of markdown.matchAll(/!\[([^\]]*)\]\(\/images\/([\w-]+\.png)\)/g)) {
+    assert.ok(alt.trim(), 'Missing screenshot description: ' + path)
+    assert.ok(sceneFiles.has(file), 'Missing capture metadata: ' + file)
+    sharedScenes.add(file)
+  }
+  assert.ok(!markdown.includes(`-${otherLanguage}.png`), `Wrong screenshot language: ${path}`)
+}
+
+assert.deepEqual(sharedScenes, sceneFiles, 'Every captured screen should illustrate a guide in both languages')
+// README links use the published Pages URL even when testing another base.
+for (const name of ['README.md', 'README.zh-CN.md']) {
+  const readme = await readFile(join(root, '..', name), 'utf8')
+  const language = name === 'README.md' ? 'en' : 'zh'
+  for (const [, file] of readme.matchAll(/!\[[^\]]*\]\(docs-site\/public\/images\/([\w-]+\.png)\)/g)) {
+    assert.ok(sceneFiles.has(file) && file.endsWith('-' + language + '.png'), name + ' references ' + file)
+  }
+  for (const [, path, anchor] of readme.matchAll(/https:\/\/umeiko\.github\.io\/umeko-desktop\/([\w./-]*)(?:#([\w-]+))?/g)) {
+    const target = join(dist, path.endsWith('/') || !path ? path + 'index.html' : path)
+    const page = await readFile(target, 'utf8')
+    if (anchor) assert.ok(page.includes('id="' + anchor + '"'), name + ' links to missing #' + anchor)
+  }
 }
 
 const cache = new Map()
@@ -67,7 +104,7 @@ for (const page of zh) {
 
 let links = 0
 for (const source of sources) {
-  const page = relative(root, source).replace(/\.md$/, '.html')
+  const page = route(root, source).replace(/\.md$/, '.html')
   const output = join(dist, page)
   const document = await html(output)
   const lang = page.startsWith('en/') ? 'en' : 'zh-Hans'
@@ -84,7 +121,7 @@ for (const source of sources) {
       let localPath = decodeURIComponent(url.pathname.slice(base.length))
       if (localPath.endsWith('/') || !localPath) localPath += 'index.html'
       const target = resolve(dist, localPath)
-      if (!target.startsWith(`${dist}/`)) {
+      if (!target.startsWith(dist + sep)) {
         failures.push(`${page}: URL escapes build directory: ${value}`)
         continue
       }
