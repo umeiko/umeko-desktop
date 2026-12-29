@@ -4,10 +4,13 @@
 
 Scheduled Tasks is **enabled by default**. Open it from the clock Widget entry or disable it in settings; an existing explicit opt-out is respected. Each conversation can retain **5 timers, including all global timers and disabled timers**. Deleting a timer frees a slot. Closing the panel keeps timers active; exiting Umeko stops scheduling.
 
-## 两种触发方式 / Two schedule types
+## 触发方式 / Schedule types
 
-- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用系统日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
-- **周期触发 / Repeat**：输入数值，单位只有**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用当前电脑日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
+- **按间隔重复 / Interval**：输入数值，单位为**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **每天 / Daily**：基于当前电脑时区，每天在指定时刻（如 `08:00`）触发。
+- **每周 / Weekly**：基于当前电脑时区，选择每周的一天或多天（`mon`–`sun`）并在指定时刻触发。
+- **每月 / Monthly**：基于当前电脑时区，选择每月几号（`1`–`31`）并在指定时刻触发（如每月 1 号 `08:00`）。当月天数不足所选日期时，在该月最后一天触发。
 
 列表中的下一次触发和运行记录按**系统本地时区**显示；编辑已有计划仍保留原定时的时区，不改变触发时刻。
 
@@ -17,18 +20,18 @@ Next-trigger and run-history timestamps use the **system local time zone**. New 
 
 Intervals start one full period after enabling; enabling again or saving an edit restarts that period. Intervals use elapsed time, independent of daylight saving. A one-time local time in a DST gap moves forward by the offset change; a repeated local hour uses the earlier occurrence.
 
-调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话或 Agent Bus 中查看。投递失败不盲目重发，可检查原因后手动触发。
+调度器每秒检查。错过的触发不会集中补发，长时间离线最多保留一小段错过记录，随后跳到下一个未来周期。运行记录中的「已投递」表示目标已收到消息，**不代表 Agent 已完成工作**；结果应在目标会话 中查看。投递失败不盲目重发，可检查原因后手动触发。
 
-The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation or Agent Bus for results. Failed deliveries are not blindly resent.
+The scheduler checks once per second. Missed occurrences are not replayed in a burst; long downtime records a bounded missed backlog and resumes with a future occurrence. **Delivered means message receipt, not completed Agent work.** Review the target conversation for results. Failed deliveries are not blindly resent.
 
 ## 触发对象 / Destinations
 
 - **本会话主 Agent / This conversation’s main Agent**：沿用原聊天的模型、上下文和权限，走现有 Widget 消息通道，不发送输入框中的草稿或附件，也不切换前台聊天。
-- **已关联全局智能体 / Connected global Agent**：新建时只列出已通过 Agent Bus 与当前会话建立连接的全局智能体，通过现有 `agent_bus.dispatch` 投递。保存后成为带地球图标的**全局定时器**，在所有会话中可见、可管理，并占用每个会话的一个名额。原会话的投递身份和 Agent Bus 权限保持不变，触发时再次检查关联；解除关联或停用服务后会记录真实错误，不自动重建连接。
+- **全局智能体 / Super Agent** 可选择任意可用的全局智能体。保存后成为带地球图标的全局定时器，在所有会话中可见、可管理，并占用每个会话的一个名额。触发时沿用原会话身份，并检查目标是否仍然可用。
 
 删除全局智能体会自动停用绑定它的全局定时器，触发对象显示「无」。任务内容、运行历史和名额保留；可重新绑定对象后启用，或删除计时器释放名额。新增全局定时器不能让任何已有会话超过 5 个名额。
 
-Timers targeting a connected global Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and rechecks its existing Agent Bus permissions. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
+Timers targeting a Super Agent become **global timers**, marked with a globe and manageable from every conversation. They count toward every conversation’s quota. Delivery keeps the original conversation identity and checks that the target is still available. Deleting the target pauses its timers and displays **None**, retaining their contents, history and slots. Rebind before enabling, or delete to free slots. A new global timer must fit every existing conversation’s quota.
 
 不用另建会话配置或填写供应商密钥。当前主聊天的定时消息支持 Pi 后端。停用、删除定时器仅阻止后续触发，已经投递的消息不会撤回，既有记录仍保留。删除会话或改变它的工作目录会让原计划的投递失败，避免发到另一个项目。
 
@@ -58,6 +61,16 @@ Countdowns accept seconds and decimal days, hours or minutes. The target convers
 
 Provide an ISO 8601 timestamp with an explicit offset in `at`, or a `local_time` with optional `day` (`today`, `tomorrow`, or `next`) and an optional IANA `zone`. Time-only schedules default to the next occurrence in the computer time zone.
 
+### 按日历重复 / Calendar recurrences（基于当前电脑时区）
+
+- 每天早上 8 点：`{"frequency":"daily","local_time":"08:00"}`
+- 每周一、三、五早上 9 点：`{"frequency":"weekly","weekdays":["mon","wed","fri"],"local_time":"09:00"}`
+- 每月 1 号早上 8 点：`{"frequency":"monthly","day_of_month":1,"local_time":"08:00"}`
+
+省略 `zone` 时默认使用用户当前的电脑时区；如需指定起始日期可额外传可选字段 `first_date`（`YYYY-MM-DD`）。
+
+Omit `zone` to use the computer's current local time zone. Calendar schedules (`daily`, `weekly`, `monthly`) also accept an optional `first_date` (`YYYY-MM-DD`).
+
 ### 模型单次计时槽 / Reusable Agent one-shot slot
 
 模型通过 `create` 新建且立即启用的单次任务，会标记为可复用计时槽。它到期且投递结束后，下一次同会话的模型单次计时自动复用该行：保留 `task_id`、颜色和旧运行快照，更新任务内容与下一次时间；即使已有 5 个任务，也先尝试复用，不创建第 6 个。连续“稍后再唤醒我”只占同一个名额。
@@ -70,7 +83,7 @@ An immediately enabled, model-created one-shot is a reusable slot. After it expi
 
 | Action | 作用 |
 | --- | --- |
-| `targets` | 列出本会话允许的触发对象：`main` 或已关联的 `agent:<id>` |
+| `targets` | 列出本会话允许的触发对象：`main` 或可用的 `agent:<id>` |
 | `list` | 本会话主 Agent 定时器与全部全局定时器，含停用项 |
 | `create` | 新建，默认启用；每会话最多 5 个，含全局项 |
 | `enable` / `disable` | 用 `task_id` 启用或停用 |

@@ -33,23 +33,37 @@
   },
   {
     "id": "codex",
-    "name": "Codex",
-    "label": "Codex",
+    "name": "OpenAI",
+    "label": "OpenAI",
     "api": "openai",
     "wireApi": "responses",
     "baseUrl": "https://api.openai.com/v1",
     "icon": "codex.png",
     "keyUrl": "https://platform.openai.com/api-keys",
+    "keyHint": "填写 OpenAI API Key 即可添加使用（ChatGPT Pro 订阅用户可先在账单页领取每月 API 赠金并绑定组织）。",
+    "benefitLabel": "领取 Pro 订阅赠金",
+    "benefitUrl": "https://platform.openai.com/settings/organization/billing/overview",
     "models": [
       {
-        "upstream": "gpt-6.1-sol",
+        "upstream": "gpt-6.3-astra",
+        "contextWindow": 1050000,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gpt-6.2-sol",
         "contextWindow": 1050000,
         "contextWindowAuto": false,
         "vision": true,
         "visionAuto": false
       },
       {
-        "upstream": "gpt-6-astra",
+        "upstream": "gpt-6.1-terra",
         "contextWindow": 1050000,
         "contextWindowAuto": false,
         "vision": true,
@@ -65,6 +79,84 @@
     ]
   },
   {
+    "id": "gemini",
+    "name": "Gemini",
+    "label": "Gemini (Google AI Studio)",
+    "api": "openai",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "icon": "gemini.svg",
+    "keyUrl": "https://aistudio.google.com/api-keys",
+    "keyHint": "填写 Google AI Studio API Key 即可添加使用（Google AI Pro / Ultra 会员可在同一页面激活每月开发者 API 赠金并复制 Key）。",
+    "models": [
+      {
+        "upstream": "gemini-4-neon",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gemini-4-carbon",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gemini-4-hydrogen",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gemini-helium",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gemini-3.8-flash",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      },
+      {
+        "upstream": "gemini-3.5-flash-lite",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false,
+        "audioInput": true,
+        "audioInputAuto": false,
+        "videoInput": true,
+        "videoInputAuto": false
+      }
+    ]
+  },
+  {
     "id": "kimi",
     "name": "Kimi",
     "label": "Kimi Code",
@@ -74,7 +166,14 @@
     "keyUrl": "https://www.kimi.com/code/console?from=kfc_overview_topbar",
     "models": [
       {
-        "upstream": "kimi-for-coding",
+        "upstream": "k3.1-pro",
+        "contextWindow": 1048576,
+        "contextWindowAuto": false,
+        "vision": true,
+        "visionAuto": false
+      },
+      {
+        "upstream": "k3.1-pro-highspeed",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,
@@ -95,14 +194,7 @@
         "visionAuto": false
       },
       {
-        "upstream": "k3.1-pro",
-        "contextWindow": 1048576,
-        "contextWindowAuto": false,
-        "vision": true,
-        "visionAuto": false
-      },
-      {
-        "upstream": "k3.1-pro-highspeed",
+        "upstream": "kimi-for-coding",
         "contextWindow": 1048576,
         "contextWindowAuto": false,
         "vision": true,

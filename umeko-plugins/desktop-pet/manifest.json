@@ -2,11 +2,11 @@
   "kind": "umeko-plugin",
   "apiVersion": 1,
   "id": "desktop-pet",
-  "name": "桌面小宠物",
+  "name": "桌面伴侣",
   "version": "1.0.0",
   "icon": "pet",
-  "summary": "桌宠陪伴、悬浮小助手、提醒与待办",
-  "description": "官方内置桌宠。显示桌宠且启用全局子智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动与导入形象。",
+  "summary": "桌面伴侣陪伴、悬浮小助手、提醒与待办",
+  "description": "官方内置桌面伴侣。显示桌面伴侣且启用全局智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动、附件与导入形象。",
   "author": "Umeko",
   "lifecycle": "application",
   "entrypoint": "scripts/plugin.py:create_plugin",
@@ -55,6 +55,14 @@
           "additionalProperties": false
         }
       },
+      "openPersonaManager": {
+        "description": "打开桌宠人格管理窗口（实验性）",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
       "configure": {
         "description": "局部更新桌宠设置并立即生效，不需要重启 Widget",
         "parameters": {
@@ -66,11 +74,39 @@
             "reminderNotificationsEnabled": {
               "type": "boolean"
             },
+            "speechSoundEnabled": {
+              "type": "boolean"
+            },
+            "speechPitch": {
+              "type": "integer",
+              "minimum": -12,
+              "maximum": 12
+            },
+            "speechIntervalMs": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 140
+            },
+            "speechEngine": {
+              "type": "string",
+              "maxLength": 48
+            },
+            "speechLanguage": {"type": "string", "enum": ["", "auto", "chinese", "english", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"]},
+            "speechInstruct": {"type": "string", "maxLength": 200},
+            "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"]},
+            "speechVoice": {
+              "type": "string",
+              "enum": ["fish", "lumo"]
+            },
             "alwaysOnTop": {
               "type": "boolean"
             },
             "paused": {
               "type": "boolean"
+            },
+            "performanceMode": {
+              "type": "string",
+              "enum": ["high", "balanced", "low"]
             },
             "appearance": {
               "type": "string",
@@ -91,6 +127,16 @@
               "minimum": 3000,
               "maximum": 30000
             },
+            "soulPersona": {"type": "string", "enum": ["yanami", "komari", "tiara", "sakiko", "companion", "custom"]},
+            "soulEnabled": {
+              "type": "boolean"
+            },
+            "soulDnd": {
+              "type": "boolean"
+            },
+            "soulHooksEnabled": {
+              "type": "boolean"
+            },
             "personas": {
               "type": "object",
               "additionalProperties": true
@@ -99,8 +145,61 @@
           "additionalProperties": false
         }
       },
+      "openSkinCatalog": {
+        "description": "打开统一皮肤商店弹窗（支持切换官方/自定义/内网皮肤仓库、按 v1/v2 与分类检索桌面伴侣与主角色）",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": ["pet", "character"]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "recommendedAppearances": {
+        "description": "读取推荐目录和安装状态，可按 id 请求本地预览",
+        "parameters": {
+          "type": "object",
+          "properties": {"previewId": {"type": "string", "maxLength": 48}},
+          "additionalProperties": false
+        }
+      },
+      "refreshRecommendedAppearances": {
+        "description": "异步刷新官方推荐目录",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "installRecommendedAppearance": {
+        "description": "按目录 id 下载并校验形象，不覆盖已有形象",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "maxLength": 48
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "cancelRecommendedInstall": {
+        "description": "取消当前推荐形象安装",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
       "importAppearance": {
-        "description": "导入数据型形象 ZIP、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
+        "description": "导入数据型形象 ZIP（支持 1.0 帧动画与 2.0 Live2D/2.5D 皮套）、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
         "parameters": {
           "type": "object",
           "properties": {

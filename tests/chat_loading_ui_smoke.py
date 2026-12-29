@@ -150,9 +150,8 @@ try:
         assert {opacity for _, opacity, _ in samples} <= {0.0, 1.0}, samples
     click('sidebarRow_0')
     wait_for(lambda: backend.activeSession == '0' and not cover.isVisible(), 'Return to retained view failed')
-    # Settings are built after the first frame and are ready before first use.
-    wait_for(lambda: find_object('settingsPage') is not None, 'Settings were not preloaded')
-    assert not find_object('settingsPage').isVisible()
+    # Even after the startup warmups, chat alone must not create Settings.
+    assert find_object('settingsPage') is None
     window.setProperty('page', 'settings')
     assert find_object('settingsPage').isVisible()
     window.setProperty('page', 'chat')
@@ -172,7 +171,7 @@ try:
         wait_for(lambda: not window.property('sidebarSwitching') and not cover.isVisible(), 'Failed read stayed covered')
         assert backend.activeSession == '0'
     assert not warnings, '\n'.join(warnings)
-    print('CHAT_LOADING_UI_OK: delayed opaque cover, live event loop, latest-only read, local placeholders, uncovered warm and fast switches, preloaded settings, cancel and failure recovery')
+    print('CHAT_LOADING_UI_OK: delayed opaque cover, live event loop, latest-only read, local placeholders, uncovered warm and fast switches, on-demand settings, cancel and failure recovery')
 finally:
     gate.set()
     backend.close()

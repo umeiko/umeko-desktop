@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from app.integration import Completion
@@ -26,14 +26,21 @@ ART_DIR = Path(os.environ.get("UMEKO_VOICE_ARTIFACT_DIR", ROOT / "build" / "voic
 ART_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def find(window, name):
+def find(window, name, *, required=True):
     stack = [window.contentItem()]
     while stack:
         item = stack.pop()
         if item.objectName() == name:
             return item
         stack.extend(item.childItems())
-    raise AssertionError("Missing QML item: " + name)
+    if required:
+        raise AssertionError("Missing QML item: " + name)
+
+
+def transcription_visible(window):
+    # The settings shortcut first navigates, then loads the transcription controls.
+    toggle = find(window, "transcriptionVoiceInputToggle", required=False)
+    return toggle is not None and toggle.isVisible()
 
 
 def until(predicate, timeout_ms=10000):
@@ -140,16 +147,20 @@ def main():
             microphone = find(window, "voiceInputArea")
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              microphone.mapToScene(microphone.boundingRect().center()).toPoint())
-            deploy = find(window, "draftVoiceSetup")
+            deploy = find(window, "openVoiceSetup")
             until(deploy.isVisible)
             snap(window, ART_DIR / "umeko_voice_setup_popup.png")
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              deploy.mapToScene(deploy.boundingRect().center()).toPoint())
+            dialog = window.findChild(QObject, "localCapabilitiesDialog")
+            assert dialog is not None
+            until(lambda: dialog.property("opened"))
+            assert dialog.property("packageId") == "speech-input"
             draft = prompt.property("text")
-            assert "原有草稿" not in draft
-            assert "https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip" in draft
-            assert "umeko-asr.zip.sha256" in draft and "https://github.com/umeiko/umeko-desktop" in draft
-            assert "generation.configure" in draft and "transcription.voiceInputEnabled" in draft
+            assert draft == "原有草稿"
+            snap(window, ART_DIR / "umeko_voice_setup_capabilities.png")
+            assert QMetaObject.invokeMethod(dialog, "close")
+            until(lambda: not dialog.property("visible"))
             assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
             backend.sideChat.open()
             side_pane = find(window, "webPane")
@@ -162,8 +173,7 @@ def main():
             until(side_setup.isVisible)
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              side_setup.mapToScene(side_setup.boundingRect().center()).toPoint())
-            until(lambda: window.property("page") == "settings" and
-                  find(window, "transcriptionVoiceInputToggle").isVisible())
+            until(lambda: window.property("page") == "settings" and transcription_visible(window))
             window.setProperty("page", "chat")
             if side_pane.property("opened"):
                 assert QMetaObject.invokeMethod(find(window, "closeSidePaneButton"), "clicked")
@@ -185,12 +195,30 @@ def main():
 
             # 1. Open Multimodal -> Transcription settings, select model & toggle voice input ON
             window.setProperty("page", "settings")
-            window.setProperty("settingsTab", 0)
-            until(lambda: find(window, "multimodalSettingsEntry").isVisible())
-            assert QMetaObject.invokeMethod(find(window, "multimodalSettingsEntry"), "clicked")
+            window.setProperty("settingsTab", 13)
             until(lambda: find(window, "multimodalCategory_transcription").isVisible())
             assert QMetaObject.invokeMethod(find(window, "multimodalCategory_transcription"), "clicked")
-            until(lambda: find(window, "transcriptionVoiceInputToggle").isVisible())
+            until(lambda: transcription_visible(window))
+
+            # A running chat must not block voice settings or shortcut recording.
+            backend._view.phase = "running"
+            backend.chatChanged.emit()
+            key_button = find(window, "voiceShortcutButton")
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            until(lambda: key_button.property("recordingVoiceShortcut"))
+            QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+            assert window.property("page") == "settings" and key_button.property("recordingVoiceShortcut")
+            assert backend.desktopSettings["voiceInputShortcut"] == "RightAlt"
+            QTest.keyClick(window, Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)
+            until(lambda: backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M")
+            assert not key_button.property("recordingVoiceShortcut")
+            assert key_button.property("text") == backend.voiceInput.shortcutLabel
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            QTest.keyClick(window, Qt.Key_Escape)
+            assert window.property("page") == "settings" and not key_button.property("recordingVoiceShortcut")
+            assert backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M"
+            assert QMetaObject.invokeMethod(find(window, "voiceShortcutReset"), "clicked")
+            until(lambda: backend.desktopSettings["voiceInputShortcut"] == "RightAlt")
 
             assert backend.saveMultimodalSettings(json.dumps({
                 "transcription": {
@@ -202,6 +230,9 @@ def main():
                 }
             }))
             until(lambda: find(window, "transcriptionVoiceInputToggle").property("checked") is True)
+            assert backend._view.phase == "running"
+            backend._view.phase = "idle"
+            backend.chatChanged.emit()
             until(lambda: find(window, "transcriptionMicrophonePicker").isVisible())
             until(lambda: find(window, "transcriptionMicTestButton").isVisible())
             until(lambda: find(window, "transcriptionMicLevelBar").isVisible())
@@ -272,6 +303,19 @@ def main():
                 release = right_alt_event(QEvent.Type.KeyRelease)
                 assert hk.eventFilter(app, release) is True
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "右Alt语音测试完成")
+
+                assert backend.saveDesktopSettings('{"voiceInputShortcut":"Ctrl+Shift+M"}')
+                assert not hk.eventFilter(app, press)
+                stream2 = FakeStream(["自定义快捷键"], "自定义快捷键完成")
+                prompt.setProperty("text", "")
+                chord = Qt.ControlModifier | Qt.ShiftModifier
+                QTest.keyPress(window, Qt.Key_M, chord)
+                until(lambda: backend.voiceInput.listening)
+                mics[-1].feed(tone_pcm16(0.18))
+                until(lambda: prompt.property("text") == "自定义快捷键")
+                QTest.keyRelease(window, Qt.Key_M, chord)
+                until(lambda: not backend.voiceInput.active and prompt.property("text") == "自定义快捷键完成")
+                assert backend.saveDesktopSettings('{"voiceInputShortcut":"RightAlt"}')
 
             backend.sideChat.open()
             until(lambda: find(window, "sidePromptInput").hasActiveFocus() if find(window, "webPane").property("opened") else False)

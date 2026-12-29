@@ -185,7 +185,8 @@ class ACP:
         request = approval["id"]
         if method == "confirm":
             values = {"allow": True, "reject": False}
-            options = [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            options = [{"optionId": "allow", "name": "Allow for this session" if approval.get("acpComputerUse") else "Allow once",
+                        "kind": "allow_once"},
                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
         elif method == "select":
             values = {str(index): value for index, value in enumerate(approval.get("options") or [])}

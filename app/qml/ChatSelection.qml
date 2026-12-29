@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import "markdown.js" as Markdown
 
 Item {
@@ -21,16 +22,20 @@ Item {
     FloatingMenu {
         id: sharedLinkMenu; objectName: "conversationLinkMenu"
         property var link: ({})
+        ContextAction { visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
         ContextAction { objectName: "copyConversationUrl"; visible: sharedLinkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
     }
     property var editors: []
     property var interactions: []
     readonly property var hoveredTarget: {
+        if (!sessionActive) return null
         const scroll = view ? view.contentY : 0
         return hovering ? interactionAt(pointer.x, pointer.y) : null
     }
     function attachInteraction(item) { interactions = interactions.concat([item]) }
-    function detachInteraction(item) { interactions = interactions.filter(value => value !== item) }
+    function detachInteraction(item) {
+        if (interactions.length) interactions = interactions.filter(value => value !== item)
+    }
     function interactionAt(x, y) {
         let found = null, priority = -Infinity
         for (const item of interactions) {
@@ -66,10 +71,28 @@ Item {
     property int selectionUnit: 1
     property var unitAnchor: null
     readonly property bool hasSelection: anchor !== null && cursor !== null && compare(anchor, cursor) !== 0
+    readonly property bool selectionFocused: activeFocus || attachSelection.activeFocus || questionSelection.activeFocus
+    readonly property bool chatSelectionActive: dataSource === backend && sessionActive && enabled
+    readonly property bool sideQuestionAvailable: dataSource === backend && !!backend.sideChat && backend.sideChat.state.available
+    readonly property bool canAskAboutSelection: sideQuestionAvailable && hasSelection && Math.abs(anchor.row - cursor.row) <= 100
+    property var selectionActionAnchor: null
     property var expandedDetails: ({})
     function compare(a, b) { return a.row - b.row || a.block - b.block || a.offset - b.offset }
     function attach(editor) { editors.push(editor); refreshSoon() }
-    function detach(editor) { editors = editors.filter(item => item !== editor) }
+    function detach(editor) {
+        if (pressedLink && pressedLink.editor === editor) pressedLink = null
+        if (editors.length) editors = editors.filter(item => item !== editor)
+    }
+    // Only the message delegates register here. Drop both lists before Qt
+    // destroys them. Late detach calls still remove by identity after a reload.
+    function releaseControls() {
+        editors = []
+        interactions = []
+        clear()
+        selectionMenu.close()
+        refreshTimer.stop()
+        selectionActionTimer.stop()
+    }
     function refreshSoon() { refreshTimer.restart() }
     function hideDetails(row, first, count) {
         for (let i = 0; i < count; i++) expandedDetails[row + ":" + (first + i)] = false
@@ -77,7 +100,9 @@ Item {
     }
     function clear() {
         sharedLinkMenu.close()
+        pressedLink = null
         dragging = false; anchor = null; cursor = null; expandedDetails = ({})
+        selectionActionAnchor = null
         clickCount = 0; unitAnchor = null; selectionUnit = 1; pointerMoved = false
         for (const editor of editors) editor.deselect()
     }
@@ -96,6 +121,28 @@ Item {
                 if (editor.selectionStart !== from || editor.selectionEnd !== to) editor.select(from, to)
             }
         }
+        scheduleSelectionActions()
+    }
+    function scheduleSelectionActions() {
+        if (chatSelectionActive && hasSelection && !dragging) selectionActionTimer.restart()
+    }
+    function positionSelectionActions() {
+        let first = null
+        if (chatSelectionActive && hasSelection && !dragging) {
+            for (const editor of editors) {
+                if (!editor.visible || editor.selectionStart === editor.selectionEnd) continue
+                const start = editor.positionToRectangle(editor.selectionStart)
+                const end = editor.positionToRectangle(editor.selectionEnd - 1)
+                const top = editor.mapToItem(root, start.x, start.y)
+                const bottom = editor.mapToItem(root, end.x, end.y + end.height)
+                if (top.y >= height || bottom.y <= 0) continue
+                const y = Math.max(0, top.y)
+                const x = top.y >= 0 ? top.x : editor.mapToItem(root, editor.leftPadding, 0).x
+                if (!first || y < first.y || (y === first.y && x < first.x))
+                    first = Qt.rect(x, y, 0, start.height)
+            }
+        }
+        selectionActionAnchor = first
     }
     function pick(x, y, nearest) {
         let best = null, distance = Infinity
@@ -141,6 +188,7 @@ Item {
         return true
     }
     function extend() {
+        if (!dragging) return
         const editor = pick(pointer.x, Math.max(0, Math.min(height - 1, pointer.y)), true)
         if (editor) {
             const target = position(editor, pointer.x, Math.max(0, Math.min(height - 1, pointer.y)))
@@ -175,8 +223,10 @@ Item {
             if (editor.visible && editor.messageIndex === row && editor.blockIndex === block)
                 return mathText(editor)
         }
-        renderer.textFormat = markdown ? TextEdit.MarkdownText : TextEdit.PlainText
-        renderer.text = markdown ? formulaMarkup(text) : text
+        const formatted = markdown ? formulaMarkup(text) : text
+        const nativeHtml = markdown && backend.renderMarkdownHtml ? backend.renderMarkdownHtml(formatted, Theme.dark, Theme.font(13)) : ""
+        renderer.textFormat = nativeHtml.length ? TextEdit.RichText : markdown ? TextEdit.MarkdownText : TextEdit.PlainText
+        renderer.text = nativeHtml.length ? nativeHtml : formatted
         return mathText(renderer)
     }
     function plain(text, markdown, row, block) { return plainWithMath(text, markdown, row, block).text }
@@ -239,6 +289,9 @@ Item {
         if (hasSelection && dataSource === backend)
             backend.attachChatSelection(serializeSelection())
     }
+    function askAboutSelection() {
+        if (canAskAboutSelection) backend.attachSideChatSelection(serializeSelection())
+    }
     function selectAll() {
         const count = dataSource.messageCount
         if (!count) return
@@ -250,7 +303,14 @@ Item {
         if (event.key === Qt.Key_Escape) { clear(); event.accepted = true }
     }
     onVisibleChanged: if (!visible) clear()
-    onDraggingChanged: lastScrollTime = Date.now()
+    onDraggingChanged: {
+        lastScrollTime = Date.now()
+        if (dragging) selectionActionAnchor = null
+        else scheduleSelectionActions()
+    }
+    onWidthChanged: scheduleSelectionActions()
+    onHeightChanged: scheduleSelectionActions()
+    onChatSelectionActiveChanged: scheduleSelectionActions()
     function autoScroll() {
         if (!dragging || !pointerMoved) return
         const now = Date.now(), elapsed = Math.min(100, Math.max(16, now - lastScrollTime))
@@ -263,8 +323,13 @@ Item {
         target: backend
         function onViewChanged() { root.clear() }
     }
+    Connections {
+        target: root.chatSelectionActive ? root.view : null
+        function onContentYChanged() { root.scheduleSelectionActions() }
+    }
     Timer { interval: 16; repeat: true; running: root.dragging; onTriggered: Qt.callLater(root.autoScroll) }
     Timer { id: refreshTimer; interval: 0; onTriggered: root.refresh() }
+    Timer { id: selectionActionTimer; interval: 0; onTriggered: root.positionSelectionActions() }
     TextEdit { font.family: Theme.fontFamily; id: renderer; visible: false; readOnly: true }
     FloatingMenu {
         id: selectionMenu; objectName: "selectionContextMenu"
@@ -272,9 +337,9 @@ Item {
         ContextAction { objectName: "attachSelectedText"; text: I18n.t("附加到聊天"); glyph: "plus"; visible: root.dataSource === backend; enabled: root.hasSelection && !backend.selectionAttachmentBusy; onTriggered: root.attachToChat() }
         ContextAction {
             objectName: "askAboutSelection"; text: I18n.t("在侧边提问这个"); glyph: "quote"
-            visible: root.dataSource === backend && !!backend.sideChat && backend.sideChat.state.available
-            enabled: root.hasSelection && Math.abs(root.anchor.row - root.cursor.row) <= 100
-            onTriggered: backend.attachSideChatSelection(root.serializeSelection())
+            visible: root.sideQuestionAvailable
+            enabled: root.canAskAboutSelection
+            onTriggered: root.askAboutSelection()
         }
         ContextAction { objectName: "selectAllChatText"; text: I18n.t("全选"); onTriggered: root.selectAll() }
         onClosed: if (root.visible) root.forceActiveFocus()
@@ -284,7 +349,13 @@ Item {
         anchors.fill: parent; anchors.rightMargin: 14
         objectName: "chatPointerArea"
         acceptedButtons: Qt.LeftButton | Qt.RightButton; preventStealing: true; hoverEnabled: true
-        cursorShape: root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y) ? Qt.PointingHandCursor : root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        cursorShape: {
+            // Drop dependencies on editor.visible before Qt hides the held pane.
+            // Otherwise each editor's visibility change rescans the whole list.
+            if (!root.sessionActive) return Qt.ArrowCursor
+            if (root.hoveredTarget || root.linkAt(root.pointer.x, root.pointer.y)) return Qt.PointingHandCursor
+            return root.pick(root.pointer.x, root.pointer.y, false) ? Qt.IBeamCursor : Qt.ArrowCursor
+        }
         onPressed: event => {
             root.pressedLink = null
             root.pointer = Qt.point(event.x, event.y)
@@ -341,6 +412,74 @@ Item {
                 if (root.dragging) root.extend()
             }
             event.accepted = true
+        }
+    }
+
+    component SelectionAction: Button {
+        id: actionButton
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        leftPadding: Theme.control(8); rightPadding: leftPadding
+        topPadding: Theme.control(4); bottomPadding: topPadding
+        implicitWidth: implicitContentWidth + leftPadding + rightPadding
+        implicitHeight: implicitContentHeight + topPadding + bottomPadding
+        focusPolicy: Qt.TabFocus
+        hoverEnabled: true
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 5
+            color: actionButton.down || actionButton.hovered || actionButton.visualFocus ? Theme.hover : "transparent"
+        }
+        contentItem: Text {
+            text: actionButton.text
+            color: actionButton.enabled ? Theme.ink : Theme.muted
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+        }
+    }
+
+    Rectangle {
+        id: selectionActions
+        objectName: "selectionActionBar"
+        z: 1
+        readonly property int margin: 4
+        visible: root.chatSelectionActive && root.hasSelection && !root.dragging && root.selectionActionAnchor !== null
+                 && !selectionMenu.visible && !sharedLinkMenu.visible && root.selectionFocused
+        x: root.selectionActionAnchor
+            ? Math.max(margin, Math.min(root.selectionActionAnchor.x, root.width - width - margin)) : 0
+        y: {
+            if (!root.selectionActionAnchor) return 0
+            const above = root.selectionActionAnchor.y - height - 6
+            return above >= margin ? above : Math.max(margin, Math.min(root.height - height - margin,
+                root.selectionActionAnchor.y + root.selectionActionAnchor.height + 6))
+        }
+        width: Math.max(0, Math.min(actionRow.implicitWidth + 4, root.width - margin * 2))
+        height: actionRow.implicitHeight + 4
+        radius: 7
+        color: Theme.surface; border.color: Theme.line
+        Rectangle { z: -1; anchors.fill: parent; anchors.margins: -2; anchors.topMargin: 0; radius: 9; color: "#10000000" }
+        RowLayout {
+            id: actionRow
+            anchors.fill: parent; anchors.margins: 2
+            spacing: 1
+            SelectionAction {
+                id: attachSelection; objectName: "attachSelectionAction"
+                text: I18n.t("附加到聊天")
+                enabled: !backend.selectionAttachmentBusy
+                onClicked: { root.attachToChat(); root.clear() }
+            }
+            Rectangle {
+                visible: questionSelection.visible
+                Layout.preferredWidth: 1; Layout.fillHeight: true; Layout.topMargin: 4; Layout.bottomMargin: 4
+                color: Theme.line
+            }
+            SelectionAction {
+                id: questionSelection; objectName: "sideQuestionSelectionAction"
+                text: I18n.t("在侧边提问这个")
+                visible: root.sideQuestionAvailable
+                enabled: root.canAskAboutSelection
+                onClicked: { root.askAboutSelection(); root.clear() }
+            }
         }
     }
 }

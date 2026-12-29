@@ -33,22 +33,26 @@ def find(name):
     raise AssertionError(name)
 
 
+def tab_y(button):
+    return button.mapToItem(glow.parentItem(), QPoint(0, 0)).y()
+
+
 def settle():
     positions = []
     for _ in range(180):
         QTest.qWait(16)
-        positions.append(glow.x())
+        positions.append(glow.y())
         if not glow.property("moving"): return positions
-    raise AssertionError(("PID did not settle", glow.x(), glow.property("targetX"), glow.property("velocityX")))
+    raise AssertionError(("PID did not settle", glow.y(), glow.property("targetY"), glow.property("velocityY")))
 
 
 def target(tab):
-    x, width = glow.x(), glow.width()
-    vx, vw = glow.property("velocityX"), glow.property("velocityWidth")
+    y, width = glow.y(), glow.width()
+    vy, vw = glow.property("velocityY"), glow.property("velocityWidth")
     window.setProperty("settingsTab", tab)
     # Changing a setpoint must not reset the current state or velocity.
-    assert abs(glow.x() - x) < 0.001 and abs(glow.width() - width) < 0.001
-    assert abs(glow.property("velocityX") - vx) < 0.001
+    assert abs(glow.y() - y) < 0.001 and abs(glow.width() - width) < 0.001
+    assert abs(glow.property("velocityY") - vy) < 0.001
     assert abs(glow.property("velocityWidth") - vw) < 0.001
 
 
@@ -58,20 +62,22 @@ try:
     glow = find("settingsTabHighlight")
     assert not glow.property("moving")
     assert abs(glow.width() - find("settingsTab_0").width()) < 0.1
-    button = find("settingsTab_5")
+    assert abs(glow.y() - tab_y(find("settingsTab_0"))) < 0.1
+    button = find("settingsTab_6")
+    dest_y = tab_y(button)
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(button.boundingRect().center()).toPoint())
-    assert window.property("settingsTab") == 5
-    assert glow.x() < button.x() - 100, "highlight teleported"
+    assert window.property("settingsTab") == 6
+    assert glow.y() < dest_y - 100, "highlight teleported"
     positions = settle()
-    assert max(positions) > button.x() + 1, "missing damped overshoot"
-    assert abs(glow.x() - button.x()) < 0.12 and abs(glow.width() - button.width()) < 0.12
+    assert max(positions) > dest_y + 1, "missing damped overshoot"
+    assert abs(glow.y() - dest_y) < 0.12 and abs(glow.width() - button.width()) < 0.12
     assert (glow.mapToScene(glow.boundingRect().topLeft()) - button.mapToScene(button.boundingRect().topLeft())).manhattanLength() < 0.12
-    for tab, delay in [(0,48),(3,32),(1,32),(5,48),(0,16),(3,32)]:
+    for tab, delay in [(10,48),(3,32),(8,32),(5,48),(0,16),(3,32)]:
         target(tab)
         QTest.qWait(delay)
         assert glow.property("moving")
     settle()
-    assert abs(glow.x() - find("settingsTab_3").x()) < 0.12
+    assert abs(glow.y() - tab_y(find("settingsTab_3"))) < 0.12
     assert abs(glow.width() - find("settingsTab_3").width()) < 0.12
     # Themes and a smaller window retain target geometry without idle updates.
     for theme in ("yanami","dark","light"):
@@ -79,14 +85,14 @@ try:
         window.resize(1060,700)
         QTest.qWait(80)
         assert not glow.property("moving")
-        assert abs(glow.x() - find("settingsTab_3").x()) < 0.12
+        assert abs(glow.y() - tab_y(find("settingsTab_3"))) < 0.12
     # No hidden animations, or fly-in on returning to settings.
-    target(5); QTest.qWait(48)
+    target(10); QTest.qWait(48)
     assert glow.property("moving")
     window.setProperty("page", "chat"); QTest.qWait(30)
-    assert not glow.property("moving") and glow.property("velocityX") == 0
+    assert not glow.property("moving") and glow.property("velocityY") == 0
     window.setProperty("page", "settings"); QTest.qWait(30)
-    assert not glow.property("moving") and abs(glow.x() - find("settingsTab_5").x()) < 0.1
+    assert not glow.property("moving") and abs(glow.y() - tab_y(find("settingsTab_10"))) < 0.1
     assert not warnings, "\n".join(warnings)
     print("SETTINGS_PID_OK: native clicks, continuous position/width/velocity, rapid retargeting, overshoot/settling, themes/resize, hidden cancellation, no idle frames")
 finally:

@@ -287,7 +287,7 @@ Item {
                             }
                         }
                     }
-                    ComboBox {id:offsetPicker;objectName:"desktopPetReminderOffset";visible:timed.checked && root.localCandidates.length>1;Layout.fillWidth:true;model:root.localCandidates;textRole:"label";displayText:currentIndex<0?I18n.t("请选择 UTC 偏移"):currentText}
+                    Picker {id:offsetPicker;objectName:"desktopPetReminderOffset";visible:timed.checked && root.localCandidates.length>1;Layout.fillWidth:true;model:root.localCandidates;textRole:"label";displayText:currentIndex<0?I18n.t("请选择 UTC 偏移"):currentText}
                     Text {Layout.fillWidth:true;visible:root.pastDue;wrapMode:Text.Wrap;text:I18n.t("保存后将立即按逾期事项处理");font.family:Theme.fontFamily;font.pixelSize:Theme.font(11,true);color:Theme.muted}
                     ReminderButton {visible:!!root.editId;text:I18n.t("删除");glyph:"trash";quiet:true;destructive:true;onClicked:{root.clearingCompleted=false;root.deleteId=root.editId;deleteReminderDialog.open()}}
                 }

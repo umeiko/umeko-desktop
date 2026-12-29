@@ -17,6 +17,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     respond(message.id, { tools: ['identify', 'identify_peer', 'hold', 'state', 'complete', 'roots'].map(name => ({ name, inputSchema: { type: 'object' } })) });
   } else if (message.method === 'resources/list') {
     respond(message.id, { resources: [{ uri: 'fixture://one', name: 'one' }] });
+  } else if (message.method === 'resources/read' && message.params.uri === 'fixture://one') {
+    respond(message.id, { contents: [{ uri: 'fixture://one', mimeType: 'text/plain', text: 'fixture resource' }] });
   } else if (message.method === 'notifications/cancelled') {
     const request = message.params.requestId;
     const token = held.get(request);

@@ -96,6 +96,17 @@ def test():
                 click('sendArea')
 
             try:
+                if sys.platform in ('darwin', 'win32'):
+                    # The welcome composer bypasses the New Conversation picker.
+                    with patch.object(Path, 'home', return_value=base), \
+                            patch('app.platform_support._windows_workspace_roots', return_value=[]):
+                        send('直接发送第一条消息')
+                    welcome = backend._view
+                    wait(lambda: welcome.file and not welcome.busy, 'welcome session')
+                    expected = str(base / 'umeko_workspace')
+                    assert backend.workspacePath == welcome.workspace == expected
+                    header = json.loads(Path(welcome.file).read_text(encoding='utf-8').splitlines()[0])
+                    assert header['cwd'] == expected, header
                 assert backend.setWorkspace(str(second)) and backend.setWorkspace(str(first))
                 a=backend._view
                 send('开启甲项目中的已有对话')

@@ -330,9 +330,9 @@ class DataLocationTests(unittest.TestCase):
                 fresh = ga.ensure(agent_empty)
                 self.assertEqual(fresh.file, '')
                 # Missing and foreign history still trigger ownership/existence validation
-                with self.assertRaisesRegex(ValueError, '全局子智能体上下文文件不存在或不属于此代理'):
+                with self.assertRaisesRegex(ValueError, '全局智能体上下文文件不存在或不属于此代理'):
                     ga.ensure(agent_missing)
-                with self.assertRaisesRegex(ValueError, '全局子智能体上下文文件不存在或不属于此代理'):
+                with self.assertRaisesRegex(ValueError, '全局智能体上下文文件不存在或不属于此代理'):
                     ga.ensure(agent_foreign)
             finally:
                 controller.close()

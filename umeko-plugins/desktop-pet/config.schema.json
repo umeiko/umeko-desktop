@@ -1,9 +1,12 @@
 {
   "type": "object",
   "properties": {
+    "speechLanguage": {"type": "string", "enum": ["", "auto", "chinese", "english", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"], "default": ""},
+    "speechInstruct": {"type": "string", "maxLength": 200, "default": ""},
     "reminderNotificationsEnabled": {
       "type": "boolean"
     },
+    "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"], "default": "follow_pack"},
     "visible": {
       "type": "boolean"
     },
@@ -12,6 +15,14 @@
     },
     "paused": {
       "type": "boolean"
+    },
+    "performanceMode": {
+      "type": "string",
+      "enum": [
+        "high",
+        "balanced",
+        "low"
+      ]
     },
     "appearance": {
       "type": "string",
@@ -31,6 +42,33 @@
       "type": "integer",
       "minimum": 3000,
       "maximum": 30000
+    },
+    "soulEnabled": {
+      "type": "boolean"
+    },
+    "soulPersona": {
+      "type": "string",
+      "enum": [
+        "yanami",
+        "komari",
+        "tiara",
+        "sakiko",
+        "companion",
+        "custom"
+      ]
+    },
+    "soulDnd": {
+      "type": "boolean"
+    },
+    "soulHooksEnabled": {
+      "type": "boolean"
+    },
+    "soulSleepEnabled": {
+      "type": "boolean"
+    },
+    "soulSleepTime": {
+      "type": "string",
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
     },
     "personas": {
       "type": "object",

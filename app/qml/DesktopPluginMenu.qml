@@ -79,22 +79,78 @@ Item {
                     clip: true; boundsBehavior: Flickable.StopAtBounds
                     model: root.manager.sessionPlugins
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                    delegate: ItemDelegate {
+                    delegate: Item {
                         id: entry
                         required property var modelData
                         objectName: "openDesktopPlugin_" + modelData.id
+                        readonly property string text: I18n.widgetText(modelData, modelData.name)
+                        Accessible.name: text
+                        Accessible.role: Accessible.MenuItem
+                        readonly property bool databaseEntry: modelData.id === "database"
                         readonly property bool pageOpen: modelData.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === modelData.id
-                        text: I18n.widgetText(modelData, modelData.name)
-                        width: pluginList.width; height: Theme.control(34); padding: 8
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle { radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
-                        contentItem: RowLayout {
+                        width: pluginList.width; height: Theme.control(34)
+                        property bool hovered: false
+                        HoverHandler { cursorShape: Qt.PointingHandCursor; onHoveredChanged: entry.hovered = hovered }
+                        Rectangle { anchors.fill: parent; radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
+                        RowLayout {
+                            id: rowContent
+                            objectName: entry.databaseEntry ? "databaseMenuContent" : ""
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
                             spacing: 9
-                            WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
-                            Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
+                            WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
+                            ColumnLayout {
+                                visible: entry.databaseEntry
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    font.family: Theme.fontFamily
+                                    text: I18n.t("数据库")
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: Theme.font(12, visible)
+                                    color: Theme.ink
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    visible: entry.databaseEntry && entry.databaseSecondary.length > 0
+                                    text: entry.databaseSecondary
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(10, visible)
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            Text {
+                                visible: !entry.databaseEntry
+                                font.family: Theme.fontFamily
+                                text: entry.text
+                                textFormat: Text.PlainText
+                                font.pixelSize: Theme.font(12, visible)
+                                color: Theme.ink
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Glyph { name: "check"; visible: !entry.databaseEntry && entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
                         }
-                        onClicked: { const id = modelData.id; menu.close(); root.manager.openPage(id) }
+                        readonly property string databaseSecondary: {
+                            if (!entry.databaseEntry || !backend.database) return ""
+                            if (!backend.database.sessionEnabled) return I18n.t("已关闭")
+                            const count = Number(backend.database.readySourceCount || 0)
+                            return count > 0 ? I18n.t("%1 项可用").arg(count) : ""
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                menu.close()
+                                if (entry.databaseEntry && entry.pageOpen) root.manager.closePage()
+                                else root.manager.openPage(entry.modelData.id)
+                            }
+                        }
                     }
                     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: pluginList.count === 0; text: I18n.t("暂无已启用的插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
                 }

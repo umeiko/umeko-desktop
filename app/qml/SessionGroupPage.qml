@@ -4,6 +4,7 @@ import "../../umeko-plugins/global-agents/qml" as Shared
 Shared.GroupChat {
     id: root
     objectName: "workspaceGroupChat"
+    active: false
     signal previewDocument(var item)
     agents: backend.sessionGroup.memberRows
     sessionCandidates: backend.sessionGroup.candidates
