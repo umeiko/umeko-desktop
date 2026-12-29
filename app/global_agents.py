@@ -441,7 +441,7 @@ class GlobalAgents(QObject):
             if not isinstance(item, dict):
                 continue
             row = {}
-            for name in ('id', 'kind', 'source', 'path', 'url', 'name', 'mime', 'size', 'mtimeNs', 'remotePath'):
+            for name in ('id', 'kind', 'source', 'path', 'url', 'name', 'mime', 'size', 'mtimeNs', 'sha256', 'remotePath'):
                 if name in item and isinstance(item[name], (str, int, float, bool)):
                     row[name] = item[name]
             # Image bytes are generated only for the active request.  They
@@ -1051,7 +1051,11 @@ class GlobalAgents(QObject):
             if pet_helper and identifier == self.pet_assistant_id and pet_helper.soul_enabled:
                 pet_helper.on_user_message(text)
             if is_stopping(record) or identifier in self.after_stop:
-                self.after_stop.setdefault(identifier, []).append(dict(text=text, images=images, from_pet=input_from_pet))
+                item = dict(text=text, images=images, from_pet=input_from_pet)
+                if not input_from_pet:
+                    item['draft'] = dict(text=args.get('text', ''), attachments=self._draft_attachments(attachments),
+                                         revision=submitted_revision)
+                self.after_stop.setdefault(identifier, []).append(item)
                 consume()
                 return {'status': 'queued'}
             if record.agent_task_id and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
@@ -1112,10 +1116,16 @@ class GlobalAgents(QObject):
         pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
         if pet_helper and pet_helper.soul_enabled and pet_helper.owns(record):
             args['petSoulPrompt'] = pet_helper.soul_prompt_for(record)
-        if not self.b._command_pi('prompt', record, text=text, **args):
+        failure = None
+        try:
+            started = self.b._command_pi('prompt', record, text=text, **args)
+        except Exception as error:
+            started = False
+            failure = error
+        if not started:
             record.optimistic_user = False
             del record.messages[-2:]
-            raise ValueError('代理启动失败，请检查模型与内核')
+            raise ValueError('代理启动失败，请检查模型与内核') from failure
         self.changed()
 
     def retire_turn(self, record):
@@ -1618,8 +1628,19 @@ class GlobalAgents(QObject):
                     if identifier == self.pet_assistant_id:
                         self.deliver_pet_soul_trigger(queue[0]['hook'], on_delivered=queue[0].get('on_delivered'))
                 else:
-                    self.start_direct_turn(record, **queue[0])
+                    turn = queue[0].copy()
+                    turn.pop('draft', None)
+                    self.start_direct_turn(record, **turn)
             except (ValueError, OSError) as error:
+                failed = queue[0].get('draft')
+                if failed:
+                    current = self.draft_snapshot(identifier)
+                    files = list(current['attachments'])
+                    paths = {item.get('path') for item in files}
+                    files.extend(item for item in failed['attachments'] if item.get('path') not in paths)
+                    text = '\n\n'.join(filter(None, (current['text'], failed['text'])))
+                    self.save_draft(identifier, dict(text=text, attachments=files))
+                    self.flush_drafts()
                 self.b.toast.emit(str(error))
             queue.pop(0)
             if not queue:

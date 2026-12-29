@@ -67,7 +67,7 @@ from .theme_catalog import ThemeMarketplace
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .chat_state import ScopeKey, capture, resolve_viewport
-from .chat_state_store import ChatStateRepository
+from .chat_state_store import ChatStateRepository, RECOVERY_PREFIX
 from .session_files import SessionFiles
 from .session_timestamps import extract_jsonl_last_run_ms, extract_messages_last_run_ms, normalize_epoch_ms
 from .document_preview import DocumentPreview
@@ -1637,8 +1637,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record.cowork or record.draft_deleted or not record.draft_loaded:
             return 0
         scope = self._draft_scope(record)
-        return self._draft_cache.update(scope, text=record.draft,
-                                        attachments=record.attachments, **positions)
+        revision = self._draft_cache.update(scope, text=record.draft,
+                                            attachments=record.attachments, **positions)
+        if not revision and scope.kind == 'workspace_draft' and scope.child.startswith(RECOVERY_PREFIX):
+            record.draft = self._draft_cache.get(scope)['text']
+            if record is self._view:
+                self.editorText.emit(record.draft)
+        return revision
 
     def _attachment_upload_changed(self, record):
         if record is self._view:

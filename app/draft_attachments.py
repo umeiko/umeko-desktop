@@ -8,6 +8,7 @@ recreate a Qt object or read a large base64 value from the state database.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ MAX_IMAGE_EDGE = 2560
 PERSISTED_ATTACHMENT_FIELDS = frozenset({
     "id", "kind", "path", "name", "url", "localFile", "localPath",
     "source", "environment", "remotePath", "platform", "initialFolder", "host", "serverPath",
-    "databaseUsage", "databaseSource", "unavailable", "uploadError", "retryable", "size", "mtimeNs",
+    "databaseUsage", "databaseSource", "unavailable", "uploadError", "retryable", "size", "mtimeNs", "sha256",
 })
 
 
@@ -174,18 +175,19 @@ def persistable_attachments(items, *, limit=MAX_ATTACHMENTS):
 
 
 def capture_attachment_metadata(item):
-    """Attach a cheap size/mtime marker for a local reference.
-
-    The marker helps the sender detect a replaced file without reading it
-    during every editor update.  It is deliberately metadata only and never a
-    content digest.
-    """
+    """Fingerprint a local file once, before deferred upload or persistence."""
     result = dict(item) if isinstance(item, dict) else {}
     path = result.get("path", "")
     if result.get("localFile") and not _is_remote(result):
         try:
             stat = Path(path).stat()
             result["size"] = int(stat.st_size)
+            if result.get("kind") in ("file", "image") and stat.st_size <= MAX_IMAGE_BYTES:
+                digest = hashlib.sha256()
+                with open(path, "rb") as handle:
+                    for block in iter(lambda: handle.read(256 * 1024), b""):
+                        digest.update(block)
+                result["sha256"] = digest.hexdigest()
             result["mtimeNs"] = str(getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)))
         except (OSError, ValueError, TypeError):
             result["unavailable"] = True

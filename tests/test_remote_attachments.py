@@ -395,6 +395,40 @@ class LocalFileUploadTests(Base):
         self.assertIn('/home/umeko-dev/.local/share/umeko/attachments/', sent['text'])
         self.assertNotIn(str(local), sent['text'])
 
+    def test_same_size_replacement_blocks_pane_dispatch(self):
+        from app.side_chat import SideChat
+        from app.subagents import Subagents
+        for child in (False, True):
+            with self.subTest(child=child):
+                local = self.local_file('pending.txt', b'original')
+                stamp = local.stat().st_mtime_ns
+                scope = 'subagent:key-1:child' if child else 'side:key-1'
+                ref = dict(id='file', name=local.name, path=str(local), localFile=True,
+                           source='local', kind='file')
+                controller = _PaneController(self.folder, LINUX, {scope: {'text': 'keep', 'attachments': [ref]}})
+                service = remote_attachments.service(controller)
+                self.addCleanup(service.close)
+                record = controller._view
+                with patch.object(service._requests, 'submit', return_value='pending') as submit:
+                    if child:
+                        pane = Subagents(controller)
+                        self.addCleanup(pane.close)
+                        pane.owner, pane.selected_id = record, 'child'
+                        pane._hydrate_draft((record.key, 'child'))
+                        items = pane._attachments[(record.key, 'child')]
+                    else:
+                        pane = SideChat(controller)
+                        items = pane._state(record).attachments
+                kind, key, worker = submit.call_args.args
+                local.write_bytes(b'modified')
+                os.utime(local, ns=(stamp, stamp))
+                service._finished(kind, 'pending', key, worker())
+                self.assertFalse(controller._remote_service.files)
+                self.assertFalse(any(call['op'] == 'upload' for call in controller._remote_service.calls))
+                self.assertEqual(items[0]['uploadError'], remote_attachments.FILE_CHANGED_TEXT)
+                self.assertFalse(pane._send('keep') if child else pane._ask(record, 'keep', send_attachments=True))
+                controller._write_pi.assert_not_called()
+
     def test_change_between_staging_and_worker_blocks_upload(self):
         controller = self.controller()
         record = controller._view

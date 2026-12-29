@@ -15,6 +15,7 @@ Local projects never reach this module.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from pathlib import Path
@@ -22,7 +23,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject
 
 from . import remote_paths
-from .draft_attachments import FILE_CHANGED_TEXT, local_file_changed
+from .draft_attachments import FILE_CHANGED_TEXT, capture_attachment_metadata, local_file_changed
 from .remote_requests import RemoteRequests
 
 # The model's remote ``read`` tool fetches a whole file with one fs/readFile
@@ -143,6 +144,12 @@ class RemoteAttachments(QObject):
                 reject(item, UPLOAD_LIMIT_TEXT)
                 changed = True
                 continue
+            if 'sha256' not in item:
+                item.update(capture_attachment_metadata(item))
+                if item.get('unavailable'):
+                    reject(item, '无法读取附件')
+                    changed = True
+                    continue
             item.pop('uploadError', None)
             item.pop('retryable', None)
             item.update(uploading=True, source='local', localPath=local)
@@ -151,7 +158,7 @@ class RemoteAttachments(QObject):
             session_id = _session_folder_id(record)
 
             def upload(remote=remote, local=local, name=name, size=size, session_id=session_id,
-                       mtime=stat.st_mtime_ns):
+                       mtime=stat.st_mtime_ns, expected_sha256=item.get('sha256')):
                 def matches(handle):
                     current = os.fstat(handle.fileno())
                     return current.st_size == size and current.st_mtime_ns == mtime
@@ -160,7 +167,8 @@ class RemoteAttachments(QObject):
                     if not matches(handle):
                         return {'ok': False, 'changed': True}
                     data = handle.read(size + 1)
-                    if not matches(handle) or len(data) != size:
+                    if (not matches(handle) or len(data) != size
+                            or (expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256)):
                         return {'ok': False, 'changed': True}
 
                 target = self._target(remote, session_id, name)

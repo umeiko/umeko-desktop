@@ -1284,7 +1284,16 @@ class PiControllerMixin:
                 restored.setdefault('id', uuid.uuid4().hex)
                 additions.append(restored)
             combined = "\n\n".join([*drafts, raw_text]) if raw_text else "\n\n".join(drafts)
-            if not fits_draft(combined, record.attachments + additions):
+            merged = fits_draft(combined, record.attachments + additions)
+            cache = getattr(self, '_draft_cache', None)
+            if merged and cache is not None and record.draft_loaded and not record.draft_deleted and not record.cowork:
+                scope = self._draft_scope(record)
+                cache.flush()
+                revision = cache.update(scope, text=combined, attachments=record.attachments + additions,
+                                        immediate=True)
+                cache.flush(wait=True)
+                merged = bool(revision) and not cache.pending(scope)
+            if not merged:
                 cache = self._draft_cache
                 recovered = True
                 group = RECOVERY_PREFIX + uuid.uuid4().hex
@@ -1292,7 +1301,7 @@ class PiControllerMixin:
                     scope = ScopeKey.for_workspace(self, record.workspace, f'{group}-{index}',
                                                    'external_pi' if record.external_pi else 'builtin')
                     files = saved_attachments if index == 0 else []
-                    revision = cache.update(scope, text=part, attachments=files)
+                    revision = cache.update(scope, text=part, attachments=files, recovery_save=True)
                     cache.flush(wait=True)
                     saved = cache.get(scope)
                     if (not revision or cache.pending(scope) or saved.get('text') != part

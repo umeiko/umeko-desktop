@@ -281,7 +281,7 @@ class ChatStateRepository(QObject):
             self._index = rows
         return self._index
 
-    def put_draft(self, scope, state):
+    def put_draft(self, scope, state, *, recovery_save=False):
         """Queue one draft snapshot. The snapshot is immediately visible in memory."""
         if not scope or self.closed:
             return False
@@ -316,7 +316,7 @@ class ChatStateRepository(QObject):
 
             if size > MAX_DRAFT_ROW_BYTES:
                 return False
-            if not recovery(scope) and size + sum(
+            if not (recovery_save and recovery(scope)) and size + sum(
                     v[0] for s, v in index.items() if s != scope and not recovery(s)) > 16 * 1024 * 1024:
                 return False
             index.pop(scope, None)

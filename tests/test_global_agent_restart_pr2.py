@@ -41,6 +41,43 @@ class GlobalAgentRestartTests(unittest.TestCase):
             'creationRequests': [],
         }), encoding='utf-8')
 
+    def test_stopping_dispatch_failure_restores_sqlite_draft(self):
+        for newer, raises in (('', False), ('newer', False), ('newer', True)):
+            with self.subTest(newer=newer, raises=raises), tempfile.TemporaryDirectory() as directory, patch.dict(
+                    os.environ, {'UMEKO_DATA_DIR': directory}):
+                identifier = uuid.uuid4().hex
+                self._write_agent_state(Path(directory), identifier)
+                path = Path(directory) / 'note.txt'
+                path.write_text('note', encoding='utf8')
+                controller = Controller(ROOT)
+                try:
+                    agents = controller.desktopPlugins.global_agents
+                    record = agents.ensure(identifier)
+                    record.stop_token = 'stopping'
+                    urls = [path.as_uri()]
+                    agents.save_draft(identifier, dict(text='repeat', attachments=agents.stage_attachments(urls)))
+                    result = agents.handle('send', dict(id=identifier, text='repeat', attachments=urls))
+                    self.assertEqual(result['status'], 'queued')
+                    self.assertEqual(agents.draft_snapshot(identifier)['text'], '')
+                    if newer:
+                        agents.save_draft(identifier, dict(text=newer))
+                    record.stop_token = ''
+                    with patch.object(controller, '_command_pi', return_value=False,
+                                      side_effect=RuntimeError('failed') if raises else None) as command:
+                        agents.tick()
+                        self.assertEqual(command.call_args.args[0], 'prompt')
+                    self.assertNotIn(identifier, agents.after_stop)
+                finally:
+                    controller.close()
+                reopened = Controller(ROOT)
+                try:
+                    draft = reopened.desktopPlugins.global_agents.draft_snapshot(identifier)
+                    self.assertEqual(draft['text'], 'newer\n\nrepeat' if newer else 'repeat')
+                    self.assertEqual(draft['attachments'][0]['path'], str(path))
+                    self.assertEqual(len(draft['attachments'][0]['sha256']), 64)
+                finally:
+                    reopened.close()
+
     def test_page_lifecycle_and_restart_restore_from_real_sqlite(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 'UMEKO_DATA_DIR': directory,

@@ -16,7 +16,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from .chat_state import ScopeKey, DraftSnapshot
 from .draft_attachments import MAX_ATTACHMENTS, persistable_attachment
-from .chat_state_store import MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_TEXT_BYTES
+from .chat_state_store import MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_TEXT_BYTES, RECOVERY_PREFIX
 
 
 def fits_draft(text, attachments):
@@ -110,7 +110,7 @@ class DraftCoordinator(QObject):
         value['scrollY'] = value.get('composerScrollY', 0.0)
         return value
 
-    def update(self, scope, **fields):
+    def update(self, scope, *, immediate=False, recovery_save=False, **fields):
         if not scope or self._closed:
             return 0
         state = self.get(scope)
@@ -160,6 +160,19 @@ class DraftCoordinator(QObject):
         state['revision'] = int(state.get('revision', 0)) + 1
         if len(state['text'].encode('utf-8')) > MAX_DRAFT_TEXT_BYTES:
             self.failed.emit('text')
+        # A failed merge or recovery-row edit must never become a dirty
+        # snapshot that can overwrite the previous draft on a later flush.
+        if immediate or recovery_save or (scope.kind == 'workspace_draft' and scope.child.startswith(RECOVERY_PREFIX)):
+            key = self._key(scope)
+            if self.repository.put_draft(scope, state, recovery_save=recovery_save):
+                self._memory.pop(key, None)
+                self._dirty.pop(key, None)
+                return state['revision']
+            if not recovery_save:
+                if not immediate:
+                    self.failed.emit('write')
+                return 0
+            # Keep an unsaved overflow submission visible if storage failed.
         self._memory[self._key(scope)] = state
         self._dirty[self._key(scope)] = (scope, state)
         self._idle.start()

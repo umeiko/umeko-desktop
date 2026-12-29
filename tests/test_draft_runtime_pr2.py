@@ -140,12 +140,18 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         return recovered
 
     def test_recover_near_total_budget_across_processes(self):
+        self._recover_budget(524288)
+
+    def test_merged_save_exceeds_shared_budget(self):
+        self._recover_budget(500000)
+
+    def _recover_budget(self, length):
         c = self._deferred()
         for i in range(19):
             scope = ScopeKey.for_workspace(c, self.directory, str(i))
             c._draft_cache.update(scope, text='"' * 420000)
         c._draft_cache.flush(wait=True)
-        message = '"' * 524288
+        message = '"' * length
         c.setDraft(message)
         c._view.attachments = [self._file(1)]
         self.assertTrue(c.send(message))
@@ -155,10 +161,10 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         subprocess.run([
             sys.executable, "-c",
             "from tests.test_draft_runtime_pr2 import DraftRuntimeControllerTests as Case; "
-            "Case.setUpClass(); Case()._check_recovered_workspace()",
+            f"Case.setUpClass(); Case()._check_recovered_workspace({length})",
         ], cwd=ROOT, check=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
-    def _check_recovered_workspace(self):
+    def _check_recovered_workspace(self, length):
         directory = os.environ["UMEKO_DATA_DIR"]
         with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
             c = self._controller(directory)
@@ -171,10 +177,28 @@ class DraftRuntimeControllerTests(unittest.TestCase):
                     self.assertEqual(c._view.draft, '"' * 420000)
                 else:
                     item, = c._view.attachments
-                    self.assertEqual(c._view.draft, {"0": "first", "1": '"' * 524288}[item["id"]])
+                    self.assertEqual(c._view.draft, {"0": "first", "1": '"' * length}[item["id"]])
                     self.assertEqual(Path(item["path"]), Path(directory) / (item["id"] + ".txt"))
         finally:
             c.close()
+
+    def test_recovery_edit_obeys_shared_budget(self):
+        c = self._workspace()
+        for i in range(19):
+            c._draft_cache.update(ScopeKey.for_workspace(c, self.directory, str(i)), text='"' * 420000)
+        scope = ScopeKey.for_workspace(c, self.directory, "recovery-original")
+        c._draft_cache.update(scope, text="original", attachments=[self._file(0)])
+        c._draft_cache.flush(wait=True)
+        self.assertTrue(c.openDraft(self.directory, scope.child, "builtin"))
+        notices = []
+        c.toast.connect(notices.append)
+        c.setDraft("\\" * 490000)
+        c._draft_cache.flush(wait=True)
+        self.assertTrue(notices)
+        self.assertEqual(c._view.draft, "original")
+        self.assertEqual(c._draft_cache.get(scope)["text"], "original")
+        self.assertEqual(c._draft_cache.get(scope)["attachments"][0]["id"], "0")
+        self.assertFalse(c._draft_cache.pending(scope))
 
     def test_recover_exact_text_budget(self):
         message = '"' * 524288
@@ -187,6 +211,29 @@ class DraftRuntimeControllerTests(unittest.TestCase):
     def test_recover_oversized_utf8_submission(self):
         message = "a" * 524287 + "甲"
         self.assertEqual(self._recover_queue(message, 0, 1), {("1",): message[:-1], (): "甲"})
+
+    def test_same_size_replacement_blocks_main_dispatch(self):
+        from app.remote_attachments import service, FILE_CHANGED_TEXT
+        c = self._workspace()
+        record = c._view
+        record.attachments = [self._file(0)]
+        path = Path(record.attachments[0]["path"])
+        stamp = path.stat().st_mtime_ns
+        with patch.object(c, "_remote_project_for_workspace", return_value=dict(
+                environment="server", platform="linux", remotePath="/srv")), patch.object(
+                service(c)._requests, "submit", return_value="pending") as submit, patch.object(
+                service(c), "_target", return_value="/srv/file"), patch.object(
+                service(c), "_service_call", return_value={"ok": True}) as transfer, patch.object(
+                c, "_command_pi") as dispatch:
+            service(c).stage(record, lambda: record.attachments, lambda: None)
+            kind, key, worker = submit.call_args.args
+            path.write_bytes(b"edit")
+            os.utime(path, ns=(stamp, stamp))
+            service(c)._finished(kind, "pending", key, worker())
+            transfer.assert_not_called()
+            self.assertFalse(c.send("keep"))
+            dispatch.assert_not_called()
+            self.assertEqual(record.attachments[0]["uploadError"], FILE_CHANGED_TEXT)
 
     def test_changed_remote_retry_main(self):
         from app.draft_attachments import capture_attachment_metadata
