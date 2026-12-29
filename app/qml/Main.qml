@@ -69,6 +69,13 @@ ApplicationWindow {
     property bool settingsPreload: false
     property bool firstFrameNotified: false
     onFrameSwapped: {
+        // A layout tick can precede the first presented frame. Wait for
+        // the swap after reveal before letting indexing compete with it.
+        if (conversationHost.historyGeneration >= 0) {
+            const generation = conversationHost.historyGeneration
+            conversationHost.historyGeneration = -1
+            Qt.callLater(backend.recentHistory.frameReady, generation)
+        }
         if (!firstFrameNotified) {
             firstFrameNotified = true
             backend.notifyFirstFrameRendered()
@@ -2417,6 +2424,7 @@ ApplicationWindow {
                 property bool heldWelcome: false
                 property int pendingGeneration: -1
                 property string pendingKey: ""
+                property int historyGeneration: -1
                 property int fillGeneration: -1
                 property string fillKey: ""
                 // A draft can receive its transcript one event before promote().
@@ -2489,6 +2497,8 @@ ApplicationWindow {
                         currentPane.openingRows = currentPane.firstFrameRows ? currentPane.view.count : 0
                         currentPane.firstPaintReady = !currentPane.restoreTimedOut
                         currentPane.concealed = false
+                        if (currentPane.messageModel.partialHistory)
+                            historyGeneration = stagedGeneration
                         fillKey = currentPane.viewKey
                         fillGeneration = currentPane.renderGeneration
                     }
@@ -2552,6 +2562,8 @@ ApplicationWindow {
                         pane.positionedGeneration = stagedGeneration
                         release()
                         pane.view.scheduleRange()
+                        if (pane.messageModel.partialHistory)
+                            historyGeneration = stagedGeneration
                         return
                     }
                     pane.firstPaintReady = false

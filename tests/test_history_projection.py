@@ -56,6 +56,33 @@ class ProjectionTests(unittest.TestCase):
                 fresh = index.TranscriptRepository(self.root / str(step)).open(self.path)
                 self.assertEqual(actual, self.rows(fresh))
 
+    def test_filtered_native_positions_and_copy(self):
+        from app.message_attachments import ATTACHMENT_HEADER
+        self.append([message('a', 'user', '问题'),
+                     dict(message('b', 'assistant', '隐藏', 'a'), customType='umeko-batch'),
+                     message('c', 'assistant', '回答一', 'b'),
+                     message('d', 'assistant', '回答二', 'c'),
+                     message('e', 'user', '附件' + ATTACHMENT_HEADER + '- file: docs/test.txt', 'd')])
+        result = self.repo.open(self.path)
+        rows = self.rows(result)
+        self.assertEqual([(result.row(i)['entryId'], result.row(i)['text'], result.copy_text(i))
+                          for i in range(result.count)],
+                         [('a', '问题', '问题'), ('c', '回答一', '回答一'), ('d', '回答二', '回答二'),
+                          ('e', '附件', '附件\ntest.txt')])
+        self.assertEqual([row[1:3] for row in rows['display']], [(0, 0), (2, 2), (3, 3), (4, 4)])
+        self.assertEqual(rows['questions'], [(0, 0, '问题'), (1, 3, '附件')])
+
+    def test_continuation_across_write_boundary(self):
+        first = message('one', content='上')
+        first['message']['stopReason'] = 'length'
+        with patch.object(index, 'GROUP_MESSAGES', 1), patch.object(index, 'PROJECTION_BATCH_ROWS', 2):
+            self.append([message('q', 'user', '问'), dict(first, parentId='q'),
+                         message('two', content='下', parent='one')])
+            result = self.repo.open(self.path)
+        self.assertEqual([row[6:] for row in self.rows(result)['display']],
+                         [('q', 0, 1), ('one', 0, 0), ('one', 1, 1)])
+        self.assertEqual([result.copy_text(i) for i in (1, 2)], ['上下', '上下'])
+
     def test_cancel_after_batch_rolls_back_and_releases_writer(self):
         self.append([message('head', 'user', 'original')])
         original = self.repo.open(self.path)
@@ -95,6 +122,118 @@ class ProjectionTests(unittest.TestCase):
 
 
 class SchedulingTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        class Controller(QObject):
+            viewChanged = Signal()
+            chatChanged = Signal()
+
+        self.ctrl = ctrl = Controller()
+        ctrl._closing = False
+        ctrl._view_open_generation = 1
+        ctrl._sessions = []
+        ctrl._cancel_pi_warmup = lambda: None
+        ctrl._startup_scheduler = SimpleNamespace(schedule=lambda *args: None)
+        ctrl.messageModel = SimpleNamespace(firstFrameRows=0, openGeneration=1)
+        self.preview = ctrl._session_preview = SessionPreview(ctrl)
+        self.history = RecentHistory(ctrl)
+        self.addCleanup(self.history.pool.shutdown, wait=True)
+        recent = SimpleNamespace(origin='source', partial=True, matches_source=lambda: True)
+        self.record = ctrl._view = SimpleNamespace(id='session', transcript=recent, history_pending=None,
+                                                   history_wanted=True, follow_tail=True)
+
+    def test_deleted_or_superseded_selection(self):
+        preview = self.preview
+        preview.request = 2
+        preview.prepared = {'token': 2, 'saved': {'id': 'gone'}}
+        self.assertFalse(preview.activate(1))
+        self.assertIsNotNone(preview.prepared)
+        self.assertFalse(preview.activate(2))
+        self.assertFalse(preview.history_blocked)
+        preview.request = 3
+        preview.prepared = {'token': 2}
+        self.assertFalse(preview.activate(2))
+        self.assertIsNone(preview.prepared)
+        self.assertEqual(preview.request, 3)
+
+    def test_cached_restore_waits_for_reveal_and_foreground(self):
+        self.ctrl.transcripts = SimpleNamespace()
+        self.record.pending_viewport = SimpleNamespace(anchor_entry_id='anchor')
+        with patch.object(self.history.pool, 'submit') as submit:
+            self.history.complete(self.record)
+            self.history.frameReady(0)
+            loop = QEventLoop()
+            QTimer.singleShot(60, loop, loop.quit)
+            loop.exec()
+            submit.assert_not_called()
+            self.preview._fg_reading = True
+            self.history.frameReady(1)
+            submit.assert_not_called()
+            self.preview._completed(dict(lane='fg', epoch=-1, cancelled=True))
+            self.app.processEvents()
+            submit.assert_called_once()
+
+    def test_scroll_during_finalization(self):
+        loop = QEventLoop()
+        entered, release = Event(), Event()
+        opened, changed = [], []
+        snapshot = SimpleNamespace(matches_source=lambda: True)
+        def same_tail(*args):
+            entered.set()
+            release.wait(2)
+            return False
+
+        self.ctrl.transcripts = SimpleNamespace(open=lambda *a, **kw: opened.append(1) or snapshot,
+                                                same_tail=same_tail)
+        self.ctrl.chatChanged.connect(lambda: changed.append(self.preview.wheel_scrolling))
+        self.history.finished.connect(lambda result: loop.quit())
+        self.history.complete(self.record)
+        self.history.frameReady(1)
+        def scroll():
+            if entered.is_set():
+                self.preview.setWheelScrolling(True)
+                release.set()
+                timer.stop()
+        timer = QTimer()
+        timer.timeout.connect(scroll)
+        timer.start(5)
+        QTimer.singleShot(3000, loop, loop.quit)
+        loop.exec()
+        self.assertTrue(release.is_set())
+        self.assertEqual(changed, [])
+        self.preview.setWheelScrolling(False)
+        self.app.processEvents()
+        self.assertEqual(changed, [False])
+        self.assertIs(self.record.transcript, snapshot)
+        self.assertEqual(opened, [1])
+
+    def test_foreground_switch_discards_deferred_result(self):
+        recent = self.record.transcript
+        snapshot = SimpleNamespace(matches_source=lambda: True)
+        self.history.frameReady(1)
+        self.preview.setWheelScrolling(True)
+        self.history._finished(dict(id='session', recent=recent, generation=1, epoch=0,
+                                    speculation_epoch=0, snapshot=snapshot, same=False))
+        self.assertIs(self.record.transcript, recent)
+        self.ctrl._view_open_generation += 1
+        self.ctrl._view = SimpleNamespace(id='other', transcript=None)
+        self.ctrl.viewChanged.emit()
+        self.preview.setWheelScrolling(False)
+        self.app.processEvents()
+        self.assertIs(self.record.transcript, recent)
+        self.assertFalse(self.history.building)
+
+    def test_blocked_timeout_does_not_poll(self):
+        self.ctrl.transcripts = SimpleNamespace()
+        self.preview.setWheelScrolling(True)
+        loop = QEventLoop()
+        with patch('app.transcript_history.FRAME_TIMEOUT_MS', 25), patch.object(
+                QTimer, 'singleShot', wraps=QTimer.singleShot) as shots:
+            self.history.complete(self.record)
+            QTimer.singleShot(130, loop, loop.quit)
+            loop.exec()
+            self.assertFalse([call for call in shots.call_args_list if call.args[0] == 16])
+
     def test_first_frame_then_scroll_interrupts_and_resumes(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         class Controller(QObject):
@@ -140,6 +279,7 @@ class SchedulingTests(unittest.TestCase):
         def finish_frame():
             model.firstFrameRows = 0
             model.sourceChanged.emit()
+            history.frameReady(1)
 
         QTimer.singleShot(50, finish_frame)
 

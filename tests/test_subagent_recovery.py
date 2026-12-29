@@ -436,6 +436,8 @@ class SyncReader:
 class View(QObject):
     """The parts of Controller that the chat list update reads."""
     messageCountChanged = Signal()
+    viewChanged = Signal()
+    historyResumed = Signal()
     chatChanged = Signal()
     update_chat_model = Controller._update_chat_model
 
@@ -444,7 +446,8 @@ class View(QObject):
         self._view, self._closing, self._view_open_generation = record, False, 1
         self._stream_projection = False
         self._chat_model = ChatModel(reader=SyncReader())
-        self._session_preview = SimpleNamespace(busy_until=0)
+        self._session_preview = SimpleNamespace(busy_until=0, historyResumed=self.historyResumed,
+                                                history_blocked=False, epoch=0, speculation_epoch=0)
         self.resets, self.changed = 0, []
         self._chat_model.modelAboutToBeReset.connect(self.count_reset)
         self._chat_model.dataChanged.connect(lambda first, last, *_: self.changed.extend(range(first.row(), last.row() + 1)))
@@ -523,6 +526,7 @@ class LiveChildrenTests(Temporary):
             complete = repository.open(self.parent)
             record.history_wanted = True
             history._finished({"id": "session", "recent": recent, "generation": 1, "snapshot": complete,
+                               "epoch": 0, "speculation_epoch": 0,
                                "same": repository.same_tail(recent, complete)})
             view.update_chat_model()
         finally:

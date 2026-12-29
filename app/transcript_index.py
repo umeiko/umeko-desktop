@@ -28,7 +28,7 @@ from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, subagent_status, automatic_vision_view, background_job_view, widget_message_view
 
 # Both the old display encoding and the subagent projection used version 14.
-SCHEMA = 15
+SCHEMA = 16
 INDEX_TABLES = ('entries', 'native', 'branch', 'display', 'questions', 'subagents', 'meta')
 LARGE_FILE = 256 * 1024
 # Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
@@ -1596,23 +1596,32 @@ class TranscriptRepository:
 
         # Independent text turns can share presentation setup. Bound the
         # pending input by both count and bytes, just like native groups.
-        plain = []
+        plain, positions = [], {}
         with file.open('rb') as source:
             def flush_plain():
                 if not plain:
                     return
                 messages, _ = present(plain, cwd, active_compactions=None, _path_cache=path_cache)
-                for pos, row in enumerate(ChatModel.project(messages), plain_start):
-                    store(row, pos, pos, row['entryId'], False)
+                projected = ChatModel.project(messages)
+                # Validate the entire batch before storing even its first row.
+                if (len(positions) == len(plain) == len(messages) == len(projected)
+                        and all(entry['id'] == msg.get('entryId') == row.get('entryId')
+                                for entry, msg, row in zip(plain, messages, projected))):
+                    for row in projected:
+                        pos = positions[row['entryId']]
+                        store(row, pos, pos, row['entryId'], False)
+                else:
+                    for entry in plain:
+                        pos = positions[entry['id']]
+                        project_group([entry], pos, pos, entry['id'], False)
                 plain.clear()
-
-            plain_start = start
+                positions.clear()
 
             def flush():
-                nonlocal group, weight, plain_start
+                nonlocal group, weight
                 if not group:
                     return
-                if (workspace is None and len(group) == 1 and not group_continuation
+                if (PROJECTION_BATCH_ROWS > 1 and workspace is None and len(group) == 1 and not group_continuation
                         and weight <= GROUP_BYTES // PROJECTION_BATCH_ROWS):
                     entry = group[0]
                     msg = entry.get('message') if isinstance(entry, dict) else None
@@ -1621,14 +1630,22 @@ class TranscriptRepository:
                             and msg.get('role') in ('user', 'assistant')
                             and isinstance(msg.get('content'), str) and msg['content']
                             and msg.get('stopReason') != 'length' and not msg.get('errorMessage')):
-                        if not plain:
-                            plain_start = first
+                        if logical in positions:
+                            flush_plain()
+                            project_group(group, first, last, logical, False)
+                            group, weight = [], 0
+                            return
+                        positions[logical] = first
                         plain.append(entry)
                         group, weight = [], 0
                         if len(plain) >= PROJECTION_BATCH_ROWS:
                             flush_plain()
                         return
                 flush_plain()
+                project_group(group, first, last, logical, group_continuation)
+                group, weight = [], 0
+
+            def project_group(group, first, last, logical, group_continuation):
                 calls, dependencies = [], []
                 for entry in group:
                     if not isinstance(entry, dict):
@@ -1655,7 +1672,6 @@ class TranscriptRepository:
                     messages = display_rows(messages, workspace)
                 for row in ChatModel.project(messages):
                     store(row, first, last, logical, group_continuation)
-                group, weight = [], 0
 
             def store(row, first, last, logical, group_continuation):
                 nonlocal seq, question

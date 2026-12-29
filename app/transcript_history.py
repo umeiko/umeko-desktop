@@ -11,12 +11,11 @@ view when the reader reaches the top or leaves the conversation.
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from .transcript_index import Cancelled
 
 # A hidden window may never receive the frame that calls ChatModel.finishOpen.
 FRAME_TIMEOUT_MS = 1000
-RECHECK_MS = 16
 MAX_ERROR_RETRIES = 3
 
 
@@ -30,6 +29,36 @@ class RecentHistory(QObject):
         self.building = {}
         self._error_counts = {}
         self.finished.connect(self._finished)
+        self._ready_generation = -1
+        self._waiting = None
+        self._guard = QTimer(self)
+        self._guard.setSingleShot(True)
+        self._guard.timeout.connect(self._frame_timeout)
+        # cancel() can run in the middle of activating a different view.
+        controller._session_preview.historyResumed.connect(self._resume, Qt.QueuedConnection)
+        controller.viewChanged.connect(self._resume)
+
+    def _frame_timeout(self):
+        self.frameReady(self.controller._view_open_generation)
+
+    @Slot(int)
+    def frameReady(self, generation):
+        if generation == self.controller._view_open_generation:
+            self._ready_generation = generation
+            self._guard.stop()
+            self._resume()
+
+    @Slot()
+    def _resume(self):
+        if self._waiting is None:
+            return
+        generation, callback = self._waiting
+        if generation == self.controller._view_open_generation and not self.controller._closing:
+            if generation != self._ready_generation or self.controller._session_preview.history_blocked:
+                return
+        self._waiting = None
+        self._guard.stop()
+        callback()
 
     def complete(self, record):
         """Build the complete index for record's partial snapshot."""
@@ -43,7 +72,6 @@ class RecentHistory(QObject):
         session_id, repository = record.id, self.controller.transcripts
         preview = self.controller._session_preview
         position = getattr(record, 'pending_viewport', None)
-        model = self.controller.messageModel
 
         def obsolete():
             return (
@@ -57,13 +85,14 @@ class RecentHistory(QObject):
                 return (obsolete() or preview.history_blocked or preview.epoch != epoch
                         or preview.speculation_epoch != speculation_epoch)
 
-            result = {'id': session_id, 'recent': recent, 'generation': generation}
+            result = {'id': session_id, 'recent': recent, 'generation': generation,
+                      'epoch': epoch, 'speculation_epoch': speculation_epoch}
             if should_yield():
                 result['cancelled'] = True
             else:
                 try:
                     snapshot = repository.open(recent.origin, cancelled=should_yield)
-                    if should_yield():
+                    if obsolete():
                         raise Cancelled()
                     result['snapshot'] = snapshot
                     result['same'] = repository.same_tail(recent, snapshot)
@@ -71,6 +100,8 @@ class RecentHistory(QObject):
                         from .chat_model import ChatModel
                         entry = position.anchor_entry_id
                         result['located'] = (entry, ChatModel.find_entry(snapshot, (), entry))
+                    # A gesture during finalization need not discard a valid index.
+                    result['interrupted'] = should_yield()
                 except Cancelled:
                     result['cancelled'] = True
                 except Exception:
@@ -83,33 +114,15 @@ class RecentHistory(QObject):
         def start():
             if obsolete() or record.transcript is not recent:
                 self._finished({'id': session_id, 'recent': recent, 'generation': generation, 'cancelled': True})
-            elif preview.history_blocked:
-                QTimer.singleShot(RECHECK_MS, self, start)
             else:
                 self.pool.submit(build, preview.epoch, preview.speculation_epoch)
 
-        if not model.firstFrameRows:
-            QTimer.singleShot(RECHECK_MS, self, start)
-            return
-
-        # finishOpen emits sourceChanged on the frame after reveal. Wait for
-        # that notification without waking the GUI during initial layout.
-        guard = QTimer(self)
-        guard.setSingleShot(True)
-
-        def settled():
-            if guard.isActive() and not obsolete() and model.firstFrameRows:
-                return
-            QObject.disconnect(source_connection)
-            QObject.disconnect(view_connection)
-            guard.stop()
-            guard.deleteLater()
-            QTimer.singleShot(RECHECK_MS, self, start)
-
-        guard.timeout.connect(settled)
-        source_connection = model.sourceChanged.connect(settled)
-        view_connection = self.controller.viewChanged.connect(settled)
-        guard.start(FRAME_TIMEOUT_MS)
+        # QML reports the frame after reveal, including reused panes and
+        # restored positions where firstFrameRows is already zero.
+        self._waiting = generation, start
+        if generation != self._ready_generation:
+            self._guard.start(FRAME_TIMEOUT_MS)
+        self._resume()
 
     @Slot(object)
     def _finished(self, result):
@@ -135,6 +148,19 @@ class RecentHistory(QObject):
                 self.complete(record)
             return
         self._error_counts.pop(err_key, None)
+        preview = self.controller._session_preview
+        if (result.get('interrupted') or preview.history_blocked or preview.epoch != result['epoch']
+                or preview.speculation_epoch != result['speculation_epoch']):
+            self.building[recent.origin] = result['generation']
+
+            def resume():
+                result.update(interrupted=False, epoch=preview.epoch, speculation_epoch=preview.speculation_epoch)
+                self._finished(result)
+
+            self._waiting = result['generation'], resume
+            if not preview.history_blocked:
+                QTimer.singleShot(0, self, self._resume)
+            return
         record.history_pending = result
         if record.history_wanted or (result['same'] and record.follow_tail):
             self.apply(record)
@@ -170,10 +196,16 @@ class RecentHistory(QObject):
         if record.transcript is None or not record.transcript.partial:
             return
         if record.history_pending is not None:
+            if self.controller._session_preview.history_blocked:
+                record.history_wanted = True
+                self._waiting = self.controller._view_open_generation, lambda: self.apply(record)
+                return
             self.apply(record)
         else:
             record.history_wanted = True
             self.complete(record)
 
     def close(self):
+        self._guard.stop()
+        self._waiting = None
         self.pool.shutdown(wait=False, cancel_futures=True)
