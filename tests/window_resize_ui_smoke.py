@@ -118,6 +118,10 @@ try:
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
             assert probe.calls[before:] == [edges.value]
     window.setProperty("page", "chat")
+    for _ in range(300):
+        QTest.qWait(10)
+        if not find("sidebarWidthMotion").property("moving"):
+            break
     settings = find("settingsButton")
     point = settings.mapToScene(QPoint(3, settings.height() - 3)).toPoint()
     before = len(probe.calls)

@@ -10,6 +10,7 @@
 import nodePath from "node:path";
 import { Minimatch } from "minimatch";
 import { runRemoteProcess } from "./remote-environments.mjs";
+import { createRemoteReadOperations } from "./remote-read-operations.mjs";
 import {
   joinRemotePath,
   nativePathFromUri,
@@ -174,7 +175,8 @@ export function createRemoteWorkspaceExtension({
       let listing;
       try {
         listing = await entry.connection.rpc("fs/readDirectory", { path: remotePathToUri(current.dir, platform) }, { signal });
-      } catch {
+      } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) throw error;
         continue;
       }
       const entries = (listing.entries || [])
@@ -224,25 +226,20 @@ export function createRemoteWorkspaceExtension({
       async execute(id, params, signal, onUpdate, ctx) {
         const remote = await resolveContext(signal, ctx);
         const target = mapRemotePath(params.path, remote);
-        const uri = remotePathToUri(target, remote.platform);
-        let cachedBuffer = null;
-        const loadBuffer = async () => {
-          if (cachedBuffer) return cachedBuffer;
-          const res = await remote.entry.connection.rpc("fs/readFile", { path: uri, followSymlinks: true }, { signal });
-          cachedBuffer = Buffer.from(res.dataBase64, "base64");
-          return cachedBuffer;
-        };
-        const tool = createReadToolDefinition(localCwd, {
-          operations: {
-            access: async () => {
-              const meta = await remote.entry.connection.rpc("fs/getMetadata", { path: uri, followSymlinks: true }, { signal });
-              if (meta?.isDirectory) throw new Error(`EISDIR: illegal operation on a directory, read '${target}'`);
-            },
-            readFile: () => loadBuffer(),
-            detectImageMimeType: async () => sniffImageMime(await loadBuffer()),
-          },
+        // Metadata first; large files are read in bounded blocks, never in one reply.
+        const reader = createRemoteReadOperations({
+          connection: remote.entry.connection,
+          uri: remotePathToUri(target, remote.platform),
+          displayPath: target,
+          signal,
+          sniffImageMime,
         });
-        return tool.execute(id, params, signal, onUpdate, ctx);
+        const tool = createReadToolDefinition(localCwd, { operations: reader.operations });
+        try {
+          return await tool.execute(id, params, signal, onUpdate, ctx);
+        } finally {
+          await reader.close();
+        }
       },
     });
 
@@ -442,7 +439,8 @@ export function createRemoteWorkspaceExtension({
             path: remotePathToUri(target, remote.platform),
             followSymlinks: true,
           }, { signal });
-        } catch {
+        } catch (error) {
+          if (error?.name === "AbortError" || signal?.aborted) throw new Error("Operation aborted");
           throw new Error(`Path not found: ${target}`);
         }
         const isDirectory = meta.isDirectory === true;
@@ -494,6 +492,7 @@ export function createRemoteWorkspaceExtension({
             timeoutMs: 60_000,
             signal,
           });
+          if (rgRun.aborted || signal?.aborted) throw new Error("Operation aborted");
           if (rgRun.exitCode === 0 || rgRun.exitCode === 1) {
             const outputLines = [];
             let matchCount = 0, matchLimitReached = false, linesTruncated = false;
@@ -545,6 +544,7 @@ export function createRemoteWorkspaceExtension({
               timeoutMs: 60_000,
               signal,
             });
+            if (grepRun.aborted || signal?.aborted) throw new Error("Operation aborted");
             if (grepRun.exitCode === 0 || grepRun.exitCode === 1) {
               const outputLines = [];
               let matchCount = 0, matchLimitReached = false, linesTruncated = false;
@@ -606,7 +606,8 @@ export function createRemoteWorkspaceExtension({
             if (!fmeta?.isFile || fmeta.size > MAX_FALLBACK_FILE_BYTES) continue;
             const readRes = await remote.entry.connection.rpc("fs/readFile", { path: remotePathToUri(file.fullPath, remote.platform), followSymlinks: true }, { signal });
             fileBuf = Buffer.from(readRes.dataBase64, "base64");
-          } catch {
+          } catch (error) {
+            if (error?.name === "AbortError" || signal?.aborted) throw new Error("Operation aborted");
             continue;
           }
           if (fileBuf.includes(0)) continue;
@@ -645,17 +646,19 @@ export function createRemoteWorkspaceExtension({
       },
     }));
 
-    // Tell the model its real remote location (host:remotePath) instead of the local mirror path.
+    // Tell the model (and subagents) its real remote location (host:remotePath) instead of the local mirror path.
     pi.on("before_agent_start", async event => {
       const platform = configuredPlatform || "linux";
       const remoteRoot = normalizeRemotePath(rawRemotePath, platform);
       const label = `${host}:${remoteRoot}`;
       const targetLine = `Current working directory: ${localCwd}`;
-      const replacement = `Current working directory: ${remoteRoot} (remote workspace ${label}, platform: ${platform})`;
+      const replacement = `Current working directory: ${remoteRoot} (remote workspace ${label}, platform: ${platform}). All workspace tools (read, write, edit, bash, ls, find, grep) run directly on this remote server without needing ssh.`;
       const prompt = String(event.systemPrompt || "");
       const modified = prompt.includes(targetLine)
         ? prompt.replace(targetLine, replacement)
-        : `${prompt}\n\n${replacement}`;
+        : /^Current working directory: .+$/m.test(prompt)
+          ? prompt.replace(/^Current working directory: .+$/m, replacement)
+          : `${prompt}\n\n${replacement}`;
       return { systemPrompt: modified };
     });
   };

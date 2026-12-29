@@ -10,7 +10,10 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .app_changelog import read_version_and_changelog
+from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
+from .session_requests import SessionRequests
 from .system_snapshot import request_snapshot
 from .themes import BASES
 
@@ -43,14 +46,20 @@ class UmekoControl(QObject):
         super().__init__(backend)
         self.b = backend
         self.operations = json.loads((backend.root/'runtime/umeko-operations.json').read_text(encoding='utf-8'))['operations']
-        self.operations = {name: spec for name, spec in self.operations.items() if 'python' in spec.get('editions', ['python'])}
+        self.operations = {
+            name: {**spec, **({'_local_action': name.split('.', 1)[1]} if spec.get('target') == 'local-capabilities' else {})}
+            for name, spec in self.operations.items()
+            if 'python' in spec.get('editions', ['python'])
+        }
         self.jobs = {}
+        self.session_requests = SessionRequests(backend)
         self._dispatching = None
         self._workers = {}
         self._native = {}
         self._plugins = {}
         backend.jobStarted.connect(self._job_started)
         backend.jobDone.connect(self._job_finished)
+        backend.localCapabilities.operationFinished.connect(self._worker_finished)
         backend.piCommandStarted.connect(self._native_started)
         backend._pool.event.connect(self._native_event)
         backend.providerPlugins.finished.connect(self._plugin_finished)
@@ -73,7 +82,26 @@ class UmekoControl(QObject):
     def _caller(self, key):
         return self.b._pool.records.get(key)
 
+    def _local_capability_blocker(self, spec, args):
+        """Use the LocalCapabilities occupancy predicate for Agent mutations.
+
+        Agent requests and the QML controller must see the same structured
+        blocker.  Read-only catalog requests have no occupancy side effects
+        and therefore bypass the predicate.
+        """
+        if spec.get('target') != 'local-capabilities':
+            return {}
+        action = spec.get('_local_action') or ''
+        if not action:
+            return {}
+        if action in ('list', 'get'):
+            return {}
+        return self.b.localCapabilities.operation_blocker(action, args.get('id'))
+
     def _blocked(self, spec, args, caller):
+        local_blocker = self._local_capability_blocker(spec, args)
+        if local_blocker.get('blocked'):
+            return True
         records = list(self.b._pool.records.values())
         mode = spec.get('idle')
         if mode == 'target':
@@ -90,6 +118,56 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
+        if spec.get('method') in ('renameSession', 'forkSessionById') and args.get('id'):
+            return args['id'] in self.b._management_jobs or args['id'] in self.b._session_files.pending
+        return False
+
+    def allows_ocr_asset_request(self, caller, request):
+        from .local_capabilities import OCR_CAPABILITIES
+        args = request.get('arguments')
+        if not isinstance(args, dict):
+            return False
+        operation = request.get('operation')
+        if operation in ('localCapabilities.get', 'localCapabilities.download'):
+            selector = args.get('id')
+            return isinstance(selector, str) and selector in OCR_CAPABILITIES and self.b.cowork.allows_ocr_assets(caller, selector)
+        if operation == 'jobs.get' and isinstance(args.get('id'), str):
+            job = self.jobs.get(args['id'], {})
+            selector = job.get('assetSelector')
+            return (job.get('assetCaller') == caller.key and selector in OCR_CAPABILITIES
+                    and self.b.cowork.allows_ocr_assets(caller, selector))
+        return False
+
+    def allows_runtime_lease_request(self, caller, request):
+        """Allow only the runtime's narrow, session-owned lease operations.
+
+        The caller record is authoritative for ownership.  A Pi process cannot
+        select another session's owner key or lease an unrelated capability.
+        """
+        if not getattr(caller, 'key', '') or not isinstance(request, dict):
+            return False
+        pool = getattr(self.b, '_pool', None)
+        if pool is not None and (pool.records.get(caller.key) is not caller or caller.process is None):
+            return False
+        operation = request.get('operation')
+        args = request.get('arguments')
+        if not isinstance(args, dict):
+            return False
+        if operation == 'localCapabilities.acquireRuntimeLease':
+            from .local_capabilities import OCR_CAPABILITIES, REMOTE_ENGINE_IDS
+            if set(args) - {'capability', 'assetId'}:
+                return False
+            capability = args.get('capability')
+            asset_id = args.get('assetId', '')
+            if not isinstance(capability, str) or not isinstance(asset_id, str):
+                return False
+            if capability in OCR_CAPABILITIES:
+                return not asset_id and (not caller.cowork or self.b.cowork.allows_ocr_assets(caller, capability))
+            if capability == 'remote-engine':
+                return asset_id in REMOTE_ENGINE_IDS
+            return False
+        if operation == 'localCapabilities.releaseRuntimeLease':
+            return set(args) == {'leaseId'} and isinstance(args['leaseId'], str) and 1 <= len(args['leaseId']) <= 128
         return False
 
     def _new_job(self, operation, status):
@@ -154,7 +232,8 @@ class UmekoControl(QObject):
         self._observe(identifier, ('worker', name))
 
     def _job_finished(self, name, result):
-        if name.startswith('pi-admin:'): return  # Wait for management's apply result.
+        if name.startswith(('pi-admin:', 'local-capabilities:', 'cowork-mcp:', 'cowork-skills:', 'irodori-tts:')):
+            return  # Wait until the owning controller applies the result.
         self._worker_finished(name, result)
 
     def _worker_finished(self, name, result):
@@ -211,6 +290,50 @@ class UmekoControl(QObject):
         if value.get('state') == 'error' or value.get('busy') is False:
             self._completed(identifier, ('installation', 'update'), {'ok': value.get('state') != 'error', 'value': value, **({'error': value.get('message', 'Update installation failed')} if value.get('state') == 'error' else {})})
 
+    def _wallpaper(self, operation, args, job_id):
+        service = self.b.chatWallpaper
+        if operation == 'wallpaper.get':
+            return {'wallpaper': service.settings, 'defaults': service.defaults,
+                    'maximumOpacity': service.maximumOpacity, 'theme': self.b.config['theme']}
+
+        service.require_idle()
+        reset = operation == 'wallpaper.reset'
+        patch = args.get('config', {})
+        validate_options(patch)
+        options = service.defaults if reset else {**service.settings, **patch}
+        source = args.get('path', '')
+        if not source:
+            if not reset and not patch:
+                raise ValueError('请提供图片路径或至少一项背景设置')
+            if not service.apply(reset, options):
+                raise ValueError(service.draft['error'])
+            return {'status': 'applied', 'wallpaper': service.settings}
+
+        path = Path(source).expanduser()
+        if not path.is_absolute() or path.drive.startswith('\\\\'):
+            raise ValueError('请提供 Umeko 所在设备上的本地图片绝对路径')
+        return self._appearance_job(
+            operation, job_id, lambda completed: service.replace_image(path, options, completed),
+        )
+
+    def _appearance_job(self, operation, job_id, start):
+        identifier = job_id or self._new_job(operation, 'running')
+        token = ('appearance', identifier)
+
+        def completed(error):
+            result = {'ok': False, 'error': error} if error else {
+                'ok': True, 'theme': self.b.config['theme'], 'wallpaper': self.b.chatWallpaper.settings,
+            }
+            self._completed(identifier, token, result)
+
+        try:
+            start(completed)
+        except (RuntimeError, ValueError) as error:
+            self._finish(identifier, {'ok': False, 'error': str(error)})
+            raise
+        self._observe(identifier, token)
+        return {'status': 'accepted', 'jobId': identifier}
+
     def execute(self, request, caller=None, queue=True, _job_id=None, *, reply=None):
         return self._dispatch(request, caller, queue, _job_id, reply=reply)
 
@@ -227,7 +350,10 @@ class UmekoControl(QObject):
             args = request.get('arguments', {})
             if not isinstance(operation, str) or not isinstance(args, dict): raise ValueError('Invalid desktop request')
             if len(json.dumps(args)) > 2 * 1024 * 1024: raise ValueError('Desktop arguments exceed 2 MiB')
-            if operation == 'agent_bus.reply_to_groupchat' and reply is not None:
+            im_channel = getattr(getattr(getattr(self.b, 'desktopPlugins', None), 'global_agents', None), 'im_channel', None)
+            if im_channel and getattr(im_channel, 'is_external', None) and im_channel.is_external(caller):
+                raise ValueError('外部 IM 回合不可调用桌面管理能力。')
+            if operation == 'group_chat.reply' and reply is not None:
                 result = self.b.desktopPlugins.global_agents.execute(
                     operation, args, caller, reply=lambda value: reply({'operation': operation, **value}))
                 if result is None:
@@ -235,6 +361,10 @@ class UmekoControl(QObject):
             elif operation == 'session_group.submit':
                 result = self.b.sessionGroup.report(caller, args,
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
+                if result is None:
+                    return None
+            elif operation in ('sessions.send', 'sessions.status', 'sessions.result', 'sessions.recover'):
+                result = self.session_requests.execute(operation, args, caller, reply)
                 if result is None:
                     return None
             elif operation == 'system.get':
@@ -263,14 +393,35 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False, widget_reply=None):
         b = self.b
+        # These two operations are private runtime bridges. They deliberately
+        # live outside the published operation catalog so ordinary agents
+        # cannot discover or batch them. The Pi session record is the sole
+        # owner identity used by the capability manager.
+        if operation in ('localCapabilities.acquireRuntimeLease', 'localCapabilities.releaseRuntimeLease'):
+            if not caller or not self.allows_runtime_lease_request(caller, {'operation': operation, 'arguments': args}):
+                raise ValueError('Runtime lease is not allowed for this caller')
+            if operation.endswith('acquireRuntimeLease'):
+                return b.localCapabilities.acquire_runtime_lease(
+                    args['capability'], args.get('assetId', ''), owner=caller.key)
+            if not b.localCapabilities.release_runtime_lease(args['leaseId'], owner=caller.key):
+                raise ValueError('Runtime lease does not belong to this session')
+            return {'released': True}
+        if operation == 'vision.configure' and caller:
+            if caller.cowork and b.cowork.image_paths_only(caller):
+                raise ValueError('Quick OCR cannot change global vision settings')
+            if (b.store.data['ui'].get('visionSetupDeclined') or b._vision_setup.waiting) and (
+                    {'model', 'providerId', 'toolEnabled'}.intersection(args.get('config', {}))):
+                raise ValueError('Only the user can enable auxiliary vision in Settings after a setup request.')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
             return b.desktopPlugins.pet.assistant.send(caller, args)
-        if operation.startswith('agent_bus.'):
+        if operation == 'desktop_pet.soul_note':
+            return b.desktopPlugins.pet.assistant.record_soul_note(caller, args)
+        if operation == 'group_chat.reply':
             return b.desktopPlugins.global_agents.execute(operation,args,caller)
         if caller and getattr(caller,'global_agent','') and operation not in ('help','models.list') and not b.desktopPlugins.pet.assistant.allows_timer(caller, operation, args):
-            raise ValueError('全局协调子智能体只能使用 agent_bus.* 和 models.list；其他任务请委派给已开启桥的工作区代理')
+            raise ValueError('请通过 super_agent 联系其他智能体或会话')
         if operation.startswith('remote-environments.'):
             spec = self.operations.get(operation)
             fields = tuple(field[0] for field in spec['args']) if spec else ()
@@ -290,16 +441,18 @@ class UmekoControl(QObject):
         if operation == 'help':
             docs = b.store.directory/'agent-docs'
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
-            topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
-                    'settings':'settings.md','widget':'widget-plugins.md','agents':'global-agents.md','command_rules':'command-rules.md'}
+            topics={'plugins':'plugins.md','provider':'provider-plugins.md','speech':'speech-engine.md','generation':'generation-providers.md',
+                    'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
+                    'agents':'global-agents.md','sessions':'sessions.md','troubleshooting':'sessions.md','command_rules':'command-rules.md','hooks':'hooks.md',
+                    'local-capabilities':'local-capabilities.md', 'computer-use':'computer-use.md', 'database':'database.md', 'cowork':'cowork.md'}
             topic=args.get('topic','')
-            topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
+            topic={'排查':'troubleshooting','诊断':'troubleshooting','插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider', '数据库':'database','语音':'speech'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
             if topic and not (docs/topics[topic]).is_file():
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','generation','settings'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','troubleshooting','generation','settings','themes','local-capabilities','computer-use','database','cowork','hooks'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -313,16 +466,44 @@ class UmekoControl(QObject):
                 if not {'string':isinstance(value,str),'boolean':type(value) is bool,'integer':type(value) is int,'json':isinstance(value,dict)}[kind]:raise ValueError(name+' must be '+kind)
                 values[name]=value
             sandbox = getattr(b, 'windowsSandbox', None)
-            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open') or (
+            if sandbox is not None and sandbox.state['enabled']:
+                if operation == 'widgets.import':
+                    raise ValueError('Importing custom Widgets is disabled while the Windows sandbox is enabled.')
+                if operation == 'widgets.hotReload' and values['enabled']:
+                    raise ValueError('Enabling Widget hot-reload is disabled while the Windows sandbox is enabled.')
+            starts_widget_code = operation in ('widgets.call', 'widgets.config', 'widgets.open', 'widgets.reload') or (
                 operation in ('widgets.enable', 'widgets.activate') and values['enabled'])
             if sandbox is not None and sandbox.state['enabled'] and starts_widget_code:
                 identifier = values['id']
                 plugin = b.desktopPlugins.entries.get(identifier, {})
+                perms = set(plugin.get('permissions', []))
+                if operation == 'widgets.reload' and identifier in b.desktopPlugins.entries and not b.desktopPlugins.is_builtin(identifier):
+                    try:
+                        disk_manifest = json.loads((b.desktopPlugins.path(identifier) / 'manifest.json').read_text(encoding='utf-8-sig'))
+                        if isinstance(disk_manifest, dict) and isinstance(disk_manifest.get('permissions'), list):
+                            perms.update(p for p in disk_manifest['permissions'] if isinstance(p, str))
+                    except (OSError, ValueError):
+                        pass
                 terminal_read = (identifier == 'terminal' and operation == 'widgets.call'
                                  and values['method'] in ('list', 'read', 'interrupt'))
-                if 'process.execute' in plugin.get('permissions', []) and not terminal_read:
+                if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
             return b.desktopPlugins.bridge.execute(operation,values,caller,self,reply=widget_reply)
+        if operation.startswith('hooks.'):
+            if not getattr(caller, 'hooks_available', False) or caller.task_attempt or caller.prepared_task:
+                raise ValueError('Hooks require a local desktop session')
+            spec = self.operations.get(operation)
+            if not spec or set(args) - {field[0] for field in spec['args']}:
+                raise ValueError('Unknown hook operation or argument')
+            for name, kind, *default in spec['args']:
+                if name not in args and default:
+                    continue
+                if not isinstance(args.get(name), {'string': str, 'boolean': bool, 'json': dict}[kind]):
+                    raise ValueError('Missing or invalid hook argument: ' + name)
+            workspace = caller.workspace or b.store.default_workspace
+            if args.get('workspace') and Path(args['workspace']).resolve() != Path(workspace).resolve():
+                raise ValueError('Hooks can only target the active session workspace')
+            return b.user_hooks.operation(operation, args, workspace)
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
@@ -331,6 +512,8 @@ class UmekoControl(QObject):
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
             if any(item.get('operation') == 'batch' for item in operations if isinstance(item, dict)): raise ValueError('Nested batches are not supported')
+            if any(str(item.get('operation')).startswith('hooks.') for item in operations if isinstance(item, dict)):
+                raise ValueError('Call hook operations individually')
             results = [self.execute(item, caller, queue) for item in operations]
             return {'ok': all(item['ok'] for item in results), 'results': results}
         if operation == 'settings.get':
@@ -342,6 +525,7 @@ class UmekoControl(QObject):
             if args: raise ValueError('generation.get takes no arguments')
             from .generation import generation_config
             voice_input = b.voiceInput
+            irodori = getattr(b, 'irodoriTts', None)
             return {
                 'config': b.multimodalPreferences,
                 'providers': [{key: value for key, value in row.items() if key != 'baseUrl'}
@@ -350,7 +534,12 @@ class UmekoControl(QObject):
                 'correctionModels': b.transcriptionCorrectionModels,
                 'voiceInput': {'configured': voice_input.configured, 'enabled': voice_input.enabled,
                                'microphones': voice_input.audioInputDevices},
+                **({'irodori': redacted(irodori.snapshot())} if irodori is not None else {}),
             }
+        if operation == 'generation.speechVoice':
+            if set(args) - {'config', 'generationContextId'} or 'config' not in args:
+                raise ValueError('Speech voice configuration expects a config object')
+            return b.configure_speech_voice(args['config'], args.get('generationContextId') or None)
         if operation == 'settings.windowsSandbox':
             if args: raise ValueError('settings.windowsSandbox takes no arguments')
             return b.windowsSandbox.tool_state()
@@ -419,6 +608,168 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if operation == 'system.changelog':
+            version, limit, include_notes, max_chars = values
+            return read_version_and_changelog(
+                b.root,
+                kernel_version=getattr(b, 'kernelVersion', ''),
+                version=version,
+                limit=limit,
+                include_notes=include_notes,
+                max_chars=max_chars,
+            )
+        if spec.get('target') == 'cowork':
+            from .cowork_builder import manage
+            if not spec.get('async'):
+                return manage(b.cowork, operation, args, caller)
+            identifier = self._new_job(operation, 'running')
+            previous, self._dispatching = self._dispatching, identifier
+            try:
+                result = manage(b.cowork, operation, args, caller)
+                if self.jobs[identifier]['pending']:
+                    return {'status': 'accepted', 'jobId': identifier}
+                self._finish(identifier, {'ok': True, **result})
+                return result
+            except Exception as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            finally:
+                self._dispatching = previous
+        if spec.get('target') == 'irodori':
+            service = getattr(b, 'irodoriTts', None)
+            if service is None:
+                raise ValueError('Irodori-TTS service is unavailable')
+            action = operation.split('.', 1)[1]
+            if action == 'status':
+                return {'irodori': redacted(service.snapshot())}
+            if action == 'voices':
+                snap = service.snapshot()
+                return {'defaultVoice': snap['voice'], 'voices': redacted(snap['voices'])}
+            sandbox = getattr(b, 'windowsSandbox', None)
+            sandbox_enabled = bool(sandbox is not None and sandbox.state.get('enabled'))
+            if action == 'configure':
+                cfg_patch = values[0]
+                if sandbox_enabled and isinstance(cfg_patch, dict):
+                    effective_mode = cfg_patch.get('deployMode') or service.snapshot().get('deployMode', 'managed')
+                    touches_host_exec = (
+                        'binaryPath' in cfg_patch
+                        or 'modelDir' in cfg_patch
+                        or cfg_patch.get('deployMode') == 'managed'
+                        or (effective_mode == 'managed' and (cfg_patch.get('activate') is True or cfg_patch.get('toolEnabled') is True))
+                    )
+                    if touches_host_exec:
+                        raise ValueError(
+                            'Windows Sandbox 已启用，禁止通过桌面控制配置本地可执行文件/模型目录或启动宿主机 Irodori-TTS 进程；'
+                            '请在宿主机设置页面配置，或改用已有 HTTP 服务地址。'
+                        )
+                return {'status': 'applied', 'irodori': redacted(service.configure_dict(cfg_patch))}
+            if action == 'addVoice':
+                voice_cfg = values[0]
+                will_pack = service.will_spawn_pack_speaker(voice_cfg)
+                if sandbox_enabled and will_pack:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制在宿主机执行 iro pack-speaker 进程；'
+                        '请使用 voice_caption、已打包的 .irospk 文件，或在宿主机设置页面中导入 WAV。'
+                    )
+                if will_pack:
+                    identifier = job_id or self._new_job(operation, 'running')
+                    token = ('irodori', identifier)
+                    self._observe(identifier, token)
+                    try:
+                        service.start_add_voice_job(
+                            voice_cfg,
+                            lambda res: self._completed(identifier, token, redacted(res)),
+                        )
+                    except Exception as error:
+                        self._finish(identifier, {'ok': False, 'error': str(error)})
+                        raise
+                    return {'status': 'accepted', 'jobId': identifier}
+                return {'status': 'applied', **redacted(service.add_voice_dict(voice_cfg))}
+            if action == 'deleteVoice':
+                return {'status': 'applied', **redacted(service.delete_voice(values[0]))}
+            if action == 'test':
+                if sandbox_enabled:
+                    raise ValueError(
+                        'Windows Sandbox 已启用，禁止通过桌面控制触发宿主机 Irodori-TTS 连通性测试或进程启动。'
+                    )
+                identifier = job_id or self._new_job(operation, 'running')
+                token = ('irodori', identifier)
+                self._observe(identifier, token)
+                try:
+                    service.start_test_job(
+                        values[0],
+                        lambda res: self._completed(identifier, token, redacted(res)),
+                    )
+                except Exception as error:
+                    self._finish(identifier, {'ok': False, 'error': str(error)})
+                    raise
+                return {'status': 'accepted', 'jobId': identifier}
+            raise ValueError('Unknown Irodori-TTS operation: ' + operation)
+        if spec.get('target') == 'local-capabilities':
+            manager = b.localCapabilities
+            action = operation.split('.', 1)[1]
+            if action in ('list', 'get'):
+                return manager.snapshot(*values)
+            local_blocker = self._local_capability_blocker(spec, args)
+            if local_blocker.get('blocked'):
+                # Destructive requests must never be replayed against a replacement asset.
+                raise ValueError(local_blocker['message'])
+            identifier = job_id or self._new_job(operation, 'running')
+            if action == 'download' and caller:
+                self.jobs[identifier].update(assetCaller=caller.key, assetSelector=values[0])
+            previous = self._dispatching
+            self._dispatching = identifier
+            try:
+                if action == 'setRoot':
+                    manager.change_root(values[0])
+                else:
+                    manager.enqueue(action, *values)
+            except Exception as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            finally:
+                self._dispatching = previous
+            return {'status': 'accepted', 'jobId': identifier}
+        if spec.get('target') == 'wallpaper':
+            return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
+        if spec.get('target') == 'theme-marketplace':
+            marketplace = b.themeMarketplace
+            if operation == 'themes.catalog':
+                return {
+                    'selected': b.config['theme'],
+                    'items': marketplace.catalog.list_catalog_items(b.customThemes, b.config['theme'], values[0]),
+                }
+            if operation == 'themes.repos':
+                return {'repositories': marketplace.catalog.repositories()}
+            if operation == 'themes.installFromCatalog':
+                theme_id, repo_id = values[0], values[1] or 'official'
+                return self._appearance_job(
+                    operation, job_id, lambda completed: marketplace.start_install(repo_id, theme_id, completed),
+                )
+        if operation == 'desktop.importCompletionSound':
+            path = Path(values[0]).expanduser()
+            if not path.is_absolute():
+                raise ValueError('请提供 Umeko 所在设备上的本地音频绝对路径。')
+            identifier = job_id or self._new_job(operation, 'running')
+
+            def completed(state):
+                result = {'ok': False, 'error': state['error']} if state['error'] else {
+                    'ok': True, 'name': state['name'], 'sound': 'custom',
+                }
+                self._finish(identifier, result)
+
+            try:
+                b.start_completion_sound_import(QUrl.fromLocalFile(str(path)), completed)
+            except ValueError as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            return {'status': 'accepted', 'jobId': identifier}
+        if operation == 'themes.import':
+            path = Path(values[0]).expanduser()
+            if path.suffix.lower() == '.zip':
+                return self._appearance_job(
+                    operation, job_id, lambda completed: b.import_theme_package(path.resolve(), completed),
+                )
         if operation in ('models.select', 'sessions.reasoning'):
             target = b._pool.find(args.get('sessionId', '')) if args.get('sessionId') else caller or b._view
             if not target: raise ValueError('Session is no longer loaded')
@@ -431,6 +782,9 @@ class UmekoControl(QObject):
                         raise ValueError("Session still has active subagents")
                     target.stale = True
                 target.provider, target.model = args['provider'], args['model']
+                database = getattr(b, 'database', None)
+                if database is not None:
+                    database.reset(target)
                 b._reconcile_reasoning(target)
                 target.context_usage = {}
                 if target is b._view:
@@ -457,10 +811,32 @@ class UmekoControl(QObject):
         if operation == 'documents.previewMode' and (args['fileType'] not in ('markdown', 'html') or args['mode'] not in ('source', 'rendered')): raise ValueError('Invalid document preview mode')
         if operation == 'desktop.configure':
             from .desktop_preferences import validate_patch
-            if 'disableDxgiVblankThread' in validate_patch(values[0]):
-                raise ValueError('Change Windows graphics compatibility manually in Umeko Desktop settings')
+            validate_patch(values[0])
+            if values[0].get("computerUseAutoApprove") is True:
+                raise ValueError("Enable automatic computer control in Desktop settings.")
+            if values[0].get("browserUseEnabled") is True or values[0].get("browserUseReadOnly") is False:
+                raise ValueError("Enable browser control or turn off read-only mode in Desktop settings.")
         if operation == 'themes.select' and args['id'] not in [*BASES, *[t['id'] for t in b.customThemes]]: raise ValueError('Theme ID does not exist')
         if operation == 'themes.remove' and args['id'] not in [t['id'] for t in b.customThemes]: raise ValueError('Custom theme ID does not exist')
+        if operation == 'themes.export':
+            from .theme_packages import _check_export_destination
+            valid_ids = {*BASES, *[t['id'] for t in b.customThemes], *[t['id'][len('custom:'):] for t in b.customThemes if t['id'].startswith('custom:')]}
+            if args['id'] not in valid_ids:
+                raise ValueError('Theme ID does not exist')
+            export_path = Path(args['path']).expanduser()
+            if not export_path.is_absolute():
+                raise ValueError('请提供 Umeko 所在设备上的本地绝对路径')
+            _check_export_destination(export_path)
+            messages = []
+            capture = lambda message: messages.append(message)
+            b.toast.connect(capture)
+            try:
+                ok = b.exportTheme(args['id'], str(export_path))
+            finally:
+                b.toast.disconnect(capture)
+            if not ok:
+                raise ValueError(messages[-1] if messages else '主题导出失败')
+            return {'status': 'applied', 'path': str(export_path), 'messages': messages}
         if operation == 'items.pin':
             items = b.store.data['projects'] if args['kind'] == 'project' else self._sessions() if args['kind'] == 'session' else []
             if not any(item['id'] == args['id'] for item in items): raise ValueError('Pin target does not exist')

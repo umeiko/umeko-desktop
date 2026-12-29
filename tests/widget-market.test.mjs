@@ -4,7 +4,7 @@ import {Readable} from 'node:stream';
 import {mkdtemp, mkdir, readFile, rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
-import {marketRequest, officialURL} from '../runtime/widget-market.mjs';
+import {allowedMarketURL, marketRequest, normalizeRepositorySlug, officialURL} from '../runtime/widget-market.mjs';
 
 const api = 'https://api.github.com/repos/umeiko/umeko-desktop-widgets/releases?per_page=100&page=1';
 const raw = 'https://raw.githubusercontent.com/umeiko/umeko-desktop-widgets/widget-v1/widgets/sample-widget/manifest.json';
@@ -62,4 +62,27 @@ test('304 response remains available to the catalog cache', async () => {
   });
   assert.equal(result.status, 304);
   assert.equal(result.body, '');
+});
+
+test('custom GitHub repository slug validation allows scoped repos and blocks traversal/unsafe URLs', async () => {
+  const customRepo = 'team-org/custom-widgets';
+  const customApi = `https://api.github.com/repos/${customRepo}/releases?per_page=100&page=1`;
+  const customRaw = `https://raw.githubusercontent.com/${customRepo}/v1.0.0/widgets/my-widget/manifest.json`;
+  const customAsset = `https://github.com/${customRepo}/releases/download/v1.0.0/my-widget-1.0.0.zip`;
+  assert.equal(normalizeRepositorySlug(customRepo), customRepo);
+  assert.equal(allowedMarketURL(customApi, customRepo), customApi);
+  assert.equal(allowedMarketURL(customRaw, customRepo), customRaw);
+  assert.equal(allowedMarketURL(customAsset, customRepo), customAsset);
+  for (const badSlug of ['../evil', 'owner/..', 'owner/repo/extra', 'https://github.com/a/b', '']) {
+    assert.throws(() => normalizeRepositorySlug(badSlug));
+  }
+  assert.throws(() => allowedMarketURL('https://github.com/other/repo/releases/download/v1/a-1.0.0.zip', customRepo));
+  assert.throws(() => allowedMarketURL('http://127.0.0.1/repos/team-org/custom-widgets/releases?per_page=100&page=1', customRepo));
+  // I9: Reject encoded path separators/traversal, duplicate query params, and stdin job.repository override.
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/v1%2f..%2fother/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/v1%5cother/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://raw.githubusercontent.com/${customRepo}/%2e%2e/widgets/my-widget/manifest.json`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://api.github.com/repos/${customRepo}/releases?per_page=100&page=1&page=2`, customRepo));
+  assert.throws(() => allowedMarketURL(`https://api.github.com/repos/${customRepo}/releases?per_page=100&per_page=100&page=1`, customRepo));
+  await assert.rejects(marketRequest({url: customApi, repository: customRepo}, async () => { throw Error('must not fetch'); }));
 });

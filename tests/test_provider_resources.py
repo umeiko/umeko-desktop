@@ -44,11 +44,15 @@ class ProviderResourceTests(unittest.TestCase):
         self.assertEqual(catalog["providers"], [])
         self.assertFalse((self.output / "unapproved-1.0.0.zip").exists())
         self.assertEqual({path.name for path in self.output.glob("*.zip")}, {
-            "umeko-provider-sdk-0.2.1.zip", "develop-umeko-provider.zip", "create-umeko-character.zip"})
+            "umeko-provider-sdk-0.2.1.zip", "develop-umeko-provider.zip", "create-umeko-character.zip", "create-umeko-pet.zip"})
         with zipfile.ZipFile(self.output / "create-umeko-character.zip") as stream:
             self.assertTrue(stream.read("create-umeko-character/SKILL.md"))
             self.assertIn("create-umeko-character/references/format.md", stream.namelist())
             self.assertIn("create-umeko-character/scripts/package.py", stream.namelist())
+        with zipfile.ZipFile(self.output / "create-umeko-pet.zip") as stream:
+            self.assertTrue(stream.read("create-umeko-pet/SKILL.md"))
+            self.assertIn("create-umeko-pet/references/live2d-format.md", stream.namelist())
+            self.assertIn("create-umeko-pet/scripts/pack_pet.py", stream.namelist())
         for path in self.output.glob("*.zip"):
             with zipfile.ZipFile(path) as stream:
                 self.assertFalse(any("bundled/" in name for name in stream.namelist()))

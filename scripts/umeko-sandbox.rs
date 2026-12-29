@@ -57,6 +57,15 @@ fn environment() -> HashMap<String, String> {
 async fn run(home: &Path, temp: &Path, workspace: &Path, cwd: &Path, level: &str, network: &str, command: &[String], search: bool) -> Result<i32> {
     // rust-v0.172.0 codex-rs/core/src/unified_exec/process_manager.rs:
     // keep standard input open only when the caller requests interaction.
+    let mut denied = Vec::new();
+    let command = if let [flag, path, rest @ ..] = command
+        && flag == "--deny-read"
+    {
+        let path = PathBuf::from(path);
+        std::fs::create_dir_all(&path).context("prepare private data directory")?;
+        denied.push(AbsolutePathBuf::try_from(dunce::canonicalize(path)?)?);
+        rest
+    } else { command };
     let stdin_open = !search && command.first().is_some_and(|arg| arg == "--stdin-open");
     let command = if stdin_open { &command[1..] } else { command };
     ensure!(!command.is_empty(), "no command was supplied");
@@ -101,7 +110,7 @@ async fn run(home: &Path, temp: &Path, workspace: &Path, cwd: &Path, level: &str
         read_roots_override: None,
         read_roots_include_platform_defaults: false,
         write_roots_override: None,
-        deny_read_paths_override: &[],
+        deny_read_paths_override: &denied,
         deny_write_paths_override: &[],
         tty: false,
         stdin_open,

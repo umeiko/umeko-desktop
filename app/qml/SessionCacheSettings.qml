@@ -5,8 +5,8 @@ import QtQuick.Layouts
 SectionCard {
     id: root
     objectName: "sessionCacheSettings"
-    readonly property int storedValue: backend.config.ui && backend.config.ui.sessionCacheSize !== undefined
-        ? backend.config.ui.sessionCacheSize : 3
+    readonly property int storedValue: UiSettings.ui && UiSettings.ui.sessionCacheSize !== undefined
+        ? UiSettings.ui.sessionCacheSize : 3
     ColumnLayout {
         width: parent.width; spacing: 14
         Text {

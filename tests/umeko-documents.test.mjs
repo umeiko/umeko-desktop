@@ -64,7 +64,9 @@ test('concurrent agent startup tolerates a Windows sharing violation on generate
     assert.equal(attempts, 2);
     prepareDocumentation({ directory });
     assert.equal(attempts, 2);
-    assert.ok(readdirSync(directory).every(name => name.endsWith('.md')));
+    assert.ok(readdirSync(directory).every(name => name.endsWith('.md') || name === 'hooks.schema.json'));
+    assert.deepEqual(JSON.parse(readFileSync(join(directory,'hooks.schema.json'),'utf8')),
+      JSON.parse(readFileSync(new URL('../runtime/umeko-docs/hooks.schema.json',import.meta.url),'utf8')));
   } finally {
     rename.mock.restore();
     syncBuiltinESMExports();

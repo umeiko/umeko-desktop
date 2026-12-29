@@ -137,6 +137,10 @@ class FakeProvider(BaseHTTPRequestHandler):
         completed = {m.get('tool_call_id') for m in body['messages'] if m['role'] == 'tool'}
         if 'image-call' not in completed:
             call = {'id': 'image-call', 'name': 'image_gen', 'arguments': {'prompt': 'A calm green studio illustration', 'output_filename': 'generated-image.png'}}
+        elif 'voice-list' not in completed:
+            call = {'id': 'voice-list', 'name': 'voice_gen', 'arguments': {'config': {}}}
+        elif 'voice-switch' not in completed:
+            call = {'id': 'voice-switch', 'name': 'voice_gen', 'arguments': {'config': {'voice': 'new-voice'}}}
         elif 'voice-call' not in completed:
             call = {'id': 'voice-call', 'name': 'voice_gen', 'arguments': {'text': 'Welcome to your creative workspace.', 'format': 'wav', 'output_filename': 'generated-voice.wav'}}
         else:
@@ -165,9 +169,17 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            # A new profile's daily pet greeting can make the model busy
+            # during any of the settings edits, depending on local time.
+            backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
+            # The fake provider scripts media tool calls. Keep unrelated
+            # reasoning probes out of its request log and settings writes.
+            backend._reasoning_discovery.refresh = lambda *_args, **_kwargs: False
             assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
+        notices = []
+        backend.toast.connect(notices.append)
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
         FakeProvider.image = image_fixture()
         approvals = []
@@ -180,6 +192,7 @@ def run():
             window.resize(1320, 1200)
             base_url = f'http://127.0.0.1:{server.server_port}/v1'
             assert backend.saveProvider('', 'Chat LLM', 'openai', base_url, 'local-test-key', 'test-image-model')
+            chat_id = backend.store.data['selectedProvider']
             backend.store.data['providers'][0]['proxy'] = {'mode': 'direct', 'url': ''}
             workspace = Path(profile) / 'workspace'
             workspace.mkdir()
@@ -187,8 +200,7 @@ def run():
             backend._view.workspace = str(workspace)
             backend.changed.emit()
             window.setProperty('page', 'settings')
-            window.setProperty('settingsTab', 0)
-            assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+            window.setProperty('settingsTab', 13)
             until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
 
             def click(name):
@@ -240,10 +252,10 @@ def run():
             assert manager.importZip(url)
             generation_id = backend.multimodalProviders[0]['id']
             generation_package = 'uninstallPlugin_fixture-image_' + manifest['version']
-            click('backMultimodalSettings')
+            click('settingsTab_0')
             assert visible(language_package) and not visible(generation_package)
             assert not visible('mappingProvider_' + generation_id)
-            click('multimodalSettingsEntry')
+            click('settingsTab_13')
             category('speech')
             assert not visible(generation_package)
             click('backMultimodalSettings')
@@ -267,8 +279,10 @@ def run():
             find(window, 'imageProviderKey').setProperty('text', 'fixture-asr-key')
             find(window, 'newGenerationModel').setProperty('text', 'asr-api-model')
             click('addGenerationModel')
+            assert find(window, 'saveImageProvider').isEnabled()
             click('saveImageProvider')
-            native_id = next(row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription')
+            native_id = next((row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription'), None)
+            assert native_id, (notices[-2:], warnings)
             assert visible('editGenerationProvider_' + native_id)
 
             manifest.update(id='fixture-transcription', generationCapabilities=['transcription'])
@@ -293,10 +307,20 @@ def run():
 
             model = find(window, 'transcriptionGenerationModel')
             correction = find(window, 'transcriptionCorrectionModel')
+            voice_card = find(window, 'voiceInputSettingsCard')
+            mic_test = find(window, 'transcriptionMicTestButton')
+            ancestor = correction
+            while ancestor is not None and ancestor != voice_card:
+                ancestor = ancestor.parentItem()
+            assert ancestor == voice_card
             until(lambda: model.property('count') == 3 and correction.property('count') == 2,
                   lambda: str(warnings))
+            assert correction.mapToItem(voice_card, correction.boundingRect().center()).y() > mic_test.mapToItem(
+                voice_card, mic_test.boundingRect().center()).y()
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
+            assert backend.multimodalPreferences['transcription']['providerId'] == plugin_id, notices[-2:]
             assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
+            assert backend.multimodalPreferences['transcription']['correctionProviderId'] == chat_id, notices[-2:]
             mic_toggle = find(window, 'transcriptionVoiceInputToggle')
             assert mic_toggle.isEnabled()
             mic_toggle.setProperty('checked', True)
@@ -305,10 +329,11 @@ def run():
             mic_toggle.setProperty('checked', False)
             click('transcriptionVoiceInputToggle')
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
-                          'correctionProviderId': backend.store.data['providers'][0]['id'],
+                          'correctionProviderId': chat_id,
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
                           'voiceInputEnabled': False, 'microphoneId': ''}
-            assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            saved = Store(Path(profile)).data['multimodal']['transcription']
+            assert saved == configured, (saved, configured, notices[-2:], warnings)
             assert not backend.voiceInput.enabled
             configured_enabled = {**configured, 'voiceInputEnabled': True}
             enabled = control.execute({
@@ -385,7 +410,7 @@ def run():
             assert Store(Path(profile)).data['multimodal']['image']['toolEnabled']
             size = find(window, 'imageGenerationSize')
             size.setProperty('text', '640x240')
-            assert backend.saveAuxiliaryVision('{"autoAnalyze":false}')
+            assert backend.saveAuxiliaryVision('{"toolEnabled":false}')
             assert size.property('text') == '640x240', 'Vision changes must preserve the image draft'
             assert QMetaObject.invokeMethod(size, 'editingFinished')
             assert Store(Path(profile)).data['multimodal']['image']['size'] == '640x240'
@@ -404,6 +429,9 @@ def run():
             click('editGenerationProvider_' + providers_by_kind['speech']['id'])
             find(window, 'newSpeechVoiceId').setProperty('text', 'test-voice')
             find(window, 'newSpeechVoiceName').setProperty('text', 'Studio voice')
+            click('addSpeechVoice')
+            find(window, 'newSpeechVoiceId').setProperty('text', 'new-voice')
+            find(window, 'newSpeechVoiceName').setProperty('text', 'Narrator voice')
             click('addSpeechVoice')
             click('saveImageProvider')
             assert backend.store.data['multimodal']['speech']['voice'] == 'test-voice'
@@ -457,18 +485,19 @@ def run():
             assert backend.saveMultimodalSettings(json.dumps({'speech': speech}))
             manager.remove(voice_provider)
             click('backMultimodalSettings')
-            click('backMultimodalSettings')
+            assert visible('multimodalCategory_speech') and not visible('backMultimodalSettings')
+            click('settingsTab_0')
             assert find(window, 'apiProvidersSection').isVisible()
             screenshot_dir = ROOT / 'docs/images'
             capture = '--screenshots' in sys.argv
             if capture:
                 screenshot_dir.mkdir(parents=True, exist_ok=True)
             for language, permission in (('zh', 'auto'), ('en', 'ask')):
+                assert backend.saveMultimodalSettings(json.dumps({'speech': {'voice': 'test-voice'}}))
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)
                 window.setProperty('page', 'settings')
-                if not find(window, 'multimodalSettings').isVisible():
-                    assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+                window.setProperty('settingsTab', 13)
                 until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
                 QCoreApplication.processEvents()
                 for kind in ('image', 'speech'):
@@ -515,11 +544,16 @@ def run():
                     FakeProvider.releases[kind].set()
                     until(lambda: not card_visible(card), lambda: str(warnings))
                 until(lambda: not backend.busy, lambda: backend.toolStatus + '; ' + str(warnings))
-                assert len(approvals) == (2 if permission == 'ask' else 0), approvals
-                assert all(a['method'] == 'confirm' and 'Test provider' in a['detail'] for a in approvals)
+                assert len(approvals) == (3 if permission == 'ask' else 0), approvals
+                if permission == 'ask':
+                    assert all(a['method'] == 'confirm' for a in approvals)
+                    assert 'Change the default speech generation voice' in approvals[1]['detail']
+                    assert all('Test provider' in a['detail'] for a in (approvals[0], approvals[2]))
                 assert [kind for kind, _ in FakeProvider.generated] == ['image', 'speech'], FakeProvider.generated
                 assert FakeProvider.generated[0][1]['model'] == 'test-image-model'
                 assert FakeProvider.generated[1][1]['model'] == 'test-voice-model'
+                assert FakeProvider.generated[1][1]['voice'] == 'new-voice'
+                assert Store(Path(profile)).data['multimodal']['speech']['voice'] == 'new-voice'
                 first_request = FakeProvider.model_requests[0]
                 assert 'voice_gen' in {tool['function']['name'] for tool in first_request['tools']}
                 assert any('Use voice_gen when the user asks to synthesize speech' in message['content']
@@ -530,6 +564,10 @@ def run():
                 assert all(Path(item['path']).is_file() and Path(item['path']).parent == workspace for item in media)
                 # Real provider context receives paths and no base64 or image blocks.
                 last = FakeProvider.model_requests[-1]
+                voice_results = {m.get('tool_call_id'): json.dumps(m.get('content'), ensure_ascii=False)
+                                 for m in last['messages'] if m['role'] == 'tool'}
+                assert all(voice in voice_results['voice-list'] for voice in ('test-voice', 'new-voice'))
+                assert 'new-voice' in voice_results['voice-switch']
                 assert all(not isinstance(m.get('content'), list) or all(c.get('type') != 'image_url' for c in m['content']) for m in last['messages'])
                 assert not any(base64.b64encode(FakeProvider.image).decode() in json.dumps(m) for m in last['messages'])
                 until(lambda: find(window, 'chatboxImage_image-call_0').property('loaded'), lambda: str(warnings))

@@ -48,20 +48,19 @@ def edit(name,value):
     event=QInputMethodEvent();event.setCommitString(value);app.sendEvent(field,event)
     QTest.keyClick(window,Qt.Key_Tab);QTest.qWait(30)
 try:
-    window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(100)
-    click('openUmekoDesktopSettingsButton')
+    window.setProperty('page','settings');window.setProperty('settingsTab',4);QTest.qWait(150)
     editor=find('requestHeadersSettings');assert not editor.isVisible()
-    assert find('desktopChatWidthHints').isVisible() and find('openRequestHeaders').isVisible()
+    assert find('piFold_kernel').isVisible() and find('openRequestHeaders').isVisible()
     window.grabWindow().save(str(output/'desktop-menu.png'))
     click('openRequestHeaders')
     assert editor.isVisible() and find('customRequestsPage').isVisible()
-    assert not find('desktopChatWidthHints').isVisible() and not find('openRequestHeaders').isVisible()
+    assert not find('piFold_kernel').isVisible() and not find('openRequestHeaders').isVisible()
     window.grabWindow().save(str(output/'headers-page.png'))
     stable=find('requestHeaderValue_user-agent');stable.forceActiveFocus();backend.changed.emit();QTest.qWait(30)
     assert find('requestHeaderValue_user-agent') is stable and stable.hasActiveFocus()
     edit('requestHeaderValue_user-agent','My-Client/1.0')
     click('backFromRequestHeaders')
-    assert not editor.isVisible() and find('desktopChatWidthHints').isVisible()
+    assert not editor.isVisible() and find('piFold_kernel').isVisible()
     assert editor.property('dirty')
     click('openRequestHeaders')
     assert find('requestHeaderValue_user-agent').property('text')=='My-Client/1.0'
@@ -90,7 +89,7 @@ try:
     click('discardRequestHeaderChanges');assert not editor.property('dirty')
     click('deleteRequestHeader_'+identifier);click('saveRequestHeaders');assert len(backend.requestHeaders)==5
     click('restoreRequestHeaders');assert backend.requestHeaders[1]['value']=='Umeko-Desktop'
-    click('backFromRequestHeaders');click('backFromUmekoDesktopButton');click('openUmekoDesktopSettingsButton')
+    click('backFromRequestHeaders');window.setProperty('settingsTab',0);QTest.qWait(80);window.setProperty('settingsTab',4);QTest.qWait(120)
     assert find('openRequestHeaders').isVisible() and not editor.isVisible()
     assert not warnings,'\n'.join(warnings)
     print('REQUEST_HEADERS_UI_OK: secondary page navigation and draft preservation, edit/add/omit/delete/save/reload/reset/invalid rollback, bilingual responsive fields')

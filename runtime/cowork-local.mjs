@@ -73,7 +73,9 @@ async function run(command, args, signal, setupHint, cwd, prepareCommand) {
 }
 
 export function registerCoworkLocalTools(pi, allowed, prepareCommand, options = {}) {
-  if (allowed.has("ocr_image")) {
+  if (allowed.has("ocr_image") && options.quickOcr) {
+    options.quickOcr.register(pi);
+  } else if (allowed.has("ocr_image")) {
     pi.registerTool({name: "ocr_image", label: "提取图片文字", exposure: "direct", annotations: {readOnlyHint: true},
       description: "Extract text from a local image using Apple Vision on macOS or Tesseract elsewhere. Use an explicitly attached image. Languages is an optional Tesseract language list, such as chi_sim+eng.",
       parameters: Type.Object({path: pathParameter, languages: Type.Optional(Type.String({pattern: "^[a-z_]+(?:\\+[a-z_]+){0,3}$", maxLength: 64}))}),

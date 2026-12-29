@@ -4,6 +4,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
+import { isIPv6 } from "node:net";
 import path from "node:path";
 import shellQuote from "shell-quote";
 
@@ -98,8 +99,20 @@ function jumpArguments(value) {
   }).filter(Boolean);
 }
 
-async function requiresMsys(executable, host, env) {
-  const pending = [[host]], visited = new Set();
+// Keep the full target as the saved environment identity. OpenSSH and SFTP
+// both take the port separately, and an omitted port must respect ssh_config.
+export function parseSshTarget(target) {
+  if (!validHost(target)) throw new Error("Enter an OpenSSH host alias or hostname");
+  if (!target.includes(":") || isIPv6(target.slice(target.lastIndexOf("@") + 1))) {
+    return { host: target, portArgs: [] };
+  }
+  const match = /^([^:]+):([1-9][0-9]{0,4})$/.exec(target);
+  if (!match || Number(match[2]) > 65535) throw new Error("SSH port must be between 1 and 65535");
+  return { host: match[1], port: Number(match[2]), portArgs: ["-o", "Port=" + match[2]] };
+}
+
+async function requiresMsys(executable, target, env) {
+  const pending = [[...target.portArgs, target.host]], visited = new Set();
   while (pending.length) {
     const args = pending.shift();
     const identity = JSON.stringify(args);
@@ -124,7 +137,7 @@ async function requiresMsys(executable, host, env) {
 
 /** Select an absolute OpenSSH executable using the caller's shell environment. */
 export async function selectSshClient(host, { env = process.env, platform = process.platform, userHome = homedir() } = {}) {
-  if (!validHost(host)) throw new Error("Enter an OpenSSH host alias or hostname");
+  const target = parseSshTarget(host);
   const windows = platform === "win32", p = windows ? path.win32 : path.posix;
   const directories = envValue(env, "PATH").split(windows ? ";" : ":").map(entry => entry.replace(/^"(.*)"$/, "$1")).map(entry => p.resolve(entry || "."));
   let preferred;
@@ -137,7 +150,7 @@ export async function selectSshClient(host, { env = process.env, platform = proc
     throw new Error("OpenSSH was not found on PATH. Install OpenSSH or add its executable directory to your shell PATH, then restart Umeko.");
   }
   if (preferred && msysSsh(preferred)) return preferred;
-  if (preferred && !await requiresMsys(preferred, host, env)) return preferred;
+  if (preferred && !await requiresMsys(preferred, target, env)) return preferred;
   for (const candidate of await gitSshCandidates(env, userHome, directories)) {
     if (await executableFile(candidate, true)) return candidate;
   }

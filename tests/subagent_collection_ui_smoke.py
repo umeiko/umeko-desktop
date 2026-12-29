@@ -102,13 +102,16 @@ try:
     for i in range(80):
         child = {"id": f"collection-{i}", "status": "running", "avatarSlot": i % 4,
                  "task": task, "activity": "检查文件\n准备结果", "outputFile": str(native)}
-        backend.subagents.merge(record, child)
         tools.append({"id": "subagent:" + child["id"], "name": "subagent", "state": "running", "arguments": {}, "subagent": child})
-    continuation = "继续检查余下的文件。"
-    tools[0]["subagent"] = {**tools[0]["subagent"], "resumeCall": True, "task": continuation}
+    backend._handle_pi_event(record, {"type": "subagents", "agents": [tool["subagent"] for tool in tools]})
+    followups = [{"id": f"followup-{i}", "name": "subagent", "state": "done",
+                  "arguments": {"resume": "collection-0", "prompt": f"继续检查第 {i} 部分。"},
+                  "result": f"第 {i} 部分已检查。",
+                  "subagent": {"id": "collection-0", "resumeCall": True}} for i in (1, 2)]
 
     def render(count):
-        record.messages = [{"role": "assistant", "text": "已安排子智能体。", "tools": tools[:count]}]
+        record.messages = [{"role": "assistant", "text": "已安排子智能体。",
+                            "tools": tools[:count] + (followups if count == 4 else [])}]
         backend.chatChanged.emit()
         def rendered():
             # The conversation body loads asynchronously after chatChanged.
@@ -135,12 +138,24 @@ try:
     first_title = find("subagentTitle_collection-0")
     first_summary = find("subagentSummary_collection-0")
     old_title = first_title.property("text")
-    assert "继续子代理" in old_title and first_summary.property("text") == continuation
     backend.subagents.merge(record, {"id": "collection-0", "profileName": "代码检查"})
     wait(lambda: first_title.property("text") != old_title, "History card did not receive its row update")
-    assert all(label in first_title.property("text") for label in ("代码检查", "继续子代理"))
-    assert first_summary.property("text") == continuation
+    assert "代码检查" in first_title.property("text")
+    assert "检查第一部分" in first_summary.property("text")
     assert find("subagentCard_collection-0") == first_card
+    wait(lambda: (header := find("toggleTools_0_20000", required=False)) is not None and header.isVisible(),
+         "Follow-ups did not render as an ordinary tool batch")
+    click("toggleTools_0_20000")
+    for followup in followups:
+        tool_id = followup["id"]
+        wait(lambda: (row := find(f"toggleToolDetail_{tool_id}", required=False)) is not None and row.isVisible(),
+             "Follow-up did not appear in the expanded tools")
+        click(f"toggleToolDetail_{tool_id}")
+        detail = find(f"toolDetail_{tool_id}")
+        wait(detail.isVisible, "Follow-up tool details did not expand")
+        assert followup["arguments"]["prompt"] in detail.property("text")
+        assert followup["result"] in detail.property("text")
+    assert sum(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items()) == 4
     render(80)
     assert find("subagentGroupCard").isVisible()
     assert not any(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items())
@@ -195,6 +210,8 @@ try:
             wait(lambda: not backend.subagents.loading, "Child history did not load")
             QTest.qWait(80)
             assert not backend.subagents.context["attachments"]
+            if i == 0:
+                assert find("sendSubagentButton").property("glyph") == "stop"
             pane = find("subagentPane")
             point = pane.mapToScene(QPointF(pane.width()/2, pane.height()/2)).toPoint()
             attachment = directory / f"drop-{i}.txt"
@@ -222,7 +239,8 @@ try:
             assert not backend.attachments
             assert len(backend.subagents.context["attachments"]) == 1
             if i == 0:
-                assert find("sendSubagentButton").property("glyph") == "stop"
+                assert find("sendSubagentButton").property("glyph") == "arrow-up"
+                assert find("paneSecondaryStopButton").isVisible()
                 QTest.keyClick(window, Qt.Key_Return)
                 payload = command.call_args.kwargs["command"]
                 assert payload["id"] == "collection-0" and str(attachment.resolve()) in payload["text"]
@@ -246,10 +264,14 @@ try:
         assert active.property("count") == 80 and active.property("contentHeight") > active.height()
         assert sum(item.objectName().startswith("activeSubagent_collection-") for item in items()) < 35
         first_active = find("activeSubagent_collection-0")
+        neighbor = find("activeSubagent_collection-1")
+        for step in range(100):
+            backend.subagents.merge(record, {"id": "collection-0", "activity": str(step)})
         backend.subagents.merge(record, {"id": "collection-0", "activity": "核对测试入口"})
         wait(lambda: "核对测试入口" in find("subagentSummary_collection-0").property("text"),
              "Active delegate did not receive its progress")
         assert find("activeSubagent_collection-0") == first_active
+        assert find("activeSubagent_collection-1") == neighbor
         compact_summaries()
         active.setProperty("contentY", active.property("contentHeight") - active.height())
         QTest.qWait(100)
