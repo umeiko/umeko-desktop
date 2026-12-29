@@ -60,14 +60,21 @@ def stage_frontend(output, qt_root=None):
     stamp()
 
 def strip_linux_engine(root):
-    # Native Linux packages carry only the WebView frontend. Engine files live in the optional ZIP.
-    for prefix in ['qml/QtWebEngine','qml/QtWebChannel','qml/QtPositioning','qml/QtWebSockets','qml/QtPdf','qml/QtQuick/Pdf','plugins/webview','translations/qtwebengine_locales']:
-        shutil.rmtree(root/prefix,ignore_errors=True)
-    for prefix, patterns in [('lib',['libQt6WebEngine*','libQt6WebChannel*','libQt6Positioning*','libQt6WebSockets*','libQt6Pdf*']),('libexec',['QtWebEngineProcess','webenginedriver']),('resources',['qtwebengine*','icudtl.dat','v8_context_snapshot.bin'])]:
-        for pattern in patterns:
-            for file in (root/prefix).glob(pattern):
-                if file.is_file() or file.is_symlink(): file.unlink()
-    if any((root/'lib').glob('libQt6WebEngine*')): raise RuntimeError('Engine leaked into base package')
+    # Only engine-owned files. QtPdf is imported by the document workers, and
+    # shared Qt dependencies must remain available to other native plugins.
+    for pattern in ('qml/QtWebEngine', 'translations/qtwebengine_locales',
+                    'lib/libQt6WebEngine*', 'libexec/QtWebEngineProcess', 'libexec/webenginedriver',
+                    'plugins/webview/libqtwebview_webengine.so', 'resources/qtwebengine*',
+                    'resources/icudtl.dat', 'resources/v8_context_snapshot.bin'):
+        for path in root.glob(pattern):
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+    # PyInstaller can also alias shared libraries at the top of _internal.
+    if root.name == 'Qt' and root.parent.name == 'PySide6':
+        for alias in root.parent.parent.glob('libQt6WebEngine*.so*'):
+            alias.unlink()
 
 def engine_package(qt_root, output, registry):
     if sys.platform != 'linux' or platform.machine() not in ('x86_64', 'AMD64'): raise RuntimeError('Build this component on Linux x64')

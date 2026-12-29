@@ -73,6 +73,10 @@ def test():
                           providers=[{'id': 'internal', 'name': '验收模型', 'api': 'internal', 'baseUrl': '', 'key': '',
                                       'models': [{'upstream': 'default', 'alias': 'umeko-default'}]}])
         store.save()
+        # A timed pet greeting shares the adapter but has its own tool inventory.
+        plugins = base / 'profile/desktop-plugins/settings.json'
+        plugins.parent.mkdir(parents=True, exist_ok=True)
+        plugins.write_text(json.dumps({'enabled': {'desktop-pet': False}}), encoding='utf-8')
         model = BuilderModel()
         with patch('app.controller.load_adapter', return_value=model):
             app, engine, b = create_application()
