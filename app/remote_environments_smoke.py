@@ -554,7 +554,6 @@ class Acceptance:
         return result
 
     def observe_network_settings(self):
-        from PySide6.QtCore import QMetaObject
         window = self.engine.rootObjects()[0]
 
         def item_named(name):
@@ -566,12 +565,12 @@ class Acceptance:
                 nodes.extend(item.childItems())
             return None
 
-        window.setProperty('settingsTab', 3)
+        # The environment tab loads DesktopSettings directly.
+        window.setProperty('settingsTab', 11)
         window.setProperty('page', 'settings')
         try:
-            self.wait(lambda: item_named('openUmekoDesktopSettingsButton') is not None, 15, 'desktop settings button')
-            button = item_named('openUmekoDesktopSettingsButton')
-            assert QMetaObject.invokeMethod(button, 'clicked'), 'Could not open desktop settings'
+            self.wait(lambda: (tab := item_named('environmentTabLoader')) is not None
+                      and tab.isVisible() and tab.property('item') is not None, 15, 'environment settings')
 
             def active_label():
                 label = item_named('remoteEnvironmentNetwork_acceptance')
