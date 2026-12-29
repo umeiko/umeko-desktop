@@ -158,7 +158,7 @@ class RecentHistory(QObject):
             self.complete(record)
             return
         if result.get('cancelled'):
-            if recent.matches_source():
+            if recent.matches_source() or record.history_wanted:
                 self.complete(record)
             return
         err_key = (recent.origin, result['generation'])

@@ -256,6 +256,39 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(changes, [record.transcript])
         self.assertFalse(record.history_wanted)
 
+    def test_second_scroll_cancels_and_resumes_rebuild_after_append(self):
+        chat = self.pending_history()
+        record = self.record
+        self.preview.setWheelScrolling(True)
+        self.history.loadEarlier()
+        chat.turns(1, tools=False)
+        with chat.path.open('a', encoding='utf8') as stream:
+            for entry in chat.entries[-2:]:
+                print(json.dumps(entry), file=stream)
+        self.assertFalse(record.transcript.matches_source())
+
+        # Hold the single worker until the second gesture interrupts the queued rebuild.
+        release = Event()
+        self.history.pool.submit(release.wait, 3)
+        self.preview.setWheelScrolling(False)
+        self.app.processEvents()
+        self.assertIsNone(record.history_pending)
+        self.assertIn(record.transcript.origin, self.history.building)
+        self.preview.setWheelScrolling(True)
+        results = []
+        self.history.finished.connect(results.append)
+        self.wait_for_index(release.set)
+        self.assertTrue(results[0]['cancelled'])
+        self.assertTrue(record.history_wanted)
+        self.assertTrue(record.transcript.partial)
+
+        self.wait_for_index(lambda: self.preview.setWheelScrolling(False))
+        self.assertFalse(record.transcript.partial)
+        self.assertTrue(record.transcript.matches_source())
+        self.assertEqual(record.transcript.count, 122)
+        self.assertFalse(record.history_wanted)
+        self.assertFalse(self.history.building)
+
     def test_reopen_scroll_before_first_frame_keeps_index_start(self):
         self.pending_history()
         self.ctrl._view_open_generation = 2
