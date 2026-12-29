@@ -83,6 +83,22 @@ class BrowserControlTests(TestCase):
         self.assertFalse(self.bridge.active)
         self.assertTrue(all(not call.args[0]['result']['ok'] for call in self.backend._write_pi.call_args_list))
 
+    def test_viewport_input_respects_readonly_and_pending_request(self):
+        params = {'action': 'type', 'text': '1871', 'tabId': 't1'}
+        event = {'id': 'key', 'turn': 'first', 'params': params}
+        view = Mock()
+        with patch('app.browser_input.send_input', return_value=None) as send:
+            with patch.dict(self.backend.store.data['desktop'], {'browserUseReadOnly': True}):
+                self.bridge.handle(self.record, event)
+                self.assertFalse(self.requests)
+            self.bridge.handle(self.record, event)
+            self.assertFalse(self.bridge.viewportInput('bad', view, params)['ok'])
+            self.assertFalse(self.bridge.viewportInput('key', view, {**params, 'tabId': 't2'})['ok'])
+            self.assertTrue(self.bridge.viewportInput('key', view, params)['ok'])
+            self.bridge.stop()
+            self.assertFalse(self.bridge.viewportInput('key', view, params)['ok'])
+            send.assert_called_once_with(view, params)
+
     def test_late_response_and_queued_action_cannot_reactivate_after_stop(self):
         self.request()
         self.assertTrue(self.bridge.active)
