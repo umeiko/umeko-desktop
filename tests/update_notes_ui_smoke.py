@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,9 @@ try:
     about = backend.appAbout
     window.setProperty("page", "settings")
     window.setProperty("settingsTab", 6)
+    # Open the settings-only sidebar before checking its update badge.
+    assert window.property("sidebarLayoutCollapsed") is True
+    window.toggleSidebar()
     notes = "# Release overview\n\n**Stable selection** with [release details](https://example.invalid/release).\n\n"
     notes += "| Feature | Result |\n| --- | --- |\n| Download | Stable<br>progress |\n\n"
     notes += "```python\nprint('release notes')\n```\n\n"
@@ -147,6 +151,10 @@ try:
     sidebar_btn = find("sidebarUpdateButton")
     assert install_btn.isVisible() and install_btn.property("text") == "重启更新"
     assert header_btn.isVisible()
+    deadline = time.monotonic() + 5
+    while not sidebar_btn.isEnabled() and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert sidebar_btn.isEnabled()
     assert sidebar_btn.isVisible()
 
     # English bilingual check for toggles and restart button.

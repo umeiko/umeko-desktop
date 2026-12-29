@@ -168,6 +168,20 @@ class UpdateTests(unittest.TestCase):
         self.enterContext(patch('app.local_capabilities.system_proxy', return_value=''))
         return m
 
+    def test_bundled_memory_upgrade_is_available_without_a_release_lookup(self):
+        m = self.memory('0.7.1')
+        m._rows[SERVICE].update(version='0.7.1', state='missing', paths={}, previousPaths={
+            '0.6.2': {'engine': 'original'}, '0.6.9': {'engine': 'previous'}})
+        m._pins[SERVICE] = dict(PIN, version='0.6.9')
+        self.assertEqual(m.paths(SERVICE)['engine'], 'previous')
+        self.assertEqual(m.quoteMemUpdate['available'], '0.7.1')
+        self.assertTrue(m.quoteMemUpdate['manual'])
+        m._request.assert_not_called()
+        m.perform('update', SERVICE)
+        self.assertEqual(m.paths(SERVICE)['engine'], 'new')
+        self.assertIn('verify', [call.args[1] for call in m._request.call_args_list])
+        self.assertFalse(m.quoteMemUpdate['available'])
+
     def test_direct_release_check_manual_only_and_independent_of_desktop_catalog(self):
         m = self.memory()
         m.checkUpdates()
