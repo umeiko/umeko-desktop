@@ -17,6 +17,12 @@ Rectangle {
     signal configureProvider()
     signal configureVoiceInput()
     function focusInput() { composer.focusInput(false, true) }
+    Connections {
+        target: backend
+        function onChildDraftScopeChanged() {
+            composer.boundScopeKey = backend.sideChat.state.scopeKey || ""
+        }
+    }
     function restoreComposer() {
         if (composer && typeof composer.applyDraft === "function") composer.applyDraft(backend.sideChat.state)
     }

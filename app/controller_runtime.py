@@ -16,6 +16,7 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
+from .chat_state import DraftSubmission
 from .draft_attachments import prepare_attachments_for_send, restored_reference_unavailable
 from .remote_attachments import service as remote_attachment_service, uploading as remote_attachments_uploading
 from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
@@ -529,14 +530,22 @@ class PiControllerMixin:
         pool = getattr(self, "_pool", None)
         live_records = tuple(pool.records.values()) if pool is not None else ()
         fork_source_id = getattr(record, "fork_source_id", "")
-        if record.action == "fork":
-            other_live = next(
-                (r for r in live_records if r is not record and r.id and r.id == new_id),
-                None,
-            )
-            if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
-                return
         old_id = record.id
+        if record.action == "fork" and (not new_id or new_id == fork_source_id):
+            return
+        if new_id and new_id != old_id:
+            if any(r is not record and r.id == new_id for r in live_records):
+                return
+            if old_id.startswith("pending-"):
+                # The native index can announce this very file before its state event.
+                native = os.path.normcase(info.get("file") or "")
+                if any(row.get("id") == new_id and
+                       (not native or os.path.normcase(row.get("file") or "") != native)
+                       for row in getattr(self, "_sessions", ())):
+                    return
+                cache = getattr(self, "_draft_cache", None)
+                if cache is not None and cache.has_session(new_id):
+                    return
         # Keep the draft scope captured by the controller before the runtime
         # announces its real UUID.  The store migration below is atomic and
         # therefore also covers text entered while the pending runtime starts.
@@ -562,8 +571,7 @@ class PiControllerMixin:
         record.id = new_id
         migrate_draft = getattr(self, '_migrate_draft', None)
         if (not old_owned_by_other and old_id != new_id and new_id
-                and (not old_id or old_id.startswith('pending-')) and callable(migrate_draft)
-                and not any(r is not record and r.id == new_id for r in live_records)):
+                and (not old_id or old_id.startswith('pending-')) and callable(migrate_draft)):
             try:
                 migrate_draft(record, old_draft_scope)
             except (OSError, RuntimeError, TypeError, ValueError):
@@ -726,6 +734,7 @@ class PiControllerMixin:
 
     def _pi_start_failed(self, record, error, plugin_policy):
         record.phase, record.failed = "idle", True
+        self._restore_unaccepted_submission(record)
         if record.action == "fork":
             record.fork_source_id = ""
         if self._tracks_task_recovery(record, record.action, plugin_policy):
@@ -1373,6 +1382,17 @@ class PiControllerMixin:
                 log.warning("Could not persist consumed composer draft")
         return True
 
+    def _restore_unaccepted_submission(self, record):
+        pending = getattr(record, '_composer_submission', None)
+        if not pending:
+            return False
+        record._composer_submission = None
+        if record.draft_deleted or pending.scope != self._draft_scope(record):
+            return False
+        self._restore_pending_prompts(record, [{'text': pending.text, 'attachments': pending.attachments}])
+        self._restore_composer_after_failed_send(record)
+        return True
+
     def _restore_composer_after_failed_send(self, record):
         save_draft = getattr(self, '_save_draft', None)
         if callable(save_draft):
@@ -1724,12 +1744,21 @@ class PiControllerMixin:
             tracking["externalModel"] = model
         # Only a new clarification result can extend the reference for another turn.
         record.database_clarification = ''
+        submission = None
+        if use_composer and not _auto_resume and getattr(self, '_draft_cache', None):
+            scope = self._draft_scope(record)
+            submission = DraftSubmission(
+                scope, self._draft_cache.get(scope)['revision'], uuid.uuid4().hex,
+                attachment_ids=tuple(item.get('id', '') for item in submitted_attachments),
+                text=record.draft if record.draft.strip() == submitted_text else submitted_text,
+                attachments=tuple(dict(a) for a in record.attachments), prompt=text,
+            )
         if self._command_pi("prompt", record=record, text=text, images=images, _auto_resume=_auto_resume, **turn_input, **tracking):
             self._consume_database_starter(record, had_starter_target)
             if want_title:
                 self._titles.start(record, title_text)
-            if use_composer:
-                self._consume_composer_snapshot(record, submitted_text, submitted_attachments)
+            if use_composer and self._consume_composer_snapshot(record, submitted_text, submitted_attachments):
+                record._composer_submission = submission
             self._save_session()
             self.transcriptChanged.emit()
             return True
@@ -2028,7 +2057,11 @@ class PiControllerMixin:
             command, record.warm_command = record.warm_command, None
             if command and not record.cancelled:
                 _set_command_phase(record)
-                self._write_first_warm_command(record, command)
+                try:
+                    self._write_first_warm_command(record, command)
+                except (RuntimeError, OSError) as error:
+                    self._pi_start_failed(record, error, None)
+                    return
                 if record.phase == 'running' and getattr(record, 'pending_prompts', None):
                     self._flush_pending_prompts(record)
                 if visible:
@@ -2047,6 +2080,13 @@ class PiControllerMixin:
             if not command:
                 return
             kind = 'exit'
+        submission = getattr(record, '_composer_submission', None)
+        if submission:
+            if kind in ('error', 'exit'):
+                self._restore_unaccepted_submission(record)
+            elif kind == 'done' or (kind in ('user_start', 'prompt_queued')
+                                    and event.get('text') == submission.prompt):
+                record._composer_submission = None
         if kind == 'system_prompt':return  # The built-in page host owns this reply.
         if kind=='widget_delivery':return  # WidgetChannel observes the same pool event.
         if kind == 'bash_cleanup':
@@ -3084,6 +3124,8 @@ class PiControllerMixin:
             record.network_retry = {}
             self.retryChanged.emit()
             unsent_prompt = self._rollback_unsent_optimistic_prompt(record)
+            if self._restore_unaccepted_submission(record):
+                unsent_prompt = None
             self._cleanup_stop_queues_and_recovery(record, extra_restore=[unsent_prompt] if unsent_prompt else None)
             if not record.approval.get('subagent'):
                 record.approval = {}

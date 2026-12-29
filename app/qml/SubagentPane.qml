@@ -21,6 +21,12 @@ Rectangle {
     onAgentIdChanged: { modelPopup.close(); Qt.callLater(root.restoreComposer) }
     Component.onCompleted: Qt.callLater(root.restoreComposer)
     function focusInput() { composer.focusInput(false, true) }
+    Connections {
+        target: backend
+        function onChildDraftScopeChanged() {
+            composer.boundScopeKey = backend.subagents.context.scopeKey || ""
+        }
+    }
     function restoreComposer() {
         if (composer && typeof composer.applyDraft === "function") composer.applyDraft(backend.subagents.context)
     }

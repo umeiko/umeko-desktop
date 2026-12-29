@@ -14,7 +14,8 @@ sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                   UMEKO_PET_TEST_MUTE="1", PI_OFFLINE="1")
 
-from PySide6.QtCore import QObject, QPointF
+from PySide6.QtCore import QCoreApplication, QObject, QPointF
+from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtQml import QQmlExpression, QQmlEngine
 from PySide6.QtTest import QTest
 
@@ -55,7 +56,24 @@ with tempfile.TemporaryDirectory(prefix="umeko-subagent-draft-scope-") as folder
         window.setProperty("page", "chat")
         QTest.qWait(150)
         record = controller._view
-        record.id, record.title = "scope-parent", "Scope parent"
+        record.id = "pending-" + record.key
+        record.action = "prompt"
+        controller.sideChat.open()
+        QTest.qWait(150)
+        side = find(window, "sidePromptInput")
+        assert side.isVisible()
+        side.setProperty("text", "side-before")
+        evaluate(side, "select(8, 1)")
+        assert controller.sideChat.state["draft"] == "side-before"
+        controller._record_info(record, {"id": "scope-parent", "file": "", "title": "Scope parent",
+                                         "workspace": record.workspace})
+        assert side.property("text") == "side-before"
+        assert (side.property("selectionStart"), side.property("selectionEnd"),
+                side.property("cursorPosition")) == (1, 8, 1)
+        side.setProperty("text", "side-after")
+        assert controller.sideChat.state["draft"] == "side-after"
+        assert controller._draft_cache.get(controller._draft_scope(record, "side"))["text"] == "side-after"
+        controller.sideChat.closeView()
         for identifier in ("scope-a", "scope-b"):
             controller.subagents.merge(record, {"id": identifier, "status": "running",
                                                 "type": "Explore", "task": identifier})
@@ -87,6 +105,29 @@ with tempfile.TemporaryDirectory(prefix="umeko-subagent-draft-scope-") as folder
         assert editor.property("cursorPosition") == 1
         assert controller.subagents.context["draft"] == "甲🙂乙𠮷"
         controller._draft_cache.flush()
+        controller.newSession()
+        pending = controller._view
+        pending.id = "pending-" + pending.key
+        pending.action = "prompt"
+        controller.subagents.merge(pending, {"id": "typing", "status": "running",
+                                              "type": "Explore", "task": "typing"})
+        controller.subagents.open("typing")
+        QTest.qWait(150)
+        child = find(window, "subagentPromptInput")
+        assert child.isVisible()
+        child.setProperty("text", "before")
+        evaluate(child, "cursorPosition = length")
+        QCoreApplication.sendEvent(child, QInputMethodEvent("zhong", []))
+        assert child.property("inputMethodComposing")
+        controller._record_info(pending, {"id": "promoted", "file": "", "title": "Typing",
+                                          "workspace": pending.workspace})
+        assert child.property("preeditText") == "zhong"
+        commit = QInputMethodEvent()
+        commit.setCommitString("中")
+        QCoreApplication.sendEvent(child, commit)
+        assert controller.subagents.context["draft"] == "before中"
+        scope = controller._draft_scope(pending, "subagent", "typing")
+        assert controller._draft_cache.get(scope)["text"] == "before中"
         print("SUBAGENT_DRAFT_SCOPE_UI_OK")
     finally:
         controller.close()

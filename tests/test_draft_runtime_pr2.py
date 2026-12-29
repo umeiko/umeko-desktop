@@ -24,6 +24,84 @@ class DraftRuntimeControllerTests(unittest.TestCase):
     def _controller(self, directory):
         return Controller(ROOT)
 
+    def test_conflicting_id_retains_pending_owner(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "UMEKO_DATA_DIR": directory}), patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            c = self._controller(directory)
+            try:
+                a = c._view
+                a.id = "taken"
+                c.setDraft("existing-A")
+                c.newSession()
+                b = c._view
+                c.setDraft("first")
+                with patch.object(c, "_command_pi", return_value=True):
+                    self.assertTrue(c._send("first"))
+                pending = b.id
+                c.setDraft("B-next")
+                b.action = "prompt"
+                c._record_info(b, {"id": "taken", "file": "", "title": "first", "workspace": ""})
+                c.newSession()
+                c._draft_cache.flush(wait=True)
+                self.assertEqual(c._draft_cache.get(ScopeKey("session", "taken"))["text"], "existing-A")
+                self.assertEqual(b.id, pending)
+                self.assertEqual(c._draft_cache.get(b.draft_scope)["text"], "B-next")
+                self.assertIn(pending, c.store.data["sessionMeta"])
+            finally:
+                c.close()
+
+    def test_deferred_start_restores_submission(self):
+        for newer in ("", "next"):
+            with self.subTest(newer=newer), tempfile.TemporaryDirectory() as directory, patch.dict(
+                    os.environ, {"UMEKO_DATA_DIR": directory}), patch(
+                    "app.provider_plugins.BundledProviders.sync", return_value=[]):
+                c = self._controller(directory)
+                try:
+                    path = Path(directory) / "note.txt"
+                    path.write_text("note", encoding="utf8")
+                    self.assertTrue(c.openWorkspaceConversation(directory, "builtin", False))
+                    record = c._view
+                    c.setDraft("keep")
+                    record.attachments = [{"kind": "file", "id": "example", "path": str(path),
+                                           "name": path.name, "localFile": True}]
+                    c._pending_kernel_candidate = object()
+                    with patch.object(c, "_begin_startup_kernel_verification"):
+                        self.assertTrue(c.send("keep"))
+                    self.assertFalse(record.draft)
+                    self.assertFalse(record.attachments)
+                    if newer:
+                        c.setDraft(newer)
+                    with patch.object(c, "_start_pi", side_effect=RuntimeError("startup failure")):
+                        c._resume_pi_start(*c._pending_pi_starts.pop())
+                    self.assertTrue(record.failed)
+                    self.assertIn("keep", record.draft)
+                    self.assertIn(newer, record.draft)
+                    self.assertEqual([item["path"] for item in record.attachments], [str(path)])
+                    self.assertTrue(c.workspaceDrafts(record.workspace))
+                finally:
+                    c.close()
+
+    def test_dispatch_error_only_recovers_before_acknowledgement(self):
+        for accepted in (False, True):
+            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as directory, patch.dict(
+                    os.environ, {"UMEKO_DATA_DIR": directory}), patch(
+                    "app.provider_plugins.BundledProviders.sync", return_value=[]):
+                c = self._controller(directory)
+                try:
+                    record = c._view
+                    original = record.workspace
+                    c.setDraft("submitted")
+                    with patch.object(c, "_command_pi", return_value=True):
+                        self.assertTrue(c.send("submitted"))
+                    c.setDraft("newer")
+                    if accepted:
+                        c._handle_pi_event(record, {"type": "user_start", "text": "submitted"})
+                    c._handle_pi_event(record, {"type": "error", "message": "dispatch error"})
+                    self.assertEqual(record.draft, "newer" if accepted else "newer\n\nsubmitted")
+                    self.assertTrue(c.workspaceDrafts(original))
+                finally:
+                    c.close()
+
     def test_send_switch_ack_does_not_clear_other_session_draft(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "UMEKO_DATA_DIR": directory, "UMEKO_PET_TEST_MUTE": "1"}):

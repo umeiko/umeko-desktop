@@ -15,6 +15,19 @@ class ScopeKey:
     def encode(self):
         return json.dumps([self.kind, self.owner, self.child, self.runtime], separators=(',', ':'))
 
+    def workspace_parent(self):
+        if self.kind == 'workspace_draft':
+            return self
+        if self.kind in ('side', 'subagent') and self.owner.startswith('['):
+            try:
+                parent = ScopeKey(*json.loads(self.owner))
+            except (TypeError, ValueError):
+                return None
+            if (parent.kind == 'workspace_draft' and parent.runtime == self.runtime
+                    and isinstance(parent.owner, str) and isinstance(parent.child, str)):
+                return parent
+        return None
+
     @classmethod
     def session(cls, record, kind='session', child=''):
         if not record.id or record.id.startswith('pending-'):
@@ -82,6 +95,9 @@ class DraftSubmission:
     revision: int
     request_id: str = ''
     attachment_ids: tuple[str, ...] = ()
+    text: str = ''
+    attachments: tuple = ()
+    prompt: str = ''
 
 
 @dataclass(frozen=True, slots=True)

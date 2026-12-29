@@ -35,6 +35,47 @@ class DraftCoordinatorTests(unittest.TestCase):
         self.repository = ChatStateRepository(self.directory)
         self.coordinator = DraftCoordinator(self.repository)
 
+    def corrupt_row(self, **fields):
+        scope = ScopeKey('session', 'example')
+        self.coordinator.update(scope, text='initial')
+        self.coordinator.flush(wait=True)
+        with closing(sqlite3.connect(self.repository.path)) as db:
+            db.execute('UPDATE drafts SET payload_json=? WHERE scope_key=?',
+                       (json.dumps(fields), scope.encode()))
+            db.commit()
+        self.reopen()
+        return self.repository.get_draft(scope)
+
+    def test_storage_clamps_utf16_without_sorting_selection(self):
+        for scroll in (-50, float('nan'), float('inf')):
+            with self.subTest(scroll=scroll):
+                state = self.corrupt_row(version=1, text='a🙂', cursorPosition=99,
+                                         selectionStart=90, selectionEnd=-2, composerScrollY=scroll)
+                self.assertIsNotNone(state)
+                self.assertEqual((state['cursorPosition'], state['selectionStart'],
+                                  state['selectionEnd'], state['composerScrollY']), (3, 3, 0, 0.0))
+
+    def test_storage_rejects_boolean_version(self):
+        self.assertIsNone(self.corrupt_row(version=True, text='bad'))
+
+    def test_storage_isolates_invalid_attachment_fields(self):
+        good = {'kind': 'file', 'path': 'note.txt', 'localFile': True}
+        bad = [dict(good, **fields) for fields in (
+            {'localFile': 'oops'}, {'size': True}, {'name': 3}, {'kind': []}, {'unavailable': 1})]
+        with self.assertLogs('app.chat_state_store', level='WARNING'):
+            state = self.corrupt_row(version=1, text='keep', attachments=bad + [good])
+        self.assertEqual(state['text'], 'keep')
+        self.assertEqual(state['attachments'], [dict(good, name='note.txt')])
+
+    def test_child_attachments_keep_parent_until_last_child_clears(self):
+        parent = ScopeKey.workspace('project', 'slot')
+        child = ScopeKey('subagent', parent.encode(), 'agent')
+        self.coordinator.update(child, attachments=[{'kind': 'file', 'path': 'note.txt'}])
+        self.reopen()
+        self.assertEqual(self.coordinator.list_workspace(parent.owner), [parent])
+        self.coordinator.update(child, attachments=[])
+        self.assertEqual(self.coordinator.list_workspace(parent.owner), [])
+
     def test_round_trip_keeps_editor_metadata_and_does_not_touch_preferences(self):
         scope = ScopeKey('workspace_draft', 'workspace', 'draft', 'builtin')
         self.coordinator.update(scope, text='甲🙂乙', attachments=[{

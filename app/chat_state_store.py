@@ -29,7 +29,8 @@ def _decode_draft(payload):
         value = json.loads(payload) if isinstance(payload, str) else payload
     except (TypeError, ValueError, json.JSONDecodeError):
         return None
-    if not isinstance(value, dict) or value.get('version', 1) != 1:
+    if (not isinstance(value, dict) or type(value.get('version')) is not int
+            or value['version'] != 1):
         return None
     if set(value) - _DRAFT_FIELDS:
         return None
@@ -41,23 +42,34 @@ def _decode_draft(payload):
         return None
     clean = []
     for item in attachments:
-        if not isinstance(item, dict) or len(json.dumps(item, ensure_ascii=False).encode('utf-8')) > 64 * 1024:
-            return None
-        # The coordinator filters the attachment vocabulary. The store still
-        # rejects binary blobs and Qt-looking values if a caller bypasses it.
-        if any(key in item for key in ('data', 'base64', 'imageData', 'pixmap', 'qimage')):
-            return None
-        ref = persistable_attachment(item)
+        try:
+            ref = persistable_attachment(item)
+            if ref is not None and (set(item) - set(ref)
+                                    or len(json.dumps(item, ensure_ascii=False).encode()) > 64 * 1024):
+                ref = None
+        except (TypeError, ValueError, RecursionError):
+            ref = None
         if ref is None:
-            return None
+            logging.getLogger(__name__).warning('Skipped malformed draft attachment')
+            continue
         clean.append(ref)
-    integer_fields = ('cursorPosition', 'selectionStart', 'selectionEnd', 'updatedAt', 'revision')
-    values = {key: value.get(key, 0) for key in integer_fields}
-    if any(type(item) is not int or item < 0 or item > 2**63 - 1 for item in values.values()):
-        return None
+    values = {}
+    end = len(text.encode('utf-16-le')) // 2
+    for key in ('cursorPosition', 'selectionStart', 'selectionEnd', 'updatedAt', 'revision'):
+        number = value.get(key, 0)
+        if type(number) is not int:
+            return None
+        if key in ('updatedAt', 'revision'):
+            if not 0 <= number <= 2**63 - 1:
+                return None
+            values[key] = number
+        else:
+            values[key] = max(0, min(number, end))
     scroll = value.get('composerScrollY', 0.0)
-    if type(scroll) not in (int, float) or not math.isfinite(scroll) or abs(float(scroll)) > 10_000_000:
+    if type(scroll) not in (int, float):
         return None
+    if not 0 <= scroll <= 10_000_000:
+        scroll = 0.0
     return {
         'version': 1,
         'text': text,
@@ -310,11 +322,29 @@ class ChatStateRepository(QObject):
             self._queue_draft(key, None)
         self.submit()
 
+    def has_session(self, owner):
+        try:
+            with self._lock:
+                return any(scope.owner == owner and scope.kind in ('session', 'side', 'subagent')
+                           for scope in self._draft_index())
+        except (OSError, sqlite3.Error):
+            self.failed.emit('read')
+            return True
+
+    def workspace_scopes(self):
+        """Return keys only so pruning inactive editors never hydrates unrelated drafts."""
+        try:
+            with self._lock:
+                return {scope for scope in self._draft_index() if scope.workspace_parent()}
+        except (OSError, sqlite3.Error):
+            self.failed.emit('read')
+            return set()
+
     def list_drafts(self, owner=None, runtime=None):
         try:
             with self._lock:
                 rows = [(scope, updated) for scope, (_, updated) in reversed(self._draft_index().items())
-                        if scope.kind == 'workspace_draft' and (owner is None or scope.owner == owner)
+                        if (parent := scope.workspace_parent()) and (owner is None or parent.owner == owner)
                         and (runtime is None or scope.runtime == runtime)]
         except (OSError, sqlite3.Error):
             self.failed.emit('read')

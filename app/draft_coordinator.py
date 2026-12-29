@@ -211,26 +211,39 @@ class DraftCoordinator(QObject):
         except (TypeError, ValueError, json.JSONDecodeError, IndexError):
             return False
 
+    def has_session(self, owner):
+        return any(self._owned_by(key, owner) for key in self._dirty) or self.repository.has_session(owner)
+
+    def occupied_workspaces(self):
+        scopes = self.repository.workspace_scopes()
+        for scope, state in self._dirty.values():
+            if scope.workspace_parent():
+                if state.get('text') or state.get('attachments'):
+                    scopes.add(scope)
+                else:
+                    scopes.discard(scope)
+        return {scope.workspace_parent() for scope in scopes}
+
+    def workspace_entries(self, owner, runtime=None):
+        # Overlay unsaved edits (including clears) before grouping children.
+        snapshots = {scope: state for scope, state, _ in self.repository.list_drafts(owner, runtime)}
+        for scope, state in self._dirty.values():
+            parent = scope.workspace_parent()
+            if parent and (owner is None or parent.owner == owner) and (runtime is None or parent.runtime == runtime):
+                snapshots[scope] = state
+        entries = {}
+        for scope, state in snapshots.items():
+            if not (state.get('text') or state.get('attachments')):
+                continue
+            parent = scope.workspace_parent()
+            previous, updated = entries.get(parent, (None, 0))
+            stamp = state.get('updatedAt', 0)
+            preview = state if scope == parent or previous is None else previous
+            entries[parent] = (preview, max(updated, stamp))
+        return sorted(entries.items(), key=lambda item: item[1][1], reverse=True)
+
     def list_workspace(self, owner, runtime=None):
-        values = {}
-        for scope, state, updated in self.repository.list_drafts(owner, runtime):
-            if state.get('text') or state.get('attachments'):
-                values[scope.encode()] = (scope, state, updated)
-        for key, (_, state) in self._dirty.items():
-            try:
-                value = json.loads(key)
-                scope = ScopeKey(*value)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if scope.kind != 'workspace_draft' or scope.owner != owner:
-                continue
-            if runtime is not None and scope.runtime != runtime:
-                continue
-            if state.get('text') or state.get('attachments'):
-                values[key] = (scope, state, state.get('updatedAt', 0))
-            else:
-                values.pop(key, None)
-        return [item[0] for item in sorted(values.values(), key=lambda item: item[2], reverse=True)]
+        return [scope for scope, _ in self.workspace_entries(owner, runtime)]
 
     def close(self):
         if self._closed:

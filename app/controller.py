@@ -593,6 +593,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     proxyKeysChanged = Signal()
     editorText = Signal(str)
     composerChanged = Signal()
+    childDraftScopeChanged = Signal()
     commitComposerRequested = Signal()
     _draftImagesReady = Signal(object, object, object)
     _startupKernelVerifyFinished = Signal(object)
@@ -1578,11 +1579,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.draft_loaded = False
             record.draft, record.attachments = '', []
             self._load_draft(record)
+        if pending := getattr(record, '_composer_submission', None):
+            from dataclasses import replace
+            if pending.scope == old_scope:
+                record._composer_submission = replace(pending, scope=target)
         record.draft_scope = None
         for key, slot in list(self._project_drafts.items()):
             if slot is record:
                 del self._project_drafts[key]
         if record is self._view:
+            self.childDraftScopeChanged.emit()
             if 'main' in self._composing:
                 # Keep the editor's pre-promotion binding until the final IME event.
                 self._promoted_binding = old_scope.encode()
@@ -2650,13 +2656,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Closed, idle editors can be reconstructed from the lightweight store.
         # Keep the most recent blank for each location and protect live resources.
         blank = set()
+        occupied = self._draft_cache.occupied_workspaces()
         count = size = 0
         for slot in reversed(list(self._pool.records.values())):
             scope = slot.draft_scope
             if not scope or slot.id or slot.cowork or slot.messages or slot.draft_deleted:
                 continue
             key = (scope.owner, scope.runtime)
-            if not slot.draft and not slot.attachments:
+            if not slot.draft and not slot.attachments and scope not in occupied:
                 if key not in blank:
                     blank.add(key)
                     continue
@@ -2694,8 +2701,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if selected:
             record = next((r for r in candidates if r.draft_scope == selected), None)
         else:
+            occupied = self._draft_cache.occupied_workspaces()
             record = next((r for r in candidates if not r.draft and not r.attachments
-                           and not self._pool.protected(r)), None)
+                           and r.draft_scope not in occupied and not self._pool.protected(r)), None)
         if record is None:
             record = self._new_view(path)
             record.draft_scope = selected
@@ -2718,10 +2726,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         owner = ScopeKey.for_workspace(self, path, '').owner
         rows = []
         for runtime in ('builtin', 'external_pi'):
-            for scope in self._draft_cache.list_workspace(owner, runtime):
-                value = self._draft_cache.get(scope)
-                if not value or not (value.get('text') or value.get('attachments')):
-                    continue
+            for scope, (value, _) in self._draft_cache.workspace_entries(owner, runtime):
                 title = value['text'].strip()[:40].splitlines()
                 rows.append(dict(id=scope.child, runtime=runtime,
                                  title=title[0] if title else (value['attachments'] or [{}])[0].get('name', '…')))

@@ -53,6 +53,23 @@ class WorkspaceDraftTests(unittest.TestCase):
         finish = picker.split('function finishSelection()', 1)[1].split('}', 1)[0]
         self.assertNotIn('backend.', finish)
 
+    def test_side_only_slot_survives_new_session_and_restart(self):
+        c = self.controller
+        original = c._view
+        scope = c._draft_scope(original, 'side')
+        c.sideChat.setDraftSnapshot({'scopeKey': scope.encode(), 'text': 'only-child-marker'})
+        c.newSession()
+        self.assertIsNot(c._view, original)
+        c.close()
+        self.controller = c = Controller(ROOT)
+        rows = c.workspaceDrafts(str(self.path))
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(c.openDraft(str(self.path), rows[0]['id'], rows[0]['runtime']))
+        c.sideChat.open()
+        self.assertTrue(c.sideChat.state['open'])
+        self.assertEqual(c.sideChat.state['draft'], 'only-child-marker')
+        self.assertEqual(c._view.draft, '')
+
     def test_blank_slot_and_history(self):
         c = self.controller
         first = c._view

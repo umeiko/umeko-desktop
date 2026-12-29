@@ -36,21 +36,22 @@ def persistable_attachment(item):
         return None
     path = item.get("path") or item.get("url")
     kind = item.get("kind")
-    if not isinstance(path, str) or not path or kind not in {"file", "folder", "image", "web", "terminal"}:
+    if not isinstance(path, str) or not path or type(kind) is not str or kind not in {"file", "folder", "image", "web", "terminal"}:
         return None
     if path.lower().startswith("data:") or not isinstance(item.get("id", ""), str):
         return None
     result = {}
-    for key in PERSISTED_ATTACHMENT_FIELDS:
-        value = item.get(key)
-        if value is None or isinstance(value, (dict, list, tuple, bytes, bytearray)):
-            continue
-        if isinstance(value, str) and not value.lower().startswith("data:"):
-            result[key] = value
-        elif key == "size" and type(value) is int and value >= 0:
-            result[key] = value
-        elif key in ("localFile", "databaseSource", "unavailable") and type(value) is bool:
-            result[key] = value
+    for key in PERSISTED_ATTACHMENT_FIELDS.intersection(item):
+        value = item[key]
+        if key in ("localFile", "databaseSource", "unavailable"):
+            if type(value) is not bool:
+                return None
+        elif key == "size":
+            if type(value) is not int or value < 0:
+                return None
+        elif type(value) is not str or value.lower().startswith("data:"):
+            return None
+        result[key] = value
     result.setdefault("path", path)
     result.setdefault("kind", kind)
     if "name" not in result:
