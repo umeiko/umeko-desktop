@@ -43,7 +43,7 @@ class RecentHistory(QObject):
         self.building[recent.origin] = generation
         session_id, repository = record.id, self.controller.transcripts
         preview = self.controller._session_preview
-        position = record.pending_viewport
+        position = getattr(record, 'pending_viewport', None)
 
         def should_yield():
             return (
@@ -129,8 +129,9 @@ class RecentHistory(QObject):
         record.body_dirty = True
         if record is self.controller._view:
             self.controller.chatChanged.emit()
-            position, record.pending_viewport = record.pending_viewport, None
+            position = getattr(record, 'pending_viewport', None)
             if position:
+                record.pending_viewport = None
                 from .chat_state import resolve_viewport
                 decision = resolve_viewport(position, self.controller.messageModel, located=result.get('located'))
                 if decision.row >= 0:

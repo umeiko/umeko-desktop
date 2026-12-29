@@ -1204,7 +1204,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = record
         cached = self._conversation_views.models.get(record.key)
         scope = ScopeKey.session(record)
-        saved_position = self._chat_state.get(scope)
+        # Legacy settings contain unversioned row numbers. Start at the
+        # tail once when migrating them, then use only scoped positions.
+        meta = settings['sessionMeta'].get(record.id, {})
+        legacy = meta.pop('viewport', None)
+        saved_position = self._chat_state.get(scope) if legacy is None else None
         record.pending_viewport = None
         live = (record.loaded and record.transcript is None and record.scroll_source == id(record.messages)
                 and record.scroll_revision == record.live_revision

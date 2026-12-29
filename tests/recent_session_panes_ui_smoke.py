@@ -320,10 +320,28 @@ def exercise():
     c.chatChanged.emit()
     panes = {name: switch(name)[0] for name in "xyz"}
     host.releaseBodies(panes["x"])
-    window.selectSidebar(dict(kind="session", id="x", title="x"))
-    assert window.findChild(QObject, "chatLoadingOverlay").property("loading")
-    wait(lambda: c.activeSession == "x" and not host.property("revealPending"), "cold reattach")
-    assert panes["x"].property("firstPaintReady")
+    cover = window.findChild(QObject, "chatLoadingOverlay")
+    frames = []
+
+    def sample():
+        if c.activeSession == "x":
+            frames.append((panes["x"].property("renderReady"), host.property("revealPending"),
+                           cover.isVisible(), cover.opacity(), cover.property("shown")))
+
+    c.viewChanged.connect(sample)
+    window.afterAnimating.connect(sample)
+    try:
+        window.selectSidebar(dict(kind="session", id="x", title="x"))
+        assert cover.property("loading")
+        wait(lambda: c.activeSession == "x" and not host.property("revealPending"), "cold reattach")
+        assert panes["x"].property("firstPaintReady")
+        wait(lambda: not cover.isVisible(), "mask removed")
+    finally:
+        window.afterAnimating.disconnect(sample)
+        c.viewChanged.disconnect(sample)
+    assert any(not ready and pending and not shown for ready, pending, _, _, shown in frames), frames
+    assert all(visible and opacity == 1 for ready, pending, visible, opacity, _ in frames
+               if pending or not ready), frames
     for _ in range(4):
         c.newSession()
         drain(30)

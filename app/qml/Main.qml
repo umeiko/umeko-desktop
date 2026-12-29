@@ -2492,7 +2492,7 @@ ApplicationWindow {
                 }
                 function reveal() {
                     if (currentPane) {
-                        if (currentPane.released || currentPane.viewKey !== backend.conversationToken
+                        if (!currentPane.renderReady || currentPane.released || currentPane.viewKey !== backend.conversationToken
                                 || currentPane.messageModel !== backend.messageModel
                                 || currentPane.renderGeneration !== stagedGeneration
                                 || currentPane.attachedBodyEpoch !== backend.conversationBodyEpoch(currentPane.viewKey))
@@ -2509,8 +2509,11 @@ ApplicationWindow {
                     release()
                 }
                 property int stagedGeneration: -1
-                function stage() {
-                    if (backend.blankConversation()) {
+                function stage(startup = false) {
+                    // The initial editor needs live layout and selection before
+                    // its first message. Later drafts wait for content so they
+                    // never displace a retained conversation.
+                    if (!startup && backend.blankConversation()) {
                         release()
                         if (currentPane) park(currentPane)
                         currentPane = null
@@ -2623,7 +2626,7 @@ ApplicationWindow {
                 }
                 Component.onCompleted: {
                     backend.enableFirstFrameStaging()
-                    stage()
+                    stage(true)
                 }
                 Connections { target: backend
                     function onViewAboutToChange() { conversationHost.deactivate() }

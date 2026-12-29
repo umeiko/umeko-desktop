@@ -2486,6 +2486,7 @@ var strings = {
   "正在同步 Pi 能力…": "Synchronizing Pi capabilities…",
   "正在安装…": "Installing…",
   "正在安装 %1…": "Installing %1…",
+  "聊天定位超时，请重新打开聊天": "Restoring the reading position timed out. Please reopen the conversation.",
   "正在打开聊天": "Opening conversation",
   "正在打开聊天…": "Opening conversation…",
   "正在加载更早的消息…": "Loading earlier messages…",
