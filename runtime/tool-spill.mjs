@@ -327,13 +327,14 @@ function preview(text) {
     for (; end < text.length; end++) {
       const ch = text[end];
       if (ch === '\r' || ch === '\n') break;
-      if (ch === "'" && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
+      if ((ch === "'" || ch === '’') && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
       if (quote) {
         if (ch === quote) break;
         continue;
       }
       if (/["'“”‘’\x60<>|\t]/.test(ch)) break;
       if (pairs[ch]) stack.push(pairs[ch]);
+      if (ch === ')' && stack.at(-1) !== ')' && /^[\\/][^\s\\/"'“”‘’<>|]/.test(text.slice(end + 1))) continue;
       if (/[)\]}）]/.test(ch) && stack.pop() !== ch) break;
       if (stack.length) continue;
       if (/[,;。！？]/.test(ch) || (/[.!?]/.test(ch) && (!text[end + 1] || /\s/.test(text[end + 1])))) break;
@@ -341,7 +342,7 @@ function preview(text) {
     }
     const path = text.slice(match.index, end);
     // Require a second separator or a root-level filename, not a slash command.
-    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+)/u.test(path)) continue;
+    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+|\.\w[\w.-]*$)/u.test(path)) continue;
     if (!quote) {
       const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
       const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);

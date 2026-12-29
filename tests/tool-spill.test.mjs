@@ -369,6 +369,16 @@ test('generic previews redact paths without damaging URL, MIME, date or brackets
   assert.ok(!preview.includes('alice'));
 });
 
+test('preview keeps path punctuation distinct from surrounding prose', async t => {
+  const paths = ['/.env', '/.bashrc', '/.npmrc', 'C:\\O’Brien\\CURLY61.txt',
+    'C:\\vault\\Q1)\\UNPAIRED61.txt', '/vault/Q1)/report.txt'];
+  const safe = ['Press / to search.', 'Choose yes / no to continue.', '/help', '/compact', 'https://example.com/a/b'];
+  const raw = [...paths, '‘C:\\O’Brien\\file.txt’', '(see C:\\vault\\file.txt)', ...safe].join('\n');
+  const expected = [...paths.map(() => '[path]'), '‘[path]’', '(see [path])', ...safe].join('\n');
+  const preview = stub(await spill(event(raw + '\n' + big), fixture(t)));
+  assert.ok(preview.includes(expected), preview.slice(0, 500));
+});
+
 test('spill paths with spaces respect quotes, line endings and trailing prose', async t => {
   const drive = 'C' + ':\\vault folder\\';
   const raw = [
@@ -420,7 +430,7 @@ test('spill details bound cyclic and excessively deep input', async t => {
 test('structured spill keeps raw paths only in the source and archive', async t => {
   const ctx = fixture(t);
   const source = 'C:\\vault folder\\SECRET46.txt';
-  const nested = { files: [source, { source }], label: 'ok' };
+  const nested = { files: [source, { source, config: '/.env' }], label: 'ok' };
   const payload = { nested, padding: big };
   const details = { umekoMcp: { structuredContent: nested }, extra: [source] };
   const result = await spill(event('ok', { toolName: 'mcp__fixture__list', details,
@@ -429,8 +439,8 @@ test('structured spill keeps raw paths only in the source and archive', async t 
   assert.equal(nested.files[0], source);
   assert.deepEqual(result.details.extra, ['[path]']);
   assert.deepEqual(result.details.umekoMcp.structuredContent,
-    { files: ['[path]', { source: '[path]' }], label: 'ok' });
-  assert.doesNotMatch(stub(result), /vault|SECRET46/);
+    { files: ['[path]', { source: '[path]', config: '[path]' }], label: 'ok' });
+  assert.doesNotMatch(stub(result), /vault|SECRET46|\/\.env/);
 });
 
 test('private envelope metadata never becomes an archive source or preview', async t => {
