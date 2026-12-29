@@ -400,6 +400,8 @@ var strings = {
   "无法启动长期记忆，请检查本地能力、凭据存储和数据目录": "Check local capabilities, credentials and the data folder, then try again.",
   "请先在设置中关闭长期记忆，再更换或删除此组件": "Turn off long-term memory before replacing or removing this component.",
   "模型服务不可用，请检查服务地址、模型 ID 和 API Key": "Model service unavailable. Check the endpoint, model ID and API key.",
+  "当前 QuoteMem 无法打开此版本的记忆库。请保留原目录，在下方下载兼容更新。若已是最新版，请检查记忆库版本或备份。": "This version of QuoteMem cannot open the memory store. Keep the original folder and download a compatible update below. If already up to date, check the store version or backup.",
+  "记忆库所在磁盘空间不足，无法升级。请释放空间后重新启动 QuoteMem。": "Not enough disk space to upgrade the memory store. Free up space on that drive, then restart QuoteMem.",
   "QuoteMem 配置无效，请检查模型地址和向量维度": "Invalid QuoteMem configuration. Check the model endpoints and embedding dimensions.",
   "QuoteMem 端口已被占用，请重新启动记忆服务": "QuoteMem port in use. Restart the memory service.",
   "QuoteMem 已退出，请校验服务包、模型 ID 和 API 配置": "QuoteMem exited. Check the service, model IDs and API settings.",
