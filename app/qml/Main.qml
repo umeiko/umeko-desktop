@@ -421,7 +421,14 @@ ApplicationWindow {
         if (settingsPage) Qt.callLater(settingsLoader.applyPendingAction)
     }
     function openVoiceInputSettings() { settings(13); runSettingsAction(page => page.openTranscriptionSettings()) }
-    function openSpeechSettings() { settings(13); runSettingsAction(page => page.openSpeechSettings()) }
+    property bool pendingExternalIrodori: false
+    function openSpeechSettings(externalIrodori) {
+        settings(13)
+        runSettingsAction(page => {
+            page.openSpeechSettings()
+            pendingExternalIrodori = !!externalIrodori
+        })
+    }
     function openDatabaseChat() {
         // groupPageOpen is derived from page.
         window.page = "chat"

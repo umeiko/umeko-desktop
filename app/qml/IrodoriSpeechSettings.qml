@@ -29,7 +29,7 @@ ColumnLayout {
         state.deployMode || "managed",
         state.binaryPath || "",
         state.modelDir || "",
-        state.configuredServerUrl || "http://127.0.0.1:7865",
+        state.configuredServerUrl || "",
         state.backend || "cpu",
         state.lowRam !== false,
         state.idleUnloadSecs !== undefined ? state.idleUnloadSecs : 300
@@ -49,7 +49,7 @@ ColumnLayout {
         deployModePicker.currentIndex = Math.max(0, deployModeIds.indexOf(draftDeployMode))
         if (force || !binaryField.activeFocus) binaryField.text = state.binaryPath || ""
         if (force || !modelDirField.activeFocus) modelDirField.text = state.modelDir || ""
-        if (force || !serverUrlField.activeFocus) serverUrlField.text = state.configuredServerUrl || "http://127.0.0.1:7865"
+        if (force || !serverUrlField.activeFocus) serverUrlField.text = state.configuredServerUrl || ""
         backendPicker.currentIndex = Math.max(0, backendIds.indexOf(state.backend || "cpu"))
         if (force || !idleUnloadField.activeFocus) idleUnloadField.text = String(state.idleUnloadSecs !== undefined ? state.idleUnloadSecs : 300)
     }
@@ -86,8 +86,7 @@ ColumnLayout {
             deployMode: draftDeployMode,
             backend: backendIds[Math.max(0, backendPicker.currentIndex)],
             lowRam: lowRamSwitch.checked,
-            idleUnloadSecs: isNaN(idle) ? 300 : Math.max(0, Math.min(86400, idle)),
-            activate: true
+            idleUnloadSecs: isNaN(idle) ? 300 : Math.max(0, Math.min(86400, idle))
         }
         if (draftDeployMode === "url") {
             patch.serverUrl = serverUrlField.text.trim()
@@ -193,7 +192,7 @@ ColumnLayout {
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
-                    objectName: "irodoriRecommendedBadge"
+                    objectName: "irodoriExternalBadge"
                     radius: 6
                     color: Theme.accentBg
                     implicitWidth: recLabel.implicitWidth + 14
@@ -201,7 +200,7 @@ ColumnLayout {
                     Text {
                         id: recLabel
                         anchors.centerIn: parent
-                        text: I18n.t("推荐")
+                        text: I18n.t("外部服务")
                         color: Theme.accent
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(11, visible)
@@ -221,7 +220,7 @@ ColumnLayout {
 
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("推荐本地语音合成引擎：纯 Rust 超低延迟，原生支持中文 / 日文、情感语气标签与 .irospk 自定义音色。")
+                text: I18n.t("外部服务需填写正在运行的 iro serve 地址，或手动导入本机 iro 可执行文件与模型目录。一键本地安装请选择 Haidass Irodori-TTS v5。")
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: Theme.muted
@@ -236,7 +235,7 @@ ColumnLayout {
                     objectName: "irodoriEnableButton"
                     primary: !root.state.active
                     text: root.state.active ? I18n.t("已启用 Irodori-TTS") : I18n.t("启用 Irodori-TTS")
-                    enabled: !root.state.active
+                    enabled: !root.state.active && !!root.state.ready
                     onClicked: root.service.activate()
                 }
                 ActionButton {

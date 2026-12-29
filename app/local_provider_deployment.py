@@ -161,12 +161,12 @@ class LocalProviderDeployment:
                 enabled = bool(managed and active['providerId'] == managed['id']
                                and active['model'] in IRODORI_MODELS and active['toolEnabled'])
                 ready = bool(iro_service.is_ready()) if iro_service is not None else False
-                state = 'enabled' if enabled else 'installed' if (managed and ready) else 'missing'
+                state = 'enabled' if enabled and ready else 'installed' if (managed and ready) else 'missing'
                 output.append({'id': capability, 'capability': capability, 'kind': 'providers',
-                               'names': ['Irodori-TTS（推荐）', 'Irodori-TTS (Recommended)'],
+                               'names': ['Irodori-TTS 外部服务', 'Irodori-TTS (External Service)'],
                                'version': '5.0.0', 'state': state,
-                               'recommended': True,
-                               'removable': bool(managed), 'available': True,
+                               'recommended': False,
+                               'removable': bool(managed), 'available': bool(ready),
                                'providerId': managed['id'] if managed else '',
                                'accountName': (managed or {}).get('name', ''), 'downloadBytes': 0})
                 continue
@@ -212,6 +212,7 @@ class LocalProviderDeployment:
             missing_bytes = sum(row.get('source', {}).get('bytes', 0) for row in required
                                 if row['state'] in ('missing', 'incomplete'))
             output.append({'id': capability, 'capability': capability, 'kind': 'providers',
+                           'recommended': capability == 'speech-irodori',
                            'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
                            or package.get('version') or (bundled[0] if bundled else ''),
                            'state': 'upgrade' if upgrade else 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed

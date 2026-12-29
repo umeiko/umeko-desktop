@@ -592,6 +592,10 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 'speech-irodori-service': 'missing', 'speech-irodori': 'unsupported', 'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
             })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
+            providers = {row['id']: row for row in manager.providerRows}
+            self.assertTrue(providers['speech-irodori']['recommended'])
+            self.assertFalse(providers['speech-irodori-service']['recommended'])
+            self.assertFalse(providers['speech-irodori-service']['available'])
             self.assertEqual(calls, [(target, 'list', {})])
             self.assertFalse(target.exists())
             with patch('app.local_capabilities.system_proxy', return_value=''):

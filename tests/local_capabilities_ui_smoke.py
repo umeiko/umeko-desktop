@@ -407,7 +407,12 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
             backend.chatChanged.emit()
             speech.update(state='missing', removable=False, providerId='')
             manager.changed.emit()
+            assert find('toggleExternalIrodoriService').isVisible()
             activate('toggleSpeechPluginEngines')
+            engines = find('speechLocalEngine')
+            assert engines.property('currentIndex') == 0
+            assert engines.property('currentText') == 'Haidass Irodori-TTS v5'
+            engines.setProperty('currentIndex', 1)
             action('speechLocalEngineAction', enabled=True)
             activate('openPluginVoiceClone')
             action('voiceCloneInstall', enabled=True)

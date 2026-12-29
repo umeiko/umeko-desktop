@@ -478,12 +478,144 @@ class IrodoriTtsTests(unittest.TestCase):
         self.assertEqual(oa_req['instructions'], '轻声')
         self.assertEqual(oa_req['lang'], 'zh')
 
+    def test_url_confirmation_migration(self):
+        from app.irodori_tts import DEFAULT_SERVER_URL, is_irodori_config_ready, normalize_irodori_config
+        custom = 'http://192.168.1.5:7865'
+        for url, explicit, expected in [
+            ('', True, False), (DEFAULT_SERVER_URL, None, False), (DEFAULT_SERVER_URL, True, True),
+            (custom + '/', None, True), (custom, False, False), ('invalid', True, False),
+        ]:
+            raw = {'deployMode': 'url', 'serverUrl': url}
+            if explicit is not None:
+                raw['serverUrlExplicit'] = explicit
+            cfg = normalize_irodori_config(raw)
+            self.assertEqual(cfg['serverUrlExplicit'], expected)
+            self.assertEqual(is_irodori_config_ready(cfg), expected)
+
+    def test_external_drafts_and_round_trip_to_local_speech(self):
+        profile = self.dir / 'speech-routing'
+        spec = PROVIDERS['speech-irodori']
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(profile)}), patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            c = Controller(ROOT)
+            try:
+                iro = c.irodoriTts
+                iro.configure_dict({'deployMode': 'url'})
+                self.assertEqual(iro.account()['baseUrl'], '')
+                self.assertFalse(c.store.data['multimodal']['speech']['providerId'])
+                local = {'providerId': 'local-v5', 'model': spec.model}
+                c.store.data['providers'].append({
+                    'id': local['providerId'], 'api': 'plugin', 'pluginId': spec.plugin, 'models': [],
+                    'name': spec.title, 'localCapability': 'speech-irodori',
+                    'generationCapabilities': ['speech'], 'generationModels': [spec.model],
+                })
+                self.assertTrue(c.saveMultimodalSettings(json.dumps({'speech': local})))
+
+                def assert_local():
+                    result = c._umeko_control.execute({'operation': 'generation.get', 'arguments': {}})
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(result['config']['speech']['providerId'], local['providerId'])
+                    self.assertEqual(result['toolSelections']['speech'], {'provider': spec.title, 'model': spec.model})
+
+                with self.assertRaisesRegex(ValueError, 'Haidass'):
+                    iro.configure_dict({'activate': True})
+                with self.assertRaisesRegex(ValueError, 'Haidass'):
+                    c.localCapabilities.enqueue('installProvider', IRODORI_CAPABILITY)
+                with self.assertRaisesRegex(ValueError, 'Haidass'):
+                    c.saveMultimodalSettings(json.dumps({'speech': {
+                        'providerId': iro.account()['id'], 'model': IRODORI_DEFAULT_MODEL,
+                    }}), background=True)
+                assert_local()
+                iro.configure_dict({'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:7865'})
+                self.assertTrue(iro.is_ready())
+                self.assertTrue(iro.setDefaultVoice('custom_v'))
+                assert_local()
+                iro.configure_dict({'serverUrl': ' '})
+                self.assertFalse(iro.is_ready())
+                self.assertFalse(iro.account()['irodori']['serverUrlExplicit'])
+                iro.configure_dict({'activate': True, 'serverUrl': 'http://127.0.0.1:7865'})
+                self.assertTrue(generation_config(c.store.data)['speech']['irodori'])
+                iro.configure_dict({'activate': False, 'toolEnabled': False})
+                self.assertFalse(c.store.data['multimodal']['speech']['toolEnabled'])
+                iro.configure_dict({'activate': True, 'deployMode': 'managed', 'modelDir': str(self._populate_fake_model_dir()),
+                                    'language': 'ja', 'steps': 8, 'expressivePromptEnabled': True,
+                                    'expressivePromptExtra': 'soft', 'format': 'opus', 'speed': 1.5})
+                self.assertTrue(iro.state['active'])
+                changes = []
+                iro.changed.connect(lambda: changes.append(iro.state['active']))
+                manager = c.localCapabilities
+                helper = self._make_fake_serve_script()
+                popen = subprocess.Popen
+
+                def start_fixture(cmd, **kwargs):
+                    return popen([sys.executable, str(helper), *cmd[1:]], **kwargs)
+
+                with patch('app.irodori_tts.subprocess.Popen', side_effect=start_fixture):
+                    iro.server.ensure_started(iro._iro_cfg(), iro._speech_cfg(), timeout=10)
+                self.assertTrue(iro.server.running)
+                manager._rows = manager._irodori_runtime_rows()
+                provider_states = []
+                manager.changed.connect(lambda: provider_states.extend(
+                    row['state'] for row in manager.providerRows if row['id'] == IRODORI_CAPABILITY))
+                self.assertTrue(c.saveMultimodalSettings(json.dumps({'speech': local})))
+                self.assertFalse(iro.server.running)
+                self.assertIn('installed', provider_states)
+                self.assertIn(False, changes)
+                self.assertFalse(iro.state['active'])
+                assert_local()
+                saved = Store(profile).data
+                self.assertEqual(saved['multimodal']['speech']['format'], 'wav')
+                self.assertEqual(saved['multimodal']['speech']['voice'], '')
+                self.assertEqual(selection(saved, 'speech')[0]['id'], local['providerId'])
+                self.assertEqual(generation_config(saved)['speech']['provider'], spec.title)
+                for api, plugin, model, voice in [('plugin', QWEN_TTS, QWEN_BASE, 'vivian'),
+                                                   ('speech', '', 'gpt-4o-mini-tts', 'alloy')]:
+                    c.store.data['providers'].append({
+                        'id': api, 'api': api, 'pluginId': plugin, 'models': [], 'name': api,
+                        'localCapability': 'speech-qwen3' if plugin else '',
+                        'generationCapabilities': ['speech'], 'generationModels': [model],
+                        'speechVoices': {model: [{'id': voice, 'name': voice}]},
+                        'key': 'fixture', 'baseUrl': 'https://example.org/v1',
+                    })
+                    iro.configure_dict({'activate': True, 'toolEnabled': False})
+                    self.assertTrue(c.saveMultimodalSettings(json.dumps({'speech': {'providerId': api, 'model': model}})))
+                    speech = c.store.data['multimodal']['speech']
+                    self.assertFalse(speech['toolEnabled'])
+                    self.assertEqual(speech['voice'], voice)
+                    if plugin == QWEN_TTS:
+                        self.assertEqual((speech['format'], speech['speed']), ('wav', 1.0))
+            finally:
+                c.close()
+
+    def test_legacy_default_url_never_connects(self):
+        profile = self.dir / 'legacy-url'
+        store = Store(profile)
+        store.data['providers'].append({
+            'id': 'local-irodori-tts', 'name': 'Irodori-TTS', 'api': 'speech', 'models': [],
+            'localCapability': IRODORI_CAPABILITY, 'generationCapabilities': ['speech'],
+            'generationModels': [IRODORI_DEFAULT_MODEL],
+            'irodori': {'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:7865/'},
+        })
+        store.data['multimodal']['speech'].update(providerId='local-irodori-tts', model=IRODORI_DEFAULT_MODEL)
+        store.save()
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(profile)}), patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            c = Controller(ROOT)
+            try:
+                with patch('socket.socket.connect', side_effect=AssertionError('unexpected connection')) as connect:
+                    self.assertIsNotNone(c.irodoriTts.account())
+                    self.assertFalse(c.irodoriTts.is_ready())
+                    self.assertIsNone(generation_config(c.store.data)['speech'])
+                    with self.assertRaisesRegex(ValueError, '请先填写'):
+                        c.irodoriTts._prepare_test_snapshot({'checkOnly': True})
+                    connect.assert_not_called()
+            finally:
+                c.close()
+
     def test_m1_expressive_prompt_mode_off_vs_on_and_i1_managed_readiness(self):
         provider_url = {
             'id': 'local-irodori-tts', 'name': 'Irodori-TTS', 'api': 'speech',
             'presetId': IRODORI_TTS, 'pluginId': IRODORI_TTS, 'localCapability': IRODORI_CAPABILITY,
             'generationCapabilities': ['speech'], 'generationModels': [IRODORI_DEFAULT_MODEL],
-            'irodori': {'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:7865'},
+            'irodori': {'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:7865', 'serverUrlExplicit': True},
         }
         # Default OFF: ZERO expressive prompt instructions injected!
         data_off = {
