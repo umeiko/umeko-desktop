@@ -353,7 +353,12 @@ class UmekoControl(QObject):
             im_channel = getattr(getattr(getattr(self.b, 'desktopPlugins', None), 'global_agents', None), 'im_channel', None)
             if im_channel and getattr(im_channel, 'is_external', None) and im_channel.is_external(caller):
                 raise ValueError('外部 IM 回合不可调用桌面管理能力。')
-            if operation == 'group_chat.reply' and reply is not None:
+            if operation.startswith('workbenches.'):
+                result = self.b.workbenches.manage(caller, operation, args,
+                    (lambda value: reply({'operation': operation, **value})) if reply else None)
+                if result is None:
+                    return None
+            elif operation == 'group_chat.reply' and reply is not None:
                 result = self.b.desktopPlugins.global_agents.execute(
                     operation, args, caller, reply=lambda value: reply({'operation': operation, **value}))
                 if result is None:

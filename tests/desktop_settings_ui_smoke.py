@@ -91,6 +91,13 @@ try:
     # Settings collapses the project sidebar until the user explicitly opens it.
     window.toggleSidebar()
     wait(lambda: find('openCoworkButton').isVisible(), 'Settings sidebar did not expand')
+    assert not find('desktopWorkbenchEnabled').property('checked')
+    click('desktopWorkbenchEnabled')
+    assert Store(store.directory).data['desktop']['workbenchEnabled'] is True
+    assert find('openWorkbenchButton').isVisible()
+    click('desktopWorkbenchEnabled')
+    assert not find('openWorkbenchButton').isVisible()
+    assert find('openCoworkButton').isVisible()
     assert find('teamCollaborationSettings') is None
     assert find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('remoteEngineStartupHint').isVisible()
