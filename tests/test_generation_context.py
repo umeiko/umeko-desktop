@@ -164,6 +164,30 @@ class GenerationContextTests(unittest.TestCase):
         self.assertEqual(self.data['multimodal']['speech']['model'], QWEN_BASE)
         self.assertEqual(self.record.phase, 'running')
 
+    def test_agent_edits_apply_independently_at_each_turn_boundary(self):
+        from app.storage import Store
+
+        current = self.record
+        other = SessionState(phase='running')
+        idle = SessionState(ready=True)
+        for record in (other, idle):
+            self.c._pool.records[record.key] = record
+        current.phase = 'running'
+        messages = []
+        self.c.toast.connect(messages.append)
+        for text in ('first', 'latest'):
+            self.c.saveAgent(json.dumps({**self.data['agent'], 'instructions': text}))
+            self.assertTrue(current.busy and current.stale)
+            self.assertTrue(other.busy and other.stale)
+            self.assertFalse(idle.ready)
+        self.assertEqual(messages.count(DEFERRED), 2)
+        self.assertEqual(Store(self.c.store.directory).data['agent']['instructions'], 'latest')
+        self.c._handle_pi_event(current, dict(type='done', action='prompt'))
+        self.assertFalse(current.busy or current.stale)
+        self.assertTrue(other.busy and other.stale)
+        self.c._handle_pi_event(other, dict(type='exit'))
+        self.assertFalse(other.busy or other.stale)
+
     def test_deferred_count_and_notification(self):
         messages = []
         self.c.toast.connect(messages.append)

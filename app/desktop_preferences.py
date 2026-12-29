@@ -15,16 +15,33 @@ RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'computerUseEnabled': True, 'computerUseAutoApprove': False,
             'browserUseEnabled': True, 'browserUseReadOnly': False,
-            'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
+            'workbenchEnabled': False, 'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24,
             'composerSuggestions': True, 'autoTitleEnabled': True,
             'runningInputDelivery': 'afterTask',
-            'showVoiceInputButton': True, 'quickWakeEnabled': True,
+            'showVoiceInputButton': True, 'quickWakeEnabled': True, 'voiceInputShortcut': 'RightAlt',
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
             'taskCompletionSoundFile': '', 'databaseDefaultEnabled': True,
             'databaseGuideDismissed': False, 'databaseFirstSuccess': False, 'soundVolume': 70}
+
+
+def valid_voice_shortcut(value):
+    """One Qt portable chord. Never intercept normal typing, editing or app shortcuts."""
+    if value == 'RightAlt':
+        return True
+    if not isinstance(value, str) or not re.fullmatch(
+            r'(?:Meta\+)?(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(F(?:[1-9]|1\d|2[0-4])|[A-Z0-9]|Space)', value):
+        return False
+    modifiers, _, key = value.rpartition('+')
+    if modifiers in ('', 'Shift') and not re.fullmatch(r'F\d+', key):
+        return False
+    return value not in {
+        'F2', 'Alt+F4', 'Alt+Space', 'Ctrl+0', 'Ctrl+A', 'Ctrl+B', 'Ctrl+C',
+        'Ctrl+F', 'Ctrl+K', 'Ctrl+N', 'Ctrl+Q', 'Ctrl+S', 'Ctrl+V', 'Ctrl+W', 'Ctrl+X',
+        'Ctrl+Y', 'Ctrl+Z', 'Ctrl+Shift+V', 'Ctrl+Shift+Z',
+    }
 
 
 def custom_completion_sound_file(value):
@@ -48,10 +65,13 @@ def normalize(value):
             'runningInputDelivery': value.get('runningInputDelivery') if value.get('runningInputDelivery') in RUNNING_INPUT_DELIVERY else 'afterTask',
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
+            'voiceInputShortcut': (value['voiceInputShortcut'] if valid_voice_shortcut(value.get('voiceInputShortcut'))
+                                   else DEFAULTS['voiceInputShortcut']),
             'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
             'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
             'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
+            'workbenchEnabled': value.get('workbenchEnabled') is True,
             'coworkEnabled': value.get('coworkEnabled') is not False,
             'computerUseEnabled': value.get('computerUseEnabled') is not False,
             'computerUseAutoApprove': value.get('computerUseAutoApprove') is True,
@@ -85,7 +105,7 @@ def validate_patch(value):
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('computerUseEnabled', 'computerUseAutoApprove', 'browserUseEnabled', 'browserUseReadOnly',
-                'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
+                'workbenchEnabled', 'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'autoTitleEnabled', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled', 'databaseDefaultEnabled',
                 'databaseGuideDismissed', 'databaseFirstSuccess'):
@@ -101,6 +121,8 @@ def validate_patch(value):
         volume = value['soundVolume']
         if type(volume) is not int or not 0 <= volume <= 100:
             raise ValueError('soundVolume must be an integer between 0 and 100')
+    if 'voiceInputShortcut' in value and not valid_voice_shortcut(value['voiceInputShortcut']):
+        raise ValueError('请选择未占用的组合键或功能键')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
     if 'externalPiPath' in value and (not isinstance(value['externalPiPath'], str) or '\0' in value['externalPiPath']):
