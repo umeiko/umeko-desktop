@@ -158,6 +158,8 @@ try:
 
         # 3c. Sidebar right-click menu on BUSY session -> contextRenameSession is enabled and works!
         row_item = find('sidebarRow_running-session-ui')
+        # Returning from Settings reveals the row before the sidebar accepts input.
+        wait(lambda: row_item.isVisible() and row_item.isEnabled(), 'sidebar row did not become interactive')
         QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, row_item.mapToScene(row_item.boundingRect().center()).toPoint())
         menu = window.findChild(QObject, 'sessionContextMenu')
         wait(lambda: menu is not None and menu.property('visible') is True, 'sessionContextMenu did not open')

@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -33,7 +34,6 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertEqual(manifest["page"], "native:database")
 
     def test_database_resolves_the_requested_chat(self):
-        from types import SimpleNamespace
         manager = DesktopPlugins.__new__(DesktopPlugins)
         record = SimpleNamespace(database_enabled=True)
         manager.b = SimpleNamespace(database=SimpleNamespace(sessionEnabled=False,
@@ -54,7 +54,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_database_native_page_can_open_when_session_switch_is_off(self):
         manager = DesktopPlugins.__new__(DesktopPlugins)
         QObject.__init__(manager)
-        manager.b = None
+        manager.b = SimpleNamespace(_view=SimpleNamespace(workbench=None))
         manager.closed = False
         manager.entries = {"database": {"builtin": True, "page": "native:database", "name": "数据库"}}
         manager._page = ""

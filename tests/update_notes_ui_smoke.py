@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +148,12 @@ try:
     sidebar_btn = find("sidebarUpdateButton")
     assert install_btn.isVisible() and install_btn.property("text") == "重启更新"
     assert header_btn.isVisible()
+    assert window.property("sidebarLayoutCollapsed")
+    window.toggleSidebar()
+    deadline = time.monotonic() + 5
+    while not sidebar_btn.isEnabled() and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert sidebar_btn.isEnabled()
     assert sidebar_btn.isVisible()
 
     # English bilingual check for toggles and restart button.
