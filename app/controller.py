@@ -2706,6 +2706,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             scope = slot.draft_scope
             if not scope or slot.id or slot.cowork or slot.messages or slot.draft_deleted:
                 continue
+            # Parked tabs belong to this conversation even with an empty composer.
+            if self._browser_sessions.has_open_browser(slot):
+                continue
             key = (scope.owner, scope.runtime)
             if not slot.draft and not slot.attachments and scope not in occupied:
                 if key not in blank:
@@ -2750,7 +2753,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record = next((r for r in candidates if not r.id and not r.messages
                            and r.transcript is None and not r.extension_modes and not r.pi_capabilities
                            and r.workspace == path and not r.draft and not r.attachments
-                           and r.draft_scope not in occupied and not self._pool.protected(r)), None)
+                           and r.draft_scope not in occupied and not self._pool.protected(r)
+                           and not self._browser_sessions.has_open_browser(r)), None)
         if record is None:
             record = self._new_view(path)
             record.draft_scope = selected
