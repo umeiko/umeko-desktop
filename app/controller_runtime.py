@@ -16,7 +16,7 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
-from .database import TABLE_SUFFIXES, check_tables
+from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
 from .task_recovery import is_batch_prompt, sanitize_queued_inputs
@@ -721,6 +721,59 @@ class PiControllerMixin:
             if record.process and getattr(record, 'hooks_available', False):
                 self._pool.write(record, {'type': 'user_hooks', 'userHooks': self._hook_context(record)})
 
+    def _needs_analysis_database(self, record, action, plugin_policy):
+        database = getattr(self, '_database', None)
+        return (action == 'prompt' and not plugin_policy and getattr(record, 'cowork', '')
+                and database and database.needs_analysis_setup(record))
+
+    def _await_analysis_database(self, record, payload, plugin_policy):
+        """Hold the original turn until Pi can register the native database tools."""
+        if not self._needs_analysis_database(record, payload.get('type'), plugin_policy):
+            return False
+        database = self._database
+        catalog = database.manager
+        record.phase, record.tool_status = 'loading', '正在准备数据库组件…'
+        item = (record, payload, plugin_policy)
+        self._pending_pi_starts.append(item)
+        timer = QTimer(catalog)
+        timer.setSingleShot(True)
+
+        def downloading(state):
+            return state['active'] == 'data-qa' or 'data-qa' in state['queued']
+
+        def check():
+            index = next((i for i, entry in enumerate(self._pending_pi_starts) if entry is item), None)
+            if index is None:
+                timer.deleteLater()  # stopped or deleted while the shared download continued
+                return
+            state = catalog.downloads
+            if database.installed and database.enabled_for(record):
+                timer.deleteLater()
+                self._pending_pi_starts.pop(index)
+                self._resume_pi_start(*item)
+                return
+            if downloading(state) and database.needs_analysis_setup(record):
+                # The transfer owns its retries and timeouts. A queued download may
+                # be waiting for other models and should not expire independently.
+                timer.start(500)
+                return
+            timer.deleteLater()
+            # Restore the unsent text and attachments. Never silently run a file-only turn.
+            self._stop(record)
+            if set(state['paused']).intersection(DATABASE_SELECTORS):
+                self.toast.emit('数据库组件下载已暂停，请在右侧继续下载后再发送。')
+            else:
+                reason = state['failed'].get('data-qa') or getattr(catalog, 'error', '')
+                self.toast.emit(reason or '数据库组件尚未就绪，请检查右侧的安装状态后再发送。')
+
+        state = catalog.downloads
+        if not downloading(state) and not set(state['paused']).intersection(DATABASE_SELECTORS):
+            catalog.perform('download', 'data-qa')
+        # Let the optimistic prompt finish staging before a synchronous error can restore it.
+        timer.timeout.connect(check)
+        timer.start(0)
+        return True
+
     def _await_initial_catalog(self, record, payload, plugin_policy):
         """Pi fixes its available tools at init. Let the first scan publish CUA first."""
         catalog = self.localCapabilities
@@ -837,6 +890,8 @@ class PiControllerMixin:
             ensure_lc()
             if self._await_initial_catalog(record, payload, plugin_policy):
                 return
+        if self._await_analysis_database(record, payload, plugin_policy):
+            return
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")
@@ -997,6 +1052,9 @@ class PiControllerMixin:
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
             self._pool.retire(record)
+        if record.process and self._needs_analysis_database(record, action, plugin_policy):
+            # A speculative or inspected worker was initialized without the engine.
+            record.stale = True
         if ((record.stale and not (record.ready and (record.background_jobs_active or record.subagents_active))) or
                 (record.process and not (record.ready or record.prewarming))):
             if record.subagents_active:
@@ -1270,7 +1328,8 @@ class PiControllerMixin:
                        if isinstance(item, dict)
                        and item.get('databaseUsage', 'database') == 'database'
                        and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
-        if table_files and self.database.enabled_for(record):
+        if table_files and (self.database.enabled_for(record)
+                            or self._needs_analysis_database(record, 'prompt', None)):
             _, errors = check_tables(self.database, record, table_files)
             if errors:
                 self._last_send_error = errors[0]

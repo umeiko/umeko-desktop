@@ -152,7 +152,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         folders = set()
         custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
         self.assertTrue(custom)
-        for role in ('ocr', 'knowledge', 'media', 'data', 'briefing', custom):
+        for role in ('ocr', 'knowledge', 'media', 'briefing', custom):
             config = self.config(role)
             runtime = config['cowork']
             folder = self.root / runtime['artifactFolder']
@@ -163,6 +163,47 @@ class CoworkCapabilitiesTests(unittest.TestCase):
             self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
             self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
         self.assertIn('studyFolder', self.cowork.profiles[custom])
+
+    def test_data_analysis_inherits_main_tools_and_keeps_user_preferences(self):
+        config = self.config('data')
+        self.assertTrue(config['cowork']['fullTools'])
+        self.assertTrue(config['cowork']['dataAnalysis'])
+        self.assertNotIn('systemPromptEnabled', config)
+        self.assertNotIn('widgetPrompts', config)
+        self.assertFalse(config['cowork']['studyScope'])
+        self.assertFalse(self.config('office')['cowork']['dataAnalysis'])
+        self.assertFalse(self.config('ocr')['cowork']['fullTools'])
+        role = self.cowork.typeDetails('data')
+        role['disabledInheritedTools'] = ['grep']
+        self.assertEqual(self.cowork.saveType(json.dumps(role)), 'data')
+        self.assertIn('grep', self.cowork.typeDetails('data')['disabledInheritedTools'])
+
+    def test_starters_cover_all_roles_and_can_be_customized_or_reset(self):
+        cowork = self.cowork
+        self.assertEqual(cowork.starters, [])
+        for key in cowork.defaults:
+            self.assertFalse(cowork.saveInstance('', key, key, str(self.root)))
+            self.assertTrue(1 <= len(cowork.starters) <= 3, key)
+            self.assertEqual(cowork.starters, cowork.roleDetails(cowork.activeRole)['starters'])
+        role = cowork.typeDetails('data')
+        defaults = cowork._starters(role)
+        for invalid in ('not a list', [''], ['a\nb'], ['a'] * 4, ['a' * 201]):
+            self.assertFalse(cowork.saveType(json.dumps({**role, 'starterPrompts': invalid})))
+        for key in ('data', ''):
+            questions = ['  Check the source  ', 'Check the source', 'Show trends']
+            identifier = cowork.saveType(json.dumps({**cowork.typeDetails(key), 'starterPrompts': questions}))
+            self.assertTrue(identifier)
+            cowork._load()
+            self.assertEqual(cowork.typeDetails(identifier)['starterPrompts'], ['Check the source', 'Show trends'])
+            self.assertFalse(cowork.saveInstance('', identifier, 'test', str(self.root)))
+            self.assertEqual(cowork.starters, ['Check the source', 'Show trends'])
+            self.assertTrue(cowork.saveType(json.dumps({**cowork.typeDetails(identifier), 'starterPrompts': []})))
+            if key:
+                self.assertEqual(cowork.starters, defaults)
+            else:
+                self.assertTrue(cowork.starters)
+                self.assertTrue(cowork.setBuilderMode(True))
+                self.assertEqual(cowork.starters, [])
 
     def test_custom_builder_permissions_atomic_updates_and_persistence(self):
         cowork, b = self.cowork, self.backend

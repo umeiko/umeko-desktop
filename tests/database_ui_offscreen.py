@@ -85,7 +85,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_database_mode_is_wired_into_web_pane(self):
         pane = (ROOT / "app/qml/WebPane.qml").read_text(encoding="utf-8")
         self.assertIn('mode = "database"', pane)
-        self.assertIn('source: active ? "DatabasePane.qml" : ""', pane)
+        self.assertIn('backend.database.installed === false ? "DatabaseSetupPane.qml" : "DatabasePane.qml"', pane)
         self.assertIn('pane.mode === "database"', pane)
         self.assertIn('pane.mode === "database" ||', pane)
 

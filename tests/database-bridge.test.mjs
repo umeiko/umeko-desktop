@@ -86,6 +86,25 @@ test('real bridge treats empty remote workspace metadata as local', async t => {
   assert.ok(fixture.state.resources.skills.some(skill => skill.name === 'database'));
 });
 
+test('data analysis keeps main tools and updates Database Skill with the session switch', async t => {
+  const fixture = await launch(t, true, undefined, {
+    cowork: { fullTools: true, dataAnalysis: true, allowedTools: [], skillPaths: [], subagents: [] },
+    coordinatorTools: ['read', 'write'],
+  });
+  function check(state, enabled) {
+    assert.ok(state.resources.tools.includes('read'));
+    assert.ok(state.resources.tools.includes('write'));
+    assert.equal(databaseTools(state).length, enabled ? 4 : 0);
+    assert.equal(state.resources.skills.filter(skill => skill.name === 'database').length, Number(enabled));
+  }
+  check(fixture.state, true);
+  for (const enabled of [false, true]) {
+    fixture.send({ type: 'database_set_enabled', enabled, sessionId: fixture.sessionId });
+    const events = await fixture.command({ type: 'inspect' });
+    check(events.find(event => event.type === 'state'), enabled);
+  }
+});
+
 test('real bridge registers Database and injects its skill with skill-manager disabled', async t => {
   const fixture = await launch(t, true);
   assert.equal(databaseTools(fixture.state).length, 4);

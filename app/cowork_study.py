@@ -773,7 +773,8 @@ class CoworkStudy(QObject):
         return [sys.executable, *entry, '--umeko-study-pdf']
 
     def _on_instance(self):
-        if self.instanceId:
+        database = getattr(self.b, 'database', None)
+        if self.instanceId and not (self.workspaceType == 'data' and database and database.analysisPanel):
             try:
                 workspace = self._workspace(self.instanceId)
                 folder(workspace, 'reference')

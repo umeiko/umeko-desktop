@@ -11,7 +11,7 @@ Popup {
     property string typeId: ""
     property string skillTypeId: ""
     property var selectedTools: []
-    readonly property bool followsMainTools: typeId === "office" || typeId === "papers"
+    readonly property bool followsMainTools: typeId === "office" || typeId === "papers" || typeId === "data"
     property var disabledInheritedTools: []
     property var selectedSkills: []
     property var studyResourceIds: []
@@ -55,6 +55,7 @@ Popup {
         nameField.text = role.name || ""
         descriptionField.text = role.description || ""
         instructions.text = role.prompt || ""
+        questions.text = (role.starterPrompts || []).join("\n")
         selectedSkills = (role.skills || []).slice()
         selectedTools = (role.tools || ["read"]).slice()
         disabledInheritedTools = (role.disabledInheritedTools || []).slice()
@@ -67,6 +68,7 @@ Popup {
         const created = !typeId
         const id = service.saveType(JSON.stringify({id:skillTypeId, name:nameField.text, description:descriptionField.text,
             prompt:instructions.text, context:contextChoice.currentValue, tools:selectedTools, skills:selectedSkills,
+            starterPrompts:questions.text.split("\n").map(value => value.trim()).filter(value => value.length > 0),
             disabledInheritedTools:disabledInheritedTools, studyResourceIds:studyResourceIds,
             subagents:subagentOverrides, hiddenSubagents:hiddenSubagents}))
         saveFailed = !id
@@ -689,6 +691,28 @@ Popup {
                             background: Rectangle { radius: 8; color: Theme.bg; border.color: instructions.activeFocus ? Theme.accent : Theme.line }
                             onTextChanged: if (length > 8000) remove(8000, length)
                         }
+                    }
+                    Text {
+                        text: root.tr("快捷提问", "Conversation starters")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                    }
+                    ScrollView {
+                        Layout.fillWidth: true; Layout.preferredHeight: 76
+                        clip: true; contentWidth: availableWidth
+                        TextArea {
+                            id: questions; objectName: "coworkStarterPrompts"
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                            color: Theme.ink; placeholderTextColor: Theme.muted
+                            placeholderText: root.tr("每行一条，最多 3 条。留空使用默认提问。", "One per line, up to 3. Leave blank to use defaults.")
+                            Accessible.name: root.tr("快捷提问", "Conversation starters")
+                            wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
+                            background: Rectangle { radius: 8; color: Theme.bg; border.color: questions.activeFocus ? Theme.accent : Theme.line }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: root.tr("仅在空白会话中显示，点击后直接发送。", "Shown only in empty chats. Click a question to send it.")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                     }
                     RowLayout {
                         Layout.fillWidth: true

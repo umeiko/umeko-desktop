@@ -15,7 +15,10 @@ class SourceOperations:
     def preflight(self, record, files):
         if self.b.store.data['agent'].get('safeMode'):
             raise ValueError('安全模式下数据库暂停使用。关闭安全模式后即可继续。')
-        self._engine_paths()
+        # table-check is part of the asset manager. Validate even the very first
+        # spreadsheet before downloading the optional analysis engine.
+        if not self.needs_analysis_setup(record):
+            self._engine_paths()
         self.manager._request(self.manager._root, 'table-check', path=str(self.daemon.home),
                               paths=[str(item['path']) for item in files])
 
