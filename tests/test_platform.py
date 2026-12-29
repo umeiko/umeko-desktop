@@ -7,8 +7,78 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.platform_support import configure_input_method, configure_qml_gc, data_directory, legacy_data_directory, migrate_profile
+from app.platform_support import (
+    _windows_workspace_roots, configure_input_method, configure_qml_gc, conversation_workspace,
+    data_directory, legacy_data_directory, migrate_profile,
+)
 from app.storage import Store, keyring_protect
+
+
+class ConversationWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.profile_workspace = self.base / 'profile' / 'workspace'
+        self.home_workspace = self.base / 'umeko_workspace'
+        home = patch.object(Path, 'home', return_value=self.base)
+        home.start()
+        self.addCleanup(home.stop)
+
+    def test_windows_checks_only_mounted_fixed_drives_and_skips_c(self):
+        with patch('ctypes.windll', create=True) as dll:
+            kernel = dll.kernel32
+            kernel.GetLogicalDrives.return_value = sum(1 << (ord(c) - ord('A')) for c in 'ACDEFGZ')
+            kernel.GetDriveTypeW.side_effect = lambda path: {'E': 2, 'F': 4, 'G': 5}.get(path[0], 3)
+            self.assertEqual(list(_windows_workspace_roots()), [Path(c + ':\\') for c in 'DZA'])
+
+    def test_windows_prefers_d_and_preserves_existing_files(self):
+        d, e = self.base / 'D', self.base / 'E'
+        d.mkdir()
+        e.mkdir()
+        with patch('app.platform_support._windows_workspace_roots', return_value=[d, e]):
+            path = conversation_workspace(self.profile_workspace, 'win32')
+            self.assertEqual(path, d / 'umeko_workspace')
+            (path / 'keep').write_bytes(b'keep')
+            self.assertEqual(conversation_workspace(self.profile_workspace, 'win32'), path)
+            self.assertEqual(list(path.iterdir()), [path / 'keep'])
+            self.assertEqual((path / 'keep').read_bytes(), b'keep')
+        self.assertFalse(any(e.iterdir()))
+        self.assertFalse(self.home_workspace.exists())
+
+    def test_windows_skips_read_only_directory_and_file_collision(self):
+        d, e, f = [self.base / letter for letter in 'DEF']
+        for drive in (d, e, f):
+            drive.mkdir()
+        (d / 'umeko_workspace').mkdir()
+        (e / 'umeko_workspace').write_bytes(b'existing')
+        probe = tempfile.NamedTemporaryFile
+
+        def deny_d(**kwargs):
+            if kwargs['dir'].parent == d:
+                raise PermissionError()
+            return probe(**kwargs)
+
+        with patch('app.platform_support._windows_workspace_roots', return_value=[d, e, f]), \
+                patch('tempfile.NamedTemporaryFile', side_effect=deny_d):
+            self.assertEqual(conversation_workspace(self.profile_workspace, 'win32'), f / 'umeko_workspace')
+        self.assertEqual((e / 'umeko_workspace').read_bytes(), b'existing')
+        self.assertFalse(any((f / 'umeko_workspace').iterdir()))
+
+    def test_windows_only_c_and_macos_use_home_and_never_offer_home_itself(self):
+        with patch('app.platform_support._windows_workspace_roots', return_value=[]) as drives:
+            for platform in ('darwin', 'win32'):
+                self.assertEqual(conversation_workspace(self.profile_workspace, platform), self.home_workspace)
+                self.assertTrue(self.home_workspace.is_dir())
+            drives.assert_called_once()
+            self.home_workspace.rmdir()
+            self.home_workspace.touch()
+            self.assertIsNone(conversation_workspace(self.profile_workspace, 'win32'))
+        self.assertFalse(self.profile_workspace.exists())
+
+    def test_linux_keeps_profile_workspace(self):
+        self.assertEqual(conversation_workspace(self.profile_workspace, 'linux'), self.profile_workspace)
+        self.assertTrue(self.profile_workspace.is_dir())
 
 
 class PlatformTests(unittest.TestCase):

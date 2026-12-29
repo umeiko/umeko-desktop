@@ -36,7 +36,7 @@ class SyntaxTests(unittest.TestCase):
             def accept(self, generation, tokens): self.received.append((generation, tokens))
         target, worker = Target(), HighlightService()
         futures = []
-        def submit(*_):
+        def submit(*_, **kwargs):
             future = Future(); futures.append(future); return future
         try:
             with patch.object(worker.pool, "submit", side_effect=submit):

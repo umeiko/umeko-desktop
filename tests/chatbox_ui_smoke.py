@@ -84,6 +84,9 @@ try:
     assert find('chatboxCard_delivery_0').isVisible()
     assert find('chatboxCard_delivery_1').isVisible()
     assert find('chatboxCard_delivery_1').height() <= 36
+    assert find('chatboxIcon_delivery_1').property('artwork') == 'file-pdf'
+    assert find('chatboxFormat_delivery_1').isVisible(), 'Custom file title lost its format'
+    assert not find('chatboxIcon_delivery_0').isVisible(), 'Inline image should keep its preview'
     header=find('openChatbox_delivery_1')
     QTest.mouseMove(window,header.mapToScene(QPointF(50,17)).toPoint());QTest.qWait(750)
     assert header.property('interactionHovered'),'Selection overlay swallowed file hover'

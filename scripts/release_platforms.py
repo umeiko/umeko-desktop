@@ -12,15 +12,17 @@ def select_platforms(mode, version):
         return ALL_PLATFORMS - {'macos-x64'}
     if mode == 'windows':
         return frozenset(('windows-x64',))
-    raise ValueError('Choose all or windows release platforms')
+    if mode == 'windows-macos-arm64':
+        return frozenset(('windows-x64', 'macos-arm64'))
+    raise ValueError('Choose all, windows or windows-macos-arm64 release platforms')
 
 
 def asset_count(platforms):
     if not platforms or not set(platforms) <= ALL_PLATFORMS:
         raise ValueError('Invalid release platforms')
-    # Archive, checksum and manifest per platform; DMG/checksum per Mac;
+    # Archive, checksum and manifest per platform; DMG/MSI and checksum per Mac/Windows;
     # two SDK resources and the combined checksum file.
-    return 3 * len(platforms) + 2 * sum(p.startswith('macos-') for p in platforms) + 3
+    return 3 * len(platforms) + 2 * sum(p.startswith(('macos-', 'windows-')) for p in platforms) + 3
 
 
 def require_verified_jobs(jobs, platforms):

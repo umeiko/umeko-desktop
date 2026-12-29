@@ -105,10 +105,8 @@ def capture(name):
 try:
     window.setProperty("page", "settings")
     window.setProperty("settingsTab", 3)
-    QTest.qWait(100)
-    click("openPiSettingsButton")
+    QTest.qWait(150)
     wait_for(lambda: not backend.piManagement.busy and bool(backend.piManagement.extensions))
-    for name in ("piFold_kernel",): find(name).setProperty("expanded", False)
     for name in ("piFold_extensions", "piFold_mcp", "piFold_tools"): find(name).setProperty("expanded", True)
     QTest.qWait(100)
     wait_for(lambda: not backend.piManagement.busy and not backend.busy)
@@ -215,8 +213,7 @@ try:
     capture("65-tool-catalog-compact")
     click("backToPiButton")
     assert not page.isVisible()
-    click("backToAgentButton")
-    assert find("openPiSettingsButton").isVisible()
+    assert find("openToolCatalogButton").isVisible()
     assert not warnings, "\n".join(warnings)
     print("TOOL_CATALOG_OK: native registry provenance, MCP/extension/Skills/templates/commands, search/details, disabled MCP/draft preservation, navigation, virtualized lists, themes/resize")
 finally:

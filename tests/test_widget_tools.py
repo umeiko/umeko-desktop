@@ -24,6 +24,71 @@ class WidgetToolTests(unittest.TestCase):
             }}
         self.manager.workers[widget] = {'ready': True}
 
+    def test_direct_reply_without_builtin_worker(self):
+        self.install('sample', 'widget_send', 'channel')
+        channel = self.manager.global_agents.im_channel
+        channel.is_trusted_direct_widget = lambda widget: widget == 'sample'
+        channel.is_direct = lambda record: True
+        channel.active[self.record.key] = SimpleNamespace(record=self.record, widget='sample',
+                                                         interactive=True, uses_direct_reply=True)
+        self.manager.workers.clear()
+        self.assertEqual(self.tools.active(self.record), [])
+        self.assertCountEqual([t['name'] for t in self.tools.runtime_tools(self.record)], ['widget_send', 'IM_reply'])
+        self.manager.workers['sample'] = {'ready': True}
+        self.assertCountEqual([t['name'] for t in self.tools.active(self.record)], ['widget_send', 'IM_reply'])
+        channel.is_direct = lambda record: False
+        self.assertNotIn('IM_reply', [tool['name'] for tool in self.tools.active(self.record)])
+
+    def install_shared_tools(self, count):
+        self.install('lookup', 'widget_1', 'global')
+        tools = self.manager.entries['lookup']['agent']['tools']
+        for i in range(2, count + 1):
+            tools[f'widget_{i}'] = {'method': 'query', 'scope': 'global'}
+        return list(tools)
+
+    def test_all_shared_tools_are_registered_and_available(self):
+        chat = SimpleNamespace(global_agent='', key='chat', id='chat')
+        self.manager.b.store = SimpleNamespace(data={})
+        self.manager.session_enabled_for = Mock(return_value=True)
+        for count in (17, 32, 65):
+            with self.subTest(count=count):
+                names = self.install_shared_tools(count)
+                for rows in (self.tools.declarations('lookup'), self.tools.catalog(), self.tools.active(chat),
+                             self.tools.runtime_tools(chat), self.tools.configurable(chat)):
+                    self.assertCountEqual([row['name'] for row in rows], names)
+
+    def test_late_tools_dispatch_to_shared_method(self):
+        self.install_shared_tools(65)
+        for index in (32, 65):
+            with self.subTest(index=index):
+                reply = Mock()
+                args = {'name': f'widget_{index}', 'arguments': {'value': index}}
+                self.assertIsNone(self.tools.call(self.record, args, reply))
+                self.manager.call_for.assert_called_once()
+                self.assertEqual(self.manager.call_for.call_args.args, ('lookup', 'query', f'{{"value": {index}}}'))
+                self.tools.complete('rpc', {'ok': True})
+                reply.assert_called_once_with({'ok': True})
+                self.manager.call_for.reset_mock()
+
+    def test_non_mapping_tools_are_ignored(self):
+        self.install('lookup', 'widget_lookup', 'global')
+        self.manager.entries['lookup']['agent']['tools'] = []
+        self.assertEqual(self.tools.declarations('lookup'), [])
+
+    def test_catalog_drops_only_colliding_names(self):
+        names = self.install_shared_tools(65)
+        self.install('other', 'widget_65', 'global')
+        self.assertCountEqual([row['name'] for row in self.tools.catalog()], names[:-1])
+
+    def test_binding_still_limits_agents_to_sixteen(self):
+        self.install('lookup', 'widget_lookup', 'binding')
+        agents = [f'{i:032x}' for i in range(17)]
+        self.manager.global_agents.agents = {agent: {} for agent in agents}
+        self.tools.bind('lookup', {'agents': agents[:16]})
+        with self.assertRaisesRegex(ValueError, 'Invalid Widget tool bindings'):
+            self.tools.bind('lookup', {'agents': agents})
+        self.assertEqual(self.tools.bindings['lookup', 'binding'], set(agents[:16]))
+
     def test_session_tool_routes_to_the_calling_conversation_and_checks_activation(self):
         self.install('lookup', 'widget_lookup', 'session')
         self.manager.entries['lookup'].update(lifecycle='session', permissions=[])
@@ -53,6 +118,32 @@ class WidgetToolTests(unittest.TestCase):
         self.manager.b._view = object()
         self.assertFalse(self.tools.call(current, args, reply)['ok'])
         self.assertEqual(self.tools.active(self.record), [])
+
+    def test_global_tool_reaches_normal_pet_private_and_group_turns_and_rechecks_access(self):
+        self.install('directory', 'widget_directory', 'global')
+        entry = self.manager.entries['directory']
+        entry['permissions'] = []
+        bus = self.manager.global_agents
+        self.manager.session_enabled_for = Mock(return_value=True)
+        self.manager.b.store = SimpleNamespace(data={})
+        chat = SimpleNamespace(global_agent='', key='chat', id='chat')
+        self.assertEqual(self.tools.active(chat)[0]['scope'], 'global')
+        chat.blocked_tools = ['widget_directory']
+        self.assertFalse(self.tools.active(chat))
+        self.assertEqual(len(self.tools.configurable(chat)), 1)
+        self.assertEqual(self.tools.active(agent=self.agent)[0]['name'], 'widget_directory')
+        bus.im_channel.active[self.record.key] = SimpleNamespace(widget='another', record=self.record)
+        reply = Mock()
+        self.assertIsNone(self.tools.call(self.record, {'name':'widget_directory','arguments':{}}, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['boundAgent'], self.agent)
+        bus.pet_assistant_id = self.agent
+        self.manager.pet = SimpleNamespace(assistant=SimpleNamespace(owns=Mock(return_value=True)))
+        self.assertTrue(self.tools.active(self.record))
+        self.manager.pet.assistant.owns.return_value = False
+        self.tools.complete('rpc', {'ok':True})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+        entry['lifecycle'] = 'session'
+        self.assertFalse(self.tools.catalog())
 
     def test_any_application_provider_can_declare_a_bound_tool_and_revocation_drops_in_flight_result(self):
         self.install('history-widget', 'widget_lookup', 'binding')

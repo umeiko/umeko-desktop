@@ -573,3 +573,39 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a stopped local screenshot reports a missing artifact, never claims an older file", async t => {
+  const {observeOutput} = await import("../runtime/background-jobs.mjs");
+  const {mkdtemp, rm, writeFile} = await import("node:fs/promises");
+  const cwd = await mkdtemp(join(tmpdir(),"umeko-artifact-"));
+  t.after(() => rm(cwd,{recursive:true,force:true}));
+  const check = await observeOutput('edge --screenshot="shot test.png" https://example.invalid',cwd);
+  assert.equal((await check()).state, "missing");
+  await writeFile(join(cwd,"shot test.png"),"png");
+  assert.equal((await check()).state, "written");
+  assert.equal((await (await observeOutput("",cwd,"shot test.png"))()).state, "unchanged");
+  assert.equal(await observeOutput("",cwd,"../other.png"), undefined);
+});
+
+test("a wait timeout keeps running and tool kill reports a missing output exactly once", async () => {
+  const events = [];
+  const jobs = await createJobManager({ onBackgroundChange: event => events.push(event) });
+  try {
+    const job = await jobs.start({ command: nodeCommand("setInterval(()=>{},1000)"),
+      background: true, cwd: jobs.directory, expectedOutput: "absent.png" });
+    const waiting = await jobs.wait(job.id, { timeoutMs: 20 });
+    assert.equal(waiting.status, "running");
+    assert.equal(waiting.timedOut, true);
+    assert.equal(waiting.artifact, undefined);
+    const killed = await jobs.kill(job.id, "stopped", true);
+    assert.equal(killed.status, "killed");
+    assert.equal(killed.artifact.state, "missing");
+    assert.equal(killed.artifact.path, join(jobs.directory, "absent.png"));
+    const ended = events.filter(event => event.status !== "running");
+    assert.equal(ended.length, 1);
+    assert.equal(ended[0].toolStop, true);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, {recursive:true, force:true});
+  }
+});

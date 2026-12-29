@@ -9,7 +9,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 - 可以用 `appearance.fonts` 查询字体，再用 `appearance.fontFamily` 的 `family` 切换。先用 `operations.list` 判断当前版本是否提供此项。
 - `appearance.sidebar`：`width` 为 200–480，`collapsed` 为布尔值。
 - `appearance.lineSpacing`：`spacing` 为 `compact`、`standard` 或 `relaxed`，立即调整聊天正文、列表和思考内容的行距。
-- `themes.select`：选择内置或自定义主题，见 themes.md。
+- `themes.select` 选择内置或自定义主题。用 `wallpaper.get`、`wallpaper.set` 和 `wallpaper.reset` 管理聊天背景。[主题与背景指引](themes.md)
 - `sessions.reasoning`：`value` 为 `off` 或目标模型实际支持的思考强度；`sessionId` 可指定会话，省略时使用当前调用会话。
 - `agent.defaultReasoning`：`value` 设置新桌面会话的默认思考强度，已有会话继续使用各自设置。模型映射中的自动思考能力设置仍通过 `models.mappings` 配置。
 
@@ -19,21 +19,24 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `coworkEnabled` | `false` | 在侧栏显示 Cowork，按角色管理不同目录的任务。 |
-| `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
+| `coworkEnabled` | `true` | 在侧栏显示 Cowork，按角色管理不同目录的任务。已有的关闭设置会保留。 |
+| `remoteWorkspaceEnabled` | `true` | 显示远程工作区设置、启用远程工具，并在桌面端启动后后台下载远程引擎。保留用户已关闭的设置。连接和网络配置见 [远程环境](remote-environments.md)。 |
 | `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
 | `chatWidthHints` | `true` | 显示聊天区域两侧的展开和收起提示。 |
 | `composerSuggestions` | `true` | 输入框空白且已有聊天内容时，用当前模型生成一条灰色后续提问。Tab 填入继续编辑，回车直接发送。 |
+| `autoTitleEnabled` | `true` | 新会话发送有效文本消息后，使用当前模型自动生成简洁标题；关闭后保留首条消息前缀。独立于 `composerSuggestions`。 |
+| `runningInputDelivery` | `"afterTask"` | 任务运行中按回车或点击发送按钮发出的消息何时送达：`"afterTools"` 在当前这轮工具调用全部完成后、下一次请求模型前插入，任务不停；`"sendNow"` 停止当前输出立即发送；`"afterTask"` 等整个任务完成后发送。对之后发出的消息生效，已排队的消息保持原方式。Ctrl+S 和排队行的「引导」始终立即发送。侧边聊天只区分立即发送和排队。 |
 | `autoOpenSubmissions` | `true` | 提交网页或文档后自动打开预览。关闭后可点击聊天中的提交项打开。 |
+| `autoResumeInterruptedTasks` | `true` | 重新打开 Umeko 后自动恢复并续接因关闭、崩溃或更新重启而中断的任务。等待工具确认的任务仅打开原会话，不会自动批准。 |
 | `webDisplay` | `"embedded"` | 网页和本地 HTML 在内置预览打开，或传 `"external"` 使用系统浏览器。以外部模式启动后切回内置预览时，重启应用生效。 |
 | `powerShellEnabled` | `true` | Windows 上提供 PowerShell 工具。修改后重新加载 Pi 工具。 |
-| `preferGitBash` | `false` | Windows 上让普通 Bash 工具使用 Git for Windows。开启时需要找到可用的 Git Bash。 |
-| `gitBashPath` | `""` | Windows Git for Windows 的 `bash.exe` 完整路径。留空搜索 PATH 和常见安装位置。 |
+| `preferGitBash` | `false` | Windows 普通 Bash 默认自动查找 Git Bash。开启后仅允许 Git for Windows，并优先使用下方指定的路径。 |
+| `gitBashPath` | `""` | 开启上述选项后生效。填写 Git for Windows 的 `bash.exe` 完整路径，留空自动查找。 |
 
 输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
 
-Windows 图形兼容模式对应 `config.desktop.disableDxgiVblankThread`，默认关闭。请在设置中修改并从托盘退出后重开应用。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
+Windows 上 Umeko 在界面线程渲染 Qt Quick 窗口（`QSG_RENDER_LOOP=basic`）。排查图形问题时，可在启动 Umeko 前设置环境变量 `QSG_RENDER_LOOP=threaded` 换回 Qt 的渲染线程。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
 
 “设置 → Agent → Umeko Desktop”还提供“开机启动 Umeko”和“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
 
@@ -44,6 +47,49 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 ```json
 {"operation":"desktop.configure","arguments":{"config":{"composerSuggestions":false,"subagentConcurrency":3}}}
 ```
+
+### 本地能力管理
+
+在同一设置页选择资产目录，按能力包下载和校验 Cowork 及本地供应商所需的引擎、权重。Agent 可用 `localCapabilities.*` 操作。详见 [本地能力管理](local-capabilities.md)。
+
+### 任务完成提示音
+
+“设置 → Agent → Umeko Desktop”中的提示音是全局偏好。用 `umeko_desktop` 的 `settings.get` 读取 `config.desktop`，再用 `desktop.configure` 更新需要改动的字段。
+
+| 字段 | 默认值 | 可用值 |
+| --- | --- | --- |
+| `taskCompletionSoundEnabled` | `false` | `true` 开启，`false` 关闭。 |
+| `taskCompletionSound` | `"beep"` | `beep` 滴滴、`chime` 叮咚、`bell` 叮～、`smile` 笑容、`custom` 自定义。 |
+
+```json
+{"operation":"desktop.configure","arguments":{"config":{"taskCompletionSoundEnabled":true,"taskCompletionSound":"bell"}}}
+```
+
+更换自定义提示音时，将 Umeko 所在设备上的 WAV 或 MP3 绝对路径传给 `desktop.importCompletionSound`。音频需要可播放且时长不超过 10 秒。调用返回 `jobId`，用 `jobs.get` 的 `arguments.id` 查询。作业 `done` 后，Umeko 已保存本机副本并选中 `custom`。原有的启用开关保持原值，要开启时单独设置 `taskCompletionSoundEnabled`。作业 `failed` 时返回原因并保留原来的音频。若要在内置音效和已导入的自定义音效之间切换，用 `desktop.configure` 修改 `taskCompletionSound`。
+
+```json
+{"operation":"desktop.importCompletionSound","arguments":{"path":"C:/Users/me/Sounds/task-complete.wav"}}
+```
+
+### 桌面小宠物说话
+
+对应“设置 → Agent → 插件管理 → 桌面小宠物”。用 `widgets.call` 调用 `desktop-pet` 的 `status` 查看当前 `config`，调用 `configure` 局部更新。用返回的 `requestId` 通过 `widgets.result` 确认完成。
+
+| 字段 | 默认值 | 可用值 |
+| --- | --- | --- |
+| `speechSoundEnabled` | `true` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechEngine` | `"bibibobo"` | 叽叽喳喳、`umeko`（跟随当前已启用的本地合成引擎和音色），或已信任的语音插件 ID。用 `status.speechEngines` 查询插件。导入 ZIP 需在桌面伴侣设置中完成。 |
+| `speechLanguage` | `""` | 仅桌宠使用 Haidass Qwen3-TTS 时生效。空值沿用供应商语言，`auto` 自动检测，中文用 `chinese`，其他可选值见桌宠 configure 枚举。 |
+| `speechInstruct` | `""` | 桌宠 Qwen3-TTS 的语气提示，最多 200 字，留空不传。八奈见等 0.6B 音色不保证遵循提示。 |
+| `speechVoice` | `"fish"` | `fish` 轻快、`lumo` 正常。 |
+| `speechPitch` | `0` | 音高，整数 −12 到 +12，单位为半音。 |
+| `speechIntervalMs` | `95` | 说话间隔，整数 50 到 140 毫秒。数值越大越慢。 |
+
+```json
+{"operation":"widgets.call","arguments":{"id":"desktop-pet","method":"configure","arguments":{"speechSoundEnabled":true,"speechVoice":"fish","speechPitch":0,"speechIntervalMs":95}}}
+```
+
+完整 Widget 接口可通过 `widgets.docs` 查询，传入 `{"id":"desktop-pet"}`。
 
 ## Agent 内核运行设置
 
@@ -80,4 +126,4 @@ Umeko 还提供以下设置操作。先用 `operations.list` 查询当前应用�
 
 沙箱开启后，用 `bash`、`powershell` 或 `background_job` 执行命令。首次执行沙箱 Bash 时，Umeko 下载并校验兼容组件，随后复用本机缓存。沙箱 PowerShell 和内置搜索可独立运行。Agent 可以继续读取共享终端的内容。共享终端里的交互输入由用户操作。
 
-Windows 上，在「设置 → Agent → Umeko Desktop → 命令行工具」管理 Agent 的 PowerShell 工具，并选择普通 Bash 是否使用 Git for Windows。路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。点击「检查 Git Bash」可验证它能否启动，旁边的下载链接会在系统浏览器打开 Git for Windows 官网。
+Windows 上，在「设置 → 内核与高级 → 命令行工具」管理 PowerShell 和普通 Bash。未指定 Shell 时，Umeko 会从 PATH 中的 Git 目录、Git for Windows 注册表和常见安装目录查找 Git Bash，无需把 `Git\bin` 加入 PATH。自动选择会跳过 WSL 启动器。若自动查找失败，可开启「仅使用 Git for Windows 提供的 Bash」，填写完整路径（例如 `D:\Git\bin\bash.exe`），点击「检查 Git Bash」后保存。Windows 沙箱仍使用独立的 Git Bash 组件。

@@ -13,7 +13,7 @@ Item {
         artwork: Character.asset("loading", "../icons/yanami-loading.png"); fallbackSource: "../icons/yanami-loading.png"; sourceSize: Qt.size(384,384)
         asynchronous: true; smooth: false; fillMode: Image.PreserveAspectFit
         SequentialAnimation on scale {
-            running: Character.personalityEnabled && root.running && !root.nativeDecoration; loops: Animation.Infinite
+            running: false; loops: Animation.Infinite
             NumberAnimation { from: 0.98; to: 1.02; duration: 850; easing.type: Easing.InOutSine }
             NumberAnimation { from: 1.02; to: 0.98; duration: 850; easing.type: Easing.InOutSine }
         }
@@ -35,7 +35,7 @@ Item {
                 y: 13 + Math.sin((index * 45 - 135) * Math.PI / 180) * 11
             }
         }
-        RotationAnimator { target: spinner; from: 0; to: 360; duration: 1100; loops: Animation.Infinite; running: root.running && root.nativeDecoration }
+        RotationAnimator { target: spinner; from: 0; to: 360; duration: 1100; loops: Animation.Infinite; running: false }
     }
     Row {
         visible: root.nativeDecoration
@@ -47,7 +47,7 @@ Item {
                 id: dot; required property int index
                 width: 5; height: 5; radius: 0.8; color: "#91d6ff"; opacity: 0.4
                 SequentialAnimation {
-                    running: root.running; loops: Animation.Infinite
+                    running: false; loops: Animation.Infinite
                     PauseAnimation { duration: dot.index * 140 }
                     OpacityAnimator { target: dot; from: 0.4; to: 1; duration: 220 }
                     OpacityAnimator { target: dot; from: 1; to: 0.4; duration: 320 }

@@ -138,7 +138,7 @@ test("Rust host shares a process while isolating command IDs, environment, write
       const timer = setTimeout(() => host.kill(), 2000);
       try { await exited; } finally { clearTimeout(timer); }
     }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
 

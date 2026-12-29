@@ -4,11 +4,40 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import time
 
 from .data_location import resolve_data_location
+
+
+# The lowest Node.js the Preview preflight accepts (app/preview_source.py).
+NODE_MINIMUM = (22, 19, 0)
+CHANNEL_RESTART_PID = 'UMEKO_CHANNEL_RESTART_PID'
+
+
+def node_version(executable):
+    try:
+        output = subprocess.run([executable, '--version'], capture_output=True, text=True, timeout=10,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.match(r'v?(\d+)\.(\d+)\.(\d+)', (output or '').strip())
+    return tuple(map(int, match.groups())) if match else None
+
+
+def preview_search_path(path, bundled):
+    """Keep a suitable system Node first, as release shell commands do; else lead with the bundled one."""
+    def same(entry):
+        return os.path.normcase(os.path.normpath(entry)) == os.path.normcase(os.path.normpath(bundled))
+    entries = [entry for entry in (path or '').split(os.pathsep) if entry and not same(entry)]
+    system = shutil.which('node', path=os.pathsep.join(entries)) if entries else None
+    version = node_version(system) if system else None
+    if version and version >= NODE_MINIMUM:
+        return os.pathsep.join(entries + [bundled])
+    return os.pathsep.join([bundled] + entries)
 
 
 def profile_directory():
@@ -39,9 +68,12 @@ def launch_command(directory, state):
     return [str(release)], release.parent
 
 
-def start_channel(directory, state, arguments=()):
+def start_channel(directory, state, arguments=(), *, restart_parent_pid=None):
     command, working = launch_command(directory, state)
     environment = os.environ.copy()
+    environment.pop(CHANNEL_RESTART_PID, None)
+    if restart_parent_pid is not None:
+        environment[CHANNEL_RESTART_PID] = str(restart_parent_pid)
     # A source Python must not inherit the frozen application's library paths.
     for key in ('QT_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'PYTHONHOME', 'PYTHONPATH'):
         environment.pop(key, None)
@@ -52,6 +84,14 @@ def start_channel(directory, state, arguments=()):
         else:
             environment['LD_LIBRARY_PATH'] = original
     environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    if getattr(sys, 'frozen', False) and state.get('channel') == 'preview':
+        # The checkout has no Node of its own. A system Node that meets the floor
+        # keeps precedence; otherwise Preview uses the Node this release ships.
+        from .pi_runtime import node_executable
+        try:
+            environment['PATH'] = preview_search_path(environment.get('PATH', ''), str(Path(node_executable()).parent))
+        except RuntimeError:
+            pass
     if Path(directory).resolve() != profile_directory():
         environment['UMEKO_DATA_DIR'] = str(directory)
     return subprocess.Popen(command + list(arguments), cwd=working, env=environment,
@@ -60,7 +100,7 @@ def start_channel(directory, state, arguments=()):
                             start_new_session=os.name != 'nt')
 
 
-def wait_for_previous_process(pid):
+def wait_for_previous_process(pid, *, timeout=30):
     """Allow Windows to release the source venv executable before removing it."""
     if not pid: return
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
@@ -78,26 +118,45 @@ def wait_for_previous_process(pid):
             if ctypes.get_last_error() == 87: return  # Process already exited.
             raise OSError('无法确认预览版已退出，暂时保留源码。')
         try:
-            if kernel.WaitForSingleObject(handle, 30000) != 0:
+            if kernel.WaitForSingleObject(handle, int(timeout * 1000)) != 0:
                 raise OSError('预览版仍在运行，暂时保留源码。')
         finally:
             kernel.CloseHandle(handle)
         return
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + timeout
     while True:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             return
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise OSError('预览版仍在运行，暂时保留源码。')
-        time.sleep(.1)
+        time.sleep(min(.1, remaining))
+
+
+def _wait_for_channel_restart(parent_pid):
+    # The old desktop normally owns the profile lock until Qt teardown.
+    # If the wait fails, normal startup can still handle a held lock.
+    try:
+        wait_for_previous_process(int(parent_pid))
+    except (OSError, ValueError, OverflowError) as error:
+        log = os.environ.get('UMEKO_DIAGNOSTICS')
+        if log:
+            try:
+                with open(log, 'a', encoding='utf-8', errors='backslashreplace') as stream:
+                    stream.write(f'Channel restart wait failed: {error!r}\n')
+            except OSError:
+                pass
 
 
 def route_start(root):
     """Run before loading Qt; helper/worker invocations keep their own entry point."""
+    parent_pid = os.environ.pop(CHANNEL_RESTART_PID, None)
     if any(flag in sys.argv for flag in ('--install-update', '--umeko-plugin-worker')):
         return False
+    if parent_pid is not None:
+        _wait_for_channel_restart(parent_pid)
     directory = profile_directory()
     state = channel_state(directory)
     if '--release-channel' in sys.argv and getattr(sys, 'frozen', False):
