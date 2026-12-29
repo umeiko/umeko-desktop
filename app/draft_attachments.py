@@ -8,7 +8,6 @@ recreate a Qt object or read a large base64 value from the state database.
 from __future__ import annotations
 
 import base64
-import hashlib
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
@@ -175,19 +174,13 @@ def persistable_attachments(items, *, limit=MAX_ATTACHMENTS):
 
 
 def capture_attachment_metadata(item):
-    """Fingerprint a local file once, before deferred upload or persistence."""
+    """Capture only constant-cost metadata on the editor thread."""
     result = dict(item) if isinstance(item, dict) else {}
     path = result.get("path", "")
     if result.get("localFile") and not _is_remote(result):
         try:
             stat = Path(path).stat()
             result["size"] = int(stat.st_size)
-            if result.get("kind") in ("file", "image") and stat.st_size <= MAX_IMAGE_BYTES:
-                digest = hashlib.sha256()
-                with open(path, "rb") as handle:
-                    for block in iter(lambda: handle.read(256 * 1024), b""):
-                        digest.update(block)
-                result["sha256"] = digest.hexdigest()
             result["mtimeNs"] = str(getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)))
         except (OSError, ValueError, TypeError):
             result["unavailable"] = True

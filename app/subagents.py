@@ -723,6 +723,9 @@ class Subagents(QObject):
                 or self.owner.subagents.get(self.selected_id, {}).get("recoveredDraft")):
             return False
         from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
+        from .remote_attachments import fingerprints_ready
+        if not fingerprints_ready(self.controller, attachments) or not self.owner or (self.owner.key, self.selected_id) != key:
+            return False
         if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
             self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False

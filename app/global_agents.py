@@ -6,6 +6,8 @@ from itertools import islice
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .chat_state import ScopeKey
+from .chat_state_store import RECOVERY_PREFIX
+from .draft_coordinator import fits_draft
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, composer_selection, model_choices, select_route
 from .pi_sessions import SessionState, is_stopping
 from .chat_model import ChatModel
@@ -437,7 +439,7 @@ class GlobalAgents(QObject):
         result = []
         if not isinstance(value, list):
             return result
-        for item in value[:20]:
+        for item in value:
             if not isinstance(item, dict):
                 continue
             row = {}
@@ -497,6 +499,8 @@ class GlobalAgents(QObject):
         if not isinstance(text, str):
             return False
         fields = {'text': text, 'attachments': self._draft_attachments(payload.get('attachments', []))}
+        if len(fields['attachments']) > 20:
+            return False
         for name in ('cursorPosition', 'selectionStart', 'selectionEnd'):
             value = payload.get(name)
             if type(value) is int and 0 <= value <= 1_000_000:
@@ -1028,11 +1032,13 @@ class GlobalAgents(QObject):
 
             def consume():
                 if not submitted or submitted.get('text', '').strip() != submitted_text.strip():
-                    return
+                    return False
                 if submitted_revision != self.draft_snapshot(identifier).get('revision'):
-                    return
-                self.save_draft(identifier, {'text': '', 'attachments': []})
+                    return False
+                if not self.save_draft(identifier, {'text': '', 'attachments': []}):
+                    return False
                 self.flush_drafts()
+                return True
 
             record=self.record('agent:'+identifier)
             images = [
@@ -1055,8 +1061,12 @@ class GlobalAgents(QObject):
                 if not input_from_pet:
                     item['draft'] = dict(text=args.get('text', ''), attachments=self._draft_attachments(attachments),
                                          revision=submitted_revision)
+                    if attachments:
+                        from .remote_attachments import service
+                        refs = item['draft']['attachments']
+                        service(self._draft_host()).stage_local(refs, lambda: refs, lambda: None)
+                item['draft_consumed'] = consume()
                 self.after_stop.setdefault(identifier, []).append(item)
-                consume()
                 return {'status': 'queued'}
             if record.agent_task_id and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
             if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局智能体')
@@ -1608,6 +1618,55 @@ class GlobalAgents(QObject):
                 self.b.toast.emit(self.error)
         self.changed()
 
+    def _recover_submission(self, identifier, item):
+        host = self._draft_host()
+        cache = getattr(host, '_draft_cache', None)
+        failed = item['draft']
+        if failed['attachments'] and not item.get('saving'):
+            from .remote_attachments import fingerprints_ready
+            item['waiting'] = True
+            try:
+                fingerprints_ready(host, failed['attachments'])
+            finally:
+                item.pop('waiting', None)
+        current = self.draft_snapshot(identifier)
+        files = list(current['attachments'])
+        paths = {entry.get('path') for entry in files}
+        files.extend(entry for entry in failed['attachments'] if entry.get('path') not in paths)
+        before = current['text']
+        append = failed['text'] if item['draft_consumed'] or before != failed['text'] else ''
+        text = '\n\n'.join(filter(None, (before, append)))
+        scope = self._draft_scope(identifier)
+        try:
+            if cache is None or not hasattr(cache, 'pending'):
+                return (fits_draft(text, files) and self.save_draft(identifier, dict(text=text, attachments=files))
+                        and self.flush_drafts())
+            cache.flush(wait=True)
+            # A queued SQLite write already owns the merge. Wait for that
+            # write instead of merging the same submission a second time.
+            if 'saving' in item:
+                target = item['saving']
+            elif cache.save_submission(scope, text, files):
+                target = scope
+                item['saving'] = scope
+                if hasattr(self.m, 'event'):
+                    self.m.event.emit('globalAgentDraftRestored', {'id': identifier})
+            else:
+                view = host._view
+                target = ScopeKey.for_workspace(host, view.workspace, RECOVERY_PREFIX + uuid.uuid4().hex,
+                                                'external_pi' if view.external_pi else 'builtin')
+                if not cache.save_submission(target, failed['text'], failed['attachments'], recovery_save=True):
+                    return False
+                item['saving'] = target
+            cache.flush(wait=True)
+            if cache.pending(target):
+                return False
+            if target != scope:
+                self.b.toast.emit('草稿超限，未发送的消息和附件已另存到工作区草稿')
+            return True
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+
     def tick(self):
         if not self.active: return
         self.im_channel.expire()
@@ -1618,6 +1677,15 @@ class GlobalAgents(QObject):
             record = self.member_sessions.get(identifier) or self.records.get(identifier)
             if record is None:
                 self.after_stop.pop(identifier)
+                continue
+            if queue[0].get('waiting'):
+                continue
+            if queue[0].get('recovering'):
+                # Retry storage only. A failed prompt must never be dispatched again.
+                if self._recover_submission(identifier, queue[0]):
+                    queue.pop(0)
+                    if not queue:
+                        self.after_stop.pop(identifier, None)
                 continue
             if (getattr(self.b, 'kernelBusy', False) or self.im_channel.owns(record)
                     or record.busy or is_stopping(record) or record.agent_task_id or record.approval
@@ -1630,18 +1698,15 @@ class GlobalAgents(QObject):
                 else:
                     turn = queue[0].copy()
                     turn.pop('draft', None)
+                    turn.pop('draft_consumed', None)
                     self.start_direct_turn(record, **turn)
             except (ValueError, OSError) as error:
-                failed = queue[0].get('draft')
-                if failed:
-                    current = self.draft_snapshot(identifier)
-                    files = list(current['attachments'])
-                    paths = {item.get('path') for item in files}
-                    files.extend(item for item in failed['attachments'] if item.get('path') not in paths)
-                    text = '\n\n'.join(filter(None, (current['text'], failed['text'])))
-                    self.save_draft(identifier, dict(text=text, attachments=files))
-                    self.flush_drafts()
                 self.b.toast.emit(str(error))
+                if queue[0].get('draft'):
+                    queue[0]['recovering'] = True
+                    if not self._recover_submission(identifier, queue[0]):
+                        self.b.toast.emit('未能保存工作区草稿，请在退出前复制未发送的内容')
+                        continue
             queue.pop(0)
             if not queue:
                 self.after_stop.pop(identifier, None)

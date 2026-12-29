@@ -2,7 +2,10 @@
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -40,6 +43,102 @@ class GlobalAgentRestartTests(unittest.TestCase):
             'requests': [],
             'creationRequests': [],
         }), encoding='utf-8')
+
+    def test_local_attachment_event_latency(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}):
+            controller = Controller(ROOT)
+            try:
+                paths = [Path(directory) / f'{i}.bin' for i in range(20)]
+                block = bytes(20 * 1024 * 1024)
+                for path in paths:
+                    path.write_bytes(block)
+                raw = json.dumps([path.as_uri() for path in paths])
+                self.app.processEvents()
+                loop = QEventLoop()
+                QTimer.singleShot(0, loop.quit)
+                start = time.perf_counter()
+                self.assertTrue(controller.addAttachments(raw))
+                call = time.perf_counter() - start
+                loop.exec()
+                gap = time.perf_counter() - start
+                print(f'Attachment call {call*1000:.2f} ms, timer {gap*1000:.2f} ms')
+                self.assertEqual(len(controller._view.attachments), 20)
+                self.assertLess(max(call, gap), .030)
+                from app.remote_attachments import fingerprints_ready
+                self.assertTrue(fingerprints_ready(controller, controller._view.attachments))
+                self.assertTrue(all(len(item['sha256']) == 64 for item in controller._view.attachments))
+            finally:
+                controller.close()
+
+    def test_failed_queue_recovery(self):
+        for case in ('files', 'text', 'budget', 'stale', 'write'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory, patch.dict(
+                    os.environ, {'UMEKO_DATA_DIR': directory}):
+                identifier = uuid.uuid4().hex
+                self._write_agent_state(Path(directory), identifier)
+                urls = []
+                for i in range(21):
+                    path = Path(directory) / f'{i}.txt'
+                    path.write_text('note')
+                    urls.append(path.as_uri())
+                controller = Controller(ROOT)
+                try:
+                    agents = controller.desktopPlugins.global_agents
+                    record = agents.ensure(identifier)
+                    record.stop_token = 'stopping'
+                    message = 'repeat'
+                    if case == 'budget':
+                        from app.chat_state import ScopeKey
+                        # Escaping doubles the serialized cost of the submission.
+                        message = '"' * 15000
+                        for i in range(32):
+                            scope = ScopeKey('session', str(i))
+                            self.assertTrue(controller._draft_cache.update(
+                                scope, text='x' * (524288 if i < 31 else 500000), immediate=True))
+                    agents.save_draft(identifier, dict(text=message, attachments=agents.stage_attachments(urls[:1])))
+                    revision = agents.draft_snapshot(identifier)['revision']
+                    agents.handle('send', dict(id=identifier, text=message, attachments=urls[:1],
+                                               draftRevision=revision - int(case == 'stale')))
+                    if case != 'stale':
+                        agents.save_draft(identifier, dict(text='x' * 524288 if case == 'text' else 'newer',
+                            attachments=agents.stage_attachments(urls[1:]) if case in ('files', 'write') else []))
+                    record.stop_token = ''
+                    with patch.object(controller, '_command_pi', return_value=False) as dispatch:
+                        if case == 'write':
+                            with patch.object(controller._chat_state, '_write', return_value=False):
+                                agents.tick()
+                            self.assertEqual(agents.after_stop[identifier][0]['draft']['text'], message)
+                        agents.tick()
+                        dispatch.assert_called_once()
+                    self.assertNotIn(identifier, agents.after_stop)
+                finally:
+                    controller.close()
+                subprocess.run([
+                    sys.executable, '-c',
+                    'from tests.test_global_agent_restart_pr2 import GlobalAgentRestartTests as Case; '
+                    'import sys; Case.setUpClass(); Case()._check_restart(*sys.argv[1:])',
+                    identifier, case,
+                ], cwd=ROOT, check=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def _check_restart(self, identifier, case):
+        controller = Controller(ROOT)
+        try:
+            current = controller.desktopPlugins.global_agents.draft_snapshot(identifier)
+            cache = controller._draft_cache
+            overflow = [cache.get(s) for s in cache.list_workspace(None) if s.child.startswith('recovery-')]
+            if case == 'stale':
+                self.assertFalse(overflow)
+                failed = current
+            else:
+                self.assertEqual(current['text'], 'x' * 524288 if case == 'text' else 'newer')
+                expected = [f'{i}.txt' for i in range(1, 21)] if case in ('files', 'write') else []
+                self.assertEqual([Path(a['path']).name for a in current['attachments']], expected)
+                failed, = overflow
+            self.assertEqual(failed['text'], '"' * 15000 if case == 'budget' else 'repeat')
+            self.assertEqual([Path(a['path']).name for a in failed['attachments']], ['0.txt'])
+        finally:
+            controller.close()
 
     def test_stopping_dispatch_failure_restores_sqlite_draft(self):
         for newer, raises in (('', False), ('newer', False), ('newer', True)):

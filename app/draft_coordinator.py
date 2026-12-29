@@ -110,6 +110,15 @@ class DraftCoordinator(QObject):
         value['scrollY'] = value.get('composerScrollY', 0.0)
         return value
 
+    def save_submission(self, scope, text, attachments, *, recovery_save=False):
+        """Admit a complete failed submission or leave the existing row untouched."""
+        if not fits_draft(text, attachments):
+            return 0
+        cleaned = _clean_attachments(attachments)
+        if cleaned is None or len(cleaned) != len(attachments):
+            return 0
+        return self.update(scope, text=text, attachments=cleaned, immediate=True, recovery_save=recovery_save)
+
     def update(self, scope, *, immediate=False, recovery_save=False, **fields):
         if not scope or self._closed:
             return 0
@@ -168,7 +177,7 @@ class DraftCoordinator(QObject):
                 self._memory.pop(key, None)
                 self._dirty.pop(key, None)
                 return state['revision']
-            if not recovery_save:
+            if immediate or not recovery_save:
                 if not immediate:
                     self.failed.emit('write')
                 return 0

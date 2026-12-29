@@ -11,16 +11,17 @@ local path in the prompt names nothing the model can read on the server.
 * Files that already live on the server (file tree, version control, change
   review) are attached by their server path without a download.
 
-Local projects never reach this module.
+Local projects share the background fingerprint step, without uploading.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QEventLoop, Signal, Qt
 
 from . import remote_paths
 from .draft_attachments import FILE_CHANGED_TEXT, capture_attachment_metadata, local_file_changed
@@ -56,13 +57,117 @@ def _upload_timeout(size: int) -> float:
     return 60.0 + 10.0 * (size // (1024 * 1024) + 1)
 
 
+def _file_version(handle):
+    # mtime can be restored between staging and the worker's first read.
+    stat = os.fstat(handle.fileno())
+    if os.name != 'nt':
+        return stat.st_dev, stat.st_ino, stat.st_ctime_ns
+    # Windows st_ctime is creation time. FILE_BASIC_INFO also exposes
+    # the filesystem change time, independently of LastWriteTime.
+    import ctypes
+    import msvcrt
+    info = (ctypes.c_longlong * 5)()
+    native = ctypes.c_void_p(msvcrt.get_osfhandle(handle.fileno()))
+    if not ctypes.windll.kernel32.GetFileInformationByHandleEx(native, 0, ctypes.byref(info), ctypes.sizeof(info)):
+        raise ctypes.WinError()
+    return stat.st_dev, stat.st_ino, info[3]
+
+
+def _fingerprint(path, version, size):
+    with open(path, 'rb') as handle:
+        if _file_version(handle) != version:
+            return None
+        digest = hashlib.sha256()
+        remaining = size
+        while remaining:
+            block = handle.read(min(256 * 1024, remaining))
+            if not block:
+                return None
+            digest.update(block)
+            remaining -= len(block)
+        if not handle.read(1) and _file_version(handle) == version:
+            return digest.hexdigest()
+    return None
+
+
+def fingerprints_ready(controller, items):
+    service = getattr(controller, '_remote_attachment_service', None)
+    return service is None or service.wait_for_local(items)
+
+
 class RemoteAttachments(QObject):
+    fingerprinted = Signal(object)
+    localFinished = Signal()
+
     def __init__(self, controller):
         super().__init__(controller)
         self.b = controller
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
         self._uploads: dict[str, tuple] = {}
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='attachment')
+        self._local = {}
+        self.fingerprinted.connect(self._finish_local, Qt.QueuedConnection)
+
+    def _start_fingerprint(self, item):
+        path = item['path']
+        with open(path, 'rb', buffering=0) as handle:
+            version = _file_version(handle)
+        return self._pool.submit(_fingerprint, path, version, item['size'])
+
+    def stage_local(self, items, holder, notify):
+        for item in items:
+            if (not item.get('path') or item.get('kind') not in ('image', 'file')
+                    or item.get('sha256') or item.get('unavailable') or id(item) in self._local
+                    or item.get('source') == 'remote' or item.get('environment')):
+                continue
+            if 'size' not in item:
+                item.update(capture_attachment_metadata(item))
+            if item.get('size', UPLOAD_LIMIT_BYTES + 1) > UPLOAD_LIMIT_BYTES:
+                continue
+            try:
+                future = self._start_fingerprint(item)
+            except OSError:
+                item['unavailable'] = True
+                continue
+            self._local[id(item)] = item, holder, notify, future
+            future.add_done_callback(lambda _, key=id(item): self.fingerprinted.emit(key))
+
+    def _finish_local(self, key):
+        job = self._local.pop(key, None)
+        if job is None:
+            return
+        self.localFinished.emit()
+        item, holder, notify, future = job
+        if not any(entry is item for entry in holder()):
+            return
+        try:
+            digest = future.result()
+        except OSError:
+            digest = None
+        if digest:
+            item['sha256'] = digest
+        else:
+            item.update(unavailable=True, uploadError=FILE_CHANGED_TEXT)
+        notify()
+
+    def wait_for_local(self, items):
+        # Preserve synchronous send results for all composers while still
+        # servicing paint and timer events during an early Send.
+        keys = [id(item) for item in items]
+        if not any(key in self._local for key in keys):
+            return True
+        loop = QEventLoop()
+        # Listen for delivery on this thread. The worker may already have
+        # posted its result before Send connected the wait loop.
+        self.localFinished.connect(loop.quit)
+        try:
+            while any(key in self._local for key in keys):
+                if loop.exec(QEventLoop.ExcludeUserInputEvents) or getattr(self.b, '_closing', False):
+                    return False
+        finally:
+            self.localFinished.disconnect(loop.quit)
+        return keys == [id(item) for item in items] and not any(item.get('unavailable') for item in items)
 
     # ----- helpers -----------------------------------------------------------
     def remote_for(self, workspace):
@@ -101,6 +206,7 @@ class RemoteAttachments(QObject):
         """
         remote = self.remote_for(getattr(record, 'workspace', ''))
         if not remote:
+            self.stage_local(holder(), holder, notify)
             return False
         items = holder()
         changed = False
@@ -144,9 +250,12 @@ class RemoteAttachments(QObject):
                 reject(item, UPLOAD_LIMIT_TEXT)
                 changed = True
                 continue
+            fingerprint = None
             if 'sha256' not in item:
                 item.update(capture_attachment_metadata(item))
-                if item.get('unavailable'):
+                try:
+                    fingerprint = self._start_fingerprint(item)
+                except (OSError, KeyError):
                     reject(item, '无法读取附件')
                     changed = True
                     continue
@@ -158,7 +267,12 @@ class RemoteAttachments(QObject):
             session_id = _session_folder_id(record)
 
             def upload(remote=remote, local=local, name=name, size=size, session_id=session_id,
-                       mtime=stat.st_mtime_ns, expected_sha256=item.get('sha256')):
+                       mtime=stat.st_mtime_ns, expected_sha256=item.get('sha256'), pending=fingerprint):
+                if pending is not None:
+                    expected_sha256 = pending.result()
+                    if not expected_sha256:
+                        return {'ok': False, 'changed': True}
+
                 def matches(handle):
                     current = os.fstat(handle.fileno())
                     return current.st_size == size and current.st_mtime_ns == mtime
@@ -174,7 +288,7 @@ class RemoteAttachments(QObject):
                 target = self._target(remote, session_id, name)
                 result = self._service_call(remote, 'upload', timeout=_upload_timeout(size),
                                             path=target, localPath=local, verifiedData=data)
-                return {**result, 'serverPath': target} if result.get('ok') else result
+                return {**result, 'serverPath': target, 'sha256': expected_sha256} if result.get('ok') else result
 
             request = self._requests.submit('attachment-upload:' + item['id'], record.key, upload)
             self._uploads[request] = (record, holder, notify, item['id'], remote,
@@ -226,6 +340,8 @@ class RemoteAttachments(QObject):
             self.b.toast.emit(FILE_CHANGED_TEXT)
         elif result.get('ok'):
             server = result['serverPath']
+            if result.get('sha256'):
+                item['sha256'] = result['sha256']
             item.pop('uploading', None)
             item.pop('localFile', None)
             item.pop('url', None)
@@ -299,6 +415,9 @@ class RemoteAttachments(QObject):
 
     def close(self):
         self._requests.close()
+        self._pool.shutdown(wait=True)
+        for key in list(self._local):
+            self._finish_local(key)
 
 
 def stage_pane_attachments(pane, record, key, holder, emit):

@@ -544,6 +544,9 @@ class SideChat(QObject):
         # Hydration normally starts this job.  Calling it here also covers a
         # draft opened before the remote workspace connection was available.
         from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
+        from .remote_attachments import fingerprints_ready
+        if not fingerprints_ready(self.controller, attachments) or self.controller._view is not record:
+            return False
         if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
             self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False

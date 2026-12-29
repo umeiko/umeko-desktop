@@ -31,6 +31,8 @@ Rectangle {
     }
     property var drafts: ({})
     property double editorRevision: 0
+    property double backendRevision: 0
+    property var deferredRestore: null
     property var pendingSends: ({})
     property var stagedAttachments: ({})
     property bool restoringDraft: false
@@ -54,18 +56,42 @@ Rectangle {
                 && sent.editorRevision === editorRevision && (passive ||
                     (input.text === sent.value && currentAttachments.length === sent.files.length
                      && currentAttachments.every((item, index) => item.id === sent.files[index]))))) return false
+        if (deferredRestore) return false
+        const live = sdk.globalAgentDraft(id) || ({})
+        // Consumption clears the row. A newer persisted revision belongs
+        // to a backend restore and must win over stale navigation events.
+        if ((live.revision || 0) > backendRevision) {
+            syncRestoredDraft(id, drafts[id] || "")
+            return false
+        }
         if (!passive) ++editorRevision
         const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
         Object.assign(snapshot, input.captureDraft())
         const saved = sdk.saveGlobalAgentDraft(id, snapshot)
+        if (saved) backendRevision = sdk.globalAgentDraft(id).revision || 0
         const next = Object.assign({}, drafts, {[id]: snapshot.text})
         drafts = next
         return saved
+    }
+    function syncRestoredDraft(id, before) {
+        if (!id || id !== selected) return
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length) {
+            if (!deferredRestore) deferredRestore = {id: id, before: before}
+            return
+        }
+        const committed = deferredRestore ? String(input.text || "") : before
+        deferredRestore = null
+        restoreDraft(id)
+        if (committed !== before && input.text.startsWith(before)) {
+            const suffix = input.text.slice(before.length)
+            input.text = committed + (!before && committed && suffix ? "\n\n" : "") + suffix
+        }
     }
     function restoreDraft(id) {
         if (!id) return
         ++editorRevision
         const saved = sdk.globalAgentDraft(id) || ({})
+        backendRevision = saved.revision || 0
         restoringDraft = true
         const text = typeof saved.text === "string" ? saved.text : ""
         drafts = Object.assign({}, drafts, {[id]: text})
@@ -194,6 +220,7 @@ Rectangle {
         openAgentNow(id, fromSection)
     }
     function finishPendingAgent() {
+        if (deferredRestore) syncRestoredDraft(deferredRestore.id, deferredRestore.before)
         if (!pendingAgentRequested) return
         if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length > 0) return
         const id = pendingAgent
@@ -265,6 +292,10 @@ Rectangle {
     }
     Connections {
         target: root.sdk
+        ignoreUnknownSignals: true
+        function onEvent(topic, data) {
+            if (topic === "globalAgentDraftRestored") root.syncRestoredDraft(data.id, root.drafts[data.id] || "")
+        }
         function onActiveChanged() { if (!root.sdk.active) root.persistDraft() }
     }
     Timer {interval:650;repeat:true;running:root.sdk.active;onTriggered:root.refresh()}

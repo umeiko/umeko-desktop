@@ -5553,6 +5553,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .draft_attachments import prepare_attachments_for_send
 
         record = self._view
+        from .remote_attachments import fingerprints_ready
+        if not fingerprints_ready(self, record.attachments) or self._view is not record:
+            return False
         if self._composing or getattr(record, '_image_submission', None):
             return False
         items = [dict(item) for item in record.attachments]
@@ -6384,6 +6387,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_preview.cancel()
         self._recent_history.close()
         self.conversationViewsClosing.emit()
+        if (attachments := getattr(self, '_remote_attachment_service', None)) is not None:
+            attachments.close()
         self._finish_drafts()
         self._chat_state.close()
         self._conversation_views.close()

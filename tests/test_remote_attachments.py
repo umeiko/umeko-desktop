@@ -429,6 +429,22 @@ class LocalFileUploadTests(Base):
                 self.assertFalse(pane._send('keep') if child else pane._ask(record, 'keep', send_attachments=True))
                 controller._write_pi.assert_not_called()
 
+    def test_same_size_replacement_blocks_main_upload(self):
+        controller = self.controller()
+        record = controller._view
+        local = self.local_file('pending.bin', b'a' * (1024 * 1024))
+        stamp = local.stat().st_mtime_ns
+        service = remote_attachments.service(controller)
+        with patch.object(service._requests, 'submit', return_value='pending') as submit:
+            self.add(controller, record, local)
+        kind, key, worker = submit.call_args.args
+        local.write_bytes(b'b' * (1024 * 1024))
+        os.utime(local, ns=(stamp, stamp))
+        service._finished(kind, 'pending', key, worker())
+        self.assertEqual(record.attachments[0]['uploadError'], remote_attachments.FILE_CHANGED_TEXT)
+        self.assertFalse(controller._remote_service.files)
+        self.assertFalse(any(call['op'] == 'upload' for call in controller._remote_service.calls))
+
     def test_change_between_staging_and_worker_blocks_upload(self):
         controller = self.controller()
         record = controller._view
