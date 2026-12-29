@@ -45,6 +45,7 @@ test('real Pi presets control imports, tool registration, nested calls and resto
   try{
     for(const [preset,expected] of [['minimal',['bash','edit','read','write']],['standard',core]]){
       const child=await start({preset});assert.deepEqual([...child.state().resources.tools].sort(),expected);
+      assert.equal(child.state().resources.toolCatalog.find(tool=>tool.name==='edit')?.owner,'native');
       assert.equal(existsSync(marker),false,'Disabled extension module was imported');await child.close();
     }
     const custom={preset:'custom',custom:{base:'full',tools:{fixture_secret:false,umeko_desktop:false,tool_search:false},plugins:{'builtin:chatbox':false}}};

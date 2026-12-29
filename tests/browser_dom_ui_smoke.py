@@ -253,6 +253,65 @@ Window {
     js('document.getElementById("count").onclick = () => window.open("javascript:alert(1)")')
     invoke("click", False, ref=ref)
     assert js("window.open === window.beforeClick")
+    # Nested documents have their own native prototypes, labels, viewports and
+    # focus. Position the two frames so only the top-level hit point is valid.
+    js("""document.body.innerHTML = '<iframe id="outer" style="position:fixed;left:80px;top:64px;width:600px;height:440px;border:4px solid;transform:scale(.8);transform-origin:0 0"></iframe>'
+        const outerDoc = document.querySelector('#outer').contentDocument
+        outerDoc.body.innerHTML = '<iframe id="inside" style="position:absolute;left:30px;top:40px;width:420px;height:260px;border:6px solid"></iframe>'
+        const deep = outerDoc.querySelector('#inside').contentDocument
+        deep.body.innerHTML = '<form onsubmit="event.preventDefault()"><label id="name">编号</label><input aria-labelledby="name" style="position:absolute;left:40px;top:40px;width:120px;height:30px;box-sizing:border-box">' +
+            '<button style="position:absolute;top:90px">筛选</button>' +
+            '<select aria-label="状态" style="position:absolute;top:130px"><option>旧</option><option>新</option></select></form>' +
+            '<div style="height:900px"></div><p id="match">1871 测试条目</p><button>详情</button>'
+        const query = deep.querySelector('input')
+        query.onkeydown = event => window.entered = event.key
+        query.oninput = () => window.searchValue = query.value
+        deep.querySelector('button').onclick = () => window.searched = true""")
+    frame = invoke("snapshot")
+    refs = {row["name"]: row["ref"] for row in frame["elements"]}
+    assert "筛选" in frame["text"] and "详情" not in refs, frame
+    assert "1871 测试条目" in invoke("text")["text"]
+    assert invoke("text", selector="#match")["text"] == "1871 测试条目"
+    point = locate("fill", ref=refs["编号"], text="1871")
+    assert abs(point["x"] - (80 + .8*(4 + 30 + 6 + 100))) < 2, point
+    assert abs(point["y"] - (64 + .8*(4 + 40 + 6 + 55))) < 2, point
+    invoke("fill", ref=refs["编号"], text="1871", expectedPoint=point)
+    invoke("press", ref=refs["编号"], key="Enter")
+    invoke("select", ref=refs["状态"], value="新")
+    invoke("click", ref=refs["筛选"])
+    assert js("searchValue === '1871' && entered === 'Enter' && searched && deep.querySelector('select').value === '新'")
+    js("document.body.insertAdjacentHTML('beforeend','<div id=cover style=position:fixed;inset:0></div>')")
+    invoke("click", False, ref=refs["筛选"])
+    js("document.querySelector('#cover').remove()")
+    point = locate("scroll", selector="#inside", direction="bottom")
+    assert invoke("scroll", selector="#inside", direction="bottom", expectedPoint=point)["moved"]
+    assert js("scrollY === 0 && deep.defaultView.scrollY > 0")
+    bottom = next(row for row in invoke("snapshot")["elements"] if row["name"] == "详情")
+    js("outerDoc.querySelector('#inside').remove()")
+    invoke("click", False, ref=bottom["ref"])
+
+    # A sandboxed iframe without allow-same-origin is opaque even for srcdoc.
+    # Observe only events the test frame explicitly posts back to its parent.
+    js("""document.body.innerHTML = '<iframe sandbox="allow-scripts" style="position:fixed;left:0;top:0;width:400px;height:200px;border:0"></iframe>'
+        window.events = []
+        onmessage = event => events.push(event.data)
+        document.querySelector('iframe').srcdoc = '<input style="width:200px;height:64px" onclick="parent.postMessage(&quot;click&quot;, &quot;*&quot;)" oninput="parent.postMessage(this.value, &quot;*&quot;)" onkeydown="parent.postMessage(event.key, &quot;*&quot;)">Opaque text<script>parent.postMessage("ready","*")</script>'""")
+    wait(lambda: js("events.includes('ready')"))
+    opaque = invoke("snapshot")
+    assert opaque["contentState"] == "embedded" and not opaque["elements"], opaque
+    assert "Opaque text" not in invoke("text")["text"]
+    if sys.platform == "win32":
+        from app.browser_input import send_input
+        scale = frames[0].width() / js("innerWidth")
+        point = send_input(view, dict(action="click", x=round(40*scale), y=round(30*scale)))
+        assert (point["width"], point["height"]) == (frames[0].width(), frames[0].height())
+        wait(lambda: js("events.includes('click')"))
+        send_input(view, dict(action="type", text="编号1871"))
+        wait(lambda: js("events.includes('编号1871')"))
+        send_input(view, dict(action="press", key="Enter"))
+        wait(lambda: js("events.includes('Enter')"))
+        print("PASS WebView2 isolated frame viewport click, Unicode typing and keyboard")
+    print("PASS nested same-origin iframe DOM actions, projection, exposure, scrolling and stale references")
     js('document.body.textContent = "x".repeat(11999) + "😄".repeat(1000)')
     clipped = invoke("snapshot")
     assert clipped["truncated"] and clipped["text"] == "x" * 11999, clipped

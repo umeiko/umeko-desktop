@@ -60,6 +60,8 @@ runtime_files = (
     'tool-permissions.mjs',
     'apply-patch.mjs',
     'read-text.mjs',
+    'edit-tool.mjs',
+    'editable-text.mjs',
     'subagents.mjs',
     'batch.mjs',
     'subagent-admission.mjs',
