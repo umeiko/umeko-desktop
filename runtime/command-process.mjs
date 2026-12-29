@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { closeSync, existsSync, openSync } from "node:fs";
+import { readFile, rename } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const windows = process.platform === "win32";
@@ -229,7 +229,7 @@ class CommandHost {
     return this.closed.promise;
   }
 
-  launch({ file, fileArgs, cwd, logPath, errPath, logId, env, stdinOpen }) {
+  launch({ file, fileArgs, cwd, logPath, errPath, logId, env, stdinOpen, stopTimeout = cleanupDeadlineMs }) {
     if (this.closing || this.exited) return undefined;
     if (!this.input.writable) {
       void this.close();
@@ -285,7 +285,7 @@ class CommandHost {
         stopping = true;
         cleanupTimer = setTimeout(() => {
           finish({ code: 1, cleanup: "timed_out", remaining: null });
-        }, cleanupDeadlineMs);
+        }, stopTimeout);
         if (this.closing || this.exited || !this.input.writable) return;
         try {
           this.send({ type: "stop", cmdId });
@@ -355,6 +355,22 @@ async function sharedHostPort(path, auth, cancelled) {
   }
 }
 
+async function waitForLogRelease(path) {
+  // A successful Job Object cleanup confirms membership, not delete sharing.
+  // On Windows a same-path rename requests delete access without moving the
+  // log or interrupting readers. Retry only transient sharing violations.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(path, path);
+      return;
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      if (attempt >= 6 || !["EBUSY", "EPERM"].includes(error.code)) throw error;
+      await delay(20 * (attempt + 1));
+    }
+  }
+}
+
 function launchHostedSession(options) {
   let stopping = false, active;
   const cancelled = Promise.withResolvers();
@@ -365,7 +381,7 @@ function launchHostedSession(options) {
       if (stopping) return undefined;
       const host = shared || await getCommandHost(options);
       if (stopping) return undefined;
-      active = host ? host.launch(options) : windows && options.host ? launchWindowsHost(options) : launchDirect(options);
+      active = host ? host.launch(options) : launchFallback(options);
       if (active) return active;
     }
   }
@@ -373,7 +389,16 @@ function launchHostedSession(options) {
   return {
     ready: command.then(handle => handle?.ready, () => undefined),
     exit: command.then(handle => handle?.exit ?? { code: 1, ...clean },
-      error => ({ code: 1, error: error.message, ...clean })),
+      error => ({ code: 1, error: error.message, ...clean })).then(async result => {
+      if (options.sourceHost && active && stopping && result.cleanup === "done") {
+        try {
+          await Promise.all([options.logPath, options.errPath].map(waitForLogRelease));
+        } catch (error) {
+          return { ...result, cleanup: "failed", error: `Windows command log unavailable (${error.code})` };
+        }
+      }
+      return result;
+    }),
     terminate() {
       stopping = true;
       if (active) active.terminate();
@@ -397,15 +422,37 @@ function terminateGroup(pid) {
   catch (error) { if (error.code !== "ESRCH") throw error; }
 }
 
+// A Windows PID cannot identify descendants once their parent exits. Source
+// runs use the same creation-time Job Object as the desktop, even without
+// explicit host configuration. Never retry a command outside a job.
+function launchFallback(options) {
+  if (!windows) return launchDirect(options);
+  if (options.host && !options.sourceHost) return launchWindowsHost(options);
+  throw new Error("Windows command host unavailable");
+}
+
+function windowsSourceHost() {
+  const dir = import.meta.dirname;
+  const runtime = basename(dirname(dir)) === "releases" ? dirname(dirname(dir)) : dir;
+  const root = dirname(runtime);
+  // In packaged builds runtime/ and command-host/ are siblings in _internal/.
+  for (const base of [root, join(root, "build")]) {
+    const nativeHost = join(base, "command-host", "umeko-command-host.exe");
+    if (existsSync(nativeHost)) return { nativeHost };
+  }
+  const hostScript = join(root, "main.py");
+  if (!existsSync(hostScript)) throw new Error("Windows command host unavailable");
+  const python = join(root, ".venv", "Scripts", "python.exe");
+  return { host: existsSync(python) ? python : "py.exe", hostScript };
+}
+
 // Adapted from @alexlikevibe/pi-bg 2.3.0 src/spawn.ts (MIT).
-// Windows desktop sessions use the Job Object host above. Node-only callers
-// without the native host retain the standalone PID-tree implementation.
 function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen }) {
   const outFd = openSync(logPath, "w");
   let errFd, child;
   try {
     errFd = openSync(errPath, "w");
-    child = spawn(file, fileArgs, { cwd, stdio: [stdinOpen ? "pipe" : "ignore", outFd, errFd], detached: !windows, windowsHide: true, env });
+    child = spawn(file, fileArgs, { cwd, stdio: [stdinOpen ? "pipe" : "ignore", outFd, errFd], detached: true, windowsHide: true, env });
   } finally {
     closeSync(outFd);
     if (errFd !== undefined) closeSync(errFd);
@@ -417,7 +464,7 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
     child.once("exit", (code, signal) => {
       child.stdin?.end();
       // On a natural exit the shell can leave descendants in its group.
-      if (!windows && !groupKilled) {
+      if (!groupKilled) {
         try { terminateGroup(child.pid); }
         catch (error) { resolve({ code, signal, error: error.message, cleanup: "failed", remaining: null }); return; }
       }
@@ -426,35 +473,8 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
   });
   function terminate() {
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-    if (!windows) {
-      terminateGroup(child.pid);
-      groupKilled = true;
-      return;
-    }
-    const TASKKILL_TIMEOUT_MS = 3000;
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        fn(value);
-      };
-      const killer = spawn(join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
-        ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-      const timer = setTimeout(() => {
-        try { killer.kill(); } catch {}
-        if (child.exitCode !== null || child.signalCode !== null) {
-          finish(resolve);
-          return;
-        }
-        try { child.kill(); } catch {}
-        finish(reject, new Error(`Timed out stopping command tree (taskkill > ${TASKKILL_TIMEOUT_MS}ms)`));
-      }, TASKKILL_TIMEOUT_MS);
-      killer.once("error", error => finish(reject, error));
-      killer.once("exit", code => code === 0 || child.exitCode !== null || child.signalCode !== null
-        ? finish(resolve) : finish(reject, new Error(`Could not stop command tree (taskkill exit ${code})`)));
-    });
+    terminateGroup(child.pid);
+    groupKilled = true;
   }
   return {
     ready: child.pid ? Promise.resolve({ pid: child.pid }) : exit.then(() => undefined), exit, terminate,
@@ -466,7 +486,9 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
 }
 
 export function launchCommand(options) {
+  if (windows && !options.host && !options.nativeHost)
+    return launchHostedSession({ ...options, ...windowsSourceHost(), sourceHost: true, stopTimeout: 3_000 });
   if ((options.nativeHost || (windows && options.host)) && options.logPath && options.errPath)
     return launchHostedSession(options);
-  return windows && options.host ? launchWindowsHost(options) : launchDirect(options);
+  return launchFallback(options);
 }

@@ -364,7 +364,11 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     disposed = true;
     disposal = (async () => {
       const results = await stopRunning("session closed");
-      if (results.some(result => result.cleanup !== "done")) throw new Error("Could not stop all background jobs");
+      // A host can report failed cleanup on natural exit before disposal starts.
+      if (results.some(result => result.cleanup !== "done") ||
+          [...registry.jobs.values()].some(job => job.cleanup && job.cleanup.cleanup !== "done")) {
+        throw new Error("Could not stop all background jobs");
+      }
       if (removeDirectory) {
         try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
         catch (error) {

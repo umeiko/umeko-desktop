@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
@@ -8,8 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackgroundJobsExtension, createJobManager } from "../runtime/background-jobs.mjs";
+import { closeCommandHost } from "../runtime/command-process.mjs";
 import { blockedProcessCommand } from "../runtime/process-guard.mjs";
 import { createSubagentExtension } from "../runtime/subagents.mjs";
+
+test.after(closeCommandHost);
 
 test("failed direct launches leave no jobs or orphan logs", async t => {
   const jobs = await createJobManager();
@@ -223,6 +227,33 @@ test("real background lifecycle: deadline, exit status, distinct files and byte 
   }
 });
 
+test("Windows standalone disposal waits for the last stderr handle after job exit", {
+  skip: process.platform !== "win32", timeout: 15_000,
+}, async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  const job = await jobs.start({ command: "setInterval(() => {}, 1000)" });
+  // Hold a real non-delete-sharing handle beyond the host's exit report.
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", [
+    "$file = [IO.File]::Open($env:UMEKO_TEST_LOG, 'Open', 'Read', 'ReadWrite')",
+    "try { [Console]::WriteLine('ready'); $null = [Console]::ReadLine() } finally { $file.Dispose() }",
+  ].join("; ")], { env: { ...process.env, UMEKO_TEST_LOG: job.stderrPath }, windowsHide: true });
+  const exited = once(holder, "close");
+  let release;
+  try {
+    await once(holder.stdout, "data");
+    release = setTimeout(() => holder.stdin.end("release\n"), 200);
+    await jobs.dispose();
+    assert.throws(() => process.kill(job.pid, 0), { code: "ESRCH" });
+    await rm(job.stderrPath);
+  } finally {
+    clearTimeout(release);
+    if (!holder.stdin.writableEnded) holder.stdin.end();
+    await exited;
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test("kill by job ID stops only its owned tree; session disposal leaves another manager alone", async () => {
   const directory = await mkdtemp(join(tmpdir(), "umeko-job-test-"));
   const fixture = join(directory, "tree.cjs"), marker = join(directory, "tree-stopped.txt");
@@ -268,9 +299,102 @@ console.log(child.pid);setInterval(()=>{},1000);`);
     await assert.rejects(jobs.start({ command: "printf closed" }), /closed/);
   } finally {
     await jobs.dispose(); await other.dispose();
-    await rm(directory, { recursive: true, force: true });
-    await rm(jobs.directory, { recursive: true, force: true });
-    await rm(other.directory, { recursive: true, force: true });
+    const cleanup = { recursive: true, force: true, maxRetries: process.platform === "win32" ? 3 : 0 };
+    await rm(directory, cleanup);
+    await rm(jobs.directory, cleanup);
+    await rm(other.directory, cleanup);
+  }
+});
+
+for (const withWriter of [false, true]) {
+  test(`Windows disposal after root exit ${withWriter ? "reaps an orphaned writer" : "accepts an empty tree"}`, {
+    skip: process.platform !== "win32", timeout: 15000,
+  }, async () => {
+    const shell = process.env.UMEKO_TEST_PYTHON || execFileSync("py.exe", ["-3", "-c", "import sys; print(sys.executable)"],
+      { windowsHide: true, encoding: "utf8" }).trim();
+    const cwd = await mkdtemp(join(tmpdir(), "umeko-tree-"));
+    const jobs = await createJobManager({ cwd, getBashConfig: () => ({ shell, args: ["-c"] }) });
+    const root = `
+import subprocess, sys, time
+from pathlib import Path
+if ${withWriter ? "True" : "False"}:
+    subprocess.run([sys.executable, "child.py"], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+while not Path("exit").exists():
+    time.sleep(0.01)
+`;
+    let pid;
+    try {
+      await writeFile(join(cwd, "child.py"), `
+import os, subprocess, sys, time
+if len(sys.argv) == 1:
+    subprocess.Popen([sys.executable, __file__, "write"], creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+else:
+    with open("writer", "w") as f:
+        print(os.getpid(), file=f)
+        while True:
+            print(".", end="", flush=True, file=f)
+            time.sleep(0.01)
+`);
+      const job = await jobs.start({ command: root });
+      if (withWriter) {
+        for (let i = 0; i < 200 && !pid; i++) {
+          const data = await readFile(join(cwd, "writer"), "utf8").catch(() => "");
+          if (data.includes(".")) pid = Number(data.split("\n")[0]);
+          else await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.ok(pid, (await jobs.read(job.id)).stderr);
+        process.kill(pid, 0);
+      }
+      // Keep Node from receiving exit notifications until the OS has lost the root PID.
+      const wait = spawnSync(process.execPath, ["-e", `
+        require("node:fs").writeFileSync("exit", "");
+        setInterval(() => {
+          try { process.kill(${job.pid}, 0); }
+          catch (error) { process.exit(error.code === "ESRCH" ? 0 : 1); }
+        }, 10);
+      `], { cwd, windowsHide: true, timeout: 5000 });
+      assert.equal(wait.status, 0, wait.stderr?.toString());
+      assert.equal(jobs.status(job.id).status, "running");
+      await jobs.dispose({ removeDirectory: true });
+      if (pid) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      pid = undefined;
+      await assert.rejects(stat(jobs.directory), { code: "ENOENT" });
+    } finally {
+      if (pid) { try { process.kill(pid); } catch {} }
+      await jobs.dispose().catch(() => {});
+      await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
+      await rm(jobs.directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("Windows standalone disposal keeps logs if the host misses its three-second stop deadline", {
+  skip: process.platform !== "win32", timeout: 15000,
+}, async t => {
+  await closeCommandHost();
+  const originalSpawn = spawn;
+  const hook = t.mock.method(childProcess, "spawn", (...args) => {
+    const host = originalSpawn(...args);
+    const write = host.stdin.write.bind(host.stdin);
+    // Leave the real job running, as if the resident host never received stop.
+    host.stdin.write = (line, ...rest) => JSON.parse(line).type === "stop" || write(line, ...rest);
+    return host;
+  });
+  syncBuiltinESMExports();
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    const job = await jobs.start({ command: "setInterval(() => {}, 1000)" });
+    const start = performance.now();
+    await assert.rejects(jobs.dispose({ removeDirectory: true }), /Could not stop all background jobs/);
+    assert.ok(performance.now() - start >= 2900);
+    process.kill(job.pid, 0);
+    await stat(job.stdoutPath);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+    await closeCommandHost();
+    await rm(jobs.directory, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -470,7 +594,8 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const bridge = fileURLToPath(new URL("../runtime/releases/coding-1.5.2/bridge.mjs", import.meta.url));
-  const child = spawn(process.execPath, [bridge], { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [bridge], { cwd, windowsHide: true,
+    env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root }, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let buffer = "", stderr = "";
   child.stderr.on("data", value => { stderr += value; });
@@ -615,7 +740,6 @@ test("a wait timeout keeps running and tool kill reports a missing output exactl
     assert.equal(ended.length, 1);
     assert.equal(ended[0].toolStop, true);
   } finally {
-    await jobs.dispose();
-    await rm(jobs.directory, {recursive:true, force:true});
+    await jobs.dispose({ removeDirectory: true });
   }
 });
