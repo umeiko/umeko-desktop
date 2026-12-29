@@ -1730,6 +1730,8 @@ async function init(input, testExtensions = []) {
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
+  // Switches can arrive while the optional bundle is loading.
+  pendingDatabaseSwitch = undefined;
   // Cowork has its own module aliases and worktrees load a second factory.
   // Keep their native loader, as well as the fallback for updated kernels.
   const optionalSubagentBundle = new URL("./subagents-bundled.mjs", import.meta.url);
@@ -1738,7 +1740,6 @@ async function init(input, testExtensions = []) {
   subagents = pkg
     ? createSubagentExtension({ ...subagentOptions, loadPackage: () => pkg })
     : nativeSubagents;
-  pendingDatabaseSwitch = undefined;
   const isRemoteWorkspace = !!(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath);
   const databaseSupported = !isRemoteWorkspace && !input.externalPi;
   input.databaseSkill = !databaseSupported ? { enabled: false } : input.databaseSkill && typeof input.databaseSkill === "object"

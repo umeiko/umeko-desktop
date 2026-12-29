@@ -1,4 +1,6 @@
 """Release publication and recovery with an isolated build directory."""
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +37,26 @@ class BundleBuildTests(unittest.TestCase):
                 self.assertTrue(current_subagent_bundle(self.target, self.bridge))
         prepare_release(self.source)
         self.assertEqual(self.project.call_count, 3)
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing violation")
+    def test_locked_previous_is_removed_on_reuse_after_unlock(self):
+        previous = self.target.with_name(self.target.name + ".previous")
+        (self.target / "old.mjs").write_bytes(b"old")
+        remove = shutil.rmtree
+
+        def locked_cleanup(path, *args, **kwargs):
+            if Path(path) == previous:
+                with (previous / "old.mjs").open("rb"):
+                    return remove(path, *args, **kwargs)
+            return remove(path, *args, **kwargs)
+
+        with patch("prepare_runtime.shutil.rmtree", side_effect=locked_cleanup):
+            self.assertEqual(prepare_release(self.source), self.target)
+            self.assertTrue(current_subagent_bundle(self.target, self.bridge))
+            self.assertTrue((previous / "old.mjs").exists())
+        self.assertEqual(prepare_release(self.source), self.target)
+        self.assertFalse(previous.exists())
+        self.project.assert_called_once()
 
     def test_esbuild_failure_discards_stage_and_retry_publishes(self):
         def fail(source, stage, *, typebox_bundle):

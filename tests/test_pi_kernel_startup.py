@@ -1,5 +1,6 @@
 """Prepared bridge startup with a real blank worker and an external TS extension."""
 import json
+import os
 import shutil
 import unittest
 from pathlib import Path
@@ -67,6 +68,27 @@ class KernelStartupTests(unittest.TestCase):
         verify_runtime(release, bridge, skip_if_verified=True)
         self.assertFalse(bundle.exists())
         worker.start(worker.draft, bridge=release / "bridge.mjs")
+        worker.ready(worker.draft)
+        self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing violation")
+    def test_locked_stale_bundle_allows_bridge_and_typescript_upgrade(self):
+        worker = self.worker
+        source = Path(__file__).resolve().parents[1] / "runtime"
+        release = worker.root / "release"
+        shutil.copytree(worker.bridge.parent, release)
+        script = Path("node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts")
+        shutil.copyfile(source / script, release / script)
+        bridge = release / "bridge.mjs"
+        bridge.write_text("// outdated", encoding="utf-8")
+        bundle = release / "subagents-bundled.mjs"
+        bundle.write_text('export const subagentCompat = "obsolete";\n', encoding="utf-8")
+        with bundle.open("rb"):
+            verify_runtime(release, source / "bridge.mjs", skip_if_verified=True)
+            self.assertTrue(bundle.exists())
+            self.assertEqual(bridge.read_bytes(), (source / "bridge.mjs").read_bytes())
+            self.assertIn("umeko:desktop-subagent-admission", (release / script).read_text(encoding="utf-8"))
+        worker.start(worker.draft, bridge=bridge)
         worker.ready(worker.draft)
         self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
 

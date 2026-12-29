@@ -1123,7 +1123,12 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
     bundle = release / SUBAGENT_BUNDLE
     if bundle.is_file() and not current_subagent_bundle(release, bridge_source):
-        bundle.unlink()
+        try:
+            bundle.unlink()
+        except OSError:
+            # A reader may hold the file on Windows. The updated bridge
+            # rejects incompatible bundles and loads the patched TS instead.
+            pass
     elif skip_if_verified and is_runtime_verified(node_release, ordinary_path(bridge_source)):
         return
     try:

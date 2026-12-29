@@ -8,6 +8,15 @@ from app.pi_runtime import (current_subagent_bundle, node_executable, project_ru
                             verify_runtime, RELEASE_NAME)
 
 
+def _cleanup_previous(previous: Path):
+    # A Windows reader can outlive publication. Retry on the next reuse.
+    try:
+        if previous.exists():
+            shutil.rmtree(previous)
+    except OSError:
+        pass
+
+
 def prepare_release(source: Path):
     target = source / "releases" / RELEASE_NAME
     bridge = source / "bridge.mjs"
@@ -16,6 +25,7 @@ def prepare_release(source: Path):
         previous.rename(target)
     if current_subagent_bundle(target, bridge):
         verify_runtime(target, bridge)
+        _cleanup_previous(previous)
         return target
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -39,8 +49,7 @@ def prepare_release(source: Path):
             if previous.exists():
                 previous.rename(target)
             raise
-        if previous.exists():
-            shutil.rmtree(previous)
+        _cleanup_previous(previous)
     return target
 
 
