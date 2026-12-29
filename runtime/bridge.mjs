@@ -1974,7 +1974,7 @@ async function init(input, testExtensions = []) {
       entryId: input.entryId || undefined,
       createSessionId: uuidv7,
       resolvePath: resolvePiPath,
-      listSessions: () => Pi.SessionManager.listAll(input.sessionDir),
+      listSessions: () => sessionMetadata(input.sessionDir),
       isRetryableError: isRetryableSnapshotError,
     });
     forkedFile = forked.file;
@@ -2090,7 +2090,7 @@ async function snapshotForkInRuntime(input) {
     entryId: input.entryId || undefined,
     createSessionId: uuidv7,
     resolvePath: resolvePiPath,
-    listSessions: () => Pi.SessionManager.listAll(config.sessionDir),
+    listSessions: () => sessionMetadata(config.sessionDir),
     isRetryableError: isRetryableSnapshotError,
   });
   let newManager;
@@ -2142,12 +2142,17 @@ function sessionInfo() {
     title: manager.getSessionName() || "新会话", workspace: manager.getCwd() };
 }
 
+async function sessionMetadata(directory) {
+  const { listSessionMetadata } = await import('./session-files.mjs');
+  return (await listSessionMetadata(directory)).entries;
+}
+
 async function forkSession(entryId, options) {
   writeEvent.flush?.();
   const manager = runtime.session.sessionManager;
   const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
-  const sessions = await Pi.SessionManager.listAll(config.sessionDir);
+  const sessions = await sessionMetadata(config.sessionDir);
   let number = 1;
   for (const session of sessions) {
     const match = /^\(Fork(\d+)\)\s+(.*)$/i.exec(session.name || "");
@@ -2271,13 +2276,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   let sessionsPayload = [];
   if (!config.globalCoordinator && !config.cowork) {
     if (listSessions) {
-      const list = await Pi.SessionManager.listAll(config.sessionDir);
-      sessionsPayload = list.map(s => {
-        const modifiedMs = s.modified ? new Date(s.modified).getTime() : 0;
-        const hasActivity = (typeof s.messageCount === "number" ? s.messageCount > 0 : Boolean(s.firstMessage));
-        return { id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd,
-          ...(hasActivity && Number.isFinite(modifiedMs) && modifiedMs > 0 ? { fileModifiedAt: Math.round(modifiedMs) } : {}) };
-      });
+      sessionsPayload = (await sessionMetadata(config.sessionDir)).map(entry => entry.session);
     } else if (hasFile) {
       let modifiedMs = 0;
       try { modifiedMs = statSync(file).mtimeMs; } catch {}
@@ -3517,13 +3516,8 @@ else if (process.argv.includes("--session-action")) {
 }
 else if (process.argv.includes("--list-sessions")) {
   const directory = process.argv[process.argv.indexOf("--list-sessions") + 1];
-  const sessions = await Pi.SessionManager.listAll(directory);
-  emit({ sessions: sessions.map(s => {
-    const modifiedMs = s.modified ? new Date(s.modified).getTime() : 0;
-    const hasActivity = (typeof s.messageCount === "number" ? s.messageCount > 0 : Boolean(s.firstMessage));
-    return { id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd,
-      ...(hasActivity && Number.isFinite(modifiedMs) && modifiedMs > 0 ? { fileModifiedAt: Math.round(modifiedMs) } : {}) };
-  }) });
+  const entries = await sessionMetadata(directory);
+  emit({ sessions: entries.map(entry => entry.session) });
 }
 else if (process.argv.includes("--self-test")) await selfTest();
 else {

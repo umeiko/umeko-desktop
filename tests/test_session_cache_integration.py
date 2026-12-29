@@ -134,7 +134,7 @@ class ControllerCacheTests(unittest.TestCase):
         c.openSession(record.id)
         self.assertTrue(c.followTail)
 
-    def _return_during_idle_shutdown(self):
+    def _return_during_idle_shutdown(self, *, early=False):
         from app.pi_runtime import node_executable
         c = self.controller
         c._release = self.root
@@ -154,12 +154,25 @@ createInterface({input:process.stdin}).on('line', line => {
         wait(lambda: record.ready and not record.busy)
         old = record.process
         c.openSession(self.session('other').id)
-        c._pool._expire_idle(record.key)
+        if early:
+            c._pool.BACKGROUND_IDLE_MS = 20
+            c.openSession(self.session('third').id)
+            wait(lambda: record.process is None)
+        else:
+            c._pool._expire_idle(record.key)
         self.assertIn(old, c._pool.retiring)
         c.openSession(record.id)
         self.assertTrue(c._command_pi('inspect'))
         self.assertIsNone(record.process)
         return record, old
+
+    def test_return_after_early_reap_restarts_on_the_same_session(self):
+        record, old = self._return_during_idle_shutdown(early=True)
+        wait(lambda: record.ready and not record.busy)
+        self.assertIs(self.controller._view, record)
+        self.assertEqual(record.file, str(self.root / 'old.jsonl'))
+        self.assertIsNot(record.process, old)
+        self.assertNotIn(old, self.controller._pool.retiring)
 
     def test_return_and_send_during_idle_shutdown_waits_for_previous_worker(self):
         c = self.controller

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { importSession, deleteSession, execute } from '../runtime/session-files.mjs';
+import { importSession, deleteSession, execute, listSessionMetadata } from '../runtime/session-files.mjs';
 
 const stamp = '2026-11-12T12:00:00Z';
 const header = { type: 'session', version: 3, id: 'source-id', timestamp: stamp, cwd: '/original/project' };
@@ -21,6 +21,25 @@ async function fixture(t) {
   const source = join(root, 'backup.jsonl'); await fs.writeFile(source, encode([header, entry()]));
   return { root, profile, sessionDir, cwd, source };
 }
+
+test('session metadata reuses unchanged files and preserves activity when a title changes', async t => {
+  const { sessionDir } = await fixture(t);
+  const first = join(sessionDir, 'first.jsonl'), empty = join(sessionDir, 'empty.jsonl');
+  await fs.writeFile(first, encode([header, entry()]));
+  await fs.writeFile(empty, encode([{ ...header, id: 'empty' }]));
+  const list = async () => new Map((await listSessionMetadata(sessionDir)).entries.map(row => [row.session.id, row]));
+  const initial = await list();
+  assert.equal(initial.get('source-id').session.fileModifiedAt, 1);
+  assert.equal(initial.get('source-id').session.title, 'Private conversation');
+  assert.equal('fileModifiedAt' in initial.get('empty').session, false);
+  await fs.appendFile(first, encode([{ type: 'session_info', name: 'New title' }]));
+  const updated = await list();
+  assert.equal(updated.get('empty'), initial.get('empty'));
+  assert.equal(updated.get('source-id').session.title, 'New title');
+  assert.equal(updated.get('source-id').session.fileModifiedAt, 1);
+  await fs.unlink(empty);
+  assert.deepEqual([...(await list()).keys()], ['source-id']);
+});
 
 test('import copies history into the requested project, preserves source and prevents ID collisions', async t => {
   const f = await fixture(t), original = await fs.readFile(f.source, 'utf8');

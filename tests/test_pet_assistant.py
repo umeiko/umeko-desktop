@@ -48,6 +48,58 @@ class PetAssistantTests(unittest.TestCase):
         self.host._pool.records[record.key] = record
         return record
 
+    def checkin(self, record):
+        def start(*args, **kwargs):
+            if record.process is None:
+                record.process = object()
+            return True
+        self.host._command_pi.side_effect = start
+        self.assertTrue(self.bus.deliver_pet_soul_trigger({'candidate': {'scene_cue': 'Morning'}}))
+        self.bus.observe(record, {'type': 'done'})
+
+    def test_cold_checkin_releases_after_done_and_next_checkin_starts_again(self):
+        record = self.bind()
+        record.failed = True
+        self.host._pool.retire_if_idle = Mock(side_effect=lambda r: setattr(r, 'process', None))
+        self.checkin(record)
+        previous = record.process
+        self.assertTrue(self.bus._checkin_idle.isActive())
+        self.host._pool.retire_if_idle.assert_not_called()
+        self.bus._checkin_idle.timeout.emit()
+        self.host._pool.retire_if_idle.assert_called_once_with(record)
+        self.assertTrue(self.helper.submit('Hello', record.global_agent)['ok'])
+        self.assertTrue(self.host._command_pi.call_args.kwargs['fromPet'])
+        self.assertIsNot(record.process, previous)
+        self.assertIsNotNone(record.process)
+        record.process = None
+
+    def test_checkin_never_claims_warm_replaced_selected_or_queued_agent(self):
+        record = self.bind()
+        self.host._pool.retire_if_idle = Mock()
+        record.process = object()
+        self.checkin(record)
+        self.assertFalse(self.bus._checkin_idle.isActive())
+        for reason in ('replacement', 'prompt', 'selected', 'request', 'briefing'):
+            with self.subTest(reason=reason):
+                record.process = None
+                self.checkin(record)
+                if reason == 'replacement':
+                    record.process = object()
+                elif reason == 'prompt':
+                    self.bus._cancel_checkin_release(record, 'prompt')
+                elif reason == 'selected':
+                    self.bus.selected_conversation = record.global_agent
+                elif reason == 'request':
+                    self.bus.requests['one'] = dict(status='queued', source='user', target=self.bus.identifier(record))
+                else:
+                    self.helper.pending['one'] = {}
+                self.bus._checkin_idle.timeout.emit()
+                self.host._pool.retire_if_idle.assert_not_called()
+                self.bus.selected_conversation = ''
+                self.bus.requests.clear()
+                self.helper.pending.clear()
+        record.process = None
+
     def speak(self, record, text='任务完成啦。', binding=None):
         return self.helper.send(record, {'text':text, 'binding':self.helper.binding if binding is None else binding})
 

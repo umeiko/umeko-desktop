@@ -1045,6 +1045,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
                 break
     copy_runtime_file(bridge_source.parent / 'http-retry-boundary.mjs', release / 'http-retry-boundary.mjs')
     copy_runtime_file(bridge_source.parent / 'side-chat.mjs', release / 'side-chat.mjs')
+    copy_runtime_file(bridge_source.parent / 'session-files.mjs', release / 'session-files.mjs')
     copy_runtime_file(bridge_source.parent / 'system-prompt.mjs', release / 'system-prompt.mjs')
     copy_runtime_file(bridge_source.parent / 'database-mcp.mjs', release / 'database-mcp.mjs')
     shutil.copytree(bridge_source.parent / 'skills', release / 'skills', dirs_exist_ok=True, copy_function=copy_runtime_file)
