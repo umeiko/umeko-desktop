@@ -180,14 +180,15 @@ Column {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: I18n.t(root.isMac ? "在聊天页面前台按住右侧 Option 说话，松手结束。需先启用语音转写。" : "在聊天页面前台按住右侧 Alt 说话，松手结束。需先启用语音转写。")
+                        text: voiceKeys.recording ? I18n.t("按下组合键或功能键，按 Esc 取消。")
+                            : I18n.t("启用语音输入后，在聊天页按住快捷键说话，松开结束。")
                         color: Theme.muted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(11, visible)
                         wrapMode: Text.Wrap
                     }
                 }
-                KeyCap { label: root.isMac ? "Right Option" : "Right Alt" }
+                VoiceShortcutEditor { id: voiceKeys }
                 ActionButton {
                     objectName: "shortcutsOpenTranscription"
                     text: I18n.t("前往配置")

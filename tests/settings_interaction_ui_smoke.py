@@ -53,6 +53,16 @@ try:
     search.setProperty('text','');QTest.qWait(100)
     assert not find('piFold_runtime').property('opened'),'Search overwrote saved collapse state'
     for name in ['piFold_runtime','piFold_context','piFold_extensions','piFold_mcp','piFold_tools']:find(name).setProperty('expanded',True)
+    # The initial Pi extension scan disables the entire MCP panel independently of chat activity.
+    for _ in range(500):
+        if find('mcpSettingsCard').property('configurable'):
+            break
+        QTest.qWait(20)
+    assert find('mcpSettingsCard').property('configurable'), find('mcpAvailability').property('text')
+    backend._view.phase='running';backend.chatChanged.emit();QTest.qWait(50)
+    assert find('agentInstructions').isEnabled() and find('saveAgentButton').isEnabled()
+    assert find('mcpSaveButton').isEnabled() and not find('reloadPiButton').isEnabled()
+    backend._view.phase='idle';backend.chatChanged.emit()
     editor=find('agentInstructions');editor.setProperty('text','A long editable instruction\n'*60)
     region=find('agentInstructionsScroll');reveal(region)
     before=flick.property('contentY');inner=region.property('contentItem');inner_before=inner.property('contentY')
