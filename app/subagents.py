@@ -681,9 +681,11 @@ class Subagents(QObject):
         except (ValueError, TypeError):
             self.controller.toast.emit("无法读取附件")
         if accepted:
-            self._restore_remote_attachments(key)
-            self._persist_draft(key, attachments=copy.deepcopy(items))
-        self.contextChanged.emit()
+            from .remote_attachments import stage_pane_attachments
+            stage_pane_attachments(self, self.owner, key, lambda: self._attachments.get(key, []),
+                                   self.contextChanged.emit)
+        else:
+            self.contextChanged.emit()
         return accepted
 
     @Slot(str)

@@ -1431,6 +1431,9 @@ class PiControllerMixin:
                 return False
         attachments = list(_attachments) if _attachments is not None else (record.attachments if use_composer else [])
         submitted_text = text if use_composer else ''
+        # A queued edit can be submitted before the editor's last change
+        # reaches the draft. Only consume the draft present at enqueue time.
+        queued_draft = record.draft if use_composer else ''
         submitted_attachments = [dict(item) for item in attachments if isinstance(item, dict)] if use_composer else []
         # A local reference restored into a remote workspace needs a fresh
         # upload after restart.  Stage it before prompt construction and keep
@@ -1575,7 +1578,7 @@ class PiControllerMixin:
                 record.prompt_after_stop = self._pending_prompt_to_legacy(entry)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
-                self._consume_composer_snapshot(record, submitted_text, submitted_attachments)
+                self._consume_composer_snapshot(record, queued_draft, submitted_attachments)
             if record is self._view:
                 self.chatChanged.emit()
             return True

@@ -448,7 +448,8 @@ class SideChat(QObject):
         if not isinstance(urls, list):
             return False
 
-        items = self._state(record).attachments
+        state = self._state(record)
+        items = state.attachments
         accepted = False
         for url in urls:
             if not isinstance(url, str):
@@ -467,9 +468,8 @@ class SideChat(QObject):
                 items.append(item)
             accepted = True
         if accepted:
-            self._restore_remote_attachments(record, self._state(record))
-            self._persist_draft(record, attachments=list(items))
-            self.changed.emit()
+            from .remote_attachments import stage_pane_attachments
+            stage_pane_attachments(self, record, record, lambda: state.attachments, self.changed.emit)
         return accepted
 
     @Slot(str)

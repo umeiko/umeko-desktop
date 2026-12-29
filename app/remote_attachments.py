@@ -90,16 +90,16 @@ class RemoteAttachments(QObject):
             return 0
 
     # ----- local files -------------------------------------------------------
-    def stage(self, record, holder, notify) -> None:
+    def stage(self, record, holder, notify) -> bool:
         """Upload the local file entries just added to ``holder()`` (a remote record's list).
 
         Call after the existing code appended entries. Each new local entry
         becomes an uploading placeholder; folders and files above the limit are
-        removed with a message. Nothing here waits for the server.
+        removed with a message. Return whether notify ran synchronously.
         """
         remote = self.remote_for(getattr(record, 'workspace', ''))
         if not remote:
-            return
+            return False
         items = holder()
         changed = False
         source_revision = self._draft_revision(record)
@@ -143,6 +143,7 @@ class RemoteAttachments(QObject):
                                       source_revision, local)
         if changed:
             notify()
+        return changed
 
     def restore(self, record, holder, notify) -> bool:
         """Re-stage local references restored into a remote composer.
@@ -251,6 +252,22 @@ class RemoteAttachments(QObject):
 
     def close(self):
         self._requests.close()
+
+
+def stage_pane_attachments(pane, record, key, holder, emit):
+    """Publish new attachments even for panes without persistent drafts."""
+    from copy import deepcopy
+
+    def changed():
+        if getattr(record, 'draft_deleted', False):
+            return
+        persist = getattr(pane, '_persist_draft', None)
+        if persist is not None:
+            persist(key, attachments=deepcopy(holder()))
+        emit()
+
+    if not service(pane.controller).stage(record, holder, changed):
+        changed()
 
 
 def service(controller) -> RemoteAttachments:
